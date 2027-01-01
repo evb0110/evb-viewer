@@ -17,7 +17,11 @@ use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{self, TooltipExt as _, drag::Moved, scrollbar, tokens},
+    ui::{
+        self, TooltipExt as _,
+        drag::{self, Moved},
+        scrollbar, tokens,
+    },
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
@@ -49,8 +53,6 @@ const ROW_MIN_HEIGHT: f32 = 84.0;
 const CHECKBOX_TARGET_SIZE: f32 = 32.0;
 /// Width/height of the visible tick-box square.
 const CHECKBOX_BOX_SIZE: f32 = 16.0;
-/// Thickness of the drop bar showing where dragged pages land.
-const DROP_BAR_THICKNESS: f32 = 3.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
 const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
@@ -58,7 +60,6 @@ const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const MIN_ASPECT_RATIO: f64 = 0.5;
-const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
 /// Maximum single-tile thumbnail raster width (covers wide sidebars up to `PANEL_WIDTH_MAX` at 2x DPR).
@@ -480,6 +481,8 @@ pub(super) struct Rail {
     resize_anchor: Option<ResizeAnchor>,
     /// The page being moved. The bar and the slot follow from its pointer and the scroll offset.
     drag: ui::RowDrag<usize>,
+    /// Where files from outside would go in, while they are held over the list.
+    files_over: Option<Point<Pixels>>,
     /// The card under the pointer.
     hovered: Option<usize>,
     /// One-shot timer waking the rail once A1 wheel motion quiets after a fast viewport fling.
@@ -640,6 +643,12 @@ impl Rail {
             .max(1)
     }
 
+    /// The line where the carried page or files would land.
+    pub(super) fn drop_line(&self) -> Option<Bounds<Pixels>> {
+        let over = self.drag.over(self.shown?).or(self.files_over)?;
+        Some(self.drop_target(over).bar)
+    }
+
     fn bar(&self) -> Option<ui::Scrollbar> {
         let shown = self.shown?;
         ui::Scrollbar::vertical(
@@ -659,7 +668,7 @@ impl Rail {
         let scroll = self.scroll.clamp(0., limit);
         let local = pointer - self.origin;
         let y = f64::from(f32::from(local.y)) + scroll - f64::from(RAIL_PADDING);
-        let thickness = f64::from(DROP_BAR_THICKNESS);
+        let thickness = f64::from(drag::LINE);
         let offset = (layout.gap + thickness) / 2.;
         let slot = (((y + layout.gap / 2.) / self.stride()).round() as usize).min(self.page_count);
         let bar_y = self.row_top(slot) - offset - scroll;
@@ -1251,6 +1260,17 @@ impl Viewer {
         }));
     }
 
+    fn carry_page(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.rail.drag.moved(event) == Moved::Nothing {
+            return;
+        }
+        if let Some(shown) = self.rail.shown {
+            let tick = Self::scroll_dragged_page;
+            self.rail.drag.follow_edge(shown, cx, tick);
+        }
+        cx.notify();
+    }
+
     fn scroll_dragged_page(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(shown) = self.rail.shown else {
             return false;
@@ -1752,9 +1772,7 @@ impl Viewer {
                         .items_center()
                         .gap(px(layout.gap as f32 / 2.))
                         .map(crate::ui::navigation_cursor)
-                        .when(dragged(page, is_selected), |row| {
-                            row.opacity(DRAG_SOURCE_OPACITY)
-                        })
+                        .when(dragged(page, is_selected), |row| row.opacity(drag::CARRIED))
                         .when(drag.is_none(), |row| {
                             // Drawn under the picture, with the rest of the card's fill; also
                             // gate hover and card tooltip so drags never flash tick boxes.
@@ -2020,6 +2038,7 @@ impl Viewer {
             .on_drop(
                 cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
                     cx.stop_propagation();
+                    viewer.rail.files_over = None;
                     let slot = viewer.rail.drop_target(window.mouse_position()).slot;
                     viewer.insert_files_at(
                         slot,
@@ -2030,6 +2049,14 @@ impl Viewer {
                     );
                 }),
             )
+            .on_drag_move(cx.listener(
+                |viewer, drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                    let at = drag.event.position;
+                    let lands = drag.bounds.contains(&at) && viewer.insert_refusal(cx).is_none();
+                    viewer.rail.files_over = lands.then_some(at);
+                    cx.notify();
+                },
+            ))
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
                 viewer.scroll_rail_wheel(event.delta, cx);
                 cx.notify();
@@ -2079,19 +2106,9 @@ impl Viewer {
                         viewer.rested = false;
                         cx.notify();
                     }
-                    return;
                 }
-                if viewer.rail.drag.moved(event) == Moved::Nothing {
-                    return;
-                }
-                if let Some(shown) = viewer.rail.shown {
-                    viewer
-                        .rail
-                        .drag
-                        .follow_edge(shown, cx, Self::scroll_dragged_page);
-                }
-                cx.notify();
             }))
+            .child(drag::pointer(cx.entity(), Self::carry_page))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, window, cx| {
@@ -2299,7 +2316,7 @@ impl Viewer {
                                 #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_quad(fill(
                                     item.row_bounds,
-                                    theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
+                                    theme.chrome.opacity(1.0 - drag::CARRIED),
                                 ));
                             }
                         }
@@ -2307,7 +2324,7 @@ impl Viewer {
                             let held = viewer.rail.grip.is_some();
                             bar.paint(held, &theme, window.scale_factor(), window);
                         }
-                        let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
+                        let drop_line = viewer.rail.drop_line();
                         for mut picture in fading {
                             picture.paint(window, cx);
                         }
@@ -2316,11 +2333,8 @@ impl Viewer {
                             viewer.rail.blank_rows = blank_rows;
                         });
                         rows.paint(window, cx);
-                        if let Some(bar) = drop_bar {
-                            #[expect(clippy::disallowed_methods, reason = "to move: paint")]
-                            window.paint_quad(
-                                fill(bar, theme.primary).corner_radii(px(DROP_BAR_THICKNESS / 2.0)),
-                            );
+                        if let Some(bar) = drop_line {
+                            drag::paint_line(bar, &theme, window);
                         }
                     },
                 )

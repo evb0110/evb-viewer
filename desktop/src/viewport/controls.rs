@@ -529,8 +529,8 @@ impl Controls {
     }
 
     /// The open menu's layer, above the view.
-    pub(super) fn menu_layer(&self, cx: &App) -> Option<gpui::AnyElement> {
-        ui::menu_layer(&self.menu.as_ref()?.0, cx)
+    pub(super) fn menu_layer(&self, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+        ui::menu_layer(&self.menu.as_ref()?.0, window, cx)
     }
 
     /// The open menu's row for `action`, as a click on it would choose it.

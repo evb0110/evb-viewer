@@ -19,7 +19,6 @@ export type TRendererReportedStartupPhase =
       };
 
 export interface IWindowTabsCapability {
-    saveWorkspaceCheckpoint?: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>;
     // False: the drafts were captured on a revision that is no longer current, and are sent again for the new one.
     setDocumentDrafts: (recovery: IWorkspaceCheckpointAnnotationRecovery) => Promise<boolean>;
     discardWorkspaceCheckpoint: () => Promise<string>;

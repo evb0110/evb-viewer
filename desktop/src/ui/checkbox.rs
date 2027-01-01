@@ -13,11 +13,9 @@ use super::{
         SPACE_3XL, SPACE_3XS,
     },
 };
-use crate::shell::{
-    settings::Settings,
-    theme::{KeyboardControl as _, Theme},
-};
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use accesskit::Toggled;
+use evb_ui::Look;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -157,11 +155,8 @@ impl Checkbox {
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -290,6 +285,7 @@ impl RenderOnce for Checkbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct CheckboxHarness {

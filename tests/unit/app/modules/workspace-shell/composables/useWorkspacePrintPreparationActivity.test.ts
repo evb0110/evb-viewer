@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
     presentFailureToast: vi.fn(),
     printPdfPath: vi.fn(),
     cancelPdfPrint: vi.fn(async () => ({ canceled: true })),
-    dialogOpenedListener: null as ((event: { requestId: TRequestId }) => void) | null,
 }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -21,12 +20,6 @@ vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentPdfCapability: () => ({
         printPdfPath: mocks.printPdfPath,
         cancelPdfPrint: mocks.cancelPdfPrint,
-        onNativePrintDialogOpened: (callback: (event: { requestId: TRequestId }) => void) => {
-            mocks.dialogOpenedListener = callback;
-            return () => {
-                mocks.dialogOpenedListener = null;
-            };
-        },
     }),
     isNativePrintCapabilityUnavailable: () => false,
 }));
@@ -59,7 +52,6 @@ describe('print preparation activity', () => {
     afterEach(() => {
         scope.stop();
         vi.clearAllMocks();
-        mocks.dialogOpenedListener = null;
         vi.unstubAllGlobals();
     });
 
@@ -79,18 +71,15 @@ describe('print preparation activity', () => {
         return { pending, submitting, requestId: requestId! };
     }
 
-    it('shows preparation once the print dialog closes for the system one, and ends it when the system dialog opens', async () => {
-        const { pending, submitting, requestId } = await startNativePrint();
+    it('shows preparation once the print dialog closes and clears it when the print request completes', async () => {
+        const { pending, submitting } = await startNativePrint();
         expect(print.printDialogOpen.value).toBe(false);
         expect(print.isPrintPreparationShown.value).toBe(true);
-
-        // The system dialog took over: nothing is left to cancel here, though the print call is still pending.
-        mocks.dialogOpenedListener!({ requestId });
-        expect(print.isPrintPreparationShown.value).toBe(false);
         expect(print.isPreparingPrint.value).toBe(true);
 
         pending.resolve({ success: true });
         await submitting;
+        expect(print.isPrintPreparationShown.value).toBe(false);
         expect(print.isPreparingPrint.value).toBe(false);
         // Preparation is shown by the document's activity, never by a toast.
         expect(mocks.toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'print.preparing' }));
@@ -106,14 +95,6 @@ describe('print preparation activity', () => {
         pending.resolve({ success: false, canceled: true });
         await submitting;
         expect(mocks.presentFailureToast).not.toHaveBeenCalled();
-    });
-
-    it('ignores a system dialog opened for another request', async () => {
-        const { pending, submitting } = await startNativePrint();
-        mocks.dialogOpenedListener!({ requestId: 'print-other' as TRequestId });
-        expect(print.isPrintPreparationShown.value).toBe(true);
-        pending.resolve({ success: true });
-        await submitting;
     });
 
     it('clears print preparation on native dialog open during DjVu Print Current Page before the IPC returns', async () => {

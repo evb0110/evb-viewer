@@ -28,7 +28,9 @@ use crate::{
     },
     store::reach,
     ui::{
-        self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, drag::Moved, tokens,
+        self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _,
+        drag::{self, Moved},
+        tokens,
     },
     worker,
     workspace::{
@@ -416,6 +418,16 @@ impl CombinePage {
             Some(index.min(self.files.len() - 1))
         };
         true
+    }
+
+    /// How many files stay above the carried one if it is dropped now.
+    fn drop_slot(&self) -> Option<usize> {
+        let y = self.drag.over(self.scroll.bounds())?.y - self.scroll.offset().y;
+        let above = |row: &usize| {
+            let row = self.scroll.bounds_for_item(*row);
+            row.is_some_and(|row| row.center().y < y)
+        };
+        Some((0..self.files.len()).filter(above).count())
     }
 
     pub(super) fn move_file(&mut self, from: usize, to: usize, strings: &Strings) -> bool {
@@ -813,12 +825,28 @@ impl Viewer {
         moved
     }
 
-    /// The pointer let go beside the rows: the files keep their order.
-    fn end_combine_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn carry_file(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.controls.combine_page.as_mut()
-            && page.drag.end().is_some()
+            && page.drag.moved(event) != Moved::Nothing
         {
+            let list = page.scroll.bounds();
+            page.drag.follow_edge(list, cx, Self::scroll_dragged_file);
             cx.notify();
+        }
+    }
+
+    /// Beside the list the files keep their order.
+    fn drop_file(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            let slot = page.drop_slot();
+            if let Some((id, _)) = page.drag.end() {
+                let from = page.files.iter().position(|file| file.id == id);
+                if let (Some(from), Some(slot)) = (from, slot) {
+                    page.move_file(from, slot - usize::from(slot > from), &strings);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -856,6 +884,7 @@ impl Viewer {
                     if let Some(to) = target
                         && page.move_file(row, to, &strings)
                     {
+                        page.scroll.scroll_to_item(to);
                         cx.notify();
                         return true;
                     }
@@ -869,6 +898,7 @@ impl Viewer {
                     Some(row) => (row + 1).min(len - 1),
                 };
                 page.selected = Some(next);
+                page.scroll.scroll_to_item(next);
                 cx.notify();
                 return true;
             }
@@ -1380,24 +1410,10 @@ impl Viewer {
                 .min_h_0()
                 .py(bleed);
 
-            let list_bounds = page.scroll.bounds();
-            let pointer = page.drag.pointer().unwrap_or_default();
-            let content_y = crate::viewport::thumbnails::drag_content_y(
-                pointer.y.into(),
-                list_bounds.origin.y.into(),
-                -f32::from(page.scroll.offset().y),
-                page.scroll.max_offset().y.into(),
-            );
+            let drop_slot = page.drop_slot();
             for (index, file) in page.files.iter().enumerate() {
                 let selected = page.selected == Some(index);
                 let is_dragging = page.drag.row() == Some(&file.id);
-                let is_drop_target = page.drag.row().is_some()
-                    && !is_dragging
-                    && list_bounds.contains(&pointer)
-                    && page.scroll.bounds_for_item(index).is_some_and(|row| {
-                        let top = f32::from(row.origin.y - list_bounds.origin.y);
-                        (top..top + f32::from(row.size.height)).contains(&content_y)
-                    });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
                 let mut detail = file
@@ -1540,40 +1556,19 @@ impl Viewer {
                                 .bg(divider),
                         )
                     })
-                    // The drag outline is an overlay, so it never moves the row's content.
-                    .when(is_dragging || is_drop_target, |s| {
-                        s.rounded(px(tokens::CONTROL_RADIUS)).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .border_1()
-                                .border_color(theme.primary)
-                                .rounded(px(tokens::CONTROL_RADIUS)),
-                        )
+                    .when(is_dragging, |s| s.opacity(drag::CARRIED))
+                    .control_states(theme.raised, selected)
+                    .when(drop_slot == Some(index), |s| {
+                        s.child(drag::line(&theme).top_0().left_0().right_0())
                     })
-                    .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
-                    .control_states(theme.raised, selected && !is_dragging)
+                    .when(is_last && drop_slot == Some(file_count), |s| {
+                        s.child(drag::line(&theme).bottom_0().left_0().right_0())
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
                                 page.selected = Some(index);
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, _: &MouseUpEvent, _, cx| {
-                            let strings = cx.global::<Settings>().active.strings.clone();
-                            if let Some(page) = viewer.controls.combine_page.as_mut()
-                                && let Some((id, _)) = page.drag.end()
-                                && let Some(from) = page.files.iter().position(|f| f.id == id)
-                            {
-                                let _ = page.move_file(from, index, &strings);
                                 cx.notify();
                             }
                         }),
@@ -1789,17 +1784,9 @@ impl Viewer {
                 .flex_auto()
                 .min_w_0()
                 .bg(app_bg)
-                .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                    if let Some(page) = viewer.controls.combine_page.as_mut()
-                        && page.drag.moved(event) != Moved::Nothing
-                    {
-                        let list = page.scroll.bounds();
-                        page.drag.follow_edge(list, cx, Self::scroll_dragged_file);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::end_combine_drag))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_combine_drag))
+                .child(drag::pointer(cx.entity(), Self::carry_file))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::drop_file))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drop_file))
                 .child(wb_header)
                 .children(page.announcement.as_ref().map(|msg| {
                     div()
@@ -2543,21 +2530,35 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_file_held_at_the_edge_is_carried_past_the_files_in_view(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-edge", cx);
+    /// The Combine page with `00.pdf` to `29.pdf`, more than it can show at once.
+    fn thirty_files<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
         let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i:02}.pdf"))).collect();
         for file in &files {
             std::fs::write(file, b"%PDF-1.4\n").unwrap();
         }
         cx.simulate_resize(gpui::size(px(1200.), px(820.)));
         cx.update(|window, cx| {
+            window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(files, cx);
             });
         });
         cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_file_held_at_the_edge_is_carried_past_the_files_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-edge", cx);
         let none = gpui::Modifiers::none();
         let grip = cx.debug_bounds("combine-drag-0").unwrap().center();
         let list = cx.debug_bounds("combine-file-list").unwrap();
@@ -2572,6 +2573,34 @@ mod tests {
         cx.run_until_parked();
         let names = cx.read(|cx| view.read(cx).combine_names_for_test());
         assert_eq!(names.last().map(String::as_str), Some("00.pdf"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_keep_the_chosen_file_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-keys", cx);
+        // Down to the last file, carry it to the top, and down again.
+        for (keys, chosen) in [("down ", 29), ("alt-up ", 0), ("down ", 29)] {
+            cx.simulate_keystrokes(keys.repeat(29).trim());
+            cx.run_until_parked();
+            let list = cx.debug_bounds("combine-file-list").unwrap();
+            let row = cx
+                .debug_bounds(["combine-row-0", "combine-row-29"][chosen / 29])
+                .unwrap();
+            assert!(
+                row.top() >= list.top() && row.bottom() <= list.bottom(),
+                "{keys}: {row:?} outside {list:?}"
+            );
+            let selected = cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .unwrap()
+                    .selected
+            });
+            assert_eq!(selected, Some(chosen));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

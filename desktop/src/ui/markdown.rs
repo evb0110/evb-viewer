@@ -6,7 +6,8 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{bidi_text, mono_font, tokens, tooltip::tooltip_body};
+use crate::ui::{bidi_text, tokens, tooltip::tooltip_body};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
@@ -1103,12 +1104,11 @@ fn render_code_block(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);
-    let mono = mono_font(cx);
+    let mono = look.mono;
 
     let block_key = data.block_key;
     let is_copied = copied_block == Some(block_key);
@@ -1138,14 +1138,14 @@ fn render_code_block(
         .items_center()
         .justify_between()
         .w_full()
-        .min_h(super::font_px(cx, tokens::CONTROL_HEIGHT_XS))
+        .min_h(look.font_px(tokens::CONTROL_HEIGHT_XS))
         .px(px(tokens::SPACE_3XL))
         .pt(px(tokens::SPACE_XS))
         .child(
             div()
                 .debug_selector(|| "markdown-code-lang".to_owned())
                 .pl(px(tokens::SPACE_SM))
-                .text_size(super::font_px(cx, tokens::TEXT_SIZE_MICRO))
+                .text_size(look.font_px(tokens::TEXT_SIZE_MICRO))
                 .text_color(theme.muted)
                 .child(data.lang.clone().unwrap_or_default()),
         )
@@ -1198,7 +1198,7 @@ fn render_code_block(
                         .pt(px(tokens::SPACE_SM))
                         .pb(px(tokens::SPACE_12XL))
                         .font_family(mono)
-                        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
                         .line_height(relative(tokens::LINE_HEIGHT_BODY))
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1233,9 +1233,8 @@ fn render_table_block(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let header_rule = theme.dimmed.opacity(0.55);
     let col_count = data
@@ -1286,7 +1285,7 @@ fn render_table_block(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text);
 
@@ -1352,9 +1351,8 @@ fn render_table_block(
 }
 
 fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let size = match data.depth {
         1 => tokens::TEXT_SIZE_TITLE_LG,
@@ -1366,7 +1364,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .w_full()
         .min_w_0()
         .pt(px(tokens::SPACE_15XL))
-        .text_size(super::font_px(cx, size))
+        .text_size(look.font_px(size))
         .line_height(relative(tokens::LINE_HEIGHT_SNUG))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
@@ -1383,10 +1381,10 @@ fn text_view_style(cx: &App, dark: bool, mono: &'static str) -> TextViewStyle {
         .border_color(theme.border)
         .bg(rgba(palette.bg_muted))
         .font_family(mono)
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM));
+        .text_size(Look::of(cx).font_px(tokens::TEXT_SIZE_BODY_SM));
     TextViewStyle {
         paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
-        heading_base_font_size: super::font_px(cx, tokens::TEXT_SIZE_BODY),
+        heading_base_font_size: Look::of(cx).font_px(tokens::TEXT_SIZE_BODY),
         highlight_theme: if super::contrast::is_dark(dark) {
             HighlightTheme::default_dark()
         } else {
@@ -1415,16 +1413,15 @@ pub fn markdown(
     page_links: Option<PageLinks>,
     cx: &App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);
-    let mono = mono_font(cx);
+    let mono = look.mono;
 
     let inline_code = StyleRefinement::default()
         .font_family(mono)
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
         .bg(rgba(palette.bg_accented))
         .rounded(px(tokens::RADIUS_XS))
         .px(px(tokens::SPACE_SM));
@@ -1485,7 +1482,7 @@ pub fn markdown(
             .style(text_view_style(cx, dark, mono))
             .inline_code_style(inline_code.clone())
             .blockquote_style(blockquote.clone())
-            .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
+            .text_size(look.font_px(tokens::TEXT_SIZE_BODY))
             .line_height(relative(tokens::LINE_HEIGHT_BODY))
             .text_color(theme.text)
             .link(move |link, _| {
@@ -1547,7 +1544,7 @@ pub fn markdown(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
         .gap(px(tokens::SPACE_SM));

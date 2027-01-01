@@ -1,11 +1,6 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import type {
-    IDocumentOcrAvailability,
-    IDocumentOcrPageSnapshot,
-    IDocumentTextCatalogWindow,
-    IDocumentTextSnapshot,
-} from '@contracts/documentTextCatalog';
+import type { IDocumentTextCatalogWindow, IDocumentTextSnapshot } from '@contracts/documentTextCatalog';
 import type {
     IOcrCancelResult,
     IOcrCompleteResult,
@@ -34,15 +29,6 @@ export interface IOcrCapability {
         pageCount?: number,
         requestId?: TRequestId,
     ) => Promise<IDocumentTextCatalogWindow>;
-    resolveDocumentOcrAvailability?: (
-        workingCopyPath: TDocumentRef,
-        documentRevision: TDocumentRevisionToken,
-    ) => Promise<IDocumentOcrAvailability>;
-    resolveDocumentOcrPage?: (
-        workingCopyPath: TDocumentRef,
-        documentRevision: TDocumentRevisionToken,
-        pageNumber: number,
-    ) => Promise<IDocumentOcrPageSnapshot>;
     acknowledgeResultFile: (
         requestId: TRequestId,
         pdfPath?: TDocumentRef,

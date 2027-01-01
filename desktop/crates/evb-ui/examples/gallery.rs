@@ -114,7 +114,10 @@ impl Gallery {
         match event.keystroke.key.as_str() {
             "d" => {
                 let dark = !Look::of(cx).dark;
-                cx.set_global(Look { dark });
+                cx.set_global(Look {
+                    dark,
+                    ..Look::of(cx)
+                });
             }
             "c" => {
                 contrast::set((!contrast::active()).then_some(contrast::AQUATIC));
