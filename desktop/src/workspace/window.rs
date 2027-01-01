@@ -2031,6 +2031,7 @@ impl WorkspaceWindow {
                     can_cut: false,
                     can_copy: false,
                     can_paste: true,
+                    ..Default::default()
                 })
             })
         } else {

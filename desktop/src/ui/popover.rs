@@ -146,7 +146,7 @@ pub fn popover(
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
         offset: None,
-        disabled: false,
+        shut: false,
     }
 }
 
@@ -162,7 +162,7 @@ pub struct PopoverElement {
     side: PopoverSide,
     align: PopoverAlign,
     offset: Option<Pixels>,
-    disabled: bool,
+    shut: bool,
 }
 
 impl PopoverElement {
@@ -186,8 +186,9 @@ impl PopoverElement {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Shut while its trigger refuses a press.
+    pub fn shut(mut self, shut: bool) -> Self {
+        self.shut = shut;
         self
     }
 }
@@ -241,7 +242,7 @@ impl RenderOnce for PopoverElement {
             .unwrap_or_else(|| px(POPOVER_OFFSET_DEFAULT * scale));
 
         let read = self.entity.read(cx);
-        let is_open = read.open && !self.disabled;
+        let is_open = read.open && !self.shut;
         let content_focus = read.content_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();

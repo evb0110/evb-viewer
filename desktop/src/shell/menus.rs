@@ -195,7 +195,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
             .disabled(ctx.has_window && !enabled(Action::NewWhiteboard)),
         MenuItem::action(label("tabs.reopenClosedTab"), commands::ReopenClosedTab)
-            .disabled(!ctx.focus.can_reopen_closed_tab),
+            .disabled(!enabled(Action::ReopenClosedTab)),
         MenuItem::action(label("tabs.closeTab"), commands::Close)
             .disabled(!ctx.has_window || !enabled(Action::Close)),
     ]);
@@ -210,15 +210,15 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     menus.push(Menu::new(label("menu.file")).items(file_items));
 
-    // Edit menu (`electron/menu.ts::getEditMenu`). Undo/Redo stay enabled while
-    // a text field is focused or scan cleanup has history, and act on the field
-    // first before bubbling to the document. Cut/Copy/Paste follow Stable's
-    // `ToolbarAppMenu.vue::textEditState` rules.
-    let text_field_focused = ctx.text_edit.is_some();
-    let undo_enabled =
-        text_field_focused || ctx.scan_undo || enabled(Action::Reader(Command::Undo));
-    let redo_enabled =
-        text_field_focused || ctx.scan_redo || enabled(Action::Reader(Command::Redo));
+    // Edit menu (`electron/menu.ts::getEditMenu`). Undo and Redo act on the focused text field
+    // first. Cut/Copy/Paste follow Stable's `ToolbarAppMenu.vue::textEditState` rules.
+    let history = |own: fn(field::EditState) -> bool, scan: bool, command: Command| {
+        ctx.text_edit.is_some_and(own)
+            || ctx.text_edit.is_none_or(|edit| edit.page_history)
+                && (scan || enabled(Action::Reader(command)))
+    };
+    let undo_enabled = history(|edit| edit.can_undo, ctx.scan_undo, Command::Undo);
+    let redo_enabled = history(|edit| edit.can_redo, ctx.scan_redo, Command::Redo);
     let can_cut = ctx.text_edit.is_some_and(|e| e.can_cut);
     let can_copy = match ctx.text_edit {
         Some(edit) => edit.can_copy,
@@ -543,11 +543,14 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
         MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
         MenuItem::separator(),
-        MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
-            MenuItem::action(label("menu.taskManager"), commands::TaskManager),
-            MenuItem::action(label("menu.showLog"), commands::ShowLog),
-            MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
-        ])),
+        MenuItem::submenu(
+            Menu::new(label("menu.troubleshooting")).items([
+                MenuItem::action(label("menu.taskManager"), commands::TaskManager)
+                    .disabled(!enabled(Action::TaskManager)),
+                MenuItem::action(label("menu.showLog"), commands::ShowLog),
+                MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
+            ]),
+        ),
         MenuItem::separator(),
     ];
     if ctx.updates_supported && !ctx.is_mac {
@@ -782,36 +785,47 @@ mod tests {
             );
         }
 
-        // Focused text field enables Edit > Undo and Redo even when document is clean.
-        let field_focused = MenuContext {
-            text_edit: Some(field::EditState {
-                can_cut: false,
-                can_copy: false,
-                can_paste: true,
-            }),
-            ..pdf_context(true)
+        // Undo and Redo follow the focused text field, and the page only where it passes them on.
+        let history = |text_edit, undo| {
+            let mut context = pdf_context(true);
+            context.text_edit = Some(text_edit);
+            context.focus.undo = undo;
+            let menus = build(context, &strings);
+            let mut items = Vec::new();
+            collect_actions(&menus, &mut items);
+            [Command::Undo, Command::Redo].map(|command| {
+                let action = Some(Action::Reader(command));
+                let row = items
+                    .iter()
+                    .find(|(_, a, _)| Action::from_gpui_action(*a) == action);
+                !row.unwrap().2
+            })
         };
-        let field_menus = build(field_focused, &strings);
-        let mut field_items = Vec::new();
-        collect_actions(&field_menus, &mut field_items);
-        let undo_disabled = field_items
-            .iter()
-            .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::Reader(Command::Undo)))
-            .unwrap()
-            .2;
-        let redo_disabled = field_items
-            .iter()
-            .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::Reader(Command::Redo)))
-            .unwrap()
-            .2;
-        assert!(
-            !undo_disabled,
-            "Edit > Undo must be enabled when a text field is focused"
-        );
-        assert!(
-            !redo_disabled,
-            "Edit > Redo must be enabled when a text field is focused"
-        );
+        let empty = field::EditState::default();
+        let typed = field::EditState {
+            can_undo: true,
+            ..empty
+        };
+        let label = field::EditState {
+            page_history: true,
+            ..empty
+        };
+        assert_eq!(history(empty, true), [false, false]);
+        assert_eq!(history(typed, false), [true, false]);
+        assert_eq!(history(label, true), [true, false]);
+
+        // Behind an open window neither answers.
+        let mut context = pdf_context(true);
+        (context.focus.modal, context.focus.can_reopen_closed_tab) = (true, true);
+        let menus = build(context, &strings);
+        let mut items = Vec::new();
+        collect_actions(&menus, &mut items);
+        for action in [Action::ReopenClosedTab, Action::TaskManager] {
+            let row = items
+                .iter()
+                .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(action));
+            assert!(row.unwrap().2, "{action:?}");
+        }
     }
 
     /// The titles of the menu bar never change with the document, and a menu whose items cannot run
@@ -1292,6 +1306,7 @@ mod tests {
                 can_cut: false,
                 can_copy: false,
                 can_paste: true,
+                ..Default::default()
             }),
             ..pdf_context(false)
         };
@@ -1303,6 +1318,7 @@ mod tests {
                 can_cut: true,
                 can_copy: true,
                 can_paste: true,
+                ..Default::default()
             }),
             ..pdf_context(false)
         };
@@ -1314,6 +1330,7 @@ mod tests {
                 can_cut: false,
                 can_copy: true,
                 can_paste: false,
+                ..Default::default()
             }),
             ..pdf_context(false)
         };

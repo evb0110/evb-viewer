@@ -14,7 +14,7 @@ use super::{
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::swatch;
+use crate::ui::{Press, swatch};
 use crate::{
     shell::{
         commands::{Action, Origin},
@@ -284,37 +284,38 @@ impl Viewer {
                 } else {
                     current_tool.is_none() && !self.hand && self.area.is_none()
                 };
-                let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
                 let stop_tip = stop_tip(&label);
                 let entity = cx.entity();
                 let btn = cell(id, icon, label)
                     .pressed(is_active)
-                    .disabled(disabled)
                     .when(tool.is_some() && is_active, |btn| {
                         btn.tooltip_text(stop_tip)
                     })
-                    .on_click(move |_, window, cx| {
-                        entity.update(cx, |viewer, cx| {
-                            viewer.after_note(window, cx, move |viewer, window, cx| {
-                                if let Some(t) = tool {
-                                    if viewer.editor.busy()
-                                        || viewer
-                                            .shared()
-                                            .is_some_and(|shared| shared.read(cx).saving)
-                                    {
-                                        return;
+                    .press(Press::when(
+                        can_annotate || tool.is_none(),
+                        move |_, window, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.after_note(window, cx, move |viewer, window, cx| {
+                                    if let Some(t) = tool {
+                                        if viewer.editor.busy()
+                                            || viewer
+                                                .shared()
+                                                .is_some_and(|shared| shared.read(cx).saving)
+                                        {
+                                            return;
+                                        }
+                                        viewer.arm(t, cx);
+                                    } else {
+                                        viewer.choose_pointer(false, cx);
+                                        viewer.record(json!({"event": "tool", "tool": "None"}));
                                     }
-                                    viewer.arm(t, cx);
-                                } else {
-                                    viewer.choose_pointer(false, cx);
-                                    viewer.record(json!({"event": "tool", "tool": "None"}));
-                                }
-                                let target = viewer.focus_handle(cx);
-                                window.focus(&target, cx);
+                                    let target = viewer.focus_handle(cx);
+                                    window.focus(&target, cx);
+                                });
                             });
-                        });
-                    });
+                        },
+                    ));
                 let btn_slot = div()
                     .when(id == "annotation-tool-select", |el| {
                         el.debug_selector(|| "annotation-tool-select-slot".into())
@@ -344,16 +345,18 @@ impl Viewer {
             let label = labels.text(label_key).to_owned();
             let stop_tip = stop_tip(&label);
             cell(id, icon, label)
-                .disabled(!can_annotate || idle)
                 .when(action == Action::SelectDrawings, |btn| {
                     btn.pressed(selecting)
                         .when(selecting, |btn| btn.tooltip_text(stop_tip))
                 })
-                .on_click(cx.listener(move |viewer, _, window, cx| {
-                    viewer.run_action(action, Origin::Toolbar, window, cx);
-                    let target = viewer.focus_handle(cx);
-                    window.focus(&target, cx);
-                }))
+                .press(Press::when(
+                    can_annotate && !idle,
+                    cx.listener(move |viewer, _, window, cx| {
+                        viewer.run_action(action, Origin::Toolbar, window, cx);
+                        let target = viewer.focus_handle(cx);
+                        window.focus(&target, cx);
+                    }),
+                ))
         });
         rows.push(div().flex().gap(px(grid_gap)).children(group));
 
@@ -873,10 +876,12 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .disabled(live_value <= stepper.min + 1e-6)
-                .on_click(move |_, _, cx| {
-                    less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
-                });
+                .press(Press::when(
+                    live_value > stepper.min + 1e-6,
+                    move |_, _, cx| {
+                        less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
+                    },
+                ));
                 let more_btn = ui::IconButton::new(
                     SharedString::from(format!("panel-{more_id}")),
                     "ph:plus",
@@ -885,10 +890,12 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .disabled(live_value >= stepper.max - 1e-6)
-                .on_click(move |_, _, cx| {
-                    more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
-                });
+                .press(Press::when(
+                    live_value < stepper.max - 1e-6,
+                    move |_, _, cx| {
+                        more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
+                    },
+                ));
                 let less_slot = div()
                     .when(less_id == "style-width-less", |el| {
                         el.debug_selector(|| "panel-style-step-btn".into())
@@ -1222,10 +1229,9 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .disabled(!turn.fits)
-            .on_click(move |_, _, cx| {
+            .press(Press::when(turn.fits, move |_, _, cx| {
                 ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
-            });
+            }));
             let cw_btn = ui::IconButton::new(
                 "panel-style-turn-right",
                 "ph:arrow-clockwise",
@@ -1234,10 +1240,9 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .disabled(!turn.fits)
-            .on_click(move |_, _, cx| {
+            .press(Press::when(turn.fits, move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
-            });
+            }));
             let turn_bounds_entity = cx.entity();
             rows.push(
                 div()
