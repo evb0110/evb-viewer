@@ -51,7 +51,7 @@ pub(crate) fn resolve_note_target(
 ) -> Result<NoteTarget> {
     ensure_nonzero_annotation_object_id(target_id, "Note target")?;
     let target_dict = document.dictionary(target_id)?;
-    let target_subtype = annotation_subtype(target_dict);
+    let target_subtype = annotation_subtype_name(document, target_dict).to_ascii_lowercase();
     if target_subtype == "popup" {
         let parent_id = annotation_related_ref(target_dict, b"Parent")
             .ok_or("Popup note target is missing its Parent reference")?;
@@ -59,7 +59,7 @@ pub(crate) fn resolve_note_target(
         let parent_dict = document.dictionary(parent_id)?;
         return Ok(NoteTarget {
             annotation_id: parent_id,
-            annotation_subtype: annotation_subtype(parent_dict),
+            annotation_subtype: annotation_subtype_name(document, parent_dict).to_ascii_lowercase(),
             popup_ref: Some(target_id),
             target_is_popup: true,
         });
@@ -642,7 +642,8 @@ pub(crate) fn validate_text_box_targets(
                             .dictionary(id)
                             .ok()
                             .filter(|dict| {
-                                annotation_subtype(dict) == "freetext"
+                                annotation_subtype_name(document, dict)
+                                    .eq_ignore_ascii_case("FreeText")
                                     && read_annotation_name(dict).as_deref() == Some(name.as_str())
                             })
                             .map(|_| id)
@@ -1254,7 +1255,7 @@ pub(crate) fn build_page_annotation_index(
         let Ok(dictionary) = document.dictionary(object_id) else {
             continue;
         };
-        let subtype = annotation_subtype(dictionary);
+        let subtype = annotation_subtype_name(document, dictionary).to_ascii_lowercase();
         let marker_form =
             if subtype == "freetext" && annotation_related_ref(dictionary, b"Popup").is_some() {
                 let geometry = page_geometry.get_or_insert_with(|| {

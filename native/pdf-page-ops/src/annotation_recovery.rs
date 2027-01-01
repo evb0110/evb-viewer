@@ -160,11 +160,11 @@ fn capture_annotation_graph(
             }
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
+                if let Ok(Object::Reference(_)) = dict.get(b"Subtype") {
+                    let name = annotation_subtype_name(source, dict);
+                    dict.set("Subtype", Object::Name(name.into_bytes()));
+                }
                 if live_fields.is_none() {
-                    if let Ok(Object::Reference(_)) = dict.get(b"Subtype") {
-                        let name = annotation_subtype_name(source, dict);
-                        dict.set("Subtype", Object::Name(name.into_bytes()));
-                    }
                     if let Some(&owner) = parents.get(&reference) {
                         dict.set("Parent", owner);
                     }
