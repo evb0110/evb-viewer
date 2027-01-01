@@ -576,7 +576,42 @@ pub(super) fn cut_probe(
 }
 
 /// `DocumentPanelEmptyState.vue`.
-pub(super) fn empty_state(
+pub(super) fn empty_panel(
+    theme: Theme,
+    scale: f32,
+    column: crate::ui::panel::Column,
+) -> impl Fn(Voice, &'static str, &str, String, Option<Button>) -> Option<AnyElement> {
+    move |voice, icon, title, description, way_on| {
+        Some(
+            div()
+                .id("search-empty")
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("search-status")
+                        .message(voice, format!("{title}. {description}"))
+                        .debug_selector(|| "search-status".into())
+                        .child(empty_state(icon, title, description, theme, scale, column)),
+                )
+                .children(way_on.map(|button| {
+                    div()
+                        .flex()
+                        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                            + EMPTY_ICON
+                            + tokens::SPACE_3XL)
+                            * scale))
+                        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                        .pb(px(tokens::SPACE_12XL * scale))
+                        .child(button)
+                }))
+                .map(crate::ui::scroll_y)
+                .into_any_element(),
+        )
+    }
+}
+
+fn empty_state(
     icon: &'static str,
     title: &str,
     description: String,
@@ -676,31 +711,38 @@ fn position(found: &Found) -> Option<(usize, usize, bool)> {
     })
 }
 
-/// Opens OCR for the document, in line with the text above it.
-fn recognize_text_button(
-    label: String,
-    theme: Theme,
-    scale: f32,
-    cx: &mut Context<Viewer>,
-) -> AnyElement {
-    let button = Button::outline("search-recognize-text", label, theme, scale).on_click(
-        cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
-        }),
-    );
-    div()
-        .flex()
-        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
-            + EMPTY_ICON
-            + tokens::SPACE_3XL)
-            * scale))
-        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-        .pb(px(tokens::SPACE_12XL * scale))
-        .child(button)
-        .into_any_element()
-}
-
 impl Viewer {
+    /// The same action on the active PDF in either search scope.
+    pub(super) fn recognize_text_button(
+        &self,
+        coverage: Option<&search::Coverage>,
+        window: &gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        coverage.filter(|c| c.fully_searched())?;
+        let action = Action::Reader(Command::Ocr).state(self.focus_state(window, cx));
+        if !action.visible {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let label = active.strings.text("toolbar.recognizeText").to_owned();
+        let scale = Look::of(cx).scale(window);
+        let button = Button::outline(
+            "search-recognize-text",
+            label,
+            Theme::new(active.dark),
+            scale,
+        );
+        let button = if action.enabled {
+            button.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
+            }))
+        } else {
+            button
+        };
+        Some(button)
+    }
+
     /// Everything below the query bar. The keyboard's row shows a ring while
     /// the list has the focus.
     pub(super) fn search_results(
@@ -714,24 +756,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
-        let empty = |voice, icon, title: &str, description: String, way_on: Option<AnyElement>| {
-            Some(
-                div()
-                    .id("search-empty")
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("search-status")
-                            .message(voice, format!("{title}. {description}"))
-                            .debug_selector(|| "search-status".into())
-                            .child(empty_state(icon, title, description, theme, scale, column)),
-                    )
-                    .children(way_on)
-                    .map(crate::ui::scroll_y)
-                    .into_any_element(),
-            )
-        };
+        let empty = empty_panel(theme, scale, column);
         let Some(found) = found else {
             return empty(
                 Voice::Quiet,
@@ -759,13 +784,8 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let wordless = found.coverage.as_ref().is_some_and(|coverage| {
-                coverage.wordless && coverage.pages_scanned == coverage.page_count
-            }) && incomplete.is_none()
-                && Action::Reader(Command::Ocr)
-                    .state(self.focus_state(window, cx))
-                    .enabled;
-            let hint = if wordless {
+            let offer = self.recognize_text_button(found.coverage.as_ref(), window, cx);
+            let hint = if offer.is_some() && found.coverage.as_ref().is_some_and(|c| c.wordless) {
                 "searchResults.noTextHint"
             } else {
                 "searchResults.noResultsHint"
@@ -780,10 +800,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text(title),
                 incomplete.unwrap_or_else(|| strings.text(hint).to_owned()),
-                wordless.then(|| {
-                    let label = strings.text("toolbar.recognizeText").to_owned();
-                    recognize_text_button(label, theme, scale, cx)
-                }),
+                offer,
             );
         }
 
@@ -1695,8 +1712,8 @@ mod tests {
             cx.debug_bounds("search-recognize-text")
         };
         assert!(
-            button(cx, 4, false, false, false).is_none(),
-            "the word is not there"
+            button(cx, 4, true, false, false).is_some(),
+            "a scan without text offers recognition"
         );
         assert!(
             button(cx, 4, true, true, false).is_none(),
@@ -1711,12 +1728,12 @@ mod tests {
             "a blank prefix does not establish that the whole document lacks text"
         );
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
-        assert!(
-            button(cx, 4, true, false, false).is_none(),
-            "a disabled OCR command cannot open the dialog"
-        );
+        let disabled = button(cx, 4, false, false, false).expect("keeps the place of OCR");
+        cx.simulate_click(disabled.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).ocr_dialog_open()));
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(false));
-        let shown = button(cx, 4, true, false, false).expect("the way to OCR");
+        let shown = button(cx, 4, false, false, false).expect("a cover with text still offers OCR");
         assert!(shown.top() >= cx.debug_bounds("search-status").unwrap().bottom());
         cx.simulate_click(shown.center(), gpui::Modifiers::none());
         cx.run_until_parked();
