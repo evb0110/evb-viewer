@@ -1152,7 +1152,7 @@ fn darkened_lines(gray: &GrayImage, protect: Option<f64>) -> [Vec<usize>; 2] {
 
 /// A spread of signs, a closed box with a cross in it, at the given places.
 fn sign_spread(width: usize, places: &[(usize, usize)]) -> GrayImage {
-    let mut gray = GrayImage::new(1600, 1100, 226);
+    let mut gray = GrayImage::new(1200, 760, 226);
     for &(left, top) in places {
         for i in 0..width {
             for j in 0..14 {
@@ -1172,14 +1172,14 @@ fn sign_spread(width: usize, places: &[(usize, usize)]) -> GrayImage {
 fn each_leaf_written_in_columns_is_darkened_by_its_own_columns() {
     // Eight columns on the left leaf, eleven on the right.
     let places: Vec<_> = (0..8)
-        .map(|column| 160 + column * 60)
-        .chain((0..11).map(|column| 900 + column * 50))
-        .flat_map(|left| (0..40).map(move |sign| (left, 150 + left % 7 + sign * 18)))
+        .map(|column| 90 + column * 55)
+        .chain((0..11).map(|column| 640 + column * 46))
+        .flat_map(|left| (0..26).map(move |sign| (left, 140 + left % 7 + sign * 18)))
         .collect();
     let gray = sign_spread(14, &places);
     assert_eq!(darkened_lines(&gray, None), [vec![8, 11], vec![8, 11]]);
     // A picture over the last four columns takes them out of the count.
-    let protect = Some((900.0 + 6.0 * 50.0 + 30.0) / 1600.0);
+    let protect = Some((640.0 + 6.0 * 46.0 + 30.0) / 1200.0);
     assert_eq!(darkened_lines(&gray, protect), [vec![8, 7], vec![8, 7]]);
 }
 
@@ -1187,11 +1187,10 @@ fn each_leaf_written_in_columns_is_darkened_by_its_own_columns() {
 fn a_sparse_table_is_darkened_by_its_rows() {
     // Four rows of eight two-digit numbers on each leaf: too few to darken by,
     // though the numbers stand in eight columns.
-    let places: Vec<_> = [120, 920]
+    let places: Vec<_> = [80, 680]
         .into_iter()
-        .flat_map(|leaf| (0..8).map(move |number| leaf + number * 70))
-        .flat_map(|left| [left, left + 11])
-        .flat_map(|left| (0..4).map(move |row| (left, 400 + row * 40)))
+        .flat_map(|leaf| (0..16).map(move |digit| leaf + digit * 11 + digit / 2 * 10))
+        .flat_map(|left| (0..4).map(move |row| (left, 300 + row * 34)))
         .collect();
     let gray = sign_spread(8, &places);
     assert_eq!(darkened_lines(&gray, None), [vec![4, 4], vec![4, 4]]);

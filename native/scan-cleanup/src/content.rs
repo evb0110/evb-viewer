@@ -4429,7 +4429,8 @@ mod tests {
 
     #[test]
     fn rows_of_numbers_captions_and_short_marks_are_not_written_columns() {
-        // Columns of numbers, as (rows, digits, row pitch).
+        // Eight columns of numbers, as (rows, digits, row pitch), close
+        // together and far apart. Too little of a wide row is ink for a line.
         for (rows, digits, pitch) in [
             (4, 2, 34),
             (5, 1, 24),
@@ -4437,15 +4438,22 @@ mod tests {
             (24, 2, 24),
             (14, 3, 32),
         ] {
-            let table = (0..rows).flat_map(|row| {
-                (0..8).flat_map(move |number| {
-                    (0..digits).map(move |digit| (80 + number * 70 + digit * 11, 80 + row * pitch))
-                })
-            });
-            let evidence = signs(8, false, table);
-            let name = format!("{rows} rows of {digits} digits, {pitch} apart");
-            assert!(evidence.written_columns.is_none(), "{name}");
-            assert_eq!(evidence.text_line_count, rows, "{name}");
+            for space in [10, 50] {
+                let table = (0..rows).flat_map(|row| {
+                    (0..8 * digits).map(move |digit| {
+                        let along = 80 + digit * 11 + digit / digits * space;
+                        (along, 80 + row * pitch)
+                    })
+                });
+                let evidence = signs(8, false, table);
+                let name = format!("{rows} rows of {digits} digits, {pitch} by {space} apart");
+                assert!(evidence.written_columns.is_none(), "{name}");
+                let lines = evidence.text_line_count;
+                assert!(
+                    lines == rows || space == 50 && lines < rows,
+                    "{name}: {lines}"
+                );
+            }
         }
         let caption =
             (0..3).flat_map(|line| (0..40).map(move |sign| (80 + sign * 14, 600 + line * 24)));
