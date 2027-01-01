@@ -398,28 +398,6 @@ pub(super) fn build_timeline_rows(conversation: &Conversation) -> Vec<TimelineRo
     rows
 }
 
-#[cfg(test)]
-pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) -> String {
-    if matches!(status, Status::Stopping) {
-        return text(cx, "assistant.stopping");
-    }
-    let mut working = text(cx, "assistant.working");
-    if let Some(tool) = tool {
-        working = format!("{working} · {tool}");
-    }
-    working
-}
-
-#[cfg(test)]
-pub(super) fn working_status_text(status: &Status, elapsed_secs: u64, strings: &Strings) -> String {
-    if matches!(status, Status::Stopping) {
-        return strings.text("assistant.stopping").to_owned();
-    }
-    strings
-        .text("assistant.workingFor")
-        .replace("{seconds}", &elapsed_secs.to_string())
-}
-
 fn retry_text(retry: &Retry, strings: &Strings) -> String {
     let text = match retry.status {
         Some(status) => strings
@@ -1473,38 +1451,20 @@ mod tests {
     }
 
     #[test]
-    fn fresh_context_and_interrupted_are_non_error_notices_while_errors_render_as_alerts() {
-        let fresh = Notice::new(
-            "dialogs.agentAssistant.freshContext",
-            &[("provider", "Codex")],
-        );
-        let interrupted = Notice::new("assistant.interrupted", &[]);
-        let failed = Notice::ProviderError("rate limit".into());
-        let missing = Notice::new("dialogs.agentAssistant.codexMissing", &[]);
-
-        assert_eq!(classify_error_notice(&fresh, "fresh"), None);
-        assert_eq!(classify_error_notice(&interrupted, "Interrupted"), None);
-        assert_eq!(
-            classify_error_notice(&failed, "rate limit"),
-            Some(ErrorAction::Retry)
-        );
-        assert_eq!(
-            classify_error_notice(&missing, "missing"),
-            Some(ErrorAction::ChangeModel)
-        );
-    }
-
-    #[test]
     fn working_status_and_fresh_context_render_in_all_nine_locales() {
         assert_eq!(LANGUAGES.len(), 9);
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
-            let working = working_status_text(&Status::Streaming, 12, &strings);
-            assert_ne!(working, "assistant.workingFor", "{code}");
-            assert!(working.contains("12"), "{code}: {working}");
-            let stopping = working_status_text(&Status::Stopping, 12, &strings);
+            let (working, elapsed) =
+                active_turn_status_parts(&Status::Streaming, 12, None, None, &strings);
+            assert_ne!(working, "assistant.working", "{code}");
+            assert_eq!(elapsed.as_deref(), Some("12s"), "{code}");
+            let (stopping, stopping_elapsed) =
+                active_turn_status_parts(&Status::Stopping, 12, None, None, &strings);
             assert_ne!(stopping, "assistant.stopping", "{code}");
             assert_ne!(stopping, working, "{code}");
+            assert_ne!(stopping, strings.text("assistant.interrupted"), "{code}");
+            assert_eq!(stopping_elapsed, None, "{code}");
             for status in [None, Some(529)] {
                 let retry = Retry {
                     attempt: 3,

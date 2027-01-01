@@ -2,12 +2,13 @@
 // Generate the 1x and 2x installer backgrounds in resources/ by default,
 // or in desktop/assets/next/ with --next.
 //
-// Geometry contract with electron-builder.yml (dmg section): when dmg.background
-// is set, dmg-builder derives the Finder window size from the 1x image pixel
-// size and ignores dmg.window. The icons sit at (160,185) and (440,185) with
-// iconSize 128, so the arrow is drawn on the same y=185 axis between them.
-// dmg-builder auto-combines the 1x and @2x files into a HiDPI TIFF via
-// tiffutil, so both files must stay in sync.
+// Geometry contract with electron-builder.yml (dmg section): dmg.window opens
+// standalone Finder windows at 600x450, while the artwork canvas extends to
+// 1800x1200 (3600x2400 @2x) so Finder shows no blank border when opening the
+// disk image wider (for example in an existing Finder tab or resized window).
+// Icons stay anchored at top-left (160,185) and (440,185) with iconSize 128,
+// matching the title at x=300 and the arrow on y=185. dmg-builder auto-combines
+// the 1x and @2x files into a HiDPI TIFF via tiffutil, so both stay in sync.
 
 import { createRequire } from 'node:module';
 import { readdirSync, writeFileSync } from 'node:fs';
@@ -35,8 +36,10 @@ function resolveCanvasModule() {
 
 const { createCanvas } = resolveCanvasModule();
 
-const WIDTH = 600;
-const HEIGHT = 450;
+const WINDOW_WIDTH = 600;
+const WINDOW_HEIGHT = 450;
+const CANVAS_WIDTH = 1800;
+const CANVAS_HEIGHT = 1200;
 const ICON_CENTER_Y = 185;
 const APP_ICON_X = 160;
 const APPLICATIONS_X = 440;
@@ -48,21 +51,23 @@ const COLOR_TITLE = '#1E3A5F';
 const COLOR_ARROW = '#3B82F6';
 
 function drawBackground(scale) {
-    const canvas = createCanvas(WIDTH * scale, HEIGHT * scale);
+    const canvas = createCanvas(CANVAS_WIDTH * scale, CANVAS_HEIGHT * scale);
     const ctx = canvas.getContext('2d');
     ctx.scale(scale, scale);
 
-    const gradient = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+    const gradient = ctx.createLinearGradient(0, 0, 0, WINDOW_HEIGHT);
     gradient.addColorStop(0, COLOR_BG_TOP);
     gradient.addColorStop(1, COLOR_BG_BOTTOM);
     ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillRect(0, 0, CANVAS_WIDTH, WINDOW_HEIGHT);
+    ctx.fillStyle = COLOR_BG_BOTTOM;
+    ctx.fillRect(0, WINDOW_HEIGHT, CANVAS_WIDTH, CANVAS_HEIGHT - WINDOW_HEIGHT);
 
     ctx.fillStyle = COLOR_TITLE;
     ctx.font = '600 26px "Helvetica Neue", "SF Pro Display", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(values.next ? 'EVB Viewer Next' : 'EVB Viewer', WIDTH / 2, 62);
+    ctx.fillText(values.next ? 'EVB Viewer Next' : 'EVB Viewer', WINDOW_WIDTH / 2, 62);
 
     const shaftStart = APP_ICON_X + ICON_HALF + 26;
     const headTip = APPLICATIONS_X - ICON_HALF - 24;
@@ -91,4 +96,4 @@ function drawBackground(scale) {
 
 writeFileSync(path.join(output, 'dmg-background.png'), drawBackground(1));
 writeFileSync(path.join(output, 'dmg-background@2x.png'), drawBackground(2));
-console.log(`Wrote 600x450 and 1200x900 DMG backgrounds in ${output}`);
+console.log(`Wrote ${CANVAS_WIDTH}x${CANVAS_HEIGHT} and ${CANVAS_WIDTH * 2}x${CANVAS_HEIGHT * 2} DMG backgrounds in ${output}`);
