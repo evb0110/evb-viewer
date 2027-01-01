@@ -34,7 +34,6 @@ const TONE_PRESERVATION_FEATHER_RADIUS: usize = 4;
 const PHOTO_RECTANGLE_MINIMUM_TONE_MATCH_FRACTION: f64 = 0.85;
 const PHOTO_RECTANGLE_MINIMUM_BOUNDARY_MATCH_FRACTION: f64 = 0.70;
 const PICTURE_OWNER_MIN_COMPONENT_PIXELS: usize = 1_024;
-const BORDER_INK_LUMINANCE_CUTOFF: u8 = 160;
 // The raw darkness and texture fields are already normalized against the
 // page's measured paper center and noise. Their shallow tail represents paper
 // shoulders and fit residuals, not material picture evidence. Removing that
@@ -1300,10 +1299,10 @@ pub(crate) fn qualify_picture_owner_for_leaf(
         Some(wolf) => crate::edge_artifacts::border_artifact_mask_from_binary(source, wolf),
         None => crate::edge_artifacts::border_artifact_mask(source),
     };
-    let measured_gutter = gutter_shadow(source);
     let picture_map = ComponentMap::from_binary(candidate);
     let raw_text = text_evidence.map(|(text, _, _)| text);
     let raw_text_vicinity = text_evidence.map(|(text, vicinity, _)| text.or(vicinity));
+    let relief = PaperRelief::measure(source, raw_text_vicinity.as_ref());
     let leaf_paper_ref = if text_evidence.is_some() {
         let mut hist = [0usize; 256];
         for &v in source.data() {
@@ -1366,9 +1365,7 @@ pub(crate) fn qualify_picture_owner_for_leaf(
             && height.saturating_mul(5) <= page_height
             && !dense_large_component;
         let mut border_overlap = 0usize;
-        let mut midtones = 0usize;
         let mut non_text_pixels = 0usize;
-        let mut non_acq_deep_dark = 0usize;
         let mut non_text_below_paper = 0usize;
         let mut non_text_raw_sum = 0u64;
         let mut non_ink_pixels = 0usize;
@@ -1380,7 +1377,6 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                 if picture_map.label_at(x, y) == component.label {
                     let raw = source.get(x, y);
                     border_overlap += usize::from(border_artifacts.get(x, y));
-                    midtones += usize::from((40..=224).contains(&raw));
                     if !raw_text.is_some_and(|mask| mask.get(x, y)) {
                         non_ink_pixels += 1;
                         if raw < below_paper_cutoff {
@@ -1393,9 +1389,6 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                     {
                         non_text_pixels += 1;
                         non_text_raw_sum += u64::from(raw);
-                        if raw < 160 && !acq_mask.is_some_and(|mask| mask.get(x, y)) {
-                            non_acq_deep_dark += 1;
-                        }
                         if raw < below_paper_cutoff {
                             non_text_below_paper += 1;
                         }
@@ -1403,32 +1396,60 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                 }
             }
         }
-        let touches_vertical_edge = component.top < vertical_edge_zone
-            || component.bottom.saturating_add(vertical_edge_zone) >= page_height;
-        let fold_edge_zone = page_width.div_ceil(20).max(1);
-        let fold_edge_shadow = leaf_fold
-            .filter(|ctx| ctx.half != PageHalf::Full)
-            .is_some_and(|ctx| {
-                let touches_cut_edge = match ctx.half {
-                    PageHalf::Right => component.left < fold_edge_zone,
-                    PageHalf::Left => component.right.saturating_add(fold_edge_zone) >= page_width,
-                    PageHalf::Full => false,
+        // Steps at the fold itself, at the sheet's rim and in scanner marks say
+        // nothing about a picture.
+        let shading = || {
+            let folds = leaf_fold.map_or([None; 2], |ctx| {
+                let cut = match ctx.half {
+                    PageHalf::Left => Some(page_width),
+                    PageHalf::Right => Some(0),
+                    PageHalf::Full => None,
                 };
-                let touches_physical_fold = ctx.physical_fold_x.is_some_and(|fx| {
-                    component.left <= fx.saturating_add(fold_edge_zone)
-                        && component.right.saturating_add(fold_edge_zone) >= fx
-                });
-                let touches_fold = touches_cut_edge || touches_physical_fold;
-                let mean_width = component.area.div_ceil(height.max(1));
-                let narrow_along_fold = mean_width.saturating_mul(5) <= page_width
-                    && height >= mean_width.saturating_mul(2)
-                    && !dense_large_component;
-                let spans_fold_vertically = height.saturating_mul(2) >= page_height
-                    || (touches_vertical_edge && height.saturating_mul(5) >= page_height);
-                let shallow_shading =
-                    non_text_pixels > 0 && non_acq_deep_dark.saturating_mul(20) < non_text_pixels;
-                touches_fold && narrow_along_fold && spans_fold_vertically && shallow_shading
+                [cut, ctx.physical_fold_x]
             });
+            let (columns, rows) = (relief.steps.width(), relief.steps.height());
+            let mut covered = vec![0usize; columns * rows];
+            for y in component.top..=component.bottom {
+                for x in component.left..=component.right {
+                    if picture_map.label_at(x, y) == component.label
+                        && !acq_mask.is_some_and(|mask| mask.get(x, y))
+                    {
+                        covered[y / relief.cell * columns + x / relief.cell] += 1;
+                    }
+                }
+            }
+            let (mut cells, mut darkened, mut open) = (0usize, 0usize, 0usize);
+            let (mut steps, mut whole, mut grained) = (0usize, 0usize, 0usize);
+            for (index, &pixels) in covered.iter().enumerate() {
+                let (x, y) = (index % columns, index / columns);
+                let centre = x * relief.cell + relief.cell / 2;
+                let at_fold = folds
+                    .into_iter()
+                    .flatten()
+                    .any(|fold| centre.abs_diff(fold) * 10 < page_width);
+                if !at_fold && x > 0 && y > 0 && x + 1 < columns && y + 1 < rows {
+                    open += usize::from(pixels > 0);
+                    // The edge of a picture can lie in the cell beside its mark.
+                    steps += usize::from(
+                        relief.steps.get(x, y)
+                            && (y - 1..=y + 1).any(|y| {
+                                covered[y * columns + x - 1..][..3].iter().any(|&n| n > 0)
+                            }),
+                    );
+                }
+                if pixels > 0 {
+                    cells += 1;
+                    darkened += usize::from(relief.dark.get(x, y));
+                }
+                if pixels == relief.cell * relief.cell {
+                    whole += 1;
+                    grained += usize::from(relief.grain.get(x, y));
+                }
+            }
+            // Letters nobody recognized leave grain in some cells, a printed
+            // screen in nearly all.
+            darkened * 10 >= cells && steps * 20 <= open && grained * 2 <= whole
+        };
         let text_on_plain_paper = text_evidence.as_ref().is_some_and(|(_, text, _)| {
             let text_dominated = text[component.label as usize].saturating_mul(2) >= component.area;
             let non_text_near_paper = non_text_pixels >= 64
@@ -1441,34 +1462,8 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                         .saturating_mul(u64::from(leaf_paper_ref.saturating_sub(10)));
             text_dominated && non_text_near_paper
         });
-        let center = measured_gutter.map_or(page_width / 2, GutterShadow::center);
-        let crosses_gutter = component.left <= center.saturating_add(horizontal_edge_zone)
-            && component.right.saturating_add(horizontal_edge_zone) >= center;
-        let page_filling = width.saturating_mul(5) >= page_width.saturating_mul(4)
-            && height.saturating_mul(5) >= page_height.saturating_mul(4);
         let edge_artifact = border_overlap >= 16
             && border_overlap.saturating_mul(100) >= component.area
-            && !dense_large_component;
-        let sparse_midtones = midtones.saturating_mul(100) <= component.area.saturating_mul(8);
-        let gutter_artifact = measured_gutter.is_some()
-            && touches_vertical_edge
-            && crosses_gutter
-            && !page_filling
-            && sparse_midtones
-            && !dense_large_component;
-        // Use the measured fold even when its shadow ends before the page edge.
-        let overlaps_measured_gutter = measured_gutter.is_some_and(|gutter| {
-            component.left <= gutter.right.saturating_add(horizontal_edge_zone)
-                && component.right.saturating_add(horizontal_edge_zone) >= gutter.left
-        });
-        // Thresholding may leave only a short fragment centered on the fold.
-        let component_center_x = component.left + width / 2;
-        let fragment_on_measured_gutter = measured_gutter
-            .is_some_and(|gutter| gutter.contains_within(component_center_x, horizontal_edge_zone))
-            && height >= width;
-        let central_narrow_shadow = overlaps_measured_gutter
-            && width.saturating_mul(12) <= page_width
-            && (height.saturating_mul(5) >= page_height || fragment_on_measured_gutter)
             && !dense_large_component;
         let text_only = text_evidence
             .as_ref()
@@ -1479,138 +1474,91 @@ pub(crate) fn qualify_picture_owner_for_leaf(
         component.area >= PICTURE_OWNER_MIN_COMPONENT_PIXELS
             && !vertical_shadow
             && !horizontal_shadow
-            && !fold_edge_shadow
             && !edge_artifact
-            && !gutter_artifact
-            && !central_narrow_shadow
             && !text_only
             && !text_on_plain_paper
+            && !shading()
     })
 }
 
-/// Where the binding-fold evidence actually found the shadow, in analysis
-/// pixels.
+/// What tells a picture from shaded paper, on a grid of `cell` pixels.
 ///
-/// Ownership vetoes used to compare a component against `page_width / 2`,
-/// which only coincides with the fold when a scanner produced two leaves of
-/// identical width. Scanned spreads routinely place the fold several percent
-/// off centre, and a centre-relative test then stops vetoing exactly the
-/// pages whose fold is worst.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct GutterShadow {
-    left: usize,
-    right: usize,
+/// Shading on paper runs smoothly however dark or wide it gets, while a
+/// picture has an outline and a structure of its own: steps from cell to cell,
+/// or grain such as the dots of a printed screen inside a cell. Recognized
+/// text is no grain. The upper tone of a cell ignores the letters in it, and a
+/// straight ramp is no step.
+struct PaperRelief {
+    cell: usize,
+    /// Cells whose paper is clearly darker than the page's.
+    dark: BinaryImage,
+    steps: BinaryImage,
+    grain: BinaryImage,
 }
 
-impl GutterShadow {
-    fn center(self) -> usize {
-        self.left + (self.right - self.left) / 2
-    }
-
-    /// The measurement window is deliberately narrow so it locks onto the
-    /// darkest core of the fold. The shadow itself is wider than its core, so
-    /// membership tests admit the same edge zone the surrounding artifact
-    /// rules use.
-    fn contains_within(self, x: usize, tolerance: usize) -> bool {
-        x.saturating_add(tolerance) >= self.left && x <= self.right.saturating_add(tolerance)
-    }
-}
-
-/// Locates a binding-fold shadow on a spread, or reports its absence.
-///
-/// Two independent evidence paths qualify a fold, and both are retained. The
-/// dark-density profile answers whether a fold exists but localizes poorly:
-/// its window can win on a dense text column rather than on the shadow. The
-/// tone profile measures the physical thing — a luminance depression that
-/// persists down the page — so it owns the reported position whenever it
-/// qualifies.
-fn gutter_shadow(source: &GrayImage) -> Option<GutterShadow> {
-    if source.width() <= source.height() || source.width() < 100 {
-        return None;
-    }
-    let window_width = source.width().div_ceil(100).max(1);
-    let mut column_ink = vec![0usize; source.width()];
-    let mut column_sum = vec![0usize; source.width()];
-    for y in 0..source.height() {
-        let row = source.row(y);
-        for (x, &value) in row.iter().enumerate() {
-            if value <= BORDER_INK_LUMINANCE_CUTOFF {
-                column_ink[x] += 1;
+impl PaperRelief {
+    fn measure(source: &GrayImage, text: Option<&BinaryImage>) -> Self {
+        const SHADE: i32 = 14;
+        const STEP: i32 = 10;
+        const GRAIN: u8 = 24;
+        let (width, height) = (source.width(), source.height());
+        let cell = width.min(height).div_ceil(50).max(4);
+        let (columns, rows) = (width.div_ceil(cell), height.div_ceil(cell));
+        let mut paper = GrayImage::new(columns, rows, 255);
+        let mut grain = BinaryImage::new(columns, rows);
+        for row in 0..rows {
+            for column in 0..columns {
+                let pixels = || {
+                    (row * cell..((row + 1) * cell).min(height)).flat_map(move |y| {
+                        (column * cell..((column + 1) * cell).min(width)).map(move |x| (x, y))
+                    })
+                };
+                let mut histogram = [0usize; 256];
+                for (x, y) in pixels() {
+                    histogram[usize::from(source.get(x, y))] += 1;
+                }
+                let mut above = pixels().count() / 5;
+                let tone = (0..=255u8)
+                    .rev()
+                    .find(|&value| {
+                        let count = histogram[usize::from(value)];
+                        let found = count > above;
+                        above = above.saturating_sub(count);
+                        found
+                    })
+                    .unwrap_or(255);
+                paper.set(column, row, tone);
+                let (mut free, mut dark) = (0usize, 0usize);
+                for (x, y) in pixels().filter(|&(x, y)| !text.is_some_and(|t| t.get(x, y))) {
+                    free += 1;
+                    dark += usize::from(source.get(x, y) < tone.saturating_sub(GRAIN));
+                }
+                grain.set(column, row, dark * 25 > free);
             }
-            column_sum[x] += usize::from(value);
+        }
+        let paper = erode_gray(&dilate_gray(&paper, 1, 1), 1, 1);
+        let tone = |x: usize, y: usize| i32::from(paper.get(x.min(columns - 1), y.min(rows - 1)));
+        let mut tones = paper.data().to_vec();
+        tones.sort_unstable();
+        let white = i32::from(tones[(tones.len() - 1) * 9 / 10]);
+        let mut dark = BinaryImage::new(columns, rows);
+        let mut steps = BinaryImage::new(columns, rows);
+        for y in 0..rows {
+            for x in 0..columns {
+                let bend = |a: i32, b: i32| (2 * tone(x, y) - a - b).abs() > 2 * STEP;
+                let step = bend(tone(x.saturating_sub(1), y), tone(x + 1, y))
+                    || bend(tone(x, y.saturating_sub(1)), tone(x, y + 1));
+                steps.set(x, y, step);
+                dark.set(x, y, tone(x, y) < white - SHADE);
+            }
+        }
+        Self {
+            cell,
+            dark,
+            steps,
+            grain,
         }
     }
-    let central_left = source.width() * 3 / 10;
-    let central_right = source.width() * 7 / 10;
-    let mut windows = (central_left..central_right.saturating_sub(window_width))
-        .map(|left| {
-            (
-                column_ink[left..left + window_width].iter().sum::<usize>() as f64
-                    / window_width.saturating_mul(source.height()).max(1) as f64,
-                left,
-            )
-        })
-        .collect::<Vec<_>>();
-    if windows.is_empty() {
-        return None;
-    }
-    windows.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
-    let median = windows[windows.len() / 2].0;
-    let (maximum, darkest_left) = windows[windows.len() - 1];
-    let dark_profile = maximum >= 0.12 && maximum >= (median + 0.01) * 4.0;
-
-    // Book folds are often pale at the analysis scale: the shadow is a broad
-    // luminance depression, not enough <=160 ink to satisfy the dark-density
-    // profile above. Measure the same central sliding windows in tone space,
-    // then require the winning window to stay below its peers for a material
-    // fraction of the page height. A title or text column can lower a few
-    // rows, but it cannot produce a vertically persistent gutter profile.
-    let tone_window_width = source.width().div_ceil(100).max(2);
-    let column_means = column_sum
-        .into_iter()
-        .map(|sum| sum as f64 / source.height().max(1) as f64)
-        .collect::<Vec<_>>();
-    let mut prefix = vec![0.0; column_means.len() + 1];
-    for (index, mean) in column_means.iter().copied().enumerate() {
-        prefix[index + 1] = prefix[index] + mean;
-    }
-    let tone_window_end = central_right.saturating_sub(tone_window_width);
-    let mut tone_windows = (central_left..=tone_window_end)
-        .map(|left| {
-            let mean = (prefix[left + tone_window_width] - prefix[left]) / tone_window_width as f64;
-            (mean, left)
-        })
-        .collect::<Vec<_>>();
-    let tone_profile = (!tone_windows.is_empty())
-        .then(|| {
-            tone_windows.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
-            let (minimum_tone, minimum_left) = tone_windows[0];
-            let median_tone = tone_windows[tone_windows.len() / 2].0;
-            if minimum_tone > 245.0 || median_tone - minimum_tone < 8.0 {
-                return None;
-            }
-            let low_tone_rows = (0..source.height())
-                .filter(|&y| {
-                    let row_sum = (minimum_left..minimum_left + tone_window_width)
-                        .map(|x| f64::from(source.get(x, y)))
-                        .sum::<f64>();
-                    let row_mean = row_sum / tone_window_width as f64;
-                    median_tone - row_mean >= 8.0
-                })
-                .count();
-            (low_tone_rows.saturating_mul(100) >= source.height().saturating_mul(35)).then_some(
-                GutterShadow {
-                    left: minimum_left,
-                    right: minimum_left + tone_window_width - 1,
-                },
-            )
-        })
-        .flatten();
-
-    tone_profile.or(dark_profile.then(|| GutterShadow {
-        left: darkest_left,
-        right: darkest_left + window_width - 1,
-    }))
 }
 
 /// Expands an already-corroborated, irregular photo owner to the rectangular
@@ -2326,7 +2274,7 @@ mod tests {
             }
         }
         assert!(candidate.count_black() > 1_000);
-        let owner = qualify_picture_owner(&page, &candidate, None);
+        let owner = owner_beside_fold(&page, &candidate, 380);
         assert_eq!(
             owner.count_black(),
             0,
@@ -2345,7 +2293,7 @@ mod tests {
             }
         }
 
-        let owner = qualify_picture_owner(&page, &candidate, None);
+        let owner = owner_beside_fold(&page, &candidate, 110);
         assert_eq!(
             owner.count_black(),
             0,
@@ -2356,6 +2304,15 @@ mod tests {
     /// Paints a landscape spread whose binding shadow sits at `fold_center_x`
     /// instead of on the geometric centre, with a soft full-height tone
     /// depression that only reaches candidate darkness near the foot.
+    fn owner_beside_fold(page: &GrayImage, candidate: &BinaryImage, fold_x: usize) -> BinaryImage {
+        let fold = LeafFoldContext {
+            half: PageHalf::Full,
+            physical_fold_x: Some(fold_x),
+            acquisition_edge_mask: None,
+        };
+        qualify_picture_owner_for_leaf(page, candidate, None, None, Some(fold))
+    }
+
     fn off_center_fold_spread(fold_center_x: usize) -> (GrayImage, BinaryImage) {
         let mut page = GrayImage::new(800, 600, 250);
         let mut candidate = BinaryImage::new(page.width(), page.height());
@@ -2394,25 +2351,13 @@ mod tests {
                 "fixture must be large enough to reach the shadow vetoes"
             );
 
-            let owner = qualify_picture_owner(&page, &candidate, None);
+            let owner = owner_beside_fold(&page, &candidate, fold_center_x);
             assert_eq!(
                 owner.count_black(),
                 0,
                 "a fold fragment at x={fold_center_x} must not own tone",
             );
         }
-    }
-
-    #[test]
-    fn gutter_shadow_reports_the_measured_column_not_the_page_centre() {
-        let (page, _) = off_center_fold_spread(540);
-        let measured = gutter_shadow(&page).expect("a full-height tone depression is a fold");
-        assert!(
-            measured.center().abs_diff(540) <= 12,
-            "measured fold centre {} must track the painted fold, not {}",
-            measured.center(),
-            page.width() / 2,
-        );
     }
 
     #[test]
@@ -2428,7 +2373,7 @@ mod tests {
             }
         }
 
-        let owner = qualify_picture_owner(&page, &candidate, None);
+        let owner = owner_beside_fold(&page, &candidate, 540);
         let surviving = ComponentMap::from_binary(&owner);
         let plate = surviving
             .components()
@@ -3797,6 +3742,48 @@ mod tests {
                 0,
                 "fold-edge gutter shadow with narrow protruding finger on {half:?} must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn wide_or_page_wide_shading_is_paper_and_a_pale_picture_at_the_fold_is_not() {
+        let (w, h) = (300, 420);
+        for reach in [120, 300] {
+            let shade = |x: usize| 235 - 70 * (reach - x.min(reach)) / reach;
+            let mut page = GrayImage::new(w, h, 0);
+            let mut candidate = BinaryImage::new(w, h);
+            let mut text = BinaryImage::new(w, h);
+            let none = BinaryImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let letter = x > 40 && y % 14 < 5 && x % 9 < 3;
+                    page.set(x, y, if letter { 60 } else { shade(x) as u8 });
+                    candidate.set(x, y, x < reach);
+                    text.set(x, y, letter);
+                }
+            }
+            let owned = |page: &GrayImage| {
+                let fold = LeafFoldContext {
+                    half: PageHalf::Right,
+                    physical_fold_x: None,
+                    acquisition_edge_mask: None,
+                };
+                qualify_picture_owner_for_leaf(
+                    page,
+                    &candidate,
+                    Some((&text, &text, &none)),
+                    None,
+                    Some(fold),
+                )
+                .count_black()
+            };
+            assert_eq!(owned(&page), 0, "shading {reach} wide");
+            for y in 90..330 {
+                for x in 0..110 {
+                    page.set(x, y, 150 + ((x / 22 + y / 30) % 3 * 25) as u8);
+                }
+            }
+            assert!(owned(&page) > 0, "picture on shading {reach} wide");
         }
     }
 
