@@ -566,8 +566,9 @@ impl Rail {
         if from == to {
             return None;
         }
-        let way = (to - from).abs() / until.duration_since(since).as_secs_f64()
-            * (took * 2).as_secs_f64();
+        // Never nothing: two places at one instant would make the speed infinite.
+        let some = |time: Duration| time.max(Duration::from_millis(1)).as_secs_f64();
+        let way = (to - from).abs() * some(took * 2) / some(until.duration_since(since));
         let in_time = |key: &&TileKey| {
             self.items
                 .iter()
