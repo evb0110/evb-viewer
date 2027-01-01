@@ -1641,7 +1641,6 @@ fn bar_off_sheet(
     if track.kind != TrackKind::Binding || !search.seam_supported {
         return None;
     }
-    let ink = &search.ink.ink;
     let (max_run, max_gap) = (scale.px(MAX_BINDING_RUN_MM), scale.px(MAX_GAP_MM));
     let contact = scale.px(CONTACT_MM);
     let follow = |from: RowRun, rows: &mut dyn Iterator<Item = usize>, edge: usize| {
@@ -1651,8 +1650,7 @@ fn bar_off_sheet(
             if y.abs_diff(last.y) > max_gap {
                 break;
             }
-            let next = (last.left.saturating_sub(1)..=last.right + 1)
-                .find_map(|x| run_at(ink, y, x))
+            let next = flare_merged_run(search, scale, false, 0.0, last, y)
                 .filter(|run| run.width() <= max_run);
             if let Some(run) = next {
                 found.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
