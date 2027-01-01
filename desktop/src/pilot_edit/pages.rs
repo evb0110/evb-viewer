@@ -772,14 +772,6 @@ impl PageTicket {
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
         let input = document.base(directory, None)?;
-        // Only retry the reader's working input, never an inserted file or an intermediate.
-        let repair = |error: Error| {
-            if error.code != "corrupt-xref" {
-                return Err(error);
-            }
-            going()?;
-            super::optimize::repaired(&input.path, &revision, &stopped)
-        };
         let edit = |path: &Path| {
             with_edits(
                 (&document, &history),
@@ -791,10 +783,20 @@ impl PageTicket {
                 stop,
             )
         };
-        let (_edited, base) = edit(&input.path).or_else(|error| {
-            let (_scratch, repaired) = repair(error)?;
-            edit(&repaired)
-        })?;
+        // An append can succeed and leave the bad index for the first page operation.
+        // Repair the original once and replay pending edits, never repair an intermediate.
+        let mut attempted = false;
+        let mut repair = |error: Error| {
+            if attempted || error.code != "corrupt-xref" {
+                return Err(error);
+            }
+            attempted = true;
+            going()?;
+            let (scratch, repaired) = super::optimize::repaired(&input.path, &revision, &stopped)?;
+            let (edited, base) = edit(&repaired)?;
+            Ok((edited.or(Some(scratch)), base))
+        };
+        let (_edited, base) = edit(&input.path).or_else(&mut repair)?;
         if page_count(&base, stop)? != count {
             return Err(Error::new(
                 "revision",
@@ -894,7 +896,7 @@ impl PageTicket {
             };
             let (scratch, result) = run(&current)
                 .or_else(|error| {
-                    if current != input.path {
+                    if index != 0 {
                         return Err(error);
                     }
                     let (_scratch, repaired) = repair(error)?;
