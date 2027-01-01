@@ -4114,7 +4114,6 @@ impl Viewer {
 mod tests {
     use super::*;
     use crate::scan::settings::PageOverride;
-    use crate::scan::settings::Split;
 
     fn record(page: u32, layout: Layout) -> PageRecord {
         PageRecord {

@@ -331,9 +331,11 @@ mod tests {
         for case in cases.as_array().unwrap() {
             let page = PageOverride {
                 layout_override: serde_json::from_value(case["layoutOverride"].clone()).unwrap(),
-                manual_split: case["cut"].as_f64().map(|x_normalized| Split {
-                    x_normalized,
-                    rotation_degrees: 0,
+                manual_split: case["cut"].as_f64().map(|x_normalized| {
+                    crate::scan::settings::Split {
+                        x_normalized,
+                        rotation_degrees: 0,
+                    }
                 }),
                 ..PageOverride::default()
             };
