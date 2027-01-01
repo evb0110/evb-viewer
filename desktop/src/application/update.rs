@@ -363,10 +363,8 @@ impl Owner {
         }
     }
 
-    fn automatic(&self, version: &str) -> bool {
-        self.obstacle().is_none()
-            && self.way() == &Way::Itself
-            && !successor(Identity::THIS_BUILD, version)
+    fn automatic(&self) -> bool {
+        self.obstacle().is_none() && self.way() == &Way::Itself
     }
 
     /// An automatic check is running. The user can take it over.
@@ -773,7 +771,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                 if !owner.changing
                     && match owner.summary() {
                         StateSummary::Idle | StateSummary::Suppressed => true,
-                        StateSummary::Ready { version } => owner.automatic(&version),
+                        StateSummary::Ready { .. } => owner.automatic(),
                         _ => false,
                     }
                 {
@@ -1085,7 +1083,7 @@ pub(crate) fn progress(cx: &App) -> Option<u8> {
 pub(crate) fn background_download(cx: &App) -> bool {
     cx.try_global::<Owner>().is_some_and(|owner| {
         owner.check_origin == Origin::Auto
-            && matches!(owner.summary(), StateSummary::Downloading { version, .. } if owner.automatic(&version))
+            && matches!(owner.summary(), StateSummary::Downloading { .. } if owner.automatic())
     })
 }
 
@@ -1101,8 +1099,8 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
     }
     let shown = offer_frame(cx);
     let (version, restart) = match shown.as_ref()? {
-        StateSummary::Ready { version } => (version, owner.automatic(version)),
-        StateSummary::Available { version } if !owner.automatic(version) => (version, false),
+        StateSummary::Ready { version } => (version, owner.automatic()),
+        StateSummary::Available { version } if !owner.automatic() => (version, false),
         _ => return None,
     };
     let settings = cx.global::<Settings>();
@@ -1188,19 +1186,14 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
             if let Some(error) = &owner.last_error {
                 item.icon = "ph:warning";
                 item.tone = StatusTone::Warning;
-                item.tooltip = format_error_text(
-                    error.key,
-                    error.version.as_deref(),
-                    Some(&error.reason),
-                    strings,
-                );
+                item.tooltip = format_error_text(error.key, error.version.as_deref(), strings);
                 "updates.checkFailedStatus"
             } else {
                 "updates.upToDateTitle"
             }
         }
         StateSummary::Disabled if owner.last_error.is_none() => return None,
-        StateSummary::Ready { version } if !install_failed && owner.automatic(version) => {
+        StateSummary::Ready { version } if !install_failed && owner.automatic() => {
             item.tone = StatusTone::Primary;
             item.action = Some(StatusAction::Run(Command::Install));
             item.tooltip = strings
@@ -1388,12 +1381,7 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
         && !matches!(owner.summary(), StateSummary::Checking)
     {
         return Some(PanelStatus {
-            text: format_error_text(
-                error.key,
-                error.version.as_deref(),
-                Some(&error.reason),
-                strings,
-            ),
+            text: format_error_text(error.key, error.version.as_deref(), strings),
             detail: Some(format_error_details(
                 &error.reason,
                 error.version.as_deref(),
@@ -1456,16 +1444,13 @@ pub(crate) fn is_checking(cx: &App) -> bool {
 pub(crate) fn format_error_text(
     key: &'static str,
     version: Option<&str>,
-    reason: Option<&str>,
     strings: &Strings,
 ) -> String {
     let template = strings.text(key);
-    let text = match version {
+    match version {
         Some(version) => template.replace("{version}", version),
         None => template.to_owned(),
-    };
-    // The reason of `updates.copyKept` is the path and nothing else.
-    text.replace("{path}", reason.unwrap_or_default().trim())
+    }
 }
 
 pub(crate) fn format_up_to_date_description(status: &UpToDateStatus, strings: &Strings) -> String {
@@ -1480,31 +1465,10 @@ pub(crate) fn format_up_to_date_description(status: &UpToDateStatus, strings: &S
     }
 }
 
-/// A text about the offered or downloaded `version`. EVB Viewer Next offers
-/// two things: a newer Next, and EVB Viewer to replace it.
+/// A text about the offered or downloaded `version`.
 pub(crate) fn offer_text(key: &'static str, version: &str, strings: &Strings) -> String {
-    offer_text_in(Identity::THIS_BUILD, key, version, strings)
-}
-
-fn successor(running: Identity, version: &str) -> bool {
-    running == Identity::Next
-        && ReleaseTag::parse_version(version).is_some_and(|tag| tag.channel() == Channel::Stable)
-}
-
-fn offer_text_in(running: Identity, key: &'static str, version: &str, strings: &Strings) -> String {
-    let successor = successor(running, version);
-    let key = match key {
-        "updates.availableTitle" if successor => "nextImport.movedTitle",
-        "updates.availableDescription" | "updates.offerDescription" if successor => {
-            "updates.successorDescription"
-        }
-        "updates.readyDescription" if successor => "updates.successorReadyDescription",
-        key => key,
-    };
     strings.text(key).replace("{version}", version)
 }
-
-const OCCUPIED: &str = "EVB Viewer is running";
 
 /// What failed, for the log and for the reader.
 fn event_failure(
@@ -1530,23 +1494,11 @@ fn event_failure(
             UpdateStep::Install,
             None,
         ),
-        Event::CopyKept(path) => (
-            "updates.copyKept",
-            path.display().to_string(),
-            UpdateStep::Install,
-            None,
-        ),
-        Event::InstallFailed(reason) | Event::Unsettled(reason) => (
+        Event::InstallFailed(reason) => (
             "updates.installFailed",
             reason.clone(),
             UpdateStep::Install,
             Some(Command::Check),
-        ),
-        Event::Occupied => (
-            "updates.successorOccupied",
-            OCCUPIED.into(),
-            UpdateStep::Install,
-            Some(Command::Install),
         ),
         Event::InstallBlocked(problem, reason) => {
             let (key, retry) = blocked_install(*problem);
@@ -1669,13 +1621,11 @@ fn handle_event(
             let StateSummary::Available { version: offered } = state else {
                 return;
             };
-            if owner.automatic(&offered) {
+            if owner.automatic() {
                 let follow = installing
                     && origin != Origin::Auto
                     && version.as_deref().is_some_and(|previous| {
-                        !successor(Identity::THIS_BUILD, previous)
-                            && ReleaseTag::parse_version(&offered)
-                                > ReleaseTag::parse_version(previous)
+                        ReleaseTag::parse_version(&offered) > ReleaseTag::parse_version(previous)
                     });
                 if download || origin == Origin::Continue {
                     // The replacement changed again. Wait for the next regular check.
@@ -1690,13 +1640,13 @@ fn handle_event(
         Event::Ready => {
             if download
                 && origin == Origin::Continue
-                && matches!(state, StateSummary::Ready {ref version} if owner.automatic(version))
+                && matches!(state, StateSummary::Ready { .. } if owner.automatic())
             {
                 perform(Command::Install, cx);
                 cx.global_mut::<Owner>().check_origin = Origin::Continue;
             } else if !skipped
                 && let StateSummary::Ready { version } = state
-                && owner.automatic(&version)
+                && owner.automatic()
                 && owner.source.live().is_none_or(Updates::unattended)
                 && owner.idle_seconds().is_some()
                 && ReleaseTag::parse_version(&version) > owner.attempted
@@ -2621,7 +2571,6 @@ mod tests {
             },
             policy: PublisherPolicy::LinuxPackage,
             channel: Channel::Stable,
-            native_only: false,
         })
         .unwrap();
         let ask = || {
@@ -3151,9 +3100,6 @@ mod tests {
                 "errors.settings.refusalNotKept",
                 "updates.offerDescription",
                 "updates.readyDescription",
-                "updates.successorDescription",
-                "updates.successorReadyDescription",
-                "updates.successorOccupied",
                 "updates.upToDateTitle",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
@@ -3210,23 +3156,6 @@ mod tests {
                     "{code} {key}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn only_next_offers_a_stable_version_as_its_successor() {
-        let strings = Strings::new(0);
-        let text = |running, version| {
-            offer_text_in(running, "updates.offerDescription", version, &strings)
-        };
-        let nightly = "0.1.700-nightly.20270101.1";
-        let successor = text(Identity::Next, "0.1.700");
-        assert!(successor.starts_with(strings.text("updates.successorDescription")));
-        for ordinary in [
-            text(Identity::Next, nightly),
-            text(Identity::Stable, "0.1.700"),
-        ] {
-            assert!(ordinary.contains("0.1.700") && ordinary != successor);
         }
     }
 

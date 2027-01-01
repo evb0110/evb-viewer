@@ -175,17 +175,6 @@ impl PublisherPolicy {
         )
     }
 
-    /// The same publisher, for another of its products.
-    pub(crate) fn of_product(self, product: Identity) -> Self {
-        match self {
-            Self::MacDeveloperId { team_id, .. } => Self::MacDeveloperId {
-                team_id,
-                bundle_id: product.bundle_id(),
-            },
-            other => other,
-        }
-    }
-
     fn from_pins(
         target: Target,
         team_id: Option<&'static str>,
@@ -426,8 +415,6 @@ pub mod fixture {
         pub policy: PublisherPolicy,
         /// The only channel this updater follows.
         pub channel: Channel,
-        /// As `Updater::for_successor`: only releases with the native app.
-        pub native_only: bool,
     }
 }
 
@@ -466,15 +453,6 @@ mod tests {
                 team_id: "ABCDE12345",
                 bundle_id: Identity::THIS_BUILD.bundle_id()
             })
-        );
-        assert_eq!(
-            PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None)
-                .unwrap()
-                .of_product(Identity::Stable),
-            PublisherPolicy::MacDeveloperId {
-                team_id: "ABCDE12345",
-                bundle_id: "com.evb.viewer"
-            }
         );
         assert_eq!(
             PublisherPolicy::from_pins(WIN_ARM, None, Some("")),
