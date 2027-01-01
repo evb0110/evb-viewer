@@ -9,18 +9,15 @@
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
 //! and fixed-height stage; Save Copy… writes it to a new file that this tab then
 //! opens, leaving the source unchanged.
-use super::{Dialog, Panel, Viewer};
+use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop, files},
-    pilot_edit::{
-        PilotEdit,
-        optimize::{
-            self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized,
-            PRESETS, QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
-        },
+    pilot_edit::optimize::{
+        self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized, PRESETS,
+        QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
     },
     shell::{
         catalog::Strings,
@@ -118,7 +115,7 @@ enum State {
     /// Unsaved edits are being saved; the run starts when Save publishes.
     Saving,
     Running(Run),
-    Ready(Arc<Candidate>, u64),
+    Ready(Arc<Candidate>, PdfRevision),
     /// Why a run made no copy (or saved after document edited meanwhile).
     Notice(&'static str, String, Option<&'static str>),
 }
@@ -209,7 +206,6 @@ pub(in crate::viewport) struct OptimizeDialog {
     inspection: Kept<PathBuf, Option<Inspection>>,
     state: State,
     _run: Option<gpui::Task<()>>,
-    edit_generation: Option<u64>,
     /// Localized reduction each named preset reached in this session (`presetResults`).
     results: [Option<String>; 5],
     /// Open sample page preview (`None` when collapsed).
@@ -338,7 +334,6 @@ impl OptimizeDialog {
             inspection: Kept::new(),
             state: State::Choosing,
             _run: None,
-            edit_generation: None,
             results: Default::default(),
             preview: None,
             is_saving: false,
@@ -358,16 +353,6 @@ impl OptimizeDialog {
     /// A run, the Save before it, or the writing of its copy is under way.
     pub(super) fn working(&self) -> bool {
         self.is_running() || self.is_saving
-    }
-
-    fn current(
-        &self,
-        generation: u64,
-        shared: &crate::workspace::document::SharedDocument,
-    ) -> bool {
-        shared.generation == generation
-            && !shared.dirty()
-            && self.edit_generation == shared.edits.as_ref().map(PilotEdit::generation)
     }
 
     fn changed_notice(cx: &App) -> State {
@@ -1186,19 +1171,11 @@ impl Viewer {
     }
 
     fn optimize_run(&mut self, cx: &mut Context<Self>) {
-        let Some(shared) = self.shared().cloned() else {
+        let (Some(shared), Some(revision)) = (self.shared(), self.pdf_revision(cx)) else {
             return;
         };
-        let (input, generation, owner, lease, edit_generation) = {
-            let shared = shared.read(cx);
-            (
-                shared.view_path(),
-                shared.generation,
-                shared.key,
-                shared.lease(),
-                shared.edits.as_ref().map(PilotEdit::generation),
-            )
-        };
+        let shared = shared.read(cx);
+        let (input, owner, lease) = (shared.view_path(), shared.key, shared.lease());
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
         };
@@ -1209,7 +1186,6 @@ impl Viewer {
         let remove_pdfa = dialog.pdfa.as_ref().is_some_and(|(_, accepted)| *accepted);
         let stop = Stop::default();
         dialog.state = State::Running(Run::new(stop.clone()));
-        dialog.edit_generation = edit_generation;
         dialog.set_preview_aside();
         dialog.save_error = None;
         *selected = 0;
@@ -1274,7 +1250,7 @@ impl Viewer {
                     Err(result) => {
                         let _ = this.update(cx, |viewer, cx| {
                             let result = if stop.stopped() { Err(None) } else { *result };
-                            viewer.optimize_ran(result, choice, generation, cx);
+                            viewer.optimize_ran(result, choice, revision, cx);
                         });
                         break;
                     }
@@ -1286,15 +1262,21 @@ impl Viewer {
         }
     }
 
+    /// Only a clean PDF can supply a copy. The chooser also belongs to the original path.
+    fn optimize_revision(&self, source: Option<&std::path::Path>, cx: &App) -> Option<PdfRevision> {
+        let doc = self.shared()?.read(cx);
+        if doc.dirty() || source.is_some_and(|path| path != doc.destination()) {
+            return None;
+        }
+        self.pdf_revision(cx)
+    }
+
     pub(in crate::viewport) fn invalidate_optimize(&mut self, cx: &mut Context<Self>) {
-        let Some(shared) = self.shared().cloned() else {
-            return;
-        };
-        let shared = shared.read(cx);
+        let current = self.optimize_revision(None, cx);
         if let Some((_, dialog)) = self.optimize_dialog()
             && !dialog.is_saving
             && let State::Ready(_, made) = dialog.state
-            && !dialog.current(made, shared)
+            && Some(made) != current
         {
             dialog.state = OptimizeDialog::changed_notice(cx);
             dialog.preview = None;
@@ -1305,18 +1287,16 @@ impl Viewer {
         &mut self,
         result: Result<Optimized, Option<Error>>,
         choice: Choice,
-        generation: u64,
+        revision: PdfRevision,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
-        let shared = self.shared().cloned();
+        let current = self.optimize_revision(None, cx);
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
         };
         *selected = 0;
-        if result.is_ok()
-            && shared.is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
-        {
+        if result.is_ok() && Some(revision) != current {
             dialog.state = OptimizeDialog::changed_notice(cx);
             cx.notify();
             return;
@@ -1367,7 +1347,7 @@ impl Viewer {
                 let event = json!({"event": "optimize-ready", "original": candidate.original,
                     "optimized": candidate.optimized, "pages": candidate.pages,
                     "minimal": candidate.minimal_savings(), "changed": candidate.changed_pages});
-                (State::Ready(Arc::from(candidate), generation), event)
+                (State::Ready(Arc::from(candidate), revision), event)
             }
             Ok(
                 outcome @ Optimized::NotSmaller {
@@ -1568,21 +1548,18 @@ impl Viewer {
 
     /// Save Copy…: a new file the reader names, then this tab opens it.
     fn optimize_save_copy(&mut self, cx: &mut Context<Self>) {
-        let Some(shared) = self.shared().cloned() else {
+        let Some(shared) = self.shared() else {
             return;
         };
-        let (source, generation, dirty) = {
-            let shared = shared.read(cx);
-            (shared.destination(), shared.generation, shared.dirty())
-        };
+        let source = shared.read(cx).destination();
+        let current = self.optimize_revision(None, cx);
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
         if dialog.is_saving {
             return;
         }
-        // The copy belongs to the bytes it was made from (`isOptimizedPdfCandidateCurrent`).
-        if !matches!(&dialog.state, State::Ready(_, made) if *made == generation) || dirty {
+        if !matches!(&dialog.state, State::Ready(_, made) if Some(*made) == current) {
             dialog.state = OptimizeDialog::changed_notice(cx);
             dialog.save_error = None;
             self.record(json!({"event": "optimize-stale"}));
@@ -1651,11 +1628,7 @@ impl Viewer {
         source: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        // PR-X07: re-check the source revision after the destination chooser closes.
-        let current = self.shared().map(|shared| {
-            let shared = shared.read(cx);
-            (shared.destination(), shared.generation, shared.dirty())
-        });
+        let current = self.optimize_revision(Some(&source), cx);
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
@@ -1666,10 +1639,7 @@ impl Viewer {
                 return;
             }
         };
-        let is_current = current.is_some_and(|(current_source, generation, dirty)| {
-            candidate_is_current(Some(made), generation, dirty, &current_source, &source)
-        });
-        if !is_current {
+        if current != Some(made) {
             dialog.is_saving = false;
             dialog.save_error = None;
             dialog.state = OptimizeDialog::changed_notice(cx);
@@ -1726,11 +1696,11 @@ impl Viewer {
         .detach();
     }
 
-    /// The copy of `source` at generation `made` is on disk.
+    /// The copy of `source` at revision `made` is on disk.
     fn optimize_written(
         &mut self,
         sizes: (u64, u64),
-        made: u64,
+        made: PdfRevision,
         source: &std::path::Path,
         destination: PathBuf,
         cx: &mut Context<Self>,
@@ -1740,16 +1710,7 @@ impl Viewer {
             json!({"event": "optimize-saved", "original": original, "optimized": optimized,
             "name": destination.file_name().unwrap_or_default().to_string_lossy()}),
         );
-        let current = self.shared().is_some_and(|shared| {
-            let shared = shared.read(cx);
-            candidate_is_current(
-                Some(made),
-                shared.generation,
-                shared.dirty(),
-                &shared.destination(),
-                source,
-            )
-        });
+        let current = self.optimize_revision(Some(source), cx) == Some(made);
         // Going on into the copy closes this document here, so it must not end a job or drop a note.
         if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
@@ -3766,18 +3727,6 @@ fn render_progress_section(
         .into_any_element()
 }
 
-/// Whether a ready candidate at `made` generation still belongs to the unchanged `expected_source`
-/// at `generation` (PR-X07: checked both before and after the destination chooser).
-fn candidate_is_current(
-    made: Option<u64>,
-    generation: u64,
-    dirty: bool,
-    current_source: &std::path::Path,
-    expected_source: &std::path::Path,
-) -> bool {
-    made == Some(generation) && !dirty && current_source == expected_source
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3825,11 +3774,110 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reopen_during_hidden_optimize_keeps_both_panes(cx: &mut gpui::TestAppContext) {
+        reopen_optimized_book(true, cx);
+    }
+
+    #[gpui::test]
+    fn reopen_after_hidden_optimize_never_offers_the_old_copy(cx: &mut gpui::TestAppContext) {
+        reopen_optimized_book(false, cx);
+    }
+
+    fn reopen_optimized_book(running: bool, cx: &mut gpui::TestAppContext) {
+        use crate::workspace::session::{
+            Session,
+            tests::{present_path, window_of},
+        };
+        let (dir, window, mut cx) = window_of("optimize-reopen", &["book.pdf"], cx);
+        let source = dir.join("book.pdf");
+        let target = dir.join("existing.pdf");
+        let copy = dir.join("candidate.pdf");
+        std::fs::write(&target, b"keep me").unwrap();
+        std::fs::write(&copy, b"%PDF-1.4\n% optimized A\n").unwrap();
+        cx.dispatch_action(crate::shell::commands::SplitRight);
+        cx.run_until_parked();
+        let (view, other) = cx.read(|cx| {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            (tabs[0].3.clone(), tabs[1].3.clone())
+        });
+        let owner = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        let revision = cx.update(|window, cx| {
+            cx.global_mut::<Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            view.update(cx, |v, cx| {
+                v.optimize_open(window, cx);
+                let revision = v.pdf_revision(cx).unwrap();
+                let (_, dialog) = v.optimize_dialog().unwrap();
+                dialog.state = State::Running(Run::new(Stop::default()));
+                v.dismiss(window, cx);
+                revision
+            })
+        });
+        let finish = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| {
+                let candidate = test_candidate(copy.clone(), Choice::Preset(0), 1);
+                v.optimize_ran(
+                    Ok(Optimized::Ready(Box::new(
+                        Arc::try_unwrap(candidate).ok().unwrap(),
+                    ))),
+                    Choice::Preset(0),
+                    revision,
+                    cx,
+                );
+            });
+        };
+        if !running {
+            finish(&mut cx);
+        }
+        present_path(&source, None, &mut cx);
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).shared(), Some(&owner));
+            assert_eq!(other.read(cx).shared(), Some(&owner));
+            let toast = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
+            assert_eq!(toast.spinning, running);
+            assert!(running || matches!(toast.tone, ui::ToastTone::Success));
+            assert!(other.read(cx).optimize_toast("other", &other, cx).is_none());
+        });
+        let replacement = b"%PDF-1.5\n% different book B\n";
+        std::fs::write(&source, replacement).unwrap();
+        present_path(&source, None, &mut cx);
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).shared(), other.read(cx).shared());
+            assert_eq!(view.read(cx).shared() == Some(&owner), running);
+        });
+        if running {
+            finish(&mut cx);
+            present_path(&source, None, &mut cx);
+        }
+        cx.update(|window, cx| {
+            assert_ne!(view.read(cx).shared(), Some(&owner));
+            assert_eq!(view.read(cx).shared(), other.read(cx).shared());
+            if let Some(toast) = view.read(cx).optimize_toast("tab", &view, cx) {
+                (toast.actions[0].on_click)(window, cx);
+                view.update(cx, |v, cx| v.optimize_save_copy(cx));
+            }
+        });
+        let offered = cx.did_prompt_for_new_path();
+        if offered {
+            cx.simulate_new_path_selection(|_| Some(target.clone()));
+            cx.run_until_parked();
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), replacement);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+        assert!(!offered, "B must not offer Save a copy of A");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn hidden_optimize_can_return_finish_cancel_and_close(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-hide", cx);
-        let (source, generation) = cx.read(|cx| {
+        let (source, revision) = cx.read(|cx| {
             let shared = view.read(cx).shared().unwrap().read(cx);
-            (shared.destination(), shared.generation)
+            (
+                shared.destination(),
+                view.read(cx).pdf_revision(cx).unwrap(),
+            )
         });
         let original = std::fs::read(&source).unwrap();
         let copy = dir.join("candidate.pdf");
@@ -3852,15 +3900,7 @@ mod tests {
                 else {
                     panic!("expected Save Copy")
                 };
-                let edit_generation = viewer
-                    .shared()
-                    .unwrap()
-                    .read(cx)
-                    .edits
-                    .as_ref()
-                    .map(PilotEdit::generation);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.edit_generation = edit_generation;
                 dialog.state = State::Running(Run {
                     done: 10,
                     total: 20,
@@ -3887,7 +3927,7 @@ mod tests {
                         Arc::try_unwrap(candidate).ok().unwrap(),
                     ))),
                     Choice::Preset(0),
-                    generation,
+                    revision,
                     cx,
                 );
             });
@@ -3928,7 +3968,7 @@ mod tests {
             (toast.actions[1].on_click)(window, cx);
             assert!(stop.stopped());
             view.update(cx, |viewer, cx| {
-                viewer.optimize_ran(Err(None), Choice::Preset(0), generation, cx);
+                viewer.optimize_ran(Err(None), Choice::Preset(0), revision, cx);
                 assert!(viewer.optimize_toast("tab", &view, cx).is_none());
 
                 viewer.optimize_open(window, cx);
@@ -3987,7 +4027,8 @@ mod tests {
                 assert_eq!(viewer.dialog_kind(), Some("optimize"));
                 assert!(!stop.stopped());
 
-                viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, 0);
+                viewer.optimize_dialog().unwrap().1.state =
+                    State::Ready(candidate, viewer.pdf_revision(cx).unwrap());
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = true);
                 assert_eq!(close(viewer, window, cx), Decision::Blocked);
@@ -4002,26 +4043,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn candidate_is_rejected_when_generation_or_dirty_changes_after_chooser() {
-        let src = PathBuf::from("/tmp/book.pdf");
-        assert!(candidate_is_current(Some(4), 4, false, &src, &src));
-        assert!(
-            !candidate_is_current(None, 4, false, &src, &src),
-            "missing candidate must refuse save"
-        );
-        assert!(
-            !candidate_is_current(Some(4), 5, false, &src, &src),
-            "generation change while chooser was open must refuse save"
-        );
-        assert!(
-            !candidate_is_current(Some(4), 4, true, &src, &src),
-            "unsaved edits made while chooser was open must refuse save"
-        );
-        assert!(
-            !candidate_is_current(Some(4), 4, false, Path::new("/tmp/other.pdf"), &src),
-            "destination change while chooser was open must refuse save"
-        );
+    #[gpui::test]
+    fn save_copy_refuses_an_edit_while_the_picker_is_open(cx: &mut gpui::TestAppContext) {
+        let (dir, _, view, cx) = ready_save_copy_tab("optimize-edit", b"old copy", cx);
+        let target = dir.join("existing.pdf");
+        std::fs::write(&target, b"keep me").unwrap();
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_save_copy(cx);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .create(
+                    crate::history::annotations::Kind::Note,
+                    0,
+                    json!({"contents": "New"}),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(target).unwrap(), b"keep me");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -4038,11 +4080,11 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
                 let shared = viewer.shared().unwrap().clone();
-                let generation = shared.update(cx, |shared, _| {
+                shared.update(cx, |shared, _| {
                     shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
-                    shared.generation
                 });
-                viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);
+                let revision = viewer.pdf_revision(cx).unwrap();
+                viewer.optimize_written((200, 100), revision, &source, copy.clone(), cx);
                 let (_, dialog) = viewer.optimize_dialog().expect("the report");
                 assert!(matches!(
                     &dialog.state,
@@ -4145,7 +4187,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection.set_ready(
                     source.clone(),
@@ -4155,10 +4197,8 @@ mod tests {
                         ..Inspection::default()
                     }),
                 );
-                dialog.state = State::Ready(
-                    test_candidate(copy.clone(), Choice::Preset(2), 3),
-                    generation,
-                );
+                dialog.state =
+                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
                 // Writing over `source` fails with a "destination" error in `optimize::save_copy`.
                 viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
@@ -4209,7 +4249,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection.set_ready(
                     source.clone(),
@@ -4221,7 +4261,7 @@ mod tests {
                 );
                 dialog.state = State::Ready(
                     test_candidate(candidate.clone(), Choice::Preset(2), 3),
-                    generation,
+                    revision,
                 );
             });
         });
@@ -4439,16 +4479,17 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.state = State::Ready(
                     test_candidate(dir.join("missing-a.pdf"), Choice::Preset(1), 1),
-                    0,
+                    revision,
                 );
                 viewer.optimize_toggle_preview(true, cx);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.state = State::Ready(
                     test_candidate(dir.join("missing-b.pdf"), Choice::Preset(2), 1),
-                    0,
+                    revision,
                 );
                 dialog.preview = Some(Preview::new(vec![1]));
             });
@@ -4472,7 +4513,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection.set_ready(
                     source.clone(),
@@ -4483,10 +4524,8 @@ mod tests {
                     }),
                 );
                 dialog.preset = 2;
-                dialog.state = State::Ready(
-                    test_candidate(copy.clone(), Choice::Preset(2), 3),
-                    generation,
-                );
+                dialog.state =
+                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
                 // Activating the already-active preset must be a complete no-op.
                 viewer.optimize_compare_preset(2, window, cx);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
@@ -4507,7 +4546,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let source = viewer.shared().unwrap().read(cx).view_path();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection.set_ready(
@@ -4525,7 +4564,7 @@ mod tests {
                         "OPTIMIZE_SENTINEL",
                     ))),
                     Choice::Preset(0),
-                    generation,
+                    revision,
                     cx,
                 );
             });
@@ -4603,7 +4642,7 @@ mod tests {
         assert_eq!(second.top(), first.bottom() - px(1.));
 
         view.update(cx, |viewer, cx| {
-            let generation = viewer.shared().unwrap().read(cx).generation;
+            let revision = viewer.pdf_revision(cx).unwrap();
             let source = viewer.shared().unwrap().read(cx).view_path();
             let (_, dialog) = viewer.optimize_dialog().unwrap();
             dialog.inspection.set_ready(
@@ -4614,10 +4653,8 @@ mod tests {
                     ..Inspection::default()
                 }),
             );
-            dialog.state = State::Ready(
-                test_candidate(copy.clone(), Choice::Preset(2), 4),
-                generation,
-            );
+            dialog.state =
+                State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 4), revision);
             dialog.preview = None;
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4816,7 +4853,7 @@ mod tests {
             viewer.shared().unwrap().update(cx, |shared, _| {
                 shared.generation += 1;
             });
-            let next_generation = viewer.shared().unwrap().read(cx).generation;
+            let next_revision = viewer.pdf_revision(cx).unwrap();
             viewer.optimize_dialog().unwrap().1.save_error = None;
             viewer.optimize_dialog().unwrap().1.is_saving = true;
             viewer.finish_optimize_save_pick::<&str>(
@@ -4833,9 +4870,9 @@ mod tests {
             ));
             assert!(!stale_dest.exists());
 
-            // Valid chosen path at the current generation writes the optimized copy.
+            // Valid chosen path at the current revision writes the optimized copy.
             let candidate = test_candidate(candidate_path.clone(), Choice::Preset(2), 3);
-            viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, next_generation);
+            viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, next_revision);
             viewer.optimize_dialog().unwrap().1.is_saving = true;
             viewer.controls.set_picker(true);
             viewer.finish_optimize_save_pick::<&str>(
@@ -4881,10 +4918,10 @@ mod tests {
             std::fs::copy(&source, copy).unwrap();
         }
         let ready = |viewer: &mut Viewer, copy: &PathBuf, preset, cx: &mut Context<Viewer>| {
-            let generation = viewer.shared().unwrap().read(cx).generation;
+            let revision = viewer.pdf_revision(cx).unwrap();
             let choice = Choice::Preset(preset);
             let made = Arc::into_inner(test_candidate(copy.clone(), choice.clone(), 3)).unwrap();
-            viewer.optimize_ran(Ok(Optimized::Ready(Box::new(made))), choice, generation, cx);
+            viewer.optimize_ran(Ok(Optimized::Ready(Box::new(made))), choice, revision, cx);
         };
         let selectors = [
             "optimize-preview-image-before",
@@ -4893,10 +4930,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let edits = viewer.shared().unwrap().read(cx).edits.as_ref();
-                let edit_generation = edits.map(PilotEdit::generation);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.edit_generation = edit_generation;
                 let found = Inspection {
                     file_bytes: 2_000_000,
                     page_count: 3,
@@ -4978,7 +5012,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
+                let revision = viewer.pdf_revision(cx).unwrap();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection.set_ready(
                     source.clone(),
@@ -4988,10 +5022,8 @@ mod tests {
                         ..Inspection::default()
                     }),
                 );
-                dialog.state = State::Ready(
-                    test_candidate(copy.clone(), Choice::Preset(2), 3),
-                    generation,
-                );
+                dialog.state =
+                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
                 viewer.optimize_toggle_preview(true, cx);
                 let img = image_of(image::RgbaImage::from_pixel(
                     4,
@@ -5071,14 +5103,14 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let strings = Strings::new(language("de"));
         cx.global_mut::<Settings>().active.strings = strings.clone();
         viewer.optimize_open(window, cx);
-        let generation = viewer.shared().unwrap().read(cx).generation;
+        let revision = viewer.pdf_revision(cx).unwrap();
         viewer.optimize_ran(
             Err(Some(crate::engine::Error::new(
                 "protocol",
                 "OPTIMIZE_SENTINEL",
             ))),
             Choice::Preset(0),
-            generation,
+            revision,
             cx,
         );
         let state = &viewer.optimize_dialog().unwrap().1.state;

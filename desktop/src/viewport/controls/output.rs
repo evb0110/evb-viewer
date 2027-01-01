@@ -255,7 +255,8 @@ impl PdfSelect {
     }
 }
 
-type Revision = Option<(u64, u64, Option<u64>)>;
+pub(super) type PdfRevision = (u64, u64, Option<u64>);
+type Revision = Option<PdfRevision>;
 #[derive(Clone, PartialEq, Eq)]
 struct PdfRequest {
     revision: Revision,

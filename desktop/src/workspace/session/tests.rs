@@ -5481,7 +5481,7 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
 }
 
 /// A window of inert PDFs with these names, drawn.
-fn window_of(
+pub(crate) fn window_of(
     scratch: &str,
     names: &[&str],
     cx: &mut gpui::TestAppContext,
@@ -9519,7 +9519,7 @@ fn saved_as(
     (handle, shared)
 }
 
-fn present_path(
+pub(crate) fn present_path(
     path: &std::path::Path,
     target: Option<crate::application::OpenTarget>,
     cx: &mut gpui::TestAppContext,
