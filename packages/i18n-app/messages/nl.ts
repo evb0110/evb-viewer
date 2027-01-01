@@ -1586,7 +1586,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
-        pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        pageImageIncomplete: 'Een deel van deze pagina kon niet worden weergegeven.',
         selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },

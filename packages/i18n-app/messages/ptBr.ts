@@ -1587,7 +1587,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível exibir esta página',
-        pageImageIncomplete: 'Uma imagem desta página está danificada. Só uma parte é exibida.',
+        pageImageIncomplete: 'Não foi possível exibir parte desta página.',
         selectionUnavailable: 'Não foi possível selecionar esse texto.',
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
