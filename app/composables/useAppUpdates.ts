@@ -25,6 +25,7 @@ import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import {
     getUpdatesCapability,
     isUpdatesCapabilitySupported,
@@ -568,7 +569,9 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
             failure: owner.activeUpdateFailure.value,
             message:
                 current.phase === 'no-update' && isReturningToStable(owner.channelState.value)
-                    ? t('updates.waitForStable', { version: current.version ?? t('updates.unknownVersion') })
+                    ? t('updates.waitForStable', {
+                          version: current.version ?? (resolveRendererAppVersion() || t('updates.unknownVersion')),
+                      })
                     : current.phase === 'error' || current.phase === 'unsupported'
                       ? updateFailureDescription(current, t)
                       : current.message,
