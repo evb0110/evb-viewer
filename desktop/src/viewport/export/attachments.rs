@@ -244,12 +244,12 @@ impl Viewer {
             let Ok(Some(place)) = started else {
                 return;
             };
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (tell, rx) = progress_for(stop.run(), false);
             let (cancel, words) = (stop.clone(), strings.clone());
             let lane = place.path().to_owned();
             let work = stop.file(files::run(lane, cx.background_executor(), move || {
                 source.save_attachments(place, &wanted, &cancel, &words, &mut |done, _| {
-                    let _ = tx.unbounded_send((done, total));
+                    tell(done, total)
                 })
             }));
             let progress = report_progress(viewer.clone(), cx.clone(), rx);

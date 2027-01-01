@@ -6,7 +6,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::Button;
 use crate::{
     engine::Error,
-    jobs::{Stop, eta::Estimate, files},
+    jobs::{self, Ran, Stop, eta, files},
     ocr::{registry, session::fill},
     output::{
         self,
@@ -59,7 +59,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    estimate: Estimate,
+    estimate: Option<eta::Countdown>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
     /// The outcome of an extraction, whose PDF takes the front in its own tab.
@@ -95,6 +95,10 @@ impl Running {
         if !matches!(self, Self::Engine(_, output::Format::MultipageTiff)) {
             return (done, total, None);
         }
+        Self::tiff_counts(done, total)
+    }
+
+    fn tiff_counts(done: u32, total: u32) -> (u32, u32, Option<&'static str>) {
         let pages = total / 2;
         if done > pages {
             (done - pages, pages, Some("export.combiningTiff"))
@@ -138,21 +142,45 @@ impl Drop for Export {
     }
 }
 
+type Count = (u64, u32, u32, Option<eta::Countdown>);
+
+/// Time every page on the worker, even when the window skips a count.
+fn progress_for(
+    run: u64,
+    tiff: bool,
+) -> (
+    impl Fn(u32, u32) + Clone,
+    impl futures::Stream<Item = Ran<Count, ()>> + Unpin,
+) {
+    let (reporter, reports) = jobs::reports(None);
+    let worker = std::sync::Arc::new((std::sync::Mutex::new(eta::Estimate::default()), reporter));
+    let tell = move |done, total| {
+        let mut estimate = worker.0.lock().unwrap();
+        if tiff {
+            let (page, pages, _) = Running::tiff_counts(done, total);
+            estimate.observe(page, pages);
+        } else {
+            estimate.observe(done, total);
+        }
+        worker.1.progress((run, done, total, estimate.countdown()));
+    };
+    (tell, reports)
+}
+
 async fn report_progress(
     viewer: gpui::WeakEntity<Viewer>,
     mut cx: impl gpui::AppContext,
-    mut rx: futures::channel::mpsc::UnboundedReceiver<(u32, u32)>,
+    mut reports: impl futures::Stream<Item = Ran<Count, ()>> + Unpin,
 ) {
     use futures::StreamExt;
-    let _ = viewer.update(&mut cx, |viewer, _| {
-        viewer.export.estimate = Default::default()
-    });
-    while let Some((done, total)) = rx.next().await {
+    let _ = viewer.update(&mut cx, |viewer, _| viewer.export.estimate = None);
+    while let Some(Ran::Progress((run, done, total, estimate))) = reports.next().await {
         let _ = viewer.update(&mut cx, |viewer, cx| {
-            if let Some((running, d, t)) = &mut viewer.export.running {
+            if let Some((running, d, t)) = &mut viewer.export.running
+                && running.handle().is_some_and(|stop| stop.run() == run)
+            {
                 (*d, *t) = (done, total);
-                let (done, total, _) = running.counts(done, total);
-                viewer.export.estimate.observe(done, total);
+                viewer.export.estimate = estimate;
                 cx.notify();
             }
         });
@@ -381,11 +409,9 @@ impl Viewer {
             };
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (tell, rx) = progress_for(stop.run(), false);
             let work = files::run(path, cx.background_executor(), move || {
-                request.run(chosen?, &stop, &strings, &|done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                })
+                request.run(chosen?, &stop, &strings, &tell)
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
@@ -588,13 +614,13 @@ impl Viewer {
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
             let stopping = active.handle().is_some_and(Stop::stopped);
+            let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
             let line = if stopping {
                 strings.text("pageOps.canceling").to_owned()
             } else if matches!(active, Running::SystemPrint(_)) || total == 0 {
                 label.to_owned()
             } else {
-                let estimate = &self.export.estimate;
-                estimate.after(format!("{label} · {done}/{total}"), strings)
+                eta::with_time(format!("{label} · {done}/{total}"), left, strings)
             };
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
@@ -602,7 +628,7 @@ impl Viewer {
             item.countdown = !stopping
                 && total > 0
                 && !matches!(active, Running::SystemPrint(_))
-                && self.export.estimate.left().is_some();
+                && left.is_some();
             if !stopping && !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
@@ -1075,8 +1101,8 @@ impl Viewer {
         }
         .to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
-        let estimate = &self.export.estimate;
-        let count = estimate.after(format!("{done}/{total}"), &active.strings);
+        let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
+        let count = eta::with_time(format!("{done}/{total}"), left, &active.strings);
         let fill = ((done as f32) / (total.max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
@@ -1104,7 +1130,7 @@ impl Viewer {
                 .child(
                     div()
                         .text_color(theme.muted)
-                        .children(estimate.left().map(|_| crate::ui::motion::Countdown))
+                        .children(left.map(|_| crate::ui::motion::Countdown))
                         .child(count),
                 )
                 .into_any_element(),
@@ -1278,7 +1304,7 @@ impl Viewer {
         let stop = Stop::default();
         let (abort, registration) = futures::future::AbortHandle::new_pair();
         self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
-        self.export.estimate = Default::default();
+        self.export.estimate = None;
         self.export.outcome = None;
         self.export.last_result = None;
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -1357,7 +1383,7 @@ impl Viewer {
             let pages = request.pages.clone();
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (mut tell, rx) = progress_for(stop.run(), format == output::Format::MultipageTiff);
             let queue = stop.clone();
             let work = files::run(
                 source.destination.clone(),
@@ -1366,13 +1392,11 @@ impl Viewer {
                     let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
-                            request.run(source, chosen, &stop, &strings, &mut |done, total| {
-                                let _ = tx.unbounded_send((done, total));
-                            })
+                            request.run(source, chosen, &stop, &strings, &mut tell)
                         }
                         Err(notice) => output::Outcome::Warning(notice),
                     };
-                    drop(tx);
+                    drop(tell);
                     let opened = match &result {
                         output::Outcome::Saved { paths, .. }
                             if format == output::Format::Pdf && open_conversion =>
@@ -1559,16 +1583,12 @@ impl Viewer {
         self.export.outcome = None;
         self.export.print_warning = None;
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
-        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (mut tell, rx) = progress_for(stop.run(), false);
         let worker_stop = stop.clone();
         let (queued, preparing) = files::run(
             source.grant.path.clone(),
             cx.background_executor(),
-            move || {
-                prepare(source, pages, &worker_stop, &mut |done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                })
-            },
+            move || prepare(source, pages, &worker_stop, &mut tell),
         )
         .cancellable();
         self.export.running = Some((Running::PreparingPrint(stop.clone(), queued), 0, count));

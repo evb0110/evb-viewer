@@ -1813,6 +1813,7 @@ extern "C-unwind" fn handle_menu_item(this: &AnyObject, _: Sel, item: *mut AnyOb
     let Some(command) = item.and_then(MenuCommand::of) else {
         return;
     };
+    evb_pointer::SCROLL_ENDED.set(true);
     let callback = platform.0.lock().menu_command.take();
     if let Some(mut callback) = callback {
         callback(command.action());

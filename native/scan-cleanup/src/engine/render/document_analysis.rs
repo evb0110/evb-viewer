@@ -2569,15 +2569,15 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         ptone: Option<Cow<'a, BinaryImage>>,
         acq: Option<Cow<'a, BinaryImage>>,
     }
-    let page_physical_fold_x = options.manual_split_x.and_then(|_| {
-        split
-            .physical_fold
-            .map(|fold| fold.cutter_x * scale_x)
-            .or_else(|| {
-                (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
-                    .then_some(split.diagnostics.fold_x)
-            })
-    });
+    // An automatic cut is the fold of its halves. A hand-set cut can lie
+    // elsewhere, and an undivided sheet has no cut.
+    let page_physical_fold_x = split
+        .physical_fold
+        .map(|fold| fold.cutter_x * scale_x)
+        .or_else(|| {
+            (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
+                .then_some(split.diagnostics.fold_x)
+        });
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs
@@ -2585,7 +2585,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .map(|&(domain, half)| {
             let crop = (domain != page).then_some(domain);
             let options = options_for_leaf(options, domain, page);
-            let physical_fold_x = (half != PageHalf::Full)
+            let physical_fold_x = (half == PageHalf::Full || options.manual_split_x.is_some())
                 .then(|| {
                     let local = page_physical_fold_x? - domain.x;
                     (0.0..=domain.width).contains(&local).then(|| {

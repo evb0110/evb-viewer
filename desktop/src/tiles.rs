@@ -2666,6 +2666,7 @@ impl<I> Tiles<I> {
         summary: &PageReadiness,
         suppress_missing: bool,
         zoom_waiting_sharp: bool,
+        resize: Option<[i64; 4]>,
     ) -> PageReveal<'a, I> {
         if summary.all_ready {
             let sharp = page_keys
@@ -2681,7 +2682,7 @@ impl<I> Tiles<I> {
         // row as soon as every visible tile in that row is ready (avoiding both
         // horizontal patchwork and starving finished rows behind later rows on
         // low-memory hosts without read-ahead).
-        if summary.has_painted_same_raster {
+        if resize.is_none() && summary.has_painted_same_raster {
             let frame = self.frame;
             let ready_sharp: Vec<_> = page_keys
                 .iter()
@@ -2719,10 +2720,27 @@ impl<I> Tiles<I> {
                 PageReveal::StandIns(images)
             }
         };
-        let best = summary
-            .has_recent_page_paint
+        let best = (resize.is_some() || summary.has_recent_page_paint)
             .then(|| self.best_stand_in_group(probe))
             .flatten();
+        // A fit can expose more paper below the old view. Include sharp read-ahead
+        // tiles, but never enlarge a picture or expose a hole in it.
+        if let Some([l, t, r, b]) = resize {
+            let visible = TileKey {
+                rect: [l, t, r - l, b - t].map(|x| x as u32),
+                ..probe.clone()
+            };
+            return match best {
+                Some(group)
+                    if group.same_picture(probe)
+                        && f64::from_bits(group.scale) >= f64::from_bits(probe.scale)
+                        && self.group_covers_keys(probe, group, &[&visible]) =>
+                {
+                    PageReveal::StandIns(self.group_tiles(group))
+                }
+                _ => PageReveal::Shell,
+            };
+        }
         let Some(best) = best else {
             let Some(group) = self.whole_page_base_group(probe) else {
                 return PageReveal::Shell;
@@ -2763,7 +2781,7 @@ impl<I> Tiles<I> {
     ) -> PageReveal<'a, I> {
         let summaries = self.summarize_frame(&[Some((probe, page_keys))]);
         let summary = summaries[0].as_ref().expect("single page summary");
-        self.reveal_page_with_summary(probe, page_keys, summary, false, false)
+        self.reveal_page_with_summary(probe, page_keys, summary, false, false, None)
     }
 
     fn group_rects(&self, group: &TileKey) -> Vec<[u32; 4]> {
@@ -7206,6 +7224,7 @@ mod tests {
             summaries[0].as_ref().unwrap(),
             true,
             false,
+            None,
         ) else {
             panic!("fast scrolling must keep the already sharp rows")
         };
@@ -7220,6 +7239,7 @@ mod tests {
             summaries[1].as_ref().unwrap(),
             false,
             false,
+            None,
         ) else {
             panic!("horizontal scroll must keep painted tiles and ready rows")
         };
@@ -7228,7 +7248,7 @@ mod tests {
         // Screenful of 24 tiny pages checks.
         for (i, keys) in tiny_pages.iter().enumerate() {
             let sum = summaries[i + 2].as_ref().unwrap();
-            let revealed = tiles.reveal_page_with_summary(&keys[0], keys, sum, true, false);
+            let revealed = tiles.reveal_page_with_summary(&keys[0], keys, sum, true, false, None);
             match i {
                 0..=7 => {
                     assert!(sum.all_ready);
