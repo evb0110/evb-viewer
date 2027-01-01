@@ -362,7 +362,7 @@ impl Viewer {
             .rounded(px(tokens::RADIUS_SM))
             .text_color(tint)
             .child(crate::ui::motion::icon(icon_name, px(13.5 * scale), tint))
-            .when(show_save_label, |button| {
+            .when(show_save_label && !label.is_empty(), |button| {
                 button.child(
                     div()
                         .max_w(px(192. * scale))
