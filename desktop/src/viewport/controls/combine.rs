@@ -35,6 +35,7 @@ use crate::{
         document, session,
     },
 };
+use futures::{FutureExt as _, StreamExt as _, stream::FuturesUnordered};
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, SharedString, Window, div,
@@ -47,7 +48,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CHECKS_AT_ONCE: Duration = Duration::from_millis(100);
+/// How long the list must not have moved before files are read for it.
+const STANDS_STILL: Duration = Duration::from_millis(100);
+/// Sizes that come together fill their rows together.
+const ROWS_AT_ONCE: usize = 64;
 pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
 
 /// One queued input file in the Combine workbench.
@@ -665,90 +669,102 @@ impl Viewer {
         skipped: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, first)) = added.first().cloned() else {
-            return;
-        };
-        // A slow or lost network folder must not hold the window, nor the shared workers. A drive that does not
-        // answer tells no size.
-        let sizes = files::run(first, cx.background_executor(), move || {
-            added
-                .into_iter()
-                .map(|(id, path)| {
-                    let file = path.clone();
-                    let asked = move || match std::fs::metadata(&file) {
-                        Ok(found) => Some(if found.is_file() { found.len() } else { 0 }),
-                        // An error of the share or of the rights says nothing of the file. Windows also calls a
-                        // share that is away "not found", but then its folder is not there either.
-                        Err(error) => (crate::store::fsio::is_missing(&error)
-                            && file.parent().is_some_and(Path::is_dir))
-                        .then_some(0),
-                    };
-                    (
-                        id,
-                        reach::within(&path, reach::patience_for(&path), asked).flatten(),
-                    )
-                })
-                .collect::<Vec<_>>()
+        // A slow or lost network folder must not hold the window, nor the sizes of other files. A drive that does
+        // not answer tells no size.
+        let sizes = added.into_iter().map(|(id, path)| {
+            files::run(path.clone(), cx.background_executor(), move || {
+                let file = path.clone();
+                let asked = move || match std::fs::metadata(&file) {
+                    Ok(found) => Some(if found.is_file() { found.len() } else { 0 }),
+                    // An error of the share or of the rights says nothing of the file. Windows also calls a
+                    // share that is away "not found", but then its folder is not there either.
+                    Err(error) => (crate::store::fsio::is_missing(&error)
+                        && file.parent().is_some_and(Path::is_dir))
+                    .then_some(0),
+                };
+                (
+                    id,
+                    reach::within(&path, reach::patience_for(&path), asked).flatten(),
+                )
+            })
         });
+        let mut sizes = sizes
+            .collect::<FuturesUnordered<_>>()
+            .ready_chunks(ROWS_AT_ONCE);
         cx.spawn(async move |this, cx| {
-            let sizes = sizes.await;
-            let _ = this.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.combine_page.as_mut() {
-                    let strings = &cx.global::<Settings>().active.strings;
-                    let removed = page.set_sizes(sizes, skipped, strings);
-                    viewer.record(json!({"event": "combine-sizes", "removed": removed}));
-                    cx.notify();
-                    viewer.check_combine_files(cx);
-                }
-            });
+            let mut skipped = skipped;
+            while let Some(sizes) = sizes.next().await {
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut() {
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let removed = page.set_sizes(sizes, skipped, strings);
+                        skipped += removed;
+                        viewer.record(json!({"event": "combine-sizes", "removed": removed}));
+                        cx.notify();
+                        viewer.check_combine_files(cx);
+                    }
+                });
+            }
         })
         .detach();
     }
 
     /// Counts the pages of the listed files one after another, never beside a run and, so that a long list
-    /// stays quick to scroll, only while the list stands still.
+    /// stays quick to scroll, only while the list stands still. A file that takes long keeps no other waiting.
     pub(super) fn check_combine_files(&mut self, cx: &mut Context<Self>) {
         let page = self.controls.combine_page.as_mut();
         let Some(page) = page.filter(|page| page.checking.is_none() && !page.is_running()) else {
             return;
         };
-        let files: Vec<_> = (page.files.iter())
-            .filter(|file| file.size.is_some() && file.checked.is_none())
-            .map(|file| (file.id, file.path.clone()))
-            .collect();
-        let Some((_, first)) = files.first().cloned() else {
-            return;
-        };
-        let work = move || {
-            let started = Instant::now();
-            let next = (files.into_iter()).take_while(|_| started.elapsed() < CHECKS_AT_ONCE);
-            let checked = next.map(|(id, path)| {
-                let (asked, patience) = (Instant::now(), reach::patience_for(&path));
-                (id, combine::check(&path, &|| asked.elapsed() > patience))
-            });
-            checked.collect::<Vec<_>>()
-        };
         let scroll = page.scroll.clone();
         page.checking = Some(cx.spawn(async move |this, cx| {
             let mut before = None;
-            while before.replace(scroll.offset()) != Some(scroll.offset()) {
-                cx.background_executor().timer(CHECKS_AT_ONCE).await;
-            }
-            let found = files::run(first, cx.background_executor(), work).await;
-            let _ = this.update(cx, |viewer, cx| {
-                let Some(page) = viewer.controls.combine_page.as_mut() else {
+            loop {
+                while before.replace(scroll.offset()) != Some(scroll.offset()) {
+                    cx.background_executor().timer(STANDS_STILL).await;
+                }
+                let next = this.update(cx, |viewer, _| {
+                    let page = viewer.controls.combine_page.as_mut()?;
+                    let next = (page.files.iter())
+                        .find(|file| file.size.is_some() && file.checked.is_none())
+                        .map(|file| (file.id, file.path.clone()));
+                    if next.is_none() {
+                        page.checking = None;
+                    }
+                    next
+                });
+                let Ok(Some((id, path))) = next else {
                     return;
                 };
-                page.checking = None;
-                for (id, checked) in found {
-                    if let Some(file) = page.files.iter_mut().find(|file| file.id == id) {
-                        file.checked = Some(checked);
-                    }
+                let mut answer = files::run(path.clone(), cx.background_executor(), move || {
+                    let (asked, patience) = (Instant::now(), reach::patience_for(&path));
+                    combine::check(&path, &|| asked.elapsed() > patience)
+                })
+                .fuse();
+                let found = futures::select_biased! {
+                    found = answer => Some(found),
+                    () = cx.background_executor().timer(reach::BRIEF).fuse() => None,
+                };
+                let checked = found.unwrap_or(Checked::Unknown);
+                let _ = this.update(cx, |viewer, cx| viewer.combine_checked(id, checked, cx));
+                if found.is_none() {
+                    let this = this.clone();
+                    cx.spawn(async move |cx| {
+                        let checked = answer.await;
+                        this.update(cx, |viewer, cx| viewer.combine_checked(id, checked, cx))
+                    })
+                    .detach();
                 }
-                cx.notify();
-                viewer.check_combine_files(cx);
-            });
+            }
         }));
+    }
+
+    fn combine_checked(&mut self, id: u64, checked: Checked, cx: &mut Context<Self>) {
+        let page = self.controls.combine_page.as_mut();
+        if let Some(file) = page.and_then(|page| page.files.iter_mut().find(|file| file.id == id)) {
+            file.checked = Some(checked);
+            cx.notify();
+        }
     }
 
     pub(in crate::viewport) fn combine_toast(
@@ -2170,6 +2186,54 @@ mod tests {
             assert_eq!(page.files[1].size, None);
             assert!(page.notice.is_some());
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_silent_folder_keeps_no_other_row_of_combine_waiting(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-silent", cx);
+        cx.executor().allow_parking();
+        let share = dir.join("share");
+        std::fs::create_dir(&share).unwrap();
+        for file in [share.join("a.pdf"), dir.join("b.pdf"), dir.join("c.pdf")] {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        let mut lanes = files::testing::Guard::new(2, Duration::from_secs(60));
+        lanes.hold(share.join("held.pdf"));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                // The first is only counted, the others are sized too.
+                viewer.combine_admit(vec![(share.join("a.pdf"), 9)], cx);
+                let added = viewer.controls.combine_page.as_mut().unwrap();
+                let added = [share.join("a.pdf"), dir.join("b.pdf"), dir.join("c.pdf")]
+                    .map(|path| (added.append(path.clone(), None, false).id, path));
+                viewer.read_combine_sizes(added.to_vec(), 0, cx);
+            });
+        });
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, _| {
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                let row = |file: &CombineFile| (file.size, file.checked.is_some());
+                page.files.iter().map(row).collect::<Vec<_>>()
+            })
+        };
+        let until = |wanted: &[(Option<u64>, bool)], cx: &mut gpui::VisualTestContext| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while rows(cx) != wanted {
+                assert!(Instant::now() < deadline, "{:?}", rows(cx));
+                cx.executor().advance_clock(STANDS_STILL);
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (read, silent) = ((Some(9), true), (None, false));
+        until(&[read, silent, read, read], cx);
+        lanes.release();
+        until(&[read; 4], cx);
+        drop(lanes);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
