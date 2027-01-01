@@ -2,6 +2,7 @@
 //! live elapsed status, Stable error cards, and scroll-follow state machine
 //! (`AssistantTimeline.vue` and `AssistantMessage.vue` parity).
 use super::{Target, composer, picker, text, work};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
@@ -846,6 +847,7 @@ fn render_timeline_contents(
     let body_size = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY);
     let small = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM);
     let kicker = crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER);
+    let scale = crate::ui::text_scale(cx);
     let user_bg: Hsla = rgba(palette.bg_muted).into();
     let waiting_on_check = cx
         .global::<Assistant>()
@@ -1061,8 +1063,6 @@ fn render_timeline_contents(
                             };
                             let act_owner = owner.clone();
                             let act_target = target.clone();
-                            let key_owner = owner.clone();
-                            let key_target = target.clone();
                             let show_action = action == ErrorAction::ChangeModel
                                 || (target.is_some()
                                     && retry_message(conversation, index).is_some());
@@ -1092,81 +1092,26 @@ fn render_timeline_contents(
                                     .when(show_action, |card| {
                                         card.child(
                                             div().flex().items_center().child(
-                                                div()
-                                                    .id(("assistant-error-action", index))
-                                                    .role(A11y::Button)
-                                                    .aria_label(SharedString::from(
-                                                        btn_label.clone(),
-                                                    ))
-                                                    .keyboard_control(theme)
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(tokens::SPACE_SM))
-                                                    .px(px(tokens::SPACE_3XL))
-                                                    .h(button_height)
-                                                    .rounded(px(tokens::RADIUS_SM))
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .bg(theme.overlay)
-                                                    .text_size(kicker)
-                                                    .text_color(theme.text)
-                                                    .control_states(theme.raised, false)
-                                                    .on_click(move |_: &ClickEvent, window, cx| {
-                                                        match action {
-                                                            ErrorAction::ChangeModel => {
-                                                                picker::open_picker(
-                                                                    &act_owner, window, cx,
-                                                                );
-                                                            }
-                                                            ErrorAction::Retry => {
-                                                                if let Some(t) = act_target.as_ref()
-                                                                {
-                                                                    composer::retry_last(
-                                                                        t, index, window, cx,
-                                                                    );
-                                                                }
-                                                            }
+                                                Button::outline(
+                                                    ("assistant-error-action", index),
+                                                    btn_label,
+                                                    theme,
+                                                    scale,
+                                                )
+                                                .small()
+                                                .icon(btn_icon)
+                                                .on_click(move |_, window, cx| match action {
+                                                    ErrorAction::ChangeModel => {
+                                                        picker::open_picker(&act_owner, window, cx);
+                                                    }
+                                                    ErrorAction::Retry => {
+                                                        if let Some(t) = act_target.as_ref() {
+                                                            composer::retry_last(
+                                                                t, index, window, cx,
+                                                            );
                                                         }
-                                                    })
-                                                    .on_key_down(
-                                                        move |event: &KeyDownEvent, window, cx| {
-                                                            if matches!(
-                                                                event.keystroke.key.as_str(),
-                                                                "enter" | "space"
-                                                            ) && !event
-                                                                .keystroke
-                                                                .modifiers
-                                                                .modified()
-                                                            {
-                                                                match action {
-                                                                    ErrorAction::ChangeModel => {
-                                                                        picker::open_picker(
-                                                                            &key_owner, window, cx,
-                                                                        );
-                                                                    }
-                                                                    ErrorAction::Retry => {
-                                                                        if let Some(t) =
-                                                                            key_target.as_ref()
-                                                                        {
-                                                                            composer::retry_last(
-                                                                                t, index, window,
-                                                                                cx,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                                cx.stop_propagation();
-                                                            }
-                                                        },
-                                                    )
-                                                    .child(
-                                                        svg()
-                                                            .path(btn_icon)
-                                                            .size(px(tokens::ICON_SIZE_XS))
-                                                            .flex_none()
-                                                            .text_color(theme.muted),
-                                                    )
-                                                    .child(btn_label),
+                                                    }
+                                                }),
                                             ),
                                         )
                                     }),
