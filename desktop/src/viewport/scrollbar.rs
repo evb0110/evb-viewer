@@ -56,7 +56,7 @@ impl Viewer {
         // Between the foot of one row and the head of the next, the nearer wins.
         let gap = geometry.viewport_height / geometry.content_height.max(1.0);
         let row = ((at + gap / 2.0).floor().max(0.0) as usize).min(rows.saturating_sub(1));
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         let changed = row != self.view_mode.row_index(self.page, total);

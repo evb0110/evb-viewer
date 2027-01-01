@@ -1440,8 +1440,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     let label_col = if item.description.is_empty() {
-                        label_with_note(item.label.clone(), item.note.clone(), scale, colors.muted)
-                            .truncate()
+                        label_with_note(
+                            item.label.clone(),
+                            item.note.clone(),
+                            FONT_SIZE_SM,
+                            scale,
+                            colors.muted,
+                            window,
+                        )
+                        .truncate()
                     } else {
                         div()
                             .flex_1()
@@ -2288,24 +2295,34 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
     })
 }
 
-/// A row's label with its quiet `note` behind it, on one line.
+/// A row's label of `size` with its quiet `note` behind it, on one baseline.
 pub(crate) fn label_with_note(
     label: SharedString,
     note: SharedString,
+    size: f32,
     scale: f32,
     muted: gpui::Hsla,
+    window: &Window,
 ) -> gpui::Div {
     let row = div().flex_1().min_w_0();
     if note.is_empty() {
         return row.child(label);
     }
+    // Flex layout knows no baseline of a text, so the lines get one height and the note the rest.
+    let line = px(size * LINE_HEIGHT_TEXT * scale);
+    let text = window.text_system();
+    let font = text.resolve_font(&window.text_style().font());
+    let baseline = |size: f32| text.baseline_offset(font, px(size * scale), line);
     row.flex()
-        .items_baseline()
+        .items_end()
+        .line_height(line)
         .gap(px(SPACE_3XL * scale))
         .child(div().min_w_0().overflow_hidden().child(label))
         .child(
             div()
                 .flex_none()
+                .relative()
+                .top(baseline(size) - baseline(FONT_SIZE_XS))
                 .text_size(px(FONT_SIZE_XS * scale))
                 .text_color(muted)
                 .child(note),

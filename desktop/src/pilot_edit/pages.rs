@@ -17,7 +17,7 @@
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
     Error, PilotEdit, Removal, Slot,
-    combine::{FileLoss, pdf_losses},
+    combine::{FileLoss, named_unless_told, pdf_losses},
     combine_progress::Progress,
     ensure_directory, kinds, modified_at, store_error, write,
 };
@@ -240,6 +240,7 @@ fn preserve_page_error(op: &PageOp, error: Error) -> Error {
     if matches!(
         error.code.as_str(),
         "cancelled"
+            | "input"
             | "online-only"
             | "online-only-part"
             | "disk-full"
@@ -824,6 +825,10 @@ impl PageTicket {
                         }
                     })
                     .map_err(|error| match error {
+                        // A group of one does not know that other files come with it.
+                        Some(error) if group.len() == 1 => {
+                            preserve_page_error(&op, named_unless_told(error, sources, offset))
+                        }
                         Some(error) => preserve_page_error(&op, error),
                         None => Error::new("cancelled", "Cancelled"),
                     })?;
@@ -832,9 +837,8 @@ impl PageTicket {
                 originals.push(&group[0]);
                 // A single PDF passes through conversion unopened. Here we
                 // know exactly which file the engine was trying to read.
-                let pages = page_count(&path, stop).map_err(|error| {
-                    super::combine::classify_input_error(error, std::slice::from_ref(&path))
-                })?;
+                let pages = page_count(&path, stop)
+                    .map_err(|error| named_unless_told(error, sources, offset))?;
                 total = total
                     .checked_add(pages)
                     .ok_or_else(|| failed(&op, "Too many pages to insert"))?;

@@ -70,17 +70,11 @@ export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCom
             event.stopPropagation();
             return true;
         }
-        if (hasCommandShortcutModifiers(event) && event.ctrlKey && readShortcutKey(event) === 'y') {
-            const handled = options.surface.redo();
-            event.preventDefault();
-            event.stopPropagation();
-            if (handled instanceof Promise) {
-                void handled.catch((error) => BrowserLogger.warn('annotations', 'Keyboard history action failed', error));
-            }
-            return true;
-        }
-        if ((hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, { shift: true })) && readShortcutKey(event) === 'z') {
-            const handled = event.shiftKey ? options.surface.redo() : options.surface.undo();
+        const isCtrlY = hasCommandShortcutModifiers(event) && event.ctrlKey && readShortcutKey(event) === 'y';
+        const isCmdZ =
+            (hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, { shift: true })) && readShortcutKey(event) === 'z';
+        if (isCtrlY || isCmdZ) {
+            const handled = isCtrlY || event.shiftKey ? options.surface.redo() : options.surface.undo();
             if (handled instanceof Promise) {
                 event.preventDefault();
                 event.stopPropagation();

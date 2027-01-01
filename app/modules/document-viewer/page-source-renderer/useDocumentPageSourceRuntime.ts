@@ -989,6 +989,7 @@ export const useDocumentPageSourceRuntime = (options: {
             totalPages,
             viewportHeight: container.clientHeight,
             viewportWidth: container.clientWidth,
+            contentHeight: physicalScroll.origin.value + container.scrollHeight,
         });
         if (visiblePage && (forceProjection || visiblePage !== currentPage.value)) {
             chassisAuthority?.observePage(visiblePage);

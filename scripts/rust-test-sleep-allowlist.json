@@ -24,7 +24,6 @@
   "desktop/tests/roundtrip/writer.rs": 1,
   "desktop/updater/src/macos/handoff.rs": 1,
   "desktop/updater/src/macos/opening.rs": 1,
-  "desktop/updater/src/macos/successor.rs": 1,
   "desktop/updater/tests/macos_handoff.rs": 3,
   "desktop/updater/tests/windows_handoff.rs": 1,
   "desktop/updater/tests/windows_sys.rs": 4,

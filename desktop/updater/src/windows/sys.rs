@@ -121,15 +121,6 @@ fn processes() -> io::Result<Vec<(u32, String)>> {
     }
 }
 
-/// Whether an app of this name runs, in any folder. Its MCP proxies do not count.
-pub(super) fn is_running(executable: &str) -> io::Result<bool> {
-    Ok(processes()?.iter().any(|(pid, name)| {
-        name.eq_ignore_ascii_case(executable)
-            && !open_process(*pid, PROCESS_QUERY_LIMITED_INFORMATION)
-                .is_some_and(|process| runs_proxy(&process))
-    }))
-}
-
 fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
     // SAFETY: plain handle request; null on failure.
     owned(unsafe { OpenProcess(access, 0, pid) })

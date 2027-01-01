@@ -41,7 +41,7 @@ pub use color_picker::{
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
-pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState};
+pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState, tick};
 #[allow(unused_imports)]
 pub use evb_ui::choice::{
     Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
