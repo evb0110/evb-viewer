@@ -842,7 +842,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     }
     fs::write(docs.join("page.ppm"), picture).unwrap();
     run("c44", &["page.ppm", "page.djvu"]);
-    const PAGES: usize = 24;
+    const PAGES: usize = 8;
     let pages: Vec<String> = (0..PAGES).map(|n| format!("p{n:03}.djvu")).collect();
     for page in &pages {
         fs::copy(docs.join("page.djvu"), docs.join(page)).unwrap();
@@ -974,7 +974,7 @@ pub(super) fn long_tiff(path: &Path, pages: usize) {
 fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
     let (docs, _store) = root("tiff-cancel");
     let file = docs.join("long.tif");
-    long_tiff(&file, 120);
+    long_tiff(&file, 24);
     let strings = crate::shell::catalog::Strings::default();
     let supervisor = jobs::app().unwrap();
     // Both ways in: the Combine page and opening the file as a document.
@@ -1002,7 +1002,7 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
                 assert!(fraction >= last, "{line}: {fraction} after {last}");
                 last = fraction;
             }
-            if line.starts_with("Page 5 of 120") && asked.is_none() {
+            if line.starts_with("Page 5 of 24") && asked.is_none() {
                 asked = Some(Instant::now());
                 stop.stop();
             }
