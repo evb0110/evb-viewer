@@ -454,6 +454,24 @@ fn is_front_window(window: &Window, cx: &App) -> bool {
     }
 }
 
+/// macOS can start the app behind another one, and no log says when the reader last
+/// clicked, which may be why.
+#[cfg(all(not(test), target_os = "macos"))]
+pub(crate) fn log_first_front(cx: &mut App) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    let front = crate::workspace::session::front(cx).is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, cx| is_front_window(window, cx))
+            .unwrap_or(false)
+    });
+    // SAFETY: both are plain values: this login session, and a press of the left button.
+    let click = unsafe { CGEventSourceSecondsSinceLastEventType(0, 1) };
+    crate::app_log::info(&format!("first page front={front} last_click={click:.2}s"));
+}
+
 #[cfg(not(test))]
 fn present_native_window(window: &mut Window, cx: &mut App) {
     #[cfg(target_os = "macos")]

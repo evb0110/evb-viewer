@@ -891,6 +891,8 @@ pub(crate) fn page_ready(cx: &mut App) {
         cleanup(cx);
     }
     cx.defer(|cx| {
+        #[cfg(all(not(test), target_os = "macos"))]
+        crate::workspace::attention::log_first_front(cx);
         confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
