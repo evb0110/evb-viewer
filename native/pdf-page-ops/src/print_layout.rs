@@ -924,6 +924,15 @@ pub(crate) fn write_print_layout_path(
     Ok(report)
 }
 
+fn compose_load_policy(memory_mb: Option<usize>) -> PdfLoadPolicy {
+    let mut policy = PRINT_LAYOUT_LOAD_POLICY;
+    if let Some(mb) = memory_mb.or_else(evb_native_support::batch::host_available_memory_mb) {
+        policy.max_encoded_bytes = mb.saturating_mul(1 << 20) / 4;
+    }
+    policy
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compose<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -931,12 +940,14 @@ fn compose<S: ByteSource, W: Write>(
     parsed_view: PrintViewMode,
     parsed_orientation: PrintOrientation,
     export: Option<&ExportPlan>,
+    memory_mb: Option<usize>,
     sink: W,
 ) -> Result<(u32, Vec<u8>)> {
-    if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
+    let policy = compose_load_policy(memory_mb);
+    if len > policy.max_encoded_bytes() as u64 {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "PDF input exceeds the print-layout byte ceiling",
+            "PDF input exceeds available memory",
         ));
     }
     let len_usize = usize::try_from(len)?;
@@ -949,7 +960,7 @@ fn compose<S: ByteSource, W: Write>(
     })?;
     data.resize(len_usize, 0);
     source.read_at(0, &mut data).map_err(io_domain_error)?;
-    let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
+    let mut document = load_pdf_bytes_with_policy(&data, policy)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let source_pdf = SourcePdf::open_plaintext(data.as_slice(), len).ok();
     let source_reals = source_pdf.as_ref().map(SourcePdf::reals);
@@ -1003,6 +1014,7 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     len: u64,
     pages: &[u32],
     tail: &[u8],
+    memory_mb: Option<usize>,
     append_revision: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
     sink: W,
 ) -> Result<(u32, bool, Vec<u8>)> {
@@ -1020,6 +1032,7 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
             plan.view_mode,
             plan.orientation,
             Some(&plan),
+            memory_mb,
             sink,
         )?;
         return Ok((
@@ -1050,6 +1063,7 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
         parsed_view,
         parsed_orientation,
         None,
+        memory_mb,
         sink,
     )?;
     Ok((pages_out, true, report))
@@ -1643,6 +1657,7 @@ mod tests {
             pages,
             parsed_view,
             parsed_orientation,
+            None,
             None,
             sink,
         )

@@ -208,19 +208,21 @@ impl Print {
             return Err(Error::new("pages", "Invalid print selection"));
         }
         let (source, snapshot) = source.layout_input(stop)?;
-        let (pdf, _) =
-            export.selected_pdf(&source, snapshot, Default::default(), stop, progress)?;
-        pdf.compose(
-            &source,
-            &export.pages,
-            self.payload().into(),
-            stop,
-            progress,
-        )
-        .map(|(prepared, _)| Prepared {
-            actual_size: self.at_actual_size(),
-            ..prepared
-        })
+        export
+            .compose_pdf(
+                &source,
+                snapshot,
+                Default::default(),
+                self.layout,
+                self.payload().into(),
+                group_budget(crate::ledger::host_available_memory_or_last()),
+                stop,
+                progress,
+            )
+            .map(|(prepared, _)| Prepared {
+                actual_size: self.at_actual_size(),
+                ..prepared
+            })
     }
 }
 
@@ -430,24 +432,33 @@ impl Export {
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
         let (source, snapshot) = source.layout_input(stop)?;
-        let (pdf, _) = self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
-        self.compose_layout(pdf, layout, &source, stop, progress)
+        self.compose_layout(snapshot, layout, &source, stop, progress)
+            .map(|(prepared, _)| prepared)
     }
 
     fn compose_layout(
         &self,
-        pdf: Pdf,
+        snapshot: Arc<snapshot::Snapshot>,
         layout: PdfLayout,
         source: &Source,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<Prepared, Error> {
+    ) -> Result<(Prepared, super::ConversionReport), Error> {
         let payload = if layout.imposed() || layout.marks {
             layout.payload()
         } else {
             json!("single auto")
         };
-        let (mut prepared, _) = pdf.compose(source, &self.pages, payload, stop, progress)?;
+        let (mut prepared, report) = self.compose_pdf(
+            source,
+            snapshot,
+            layout.extras,
+            layout.print.layout,
+            payload,
+            group_budget(crate::ledger::host_available_memory_or_last()),
+            stop,
+            progress,
+        )?;
         if layout.expected.is_some_and(|n| n != prepared.sheets) {
             return Err(Error::new("protocol", "Unexpected output count"));
         }
@@ -458,7 +469,121 @@ impl Export {
                 prepared.warnings.first().map_or(0, |w| w.page),
             ));
         }
-        Ok(prepared)
+        Ok((prepared, report))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_pdf(
+        &self,
+        source: &Source,
+        snapshot: Arc<snapshot::Snapshot>,
+        extras: super::ExtractOptions,
+        mode: ViewMode,
+        payload: Value,
+        budget: u64,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Prepared, super::ConversionReport), Error> {
+        snapshot::check(stop)?;
+        if !valid_pages(&self.pages, source.total) {
+            return Err(Error::new("pages", "Invalid print selection"));
+        }
+        let invalid = || Error::new("protocol", "Incomplete print layout");
+        let total_sheets = grouping::Groups::new(self.pages.len(), mode, false).len;
+        let grouped =
+            payload != "single auto" && payload["renderPreview"] != true && total_sheets > 1;
+        let (pdf, report, expected, local) = if grouped
+            && source.components.is_none()
+            && fs::metadata(&snapshot.inputs[0])?.len() > budget
+        {
+            (
+                Pdf::Original(snapshot),
+                Default::default(),
+                source.total,
+                None,
+            )
+        } else {
+            let (pdf, report) = self.selected_pdf(source, snapshot, extras, stop, progress)?;
+            if !grouped || fs::metadata(pdf.path())?.len() <= budget {
+                return Ok((
+                    pdf.compose(source, &self.pages, payload, stop, progress)?.0,
+                    report,
+                ));
+            }
+            let pages: Vec<u32> = (1..=self.pages.len() as u32).collect();
+            (pdf, report, pages.len() as u32, Some(pages))
+        };
+        let (input, source_pages) = (pdf.path(), local.as_deref().unwrap_or(&self.pages));
+        if page_count(input, stop)? != expected {
+            return Err(Error::new(
+                "revision",
+                "The document changed. Nothing was written.",
+            ));
+        }
+        let bytes = fs::metadata(input)?.len().max(1);
+        let mut step = ((total_sheets as u128 * budget as u128) / bytes as u128)
+            .clamp(1, total_sheets as u128) as usize;
+        let (mut sheet, mut omitted, mut warnings, mut parts) = (0, 0u32, Vec::new(), Vec::new());
+        let mut quiet = |_, _| {};
+        while sheet < total_sheets {
+            snapshot::check(stop)?;
+            let mut n = step.min(total_sheets - sheet);
+            let (end, range, chunk) = loop {
+                let end = sheet + n;
+                let range = sheet_page_range(self.pages.len(), mode, sheet, end);
+                let pages = &source_pages[range.clone()];
+                let job = json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":pages,"payload":{"includeAttachments":false,"includeMetadata":false}}});
+                let (chunk, _) =
+                    run_job(source.owner, vec![input.to_owned()], job, stop, &mut quiet)?;
+                snapshot::check(stop)?;
+                if page_count(&chunk.path, stop)? != pages.len() as u32 {
+                    return Err(Error::new(
+                        "extract",
+                        "The new PDF did not reopen as expected",
+                    ));
+                }
+                if fs::metadata(&chunk.path)?.len() <= budget || n == 1 {
+                    break (end, range, chunk);
+                }
+                n = (n / 2).max(1);
+                step = n;
+            };
+            let count = (end - sheet) as u32;
+            let (prepared, _) = Pdf::Generated(chunk).compose(
+                source,
+                &self.pages[range.clone()],
+                group_payload(&payload, mode, sheet),
+                stop,
+                &mut quiet,
+            )?;
+            let (Pdf::Generated(composed), true) = (prepared.pdf, prepared.sheets == count) else {
+                return Err(invalid());
+            };
+            omitted = omitted.saturating_add(prepared.omitted);
+            warnings.extend(prepared.warnings.into_iter().take(32 - warnings.len()));
+            parts.push((composed, count));
+            if parts.len() >= 32 {
+                fold_parts(source.owner, &mut parts, stop)?;
+            }
+            sheet = end;
+            progress(range.end as u32, self.pages.len() as u32);
+        }
+        fold_parts(source.owner, &mut parts, stop)?;
+        let (merged, sheets) = parts.pop().ok_or_else(invalid)?;
+        snapshot::check(stop)?;
+        Ok((
+            Prepared {
+                attempt: None,
+                layout: true,
+                actual_size: false,
+                pdf: Pdf::Generated(merged),
+                title: source.destination.clone(),
+                sheets,
+                omitted,
+                warnings,
+            },
+            report,
+        ))
     }
 
     pub(super) fn save_layout(
@@ -476,20 +601,18 @@ impl Export {
                 || snapshot.edited
                 || !source.originals.is_empty())
                 && snapshot.signature_warning(stop)?;
-            let (file, mut report) =
-                self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
-            report.signature_warning = warn;
             if layout.imposed() || layout.marks {
+                let (prepared, mut report) =
+                    self.compose_layout(snapshot, layout, &source, stop, progress)?;
+                report.signature_warning = warn;
                 // Composed sheets are already described as non-editable.
                 report.losses.clear();
-                Ok((
-                    self.compose_layout(file, layout, &source, stop, progress)?
-                        .pdf,
-                    report,
-                ))
+                Ok((prepared.pdf, report))
             } else {
-                let count = engine::read_page_sizes_cancellable(file.path(), &|| stop.stopped())?
-                    .page_count;
+                let (file, mut report) =
+                    self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
+                report.signature_warning = warn;
+                let count = page_count(file.path(), stop)?;
                 if count as usize != self.pages.len() || layout.expected.is_some_and(|n| n != count)
                 {
                     return Err(Error::new("protocol", "Unexpected output count"));
@@ -519,6 +642,65 @@ impl Export {
             }
         }
     }
+}
+
+/// Target size for one composed-print group, sized from available memory.
+fn group_budget(available: Option<u64>) -> u64 {
+    available.map_or(256 << 20, |bytes| (bytes / 8).clamp(32 << 20, 768 << 20))
+}
+
+fn page_count(path: &Path, stop: &Stop) -> Result<u32, Error> {
+    Ok(engine::read_page_sizes_cancellable(path, &|| stop.stopped())?.page_count)
+}
+
+fn sheet_page_range(
+    total: usize,
+    mode: ViewMode,
+    start: usize,
+    end: usize,
+) -> std::ops::Range<usize> {
+    let at = |s: usize| match (s, mode) {
+        (0, _) => 0,
+        (_, ViewMode::Single) => s.min(total),
+        (_, ViewMode::Facing) => s.saturating_mul(2).min(total),
+        (_, ViewMode::FacingFirstSingle) => s.saturating_mul(2).saturating_sub(1).min(total),
+    };
+    at(start)..at(end)
+}
+
+fn group_payload(payload: &Value, mode: ViewMode, start_sheet: usize) -> Value {
+    if mode != ViewMode::FacingFirstSingle || start_sheet == 0 {
+        return payload.clone();
+    }
+    match payload {
+        Value::String(text) => Value::String(text.replacen("facing-first-single ", "facing ", 1)),
+        Value::Object(map) => {
+            let mut map = map.clone();
+            map.insert("viewMode".into(), json!("facing"));
+            Value::Object(map)
+        }
+        other => other.clone(),
+    }
+}
+
+fn fold_parts(owner: u64, parts: &mut Vec<(Output, u32)>, stop: &Stop) -> Result<(), Error> {
+    if parts.len() <= 1 {
+        return Ok(());
+    }
+    let expected: u32 = parts.iter().map(|(_, n)| *n).sum();
+    let inputs: Vec<_> = parts.drain(..).map(|(output, _)| output).collect();
+    let paths = inputs.iter().map(|output| output.path.clone()).collect();
+    let job = json!({"kind": "pdf-operation", "options": {"operation": "mergePages"}});
+    let (output, report) = run_job(owner, paths, job, stop, &mut |_, _| {})?;
+    snapshot::check(stop)?;
+    if report["bytes"] != fs::metadata(&output.path)?.len()
+        || report["pageCount"] != expected
+        || page_count(&output.path, stop)? != expected
+    {
+        return Err(Error::new("protocol", "Incomplete print layout"));
+    }
+    parts.push((output, expected));
+    Ok(())
 }
 
 type SheetPreview = (engine::PreviewSheet, Option<image::RgbaImage>);
@@ -1012,5 +1194,195 @@ mod tests {
         }
         crate::jobs::cleanup_done();
         assert!(inputs.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn group_plan_maps_sheets_and_payloads() {
+        assert_eq!(group_budget(None), 256 << 20);
+        assert_eq!(group_budget(Some(128 << 20)), 32 << 20);
+        assert_eq!(group_budget(Some(1024 << 20)), 128 << 20);
+        assert_eq!(group_budget(Some(8192 << 20)), 768 << 20);
+
+        assert_eq!(sheet_page_range(5, ViewMode::Single, 1, 4), 1..4);
+        assert_eq!(sheet_page_range(5, ViewMode::Facing, 0, 2), 0..4);
+        assert_eq!(sheet_page_range(5, ViewMode::Facing, 2, 3), 4..5);
+        assert_eq!(sheet_page_range(5, ViewMode::FacingFirstSingle, 0, 1), 0..1);
+        assert_eq!(sheet_page_range(5, ViewMode::FacingFirstSingle, 0, 2), 0..3);
+        assert_eq!(sheet_page_range(5, ViewMode::FacingFirstSingle, 1, 3), 1..5);
+        assert_eq!(sheet_page_range(6, ViewMode::FacingFirstSingle, 2, 4), 3..6);
+
+        let legacy = json!("facing-first-single landscape");
+        assert_eq!(
+            group_payload(&legacy, ViewMode::FacingFirstSingle, 0),
+            legacy
+        );
+        assert_eq!(
+            group_payload(&legacy, ViewMode::FacingFirstSingle, 1),
+            json!("facing landscape")
+        );
+        let plan = json!({"choice":"all","viewMode":"facing-first-single","direction":"rtl"});
+        assert_eq!(group_payload(&plan, ViewMode::FacingFirstSingle, 0), plan);
+        assert_eq!(
+            group_payload(&plan, ViewMode::FacingFirstSingle, 2)["viewMode"],
+            json!("facing")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn grouped_composition_matches_single_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: String| {
+            offsets.push(bytes.len());
+            let id = offsets.len() - 1;
+            bytes.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+            id
+        };
+        push_obj("<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: Vec<String> = (0..5).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
+        push_obj(format!(
+            "<< /Type /Pages /Kids [{}] /Count 5 >>",
+            kids.join(" ")
+        ));
+        for index in 0..5u32 {
+            let page_id = 3 + index * 2;
+            let content_id = page_id + 1;
+            let width = 200 + index * 20;
+            push_obj(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 300] /Contents {content_id} 0 R >>"
+            ));
+            let stream = format!("{} 40 40 80 re f", 20 + index * 25);
+            push_obj(format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ));
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for offset in &offsets[1..] {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        let path = root.join("five.pdf");
+        fs::write(&path, bytes).unwrap();
+
+        let stop = Stop::default();
+        let cases = [
+            (
+                vec![1, 2, 3, 4, 5],
+                ViewMode::Facing,
+                json!("facing auto"),
+                3u32,
+            ),
+            (
+                vec![1, 2, 3, 4, 5],
+                ViewMode::FacingFirstSingle,
+                json!("facing-first-single auto"),
+                3u32,
+            ),
+            (
+                vec![1, 2, 3, 4, 5],
+                ViewMode::FacingFirstSingle,
+                PdfLayout {
+                    print: Print {
+                        layout: ViewMode::FacingFirstSingle,
+                        ..Default::default()
+                    },
+                    direction: Direction::Rtl,
+                    ..Default::default()
+                }
+                .payload(),
+                3u32,
+            ),
+            (
+                vec![1, 3, 4, 5],
+                ViewMode::Facing,
+                PdfLayout {
+                    print: Print {
+                        layout: ViewMode::Facing,
+                        ..Default::default()
+                    },
+                    direction: Direction::Ttb,
+                    paper: Paper::A4,
+                    ..Default::default()
+                }
+                .payload(),
+                2u32,
+            ),
+        ];
+        for (pages, mode, payload, expected_sheets) in cases {
+            let mut source = super::super::tests::local_source(&root, path.clone());
+            source.total = 5;
+            let export = Export {
+                format: Format::Pdf,
+                pages,
+                conversion: Conversion::Original,
+                bookmarks: false,
+            };
+            let (source, snapshot) = source.layout_input(&stop).unwrap();
+            let (single, _) = export
+                .compose_pdf(
+                    &source,
+                    snapshot.clone(),
+                    Default::default(),
+                    mode,
+                    payload.clone(),
+                    u64::MAX,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            let (grouped, _) = export
+                .compose_pdf(
+                    &source,
+                    snapshot,
+                    Default::default(),
+                    mode,
+                    payload,
+                    1,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(single.sheets, expected_sheets);
+            assert_eq!(grouped.sheets, expected_sheets);
+            let single_sizes = engine::read_page_sizes(single.pdf.path()).unwrap();
+            let grouped_sizes = engine::read_page_sizes(grouped.pdf.path()).unwrap();
+            assert_eq!(single_sizes.page_count, expected_sheets);
+            assert_eq!(grouped_sizes.page_count, expected_sheets);
+            for sheet in 1..=expected_sheets {
+                let s = &single_sizes.pages[sheet as usize - 1];
+                let g = &grouped_sizes.pages[sheet as usize - 1];
+                assert!((s.width_points - g.width_points).abs() < 0.01);
+                assert!((s.height_points - g.height_points).abs() < 0.01);
+                let s_img = crate::pilot_edit::optimize::render_preview(
+                    single.pdf.path(),
+                    sheet,
+                    s,
+                    &|| false,
+                )
+                .unwrap();
+                let g_img = crate::pilot_edit::optimize::render_preview(
+                    grouped.pdf.path(),
+                    sheet,
+                    g,
+                    &|| false,
+                )
+                .unwrap();
+                assert_eq!(s_img.image, g_img.image);
+            }
+        }
+        crate::jobs::cleanup_done();
     }
 }
