@@ -333,27 +333,16 @@
                                 :key="side.key"
                                 :label="side.label"
                             >
-                                <div
-                                    class="scan-cleanup-unit-field"
-                                    :style="{ '--scan-cleanup-value-chars': String(side.value ?? '').length }"
-                                >
-                                    <AppInputNumber
-                                        :model-value="side.value"
-                                        :data-margin-side="side.key"
-                                        density="compact"
-                                        :min="0"
-                                        :max="SCAN_CLEANUP_MARGIN_MAX_MM"
-                                        :step="1"
-                                        @change="handleMarginChange(side.key, $event)"
-                                        @update:model-value="emitMargin(side.key, $event)"
-                                    />
-                                    <span
-                                        v-if="side.value !== null"
-                                        class="scan-cleanup-unit-suffix"
-                                        aria-hidden="true"
-                                        >{{ t('crop.unitMillimeters') }}</span
-                                    >
-                                </div>
+                                <AppInputNumber
+                                    :model-value="side.value"
+                                    :data-margin-side="side.key"
+                                    density="compact"
+                                    :min="0"
+                                    :max="SCAN_CLEANUP_MARGIN_MAX_MM"
+                                    :step="1"
+                                    @change="handleMarginChange(side.key, $event)"
+                                    @update:model-value="emitMargin(side.key, $event)"
+                                />
                             </AppFormField>
                         </div>
                     </div>

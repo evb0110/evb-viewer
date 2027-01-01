@@ -2757,6 +2757,11 @@ watch(
 
 .preview-error-disclosure {
     font-size: var(--app-text-size-body-sm);
+    text-align: center;
+}
+
+.preview-error-detail {
+    text-align: start;
 }
 
 .preview-error-disclosure > summary {
