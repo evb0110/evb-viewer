@@ -3380,8 +3380,9 @@ fn new_files_in_a_folder_replace_nothing_and_skip_what_belongs_to_no_part() {
         length,
     };
     let parts = [part(0, 3), part(5, 6)];
-    let written =
+    let (written, lost_rights) =
         Destination::publish_to(targets, &b.store, &b.output, &parts, None, &|| Ok(())).unwrap();
+    assert!(!lost_rights);
     let read = |path: &PathBuf| fs::read(path).unwrap();
     assert_eq!(
         written.iter().map(read).collect::<Vec<_>>(),
