@@ -166,23 +166,39 @@ impl SharedDocument {
         self.originals().iter().any(|own| own.matches(path, fact))
     }
 
-    /// The name Save As proposes: the document's own, except where that would invite writing over a file
-    /// that should stay. A repaired copy that may lack pages leaves its damaged original, and a protected
-    /// PDF is saved without its protection.
-    pub fn save_as_name(&self) -> Option<String> {
+    /// Plans the name Save As proposes without disk I/O. `Some(path)` asks a worker for a free `(copy)` name.
+    pub fn save_as_name_plan(&self) -> Option<(Option<PathBuf>, String)> {
         let name = pdf_name(&self.destination())?;
-        let other = if self.pages_missing {
-            name_with_suffix(&name, "-repaired").ok()
-        } else if self.protected || self.requires_save_as {
-            self.published_path().and_then(|path| {
-                let own = path.to_owned();
-                reach::within(path, reach::BRIEF, move || copy_name(&own))
-                    .unwrap_or_else(|| name_with_suffix(&name, " (copy)").ok())
-            })
-        } else {
-            None
-        };
-        Some(other.unwrap_or(name))
+        if self.pages_missing {
+            return Some((None, name_with_suffix(&name, "-repaired").unwrap_or(name)));
+        }
+        if (self.protected || self.requires_save_as)
+            && let Some(own) = self.published_path().map(Path::to_owned)
+        {
+            let fallback = name_with_suffix(&name, " (copy)").unwrap_or(name);
+            return Some((Some(own), fallback));
+        }
+        Some((None, name))
+    }
+
+    pub fn resolve_save_as_name(own: PathBuf, fallback: String) -> String {
+        copy_name(&own).unwrap_or(fallback)
+    }
+
+    #[cfg(test)]
+    pub fn save_as_name(&self) -> Option<String> {
+        let (own, fallback) = self.save_as_name_plan()?;
+        Some(match own {
+            Some(p) => {
+                let probe = p.clone();
+                let quick = fallback.clone();
+                reach::within(&probe, reach::BRIEF, move || {
+                    Self::resolve_save_as_name(p, fallback)
+                })
+                .unwrap_or(quick)
+            }
+            None => fallback,
+        })
     }
 
     /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes

@@ -6039,3 +6039,69 @@ fn unedited_picture_ctrl_s_opens_save_dialog_while_clean_signed_or_protected_pdf
         let _ = fs::remove_dir_all(pdf_dir);
     }
 }
+
+#[gpui::test]
+fn cancelled_save_as_remembers_copy_intent_and_protected_name_probes_off_window_thread(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::{Duration, Instant};
+
+    // 1. Cancelling Save As or hitting it while busy remembers copy intent (`unresolved_copy`).
+    let (dir, view, vcx) = editable_tab("cancel-remembers-copy", cx);
+    let shared = vcx.read(|cx| view.read(cx).shared().unwrap().clone());
+    vcx.update(|_, cx| {
+        assert!(!shared.read(cx).unresolved_copy);
+        view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx));
+    });
+    vcx.run_until_parked();
+    assert!(vcx.did_prompt_for_new_path());
+    vcx.simulate_new_path_selection(|_| None);
+    vcx.run_until_parked();
+    assert!(vcx.read(|cx| shared.read(cx).unresolved_copy));
+    vcx.update(|_, cx| shared.update(cx, |doc, cx| doc.clear_save_failure(cx)));
+    assert!(!vcx.read(|cx| shared.read(cx).unresolved_copy));
+    // Refused because another Save As picker is already open also remembers copy intent.
+    vcx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.busy = Some(BusyKind::Saving);
+            viewer.save_as_with_receipt(None, cx);
+            viewer.editor.busy = None;
+        });
+    });
+    assert!(vcx.read(|cx| shared.read(cx).unresolved_copy));
+    let _ = fs::remove_dir_all(dir);
+
+    // 2. Protected Save As does not block the window thread when the file's folder hangs.
+    cx.executor().allow_parking();
+    let (pdir, pview, pvcx) = editable_tab("protected-off-thread", cx);
+    let pshared = pvcx.read(|cx| pview.read(cx).shared().unwrap().clone());
+    let source = pvcx.read(|cx| pshared.read(cx).destination());
+    pvcx.update(|_, cx| {
+        pshared.update(cx, |doc, _| doc.protected = true);
+    });
+    let mut lanes = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(60));
+    lanes.hold(source);
+    let started = Instant::now();
+    pvcx.update(|_, cx| {
+        pview.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx));
+    });
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "window thread must return immediately while protected copy name probes"
+    );
+    assert_eq!(
+        pvcx.read(|cx| pview.read(cx).editor.busy),
+        Some(BusyKind::Picker)
+    );
+    pvcx.executor()
+        .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
+    pvcx.run_until_parked();
+    assert!(
+        pvcx.did_prompt_for_new_path(),
+        "fallback (copy) prompt must open after BRIEF without hanging the window thread"
+    );
+    pvcx.simulate_new_path_selection(|_| None);
+    pvcx.run_until_parked();
+    lanes.release();
+    let _ = fs::remove_dir_all(pdir);
+}

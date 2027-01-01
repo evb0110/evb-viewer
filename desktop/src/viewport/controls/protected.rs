@@ -943,6 +943,11 @@ impl Viewer {
             }
             return;
         }
+        if notice.copy
+            && let Some(shared) = self.shared().cloned()
+        {
+            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+        }
         self.record(json!({"event": "save-cancelled"}));
         self.settle_close(false, cx);
     }

@@ -2526,17 +2526,45 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         }
-        if self.editor.busy() {
-            self.settle_close(false, cx);
-            return;
-        }
         let Some(shared) = self.shared().cloned() else {
             self.settle_close(false, cx);
             return;
         };
+        if self.editor.busy() {
+            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+            self.settle_close(false, cx);
+            return;
+        }
         let source = shared.read(cx).destination();
         let directory = crate::output::folder(&source);
-        let name = shared.read(cx).save_as_name();
+        let plan = shared.read(cx).save_as_name_plan();
+        if let Some((Some(own), fallback)) = plan {
+            let (tx, destination) = futures::channel::oneshot::channel();
+            let turn = receipt.as_ref().map(|r| r.turn.clone());
+            self.pick_save_as_from(destination, changed, receipt, cx);
+            let chooser = shared.read(cx).current_chooser();
+            cx.spawn(async move |this, cx| {
+                let name = resolve_copy_name(own, fallback, cx.background_executor()).await;
+                let current = this
+                    .read_with(cx, |v, cx| {
+                        v.shared() == Some(&shared)
+                            && turn.as_ref().is_none_or(|t| v.agent_current(t, cx))
+                            && shared.read(cx).is_newest_chooser(chooser)
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    let _ = tx.send(Ok(None));
+                    return;
+                }
+                let rx = cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&name)));
+                if let Ok(choice) = rx.await {
+                    let _ = tx.send(choice);
+                }
+            })
+            .detach();
+            return;
+        }
+        let name = plan.map(|(_, name)| name);
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.pick_save_as_from(destination, changed, receipt, cx);
     }
@@ -2548,14 +2576,15 @@ impl Viewer {
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
-            self.settle_close(false, cx);
-            return;
-        }
         let Some(shared) = self.shared().cloned() else {
             self.settle_close(false, cx);
             return;
         };
+        if self.editor.busy() {
+            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+            self.settle_close(false, cx);
+            return;
+        }
         let mut chooser = shared.update(cx, |doc, cx| doc.open_chooser(&self.tab.id, cx));
         self.editor.busy = Some(BusyKind::Picker);
         // Asked again after a refusal, which stays on view.
@@ -2642,6 +2671,9 @@ impl Viewer {
                         viewer.pick_save_as(picked, receipt.take(), cx);
                     }
                     Ok(None) => {
+                        if is_newest {
+                            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+                        }
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err("Save As cancelled.".into()));
                         }
@@ -2671,7 +2703,11 @@ impl Viewer {
             }
             return self.settle_close(false, cx);
         }
-        if self.editor.busy() || self.shared().is_none() {
+        let Some(shared) = self.shared().cloned() else {
+            return self.settle_close(false, cx);
+        };
+        if self.editor.busy() {
+            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
             return self.settle_close(false, cx);
         }
         let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -2689,21 +2725,23 @@ impl Viewer {
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
-            return self.settle_close(false, cx);
-        }
         let Some(shared) = self.shared().cloned() else {
             return self.settle_close(false, cx);
         };
+        if self.editor.busy() {
+            shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+            return self.settle_close(false, cx);
+        }
         let chooser = shared.update(cx, |document, cx| document.open_chooser(&self.tab.id, cx));
-        let name = {
+        let (plan, fallback_name) = {
             let shared = shared.read(cx);
-            shared.save_as_name().or_else(|| {
-                let file = shared.destination();
-                Some(file.file_name()?.to_string_lossy().into_owned())
-            })
+            let plan = shared.save_as_name_plan();
+            let fallback = shared
+                .destination()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            (plan, fallback)
         };
-        let name = name.unwrap_or_else(|| "document.pdf".into());
         self.editor.busy = Some(BusyKind::Picker);
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
@@ -2711,6 +2749,17 @@ impl Viewer {
                 Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
                 Ok(Err(error)) => Err(Error::new("dialog", error)),
                 Err(error) => Err(Error::new("dialog", error)),
+            };
+            let name = if matches!(folder, Ok(Some(_))) {
+                match plan {
+                    Some((Some(own), fallback)) => {
+                        resolve_copy_name(own, fallback, cx.background_executor()).await
+                    }
+                    Some((None, fallback)) => fallback,
+                    None => fallback_name.unwrap_or_else(|| "document.pdf".into()),
+                }
+            } else {
+                String::new()
             };
             if !this
                 .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
@@ -2759,6 +2808,11 @@ impl Viewer {
             }
             // The refusal stays, with its way out.
             Ok(None) => {
+                if let Some(shared) = self.shared().cloned()
+                    && shared.read(cx).is_newest_chooser(chooser)
+                {
+                    shared.update(cx, |doc, cx| doc.remember_copy_intent(cx));
+                }
                 if let Some(receipt) = receipt {
                     receipt.finish(Err("Save As cancelled.".into()));
                 }
@@ -3158,6 +3212,23 @@ impl Viewer {
             }
         })
         .detach();
+    }
+}
+
+/// Resolves a free `(copy)` filename beside `own` off the window thread, falling back on a silent drive.
+async fn resolve_copy_name(
+    own: std::path::PathBuf,
+    fallback: String,
+    executor: &gpui::BackgroundExecutor,
+) -> String {
+    use futures::FutureExt as _;
+    let quick = fallback.clone();
+    let work = files::run(own.clone(), executor, move || {
+        crate::workspace::document::SharedDocument::resolve_save_as_name(own, fallback)
+    });
+    futures::select_biased! {
+        name = work.fuse() => name,
+        () = executor.timer(crate::store::reach::BRIEF).fuse() => quick,
     }
 }
 

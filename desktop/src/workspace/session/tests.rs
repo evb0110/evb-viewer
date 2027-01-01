@@ -20657,3 +20657,22 @@ fn modal_dialog_in_split_covers_sidebar_and_both_halves_and_closes_on_outside_cl
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn add_lasting_notice_waits_for_next_front_window(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(test_session);
+    cx.update(|cx| {
+        assert!(front(cx).is_none());
+        add_lasting_notice("Saved without recovered metadata".into(), cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(front).expect("workspace window opened");
+    let notices = cx.read(|cx| handle.read(cx).unwrap().notice_texts());
+    assert!(
+        notices
+            .iter()
+            .any(|n| n == "Saved without recovered metadata"),
+        "queued lasting notice must appear on the next front window: {notices:?}"
+    );
+}
