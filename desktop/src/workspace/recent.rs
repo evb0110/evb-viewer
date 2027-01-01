@@ -183,6 +183,12 @@ impl Entry {
         self.availability != Availability::Present
     }
 
+    /// The page a reader past the first one stopped at, and how many there were.
+    pub fn stopped_at(&self) -> Option<(usize, usize)> {
+        let view = &self.reading_view.as_ref()?.view;
+        (view.current_page > 1).then_some((view.current_page, view.page_count))
+    }
+
     /// Show the last two directories, extending the suffix for equal
     /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
