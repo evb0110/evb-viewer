@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TScanCleanupLayoutClassification, TScanCleanupPageLayoutOverride } from '@contracts/scan-cleanup/domain';
 import { createScanCleanupPageOverride, getScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import { estimateScanCleanupOutputPages } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import sharedCases from '../../../../../native/protocol-fixtures/scan-output-halves.json';
+import sharedCases from '../../../../../desktop/tests/fixtures/scan-output-halves.json';
 
 describe('Scan Cleanup output estimate', () => {
     it('stays an estimate while a page that differs from a fixed Copy to All default has no verdict', () => {

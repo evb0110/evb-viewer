@@ -243,8 +243,7 @@ export function estimateScanCleanupOutputPages(
     }
     splits ||= defaultResolution.count > 1 && fixedPages.size < pageCount;
     const unresolved =
-        fixedAutomaticPagesMissingClassification ||
-        (defaultResolution.automatic && classifiedAutomaticPages < pageCount - fixedPages.size);
+        fixedAutomaticPagesMissingClassification || (defaultResolution.automatic && classifiedAutomaticPages < pageCount - fixedPages.size);
     return {
         exact: options.skipBlankPages !== true && !unresolved,
         maySplit: splits || unresolved,

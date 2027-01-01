@@ -5417,7 +5417,7 @@ fn a_cleanup_makes_the_halves_the_apps_count() -> Result<(), Box<dyn std::error:
     let two_pages = annotated_spread([hidden(), hidden(), hidden(), hidden()]);
     let single = build_vector_pages_pdf(&[(144., 216., "0 g 30 30 60 90 re f".to_owned())]);
     let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../protocol-fixtures/scan-output-halves.json"
+        "../../../desktop/tests/fixtures/scan-output-halves.json"
     ))?;
     for case in cases.as_array().unwrap() {
         let source = match case["classification"].as_str() {

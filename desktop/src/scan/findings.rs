@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn output_halves_match_the_cases_shared_with_the_engine_and_the_web() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../native/protocol-fixtures/scan-output-halves.json"
+            "../../tests/fixtures/scan-output-halves.json"
         ))
         .unwrap();
         for case in cases.as_array().unwrap() {
