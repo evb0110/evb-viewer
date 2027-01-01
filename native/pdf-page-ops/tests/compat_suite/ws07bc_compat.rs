@@ -951,6 +951,21 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
         "Expected masked password in pdftotext: {txt:?}"
     );
 
+    // Duplicate exports can't select two independent buttons, even without /AP.
+    doc.get_dictionary_mut(radio_parent).unwrap().set(
+        "Opt",
+        vec![
+            Object::string_literal("OptionB"),
+            Object::string_literal("OptionB"),
+        ],
+    );
+    doc.save(&inp).unwrap();
+    let duplicate = temp_path("l38-duplicates", "pdf");
+    let res = run_print_layout(&inp, &duplicate, "single", "landscape");
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
+    assert_eq!(report["omittedAnnotationCount"], 39);
+    assert_eq!(report["warnings"][0]["reason"], "ambiguous-widget-state");
+    let _ = remove_file(duplicate);
     let _ = remove_file(inp);
     let _ = remove_file(out);
 }

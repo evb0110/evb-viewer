@@ -479,7 +479,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     for (index, editor) in editors.iter().enumerate() {
         let page_number = mutation_page_number(editor.page_index)?;
         let page_id = page_resolver.page_id(document, page_number)?;
-        page_index(
+        let page = page_index(
             &mut annotation_indexes,
             document,
             page_id,
@@ -489,11 +489,17 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let mut rect = validate_text_box_rect(editor, page_view)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let name = text_box_name(editor);
-        let target = resolve_text_box_target(document, page_id, editor)?.or_else(|| {
-            annotation_indexes
-                .get(&page_id)
-                .and_then(|index| index.first_free_text_named(&name))
-        });
+        let target = if let Some(id) = &editor.annotation_id {
+            let id = parse_pdf_object_ref(id).ok_or("Invalid imported FreeText annotation id")?;
+            if !page.annotation_refs.contains(&id) {
+                return Err(
+                    "Imported FreeText annotation is not owned by the requested page".into(),
+                );
+            }
+            Some(id)
+        } else {
+            page.first_free_text_named(&name)
+        };
         if let Some(annotation_ref) = target {
             listing
                 .get_or_init(|| AnnotationListing::new(document))
@@ -533,10 +539,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
                     &editor.stable_key,
                     annotation_ref,
                 );
-                annotation_indexes
-                    .get_mut(&page_id)
-                    .expect("Text box page is indexed")
-                    .append_free_text_without_popup(&name, annotation_ref);
+                page.append_free_text_without_popup(&name, annotation_ref);
             }
             continue;
         }
@@ -585,10 +588,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
         );
         document.put_object(annotation_ref, Object::Dictionary(dict));
         report_annotation_identity_binding(identity_bindings, &editor.stable_key, annotation_ref);
-        annotation_indexes
-            .get_mut(&page_id)
-            .expect("FreeText editor pages are indexed before mutation")
-            .append_free_text_without_popup(&name, annotation_ref);
+        page.append_free_text_without_popup(&name, annotation_ref);
     }
     fonts.embed(document, &crate::text_box_font::FONTS)?;
     for (page_id, index) in annotation_indexes {
@@ -658,7 +658,7 @@ pub(crate) fn validate_text_box_targets(
             find_annotation_page_from_annots(document, id)?
         };
         let dict = document.dictionary(id)?;
-        if annotation_subtype(dict) != "freetext" {
+        if !annotation_subtype_name(document, dict).eq_ignore_ascii_case("FreeText") {
             return Err("Imported FreeText target is not a FreeText annotation".into());
         }
         listing
@@ -713,34 +713,6 @@ pub(crate) fn validate_text_box_targets(
         .map_err(|reason| format!("FreeText target {}R{} is read-only: {reason}", id.0, id.1))?;
     }
     Ok(translations)
-}
-
-fn resolve_text_box_target(
-    document: &impl PdfObjectSource,
-    page_id: ObjectId,
-    editor: &TextBoxMutation,
-) -> Result<Option<ObjectId>> {
-    let Some(annotation_id) = editor.annotation_id.as_deref() else {
-        return Ok(None);
-    };
-    let object_id =
-        parse_pdf_object_ref(annotation_id).ok_or("Invalid imported FreeText annotation id")?;
-    if !get_page_annots(document, page_id)?
-        .iter()
-        .any(|annotation| annotation.as_reference().ok() == Some(object_id))
-    {
-        return Err("Imported FreeText annotation is not owned by the requested page".into());
-    }
-    let dict = document.dictionary(object_id)?;
-    if dict
-        .get(b"Subtype")
-        .ok()
-        .and_then(|value| value.as_name().ok())
-        != Some(b"FreeText")
-    {
-        return Err("Imported FreeText target is not a FreeText annotation".into());
-    }
-    Ok(Some(object_id))
 }
 
 pub(crate) fn validate_text_box_rect(

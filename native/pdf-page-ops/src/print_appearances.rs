@@ -499,14 +499,6 @@ fn value_as_state_name(value: &Object) -> Option<Vec<u8>> {
     }
 }
 
-fn value_as_opt_text(value: &Object) -> Option<String> {
-    match value {
-        Object::String(_, _) => pdf_string_to_text(value),
-        Object::Name(name) => Some(String::from_utf8_lossy(name).into_owned()),
-        _ => None,
-    }
-}
-
 fn sibling_has_usable_normal_state(
     document: &Document,
     sibling_id: ObjectId,
@@ -571,132 +563,80 @@ fn resolve_widget_state_from_ap_dict(
             .is_some_and(|stream| is_valid_appearance_stream(document, stream))
     };
 
-    let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-    let in_unison = (field.ff & FIELD_FLAG_RADIOS_IN_UNISON) != 0;
-    let has_multiple_kids = field.sibling_ids.len() > 1;
-    let has_opt_binding = field
+    let selected = resolve_button_checked_state(document, field, usable_state)?;
+    if selected == Some(true) {
+        if let Some(name) = field
+            .v
+            .as_ref()
+            .and_then(value_as_state_name)
+            .filter(|n| usable_state(n))
+        {
+            return Ok(Some(name));
+        }
+        if let Some(index) = field.kid_index {
+            let name = index.to_string().into_bytes();
+            if usable_state(&name) {
+                return Ok(Some(name));
+            }
+        }
+        let mut on = normal
+            .iter()
+            .map(|(key, _)| key)
+            .filter(|key| key.as_slice() != b"Off" && usable_state(key));
+        let name = on.next();
+        return Ok(name.filter(|_| on.next().is_none()).cloned());
+    }
+    Ok(usable_state(b"Off").then(|| b"Off".to_vec()))
+}
+
+/// Stored and synthesized buttons share the same group decision. None means
+/// neither a normal state nor an export value identifies this widget.
+fn resolve_button_checked_state(
+    document: &Document,
+    field: &InheritedWidgetField,
+    usable_state: impl Fn(&[u8]) -> bool,
+) -> std::result::Result<Option<bool>, PrintAnnotationOmissionReason> {
+    let radio_group = field.ff & FIELD_FLAG_RADIO != 0 && field.sibling_ids.len() > 1;
+    let in_unison = field.ff & FIELD_FLAG_RADIOS_IN_UNISON != 0;
+    let binding = field
         .opt
         .as_ref()
         .zip(field.kid_index)
-        .is_some_and(|(opt, idx)| idx < opt.len());
-
-    // 1. Give an unambiguous direct `/V` state name priority across the radio
-    //    group so direct matching on one kid and `/Opt` fallback on another
-    //    cannot select two widgets at once.
-    if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
-        if v_name != b"Off" {
-            if is_radio && has_multiple_kids {
-                let direct_matches = field
-                    .sibling_ids
-                    .iter()
-                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
-                    .count();
-                if direct_matches == 1 || (direct_matches > 1 && in_unison) {
-                    if usable_state(&v_name) {
-                        return Ok(Some(v_name));
-                    }
-                    return Ok(usable_state(b"Off").then(|| b"Off".to_vec()));
-                }
-                if direct_matches > 1 && !has_opt_binding {
-                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
-                }
-            } else if usable_state(&v_name) {
-                return Ok(Some(v_name));
-            }
-        }
-    }
-
-    // 2. Fall back to `/Opt` + `/Kids` identity for export-value and index recovery.
-    if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
-        if let Some(export_value) = opt.get(kid_index) {
-            let matches = field
-                .v
-                .as_ref()
-                .and_then(value_as_opt_text)
-                .is_some_and(|v_text| v_text == *export_value && v_text != "Off");
-            if matches {
-                if is_radio
-                    && has_multiple_kids
-                    && !in_unison
-                    && opt.iter().filter(|entry| *entry == export_value).count() > 1
-                {
-                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
-                }
-                if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
-                    if usable_state(&v_name) {
-                        return Ok(Some(v_name));
-                    }
-                }
-                let index_name = kid_index.to_string().into_bytes();
-                if usable_state(&index_name) {
-                    return Ok(Some(index_name));
-                }
-                let non_off: Vec<Vec<u8>> = normal
-                    .iter()
-                    .filter(|(k, _)| k.as_slice() != b"Off" && usable_state(k))
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                if non_off.len() == 1 {
-                    return Ok(Some(non_off[0].clone()));
-                }
-                return Ok(None);
-            }
-            return Ok(usable_state(b"Off").then(|| b"Off".to_vec()));
-        }
-    }
-
-    // 3. Fall back to `/Off` if present and valid.
-    if usable_state(b"Off") {
-        return Ok(Some(b"Off".to_vec()));
-    }
-    Ok(None)
-}
-
-fn resolve_button_checked_state(
-    document: &Document,
-    annotation: &Dictionary,
-    field: &InheritedWidgetField,
-) -> std::result::Result<bool, PrintAnnotationOmissionReason> {
-    if let Ok(as_obj) = annotation.get(b"AS") {
-        if let Ok((_, Object::Name(state))) = document.dereference(as_obj) {
-            return Ok(state != b"Off");
-        }
-    }
-    let Some(v) = &field.v else {
-        return Ok(false);
+        .and_then(|(opt, index)| opt.get(index).map(|value| (opt, value)));
+    let Some(value) = field.v.as_ref().and_then(value_as_state_name) else {
+        return Ok(Some(false));
     };
-    let Some(v_text) = value_as_opt_text(v) else {
-        return Ok(false);
+    if value.is_empty() || value == b"Off" {
+        return Ok(Some(false));
+    }
+    // A unique direct state wins over another kid's matching export value.
+    if radio_group {
+        let direct = field
+            .sibling_ids
+            .iter()
+            .filter(|&&id| sibling_has_usable_normal_state(document, id, &value))
+            .count();
+        if direct == 1 || (direct > 1 && in_unison) {
+            return Ok(Some(usable_state(&value)));
+        }
+        if direct > 1 && binding.is_none() {
+            return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+        }
+    } else if usable_state(&value) {
+        return Ok(Some(true));
+    }
+    let Some((opt, export)) = binding else {
+        return Ok(None);
     };
-    if v_text.is_empty() || v_text == "Off" {
-        return Ok(false);
-    }
-    let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-    let in_unison = (field.ff & FIELD_FLAG_RADIOS_IN_UNISON) != 0;
-    let has_multiple_kids = field.sibling_ids.len() > 1;
-    if is_radio && has_multiple_kids {
-        if let Some(v_name) = value_as_state_name(v) {
-            if v_name != b"Off" {
-                let direct_matches = field
-                    .sibling_ids
-                    .iter()
-                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
-                    .count();
-                if direct_matches == 1 || (direct_matches > 1 && in_unison) {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-    if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
-        if let Some(export_value) = opt.get(kid_index) {
-            return Ok(v_text == *export_value);
-        }
-    }
-    if is_radio && has_multiple_kids {
+    let checked = String::from_utf8_lossy(&value) == *export;
+    if checked
+        && radio_group
+        && !in_unison
+        && opt.iter().filter(|entry| *entry == export).count() > 1
+    {
         return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
     }
-    Ok(true)
+    Ok(Some(checked))
 }
 
 fn widget_mk_colors(
@@ -852,7 +792,16 @@ fn synthesize_widget_appearance(
                 return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
             }
             let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-            let checked = resolve_button_checked_state(document, annotation, field)?;
+            let checked = match annotation.get_deref(b"AS", document) {
+                Ok(Object::Name(state)) => state != b"Off",
+                _ => match resolve_button_checked_state(document, field, |_| false)? {
+                    Some(checked) => checked,
+                    None if is_radio && field.sibling_ids.len() > 1 => {
+                        return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState)
+                    }
+                    None => true,
+                },
+            };
             // An unchecked button without a picture shows nothing of its own:
             // official forms print the box as part of the page.
             let (mut content, border_width) =
