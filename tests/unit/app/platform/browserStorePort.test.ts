@@ -372,6 +372,65 @@ async function drainPairedWorkers(): Promise<void> {
     activePairedWorkers.clear();
 }
 
+function lazyWorker(
+    hostBus: EventTarget,
+    ready: ReturnType<typeof createPairedOpfsWorker>,
+    intercept: (message: unknown, worker: { readonly terminated: boolean }) => boolean,
+    createdWorkers?: Array<{ terminated: boolean }>,
+) {
+    let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
+    const queued: unknown[] = [];
+    const hostWorker = Object.assign(hostBus, {
+        terminated: false,
+        postMessage(message: unknown) {
+            if (this.terminated || intercept(message, this)) {
+                return;
+            }
+            if (inner) {
+                inner.postMessage(message);
+            } else {
+                queued.push(message);
+            }
+        },
+        terminate() {
+            this.terminated = true;
+            inner?.terminate();
+        },
+    });
+    void ready.then((paired) => {
+        inner = paired;
+        paired.addEventListener('message', (event) => {
+            if (!hostWorker.terminated) {
+                hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
+            }
+        });
+        if (hostWorker.terminated) {
+            paired.terminate();
+            return;
+        }
+        for (const msg of queued.splice(0)) {
+            paired.postMessage(msg);
+        }
+    });
+
+    createdWorkers?.push(hostWorker);
+    return hostWorker as unknown as Worker;
+}
+
+function installWorkerStorage(backing: Map<string, Uint8Array>) {
+    const { root } = createFakeOpfsRoot(backing);
+    vi.stubGlobal('Worker', MockStoreWorker);
+    vi.stubGlobal('navigator', {
+        storage: { getDirectory: async () => root },
+        locks: {
+            request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
+                const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
+                return cb({ name: _name });
+            },
+        },
+    });
+}
+
 function createPairedOpfsWorker(
     backing: Map<string, Uint8Array>,
     options: { failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void; writeError?: () => unknown } = {},
@@ -627,51 +686,30 @@ describe('G-4 OPFS worker transport fault handling', () => {
             const index = ++workerIndex;
             let pendingManifestReplyId: number | null = null;
             const hostBus = new EventTarget();
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            const ready = createPairedOpfsWorker(backing, {
-                onWriteAtomic: (path) => {
-                    if (path.endsWith('/manifest.json')) {
-                        manifestWrites.push(`${index}:${path}`);
-                    }
-                },
-                failReplyOn: (msg) => {
-                    if (
-                        faultNextManifestReply &&
-                        pendingManifestReplyId !== null &&
-                        typeof msg === 'object' &&
-                        msg !== null &&
-                        Reflect.get(msg, 'id') === pendingManifestReplyId &&
-                        'result' in msg
-                    ) {
-                        faultNextManifestReply = false;
-                        return true;
-                    }
-                    return false;
-                },
-            }).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            void ready;
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing, {
+                    onWriteAtomic: (path) => {
+                        if (path.endsWith('/manifest.json')) {
+                            manifestWrites.push(`${index}:${path}`);
+                        }
+                    },
+                    failReplyOn: (msg) => {
+                        if (
+                            faultNextManifestReply &&
+                            pendingManifestReplyId !== null &&
+                            typeof msg === 'object' &&
+                            msg !== null &&
+                            Reflect.get(msg, 'id') === pendingManifestReplyId &&
+                            'result' in msg
+                        ) {
+                            faultNextManifestReply = false;
+                            return true;
+                        }
+                        return false;
+                    },
+                }),
+                (message) => {
                     if (
                         faultNextManifestReply &&
                         typeof message === 'object' &&
@@ -683,20 +721,10 @@ describe('G-4 OPFS worker transport fault handling', () => {
                             pendingManifestReplyId = Reflect.get(message, 'id') as number;
                         }
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
         const { root } = createFakeOpfsRoot(backing);
@@ -773,62 +801,22 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const createdWorkers: Array<{ terminated: boolean }> = [];
         const createLazyPairedWorker = () => {
             const hostBus = new EventTarget();
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing),
+                (message) => {
                     if (faultNextWriteAt && typeof message === 'object' && message !== null && Reflect.get(message, 'op') === 'copyIn') {
                         faultNextWriteAt = false;
                         queueMicrotask(() => hostBus.dispatchEvent(new MessageEvent('messageerror')));
-                        return;
+                        return true;
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         const ref = await repo.createStoredDocument('uncommitted.pdf', new TextEncoder().encode('rev-1-intact'), {
             mimeType: 'application/pdf',
@@ -865,57 +853,37 @@ describe('G-4 OPFS worker transport fault handling', () => {
             const index = ++workerIndex;
             let pendingManifestReplyId: number | null = null;
             const hostBus = new EventTarget();
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing, {
-                failReplyOn: (msg) => {
-                    if (
-                        faultNextManifestReply &&
-                        pendingManifestReplyId !== null &&
-                        typeof msg === 'object' &&
-                        msg !== null &&
-                        Reflect.get(msg, 'id') === pendingManifestReplyId &&
-                        'result' in msg
-                    ) {
-                        faultNextManifestReply = false;
-                        return true;
-                    }
-                    return false;
-                },
-            }).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing, {
+                    failReplyOn: (msg) => {
+                        if (
+                            faultNextManifestReply &&
+                            pendingManifestReplyId !== null &&
+                            typeof msg === 'object' &&
+                            msg !== null &&
+                            Reflect.get(msg, 'id') === pendingManifestReplyId &&
+                            'result' in msg
+                        ) {
+                            faultNextManifestReply = false;
+                            return true;
+                        }
+                        return false;
+                    },
+                }),
+                (message) => {
                     if (typeof message === 'object' && message !== null) {
                         const op = Reflect.get(message, 'op');
                         // Fault replacement worker #2 between probe() and manifest readback!
                         if (index === 2 && faultWorker2Read && op === 'read') {
                             faultWorker2Read = false;
                             queueMicrotask(() => hostBus.dispatchEvent(new MessageEvent('messageerror')));
-                            return;
+                            return true;
                         }
                         if (faultUncommittedCopyIn && op === 'copyIn') {
                             faultUncommittedCopyIn = false;
                             queueMicrotask(() => hostBus.dispatchEvent(new MessageEvent('messageerror')));
-                            return;
+                            return true;
                         }
                         if (faultNextManifestReply && op === 'writeAtomic') {
                             const args = Reflect.get(message, 'args') as [string, Uint8Array];
@@ -924,33 +892,13 @@ describe('G-4 OPFS worker transport fault handling', () => {
                             }
                         }
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         const ref = await repo.createStoredDocument('epoch.pdf', new TextEncoder().encode('rev-1'), {
             mimeType: 'application/pdf',
@@ -1017,30 +965,10 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const createLazyPairedWorker = () => {
             const hostBus = new EventTarget();
             worker1Bus ??= hostBus;
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing),
+                (message) => {
                     // Simulate OPFS NoModificationAllowedError if recovery tries to remove an output still held by pageOps worker.
                     if (typeof message === 'object' && message !== null && Reflect.get(message, 'op') === 'remove') {
                         const target = (Reflect.get(message, 'args') as [string])[0];
@@ -1053,36 +981,16 @@ describe('G-4 OPFS worker transport fault handling', () => {
                                     }),
                                 ),
                             );
-                            return;
+                            return true;
                         }
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         const ref = await repo.createStoredDocument('rewrite-race.pdf', new TextEncoder().encode('rev-1'), {
             mimeType: 'application/pdf',
@@ -1139,70 +1047,30 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const createLazyPairedWorker = () => {
             const index = ++workerIndex;
             const hostBus = new EventTarget();
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing),
+                (message) => {
                     if (typeof message === 'object' && message !== null) {
                         const op = Reflect.get(message, 'op');
                         if (index === 2 && faultWorker2Probe && op === 'probe') {
                             faultWorker2Probe = false;
                             queueMicrotask(() => hostBus.dispatchEvent(new MessageEvent('messageerror')));
-                            return;
+                            return true;
                         }
                         if (faultStreamWriteAt && op === 'writeAt') {
                             faultStreamWriteAt = false;
                             queueMicrotask(() => hostBus.dispatchEvent(new MessageEvent('messageerror')));
-                            return;
+                            return true;
                         }
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         const ref = await repo.createStoredDocument('stream-undo.pdf', new TextEncoder().encode('rev-1'), {
             mimeType: 'application/pdf',
@@ -1252,30 +1120,10 @@ describe('G-4 OPFS worker transport fault handling', () => {
             if (index === 1) {
                 worker1Bus = hostBus;
             }
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
-                }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
-            });
-            const hostWorker = Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
+            return lazyWorker(
+                hostBus,
+                createPairedOpfsWorker(backing),
+                (message, worker) => {
                     if (
                         index === 2 &&
                         worker2OpenFailCount > 0 &&
@@ -1286,7 +1134,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                         worker2OpenFailCount -= 1;
                         const id = Reflect.get(message, 'id') as number;
                         queueMicrotask(() => {
-                            if (!terminated) {
+                            if (!worker.terminated) {
                                 hostBus.dispatchEvent(
                                     new MessageEvent('message', {
                                         data: { id, error: { name: 'NoModificationAllowedError', message: 'Sync handle still closing' } },
@@ -1294,35 +1142,15 @@ describe('G-4 OPFS worker transport fault handling', () => {
                                 );
                             }
                         });
-                        return;
+                        return true;
                     }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
+                    return false;
                 },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            });
-            createdWorkers.push(hostWorker);
-            return hostWorker as unknown as Worker;
+                createdWorkers,
+            );
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         let faultedDuringNaming = false;
         repo.onDirectoryEdited = async () => {
@@ -1396,75 +1224,32 @@ describe('G-4 OPFS worker transport fault handling', () => {
             if (index === 1) {
                 worker1Bus = hostBus;
             }
-            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
-            let terminated = false;
-            const queued: unknown[] = [];
-            void createPairedOpfsWorker(backing).then((paired) => {
-                inner = paired;
-                paired.addEventListener('message', (event) => {
-                    if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
-                    }
-                });
-                if (terminated) {
-                    paired.terminate();
-                    return;
+            return lazyWorker(hostBus, createPairedOpfsWorker(backing), (message, worker) => {
+                if (
+                    index === 2 &&
+                    rejectWorker2ProbeWithQuota &&
+                    typeof message === 'object' &&
+                    message !== null &&
+                    Reflect.get(message, 'op') === 'probe'
+                ) {
+                    rejectWorker2ProbeWithQuota = false;
+                    const id = Reflect.get(message, 'id') as number;
+                    queueMicrotask(() => {
+                        if (!worker.terminated) {
+                            hostBus.dispatchEvent(
+                                new MessageEvent('message', {
+                                    data: { id, error: { name: 'QuotaExceededError', message: 'Temporary quota failure' } },
+                                }),
+                            );
+                        }
+                    });
+                    return true;
                 }
-                for (const msg of queued.splice(0)) {
-                    paired.postMessage(msg);
-                }
+                return false;
             });
-            return Object.assign(hostBus, {
-                terminated: false,
-                postMessage(message: unknown) {
-                    if (terminated) {
-                        return;
-                    }
-                    if (
-                        index === 2 &&
-                        rejectWorker2ProbeWithQuota &&
-                        typeof message === 'object' &&
-                        message !== null &&
-                        Reflect.get(message, 'op') === 'probe'
-                    ) {
-                        rejectWorker2ProbeWithQuota = false;
-                        const id = Reflect.get(message, 'id') as number;
-                        queueMicrotask(() => {
-                            if (!terminated) {
-                                hostBus.dispatchEvent(
-                                    new MessageEvent('message', {
-                                        data: { id, error: { name: 'QuotaExceededError', message: 'Temporary quota failure' } },
-                                    }),
-                                );
-                            }
-                        });
-                        return;
-                    }
-                    if (inner) {
-                        inner.postMessage(message);
-                    } else {
-                        queued.push(message);
-                    }
-                },
-                terminate() {
-                    terminated = true;
-                    this.terminated = true;
-                    inner?.terminate();
-                },
-            }) as unknown as Worker;
         };
 
-        const { root } = createFakeOpfsRoot(backing);
-        vi.stubGlobal('Worker', MockStoreWorker);
-        vi.stubGlobal('navigator', {
-            storage: { getDirectory: async () => root },
-            locks: {
-                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({ name: _name });
-                },
-            },
-        });
+        installWorkerStorage(backing);
         const repo = new BrowserDocumentStore(createLazyPairedWorker);
         const ref = await repo.createStoredDocument('empty-retain.pdf', new TextEncoder().encode('rev-1'), {
             mimeType: 'application/pdf',

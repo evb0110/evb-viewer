@@ -24,6 +24,10 @@ const pdfGeometry = Object.freeze({
     modifiedAt: 42,
 } as const);
 
+function pendingPdf() {
+    return { documentId: pdfGeometry.documentId, documentRevision: 'pending' };
+}
+
 function createAuthority(
     surface: ReturnType<typeof createDocumentOpenSurfaceSession>,
     viewport = {
@@ -48,13 +52,7 @@ function createAuthority(
 describe('documentOpeningPageFrame', () => {
     it('commits the exact PDF page shell synchronously from trusted geometry and the live chassis viewport', () => {
         const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            pdfGeometry,
-        );
+        const generation = surface.begin(pendingPdf(), pdfGeometry);
 
         expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
         expect(surface.snapshot.value).toMatchObject({
@@ -76,10 +74,7 @@ describe('documentOpeningPageFrame', () => {
     it('places the shell of a restored reading point where the viewer will place that point', () => {
         const surface = createDocumentOpenSurfaceSession();
         const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageNumber: 4,
@@ -127,10 +122,7 @@ describe('documentOpeningPageFrame', () => {
     ) {
         const surface = createDocumentOpenSurfaceSession();
         const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageNumber,
@@ -243,16 +235,10 @@ describe('documentOpeningPageFrame', () => {
 
     it('sizes a continuous Fit Width shell by the widest page of the document', () => {
         const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            {
-                ...pdfGeometry,
-                widestPageWidth: 800,
-            },
-        );
+        const generation = surface.begin(pendingPdf(), {
+            ...pdfGeometry,
+            widestPageWidth: 800,
+        });
 
         expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
         expect(surface.snapshot.value.openingPageFrame?.style).toEqual({
@@ -269,21 +255,15 @@ describe('documentOpeningPageFrame', () => {
         [90, (820 * 960) / 900, (612 * 960) / 900],
     ] as const)('sizes a continuous Fit Width shell turned %i by the widest page the view shows', (viewRotation, width, height) => {
         const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            {
-                ...pdfGeometry,
-                pageNumber: 3,
-                pageCount: 3,
-                width: 612,
-                height: 820,
-                widestPageWidth: 612,
-                tallestPageHeight: 900,
-            },
-        );
+        const generation = surface.begin(pendingPdf(), {
+            ...pdfGeometry,
+            pageNumber: 3,
+            pageCount: 3,
+            width: 612,
+            height: 820,
+            widestPageWidth: 612,
+            tallestPageHeight: 900,
+        });
         createDocumentOpeningPageFrame({
             instanceId: 'chassis-test',
             openSurface: surface,
@@ -308,21 +288,12 @@ describe('documentOpeningPageFrame', () => {
 
     it('leaves cold, stale, and already-owned transactions unchanged', () => {
         const coldSurface = createDocumentOpenSurfaceSession();
-        const coldGeneration = coldSurface.begin({
-            documentId: pdfGeometry.documentId,
-            documentRevision: 'pending',
-        });
+        const coldGeneration = coldSurface.begin(pendingPdf());
         expect(createAuthority(coldSurface).prepareOpeningPageFrame(coldGeneration)).toBe(false);
         expect(coldSurface.snapshot.value.presentation).toBe('idle');
 
         const ownedSurface = createDocumentOpenSurfaceSession();
-        const ownedGeneration = ownedSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            pdfGeometry,
-        );
+        const ownedGeneration = ownedSurface.begin(pendingPdf(), pdfGeometry);
         expect(createAuthority(ownedSurface).prepareOpeningPageFrame(ownedGeneration)).toBe(true);
         const ownedFrame = ownedSurface.snapshot.value.openingPageFrame;
         expect(
@@ -412,10 +383,7 @@ describe('documentOpeningPageFrame', () => {
             userUnit: 1,
         }));
         const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 3,
@@ -436,22 +404,25 @@ describe('documentOpeningPageFrame', () => {
                 affinity: 'center',
             }),
         );
-        const authority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test',
-            openSurface: surface,
-            readPolicy: () => ({
-                fitMode: 'height',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-height',
-                continuousScroll: true,
-            }),
-            readViewportSize: () => ({
-                width: 850,
-                height: 740,
-            }),
-            readViewport: () => viewport,
-        });
+        function fitHeight(surface: ReturnType<typeof createDocumentOpenSurfaceSession>, instanceId: string, continuousScroll = true) {
+            return createDocumentOpeningPageFrame({
+                instanceId,
+                openSurface: surface,
+                readPolicy: () => ({
+                    fitMode: 'height',
+                    viewMode: 'single',
+                    zoom: 1,
+                    zoomMode: 'fit-height',
+                    continuousScroll,
+                }),
+                readViewportSize: () => ({
+                    width: 850,
+                    height: 740,
+                }),
+                readViewport: () => viewport,
+            });
+        }
+        const authority = fitHeight(surface, 'chassis-test');
 
         expect(authority.prepareOpeningPageFrame(generation)).toBe(true);
         // Unobstructed 410x350 at scale 2.0 overflows 850 px (860 px), reserving the
@@ -465,10 +436,7 @@ describe('documentOpeningPageFrame', () => {
         // Paged Fit Height also reserves the classic bar before sizing the opening frame.
         const pagedSurface = createDocumentOpenSurfaceSession();
         const pagedGeneration = pagedSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 1,
@@ -479,19 +447,7 @@ describe('documentOpeningPageFrame', () => {
             },
             1,
         );
-        const pagedAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test-paged',
-            openSurface: pagedSurface,
-            readPolicy: () => ({
-                fitMode: 'height',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-height',
-                continuousScroll: false,
-            }),
-            readViewportSize: () => ({ width: 850, height: 740 }),
-            readViewport: () => viewport,
-        });
+        const pagedAuthority = fitHeight(pagedSurface, 'chassis-test-paged', false);
         expect(pagedAuthority.prepareOpeningPageFrame(pagedGeneration)).toBe(true);
         expect(pagedAuthority.shell.value?.style).toMatchObject({
             height: '683px',
@@ -501,10 +457,7 @@ describe('documentOpeningPageFrame', () => {
         // Single-page continuous restore clamps to the arrived 723 px track height, not 740 px.
         const singleSurface = createDocumentOpenSurfaceSession();
         const singleGeneration = singleSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 1,
@@ -525,19 +478,7 @@ describe('documentOpeningPageFrame', () => {
                 affinity: 'center',
             }),
         );
-        const singleAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test-single',
-            openSurface: singleSurface,
-            readPolicy: () => ({
-                fitMode: 'height',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-height',
-                continuousScroll: true,
-            }),
-            readViewportSize: () => ({ width: 850, height: 740 }),
-            readViewport: () => viewport,
-        });
+        const singleAuthority = fitHeight(singleSurface, 'chassis-test-single');
         expect(singleAuthority.prepareOpeningPageFrame(singleGeneration)).toBe(true);
         expect(singleAuthority.shell.value?.style).toMatchObject({
             height: '683px',
@@ -547,10 +488,7 @@ describe('documentOpeningPageFrame', () => {
         // Fallback path (without geometry.pages) also reserves the classic bar when shown overflows.
         const fallbackSurface = createDocumentOpenSurfaceSession();
         const fallbackGeneration = fallbackSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 1,
@@ -560,19 +498,7 @@ describe('documentOpeningPageFrame', () => {
             },
             1,
         );
-        const fallbackAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test-fallback',
-            openSurface: fallbackSurface,
-            readPolicy: () => ({
-                fitMode: 'height',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-height',
-                continuousScroll: true,
-            }),
-            readViewportSize: () => ({ width: 850, height: 740 }),
-            readViewport: () => viewport,
-        });
+        const fallbackAuthority = fitHeight(fallbackSurface, 'chassis-test-fallback');
         expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
         expect(fallbackAuthority.shell.value?.style).toMatchObject({
             height: '683px',
@@ -583,10 +509,7 @@ describe('documentOpeningPageFrame', () => {
     it('equalizes both complete-table and fallback opening frames and avoids double-scaling wheel zoom', () => {
         const tableSurface = createDocumentOpenSurfaceSession();
         const tableGeneration = tableSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 4,
@@ -604,19 +527,27 @@ describe('documentOpeningPageFrame', () => {
             },
             1,
         );
-        const tableAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-equalize-table',
-            openSurface: tableSurface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-width',
-                continuousScroll: true,
-                equalizePageWidths: true,
-            }),
-            readViewportSize: () => ({ width: 1_000, height: 800 }),
-        });
+        function equalized(
+            openSurface: ReturnType<typeof createDocumentOpenSurfaceSession>,
+            instanceId: string,
+            extra: Partial<Parameters<typeof createDocumentOpeningPageFrame>[0]> = {},
+        ) {
+            return createDocumentOpeningPageFrame({
+                instanceId,
+                openSurface,
+                readPolicy: () => ({
+                    fitMode: 'width',
+                    viewMode: 'single',
+                    zoom: 1,
+                    zoomMode: 'fit-width',
+                    continuousScroll: true,
+                    equalizePageWidths: true,
+                }),
+                readViewportSize: () => ({ width: 1_000, height: 800 }),
+                ...extra,
+            });
+        }
+        const tableAuthority = equalized(tableSurface, 'chassis-equalize-table');
         expect(tableAuthority.prepareOpeningPageFrame(tableGeneration)).toBe(true);
         // Median width of [300, 600, 600, 1280] is 600pt (oversized 1280pt scan shrinks instead of hijacking scale).
         // Continuous Fit Width on 1000px viewport fits 600pt into 960px -> box scale 1.6.
@@ -628,10 +559,7 @@ describe('documentOpeningPageFrame', () => {
         // Fallback branch without pages table equalizes against the opening page's own width rather than an outlier max.
         const fallbackSurface = createDocumentOpenSurfaceSession();
         const fallbackGeneration = fallbackSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 2,
@@ -643,19 +571,7 @@ describe('documentOpeningPageFrame', () => {
             },
             1,
         );
-        const fallbackAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-equalize-fallback',
-            openSurface: fallbackSurface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-width',
-                continuousScroll: true,
-                equalizePageWidths: true,
-            }),
-            readViewportSize: () => ({ width: 1_000, height: 800 }),
-        });
+        const fallbackAuthority = equalized(fallbackSurface, 'chassis-equalize-fallback');
         expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
         expect(fallbackSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
         expect(Number.parseFloat(fallbackAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
@@ -665,10 +581,7 @@ describe('documentOpeningPageFrame', () => {
         // (preserving per-row targetRowHeight) instead of shrinking landscape/shorter pages to a document median.
         const fitHeightSurface = createDocumentOpenSurfaceSession();
         const fitHeightGeneration = fitHeightSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 3,
@@ -708,10 +621,7 @@ describe('documentOpeningPageFrame', () => {
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();
         const wheelGeneration = wheelSurface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
+            pendingPdf(),
             {
                 ...pdfGeometry,
                 pageCount: 2,
@@ -732,18 +642,7 @@ describe('documentOpeningPageFrame', () => {
             style: { width: '600px', height: '800px' },
         });
         const writtenZoomStates: unknown[] = [];
-        const wheelAuthority = createDocumentOpeningPageFrame({
-            instanceId: 'chassis-equalize-wheel',
-            openSurface: wheelSurface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'fit-width',
-                continuousScroll: true,
-                equalizePageWidths: true,
-            }),
-            readViewportSize: () => ({ width: 1_000, height: 800 }),
+        const wheelAuthority = equalized(wheelSurface, 'chassis-equalize-wheel', {
             readZoom: () => ({
                 state: { kind: 'fit', axis: 'width' },
                 manualScale: 1,
@@ -802,19 +701,22 @@ describe('documentOpeningPageFrame', () => {
                 ],
             },
         );
-        createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test',
-            openSurface: surface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 2,
-                zoomMode: 'custom',
-                continuousScroll: true,
-            }),
-            readViewportSize: () => ({ width: 1_500, height: 1_100 }),
-            readDimensionRoundStep: () => 4,
-        }).prepareOpeningPageFrame(generation);
+        function prepareFractionalFrame(openSurface: ReturnType<typeof createDocumentOpenSurfaceSession>, generation: number) {
+            createDocumentOpeningPageFrame({
+                instanceId: 'chassis-test',
+                openSurface,
+                readPolicy: () => ({
+                    fitMode: 'width',
+                    viewMode: 'single',
+                    zoom: 2,
+                    zoomMode: 'custom',
+                    continuousScroll: true,
+                }),
+                readViewportSize: () => ({ width: 1_500, height: 1_100 }),
+                readDimensionRoundStep: () => 4,
+            }).prepareOpeningPageFrame(generation);
+        }
+        prepareFractionalFrame(surface, generation);
 
         const frame = surface.snapshot.value.openingPageFrame;
         expect(frame?.style.width).toBe('1188px');
@@ -837,19 +739,7 @@ describe('documentOpeningPageFrame', () => {
                 height: 841.89,
             },
         );
-        createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test',
-            openSurface: fallbackSurface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 2,
-                zoomMode: 'custom',
-                continuousScroll: true,
-            }),
-            readViewportSize: () => ({ width: 1_500, height: 1_100 }),
-            readDimensionRoundStep: () => 4,
-        }).prepareOpeningPageFrame(fallbackGen);
+        prepareFractionalFrame(fallbackSurface, fallbackGen);
 
         expect(fallbackSurface.snapshot.value.openingPageFrame?.style).toMatchObject({
             width: '1188px',
