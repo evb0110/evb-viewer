@@ -47,6 +47,8 @@ extern crate evb_test_choice;
 #[cfg(test)]
 extern crate evb_test_gpui as gpui;
 
+use evb_ui::text_layout;
+
 mod app_log;
 mod application;
 mod assistant;
@@ -93,7 +95,6 @@ mod svg;
 mod task_manager;
 #[cfg(all(test, unix))]
 mod test_exec;
-mod text_layout;
 mod tiles;
 #[allow(
     clippy::disallowed_methods,

@@ -5,12 +5,8 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TTranslateFn } from '@i18n-app';
 import type { IDocxExportFileCapability, IDocxExportStreamBeginResult } from '@contracts/docxExport';
 import type { TSessionId } from '@contracts/shared';
-import {
-    resolveDocxParagraphDirection,
-    type TDocxParagraphDirection,
-    type TDocxTextPage,
-    type TDocxTextPageSource,
-} from '@app/utils/docxStreaming';
+import { resolveDocxParagraphDirection, type TDocxParagraphDirection } from '@app/utils/docxParagraphDirection';
+import type { TDocxTextPage, TDocxTextPageSource } from '@app/utils/docxStreaming';
 import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
 import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
 import { type ITextExportOptions, loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';

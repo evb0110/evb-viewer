@@ -203,7 +203,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
         options.documentSessionsByTabId.value['tab-a'].attachWorkspace('tab-a', workspace);
 
         const saveWorkspaceCheckpoint = vi.fn(async () => true);
-        setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser', overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
+        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -270,7 +270,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
             savedLayouts.push(layout);
             return true;
         });
-        setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser', overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
+        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -311,7 +311,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
 describe('useWorkspaceCrashCheckpoint write timing', () => {
     function mountCheckpoint(saveWorkspaceCheckpoint: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>) {
         const options = createSignatureOptions();
-        setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser', overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
+        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {

@@ -24,7 +24,7 @@ pub fn tool_path(override_var: &str, _bundle: &str, name: &str) -> PathBuf {
                 );
             }
             assert!(
-                !is_bundled_resource_path(&path),
+                !resolves_into_bundled_resource_path(&path),
                 "{override_var}={} must not point to app-bundled resources; \
                  set {override_var} to an external {name} binary or unset it to use PATH",
                 path.display(),
@@ -53,12 +53,20 @@ fn is_bundled_resource_path(path: &Path) -> bool {
         .replace('\\', "/")
         .to_ascii_lowercase();
     let segments: Vec<&str> = normalized.split('/').collect();
-    let has_bundled_poppler_segment = segments
+    let has_bundled_segment_pair = segments
         .windows(2)
-        .any(|pair| pair == ["resources", "poppler"]);
-    has_bundled_poppler_segment
+        .any(|pair| pair == ["resources", "poppler"] || pair == ["macos", "native-tools"]);
+    has_bundled_segment_pair
         || normalized.contains(".app/contents/")
+        || normalized.contains("/contents/macos/native-tools")
         || normalized.contains("/app.asar")
+}
+
+fn resolves_into_bundled_resource_path(path: &Path) -> bool {
+    is_bundled_resource_path(path)
+        || std::fs::canonicalize(path)
+            .map(|resolved| is_bundled_resource_path(&resolved))
+            .unwrap_or(false)
 }
 
 /// The absolute path of executable `name` in the first `PATH` directory that
@@ -69,8 +77,8 @@ fn on_path(name: &Path) -> Option<PathBuf> {
         executable.push(env::consts::EXE_SUFFIX);
     }
     env::split_paths(&env::var_os("PATH")?)
-        .filter(|directory| !is_bundled_resource_path(directory))
+        .filter(|directory| !resolves_into_bundled_resource_path(directory))
         .map(|directory| directory.join(&executable))
-        .find(|path| !is_bundled_resource_path(path) && path.is_file())
+        .find(|path| !resolves_into_bundled_resource_path(path) && path.is_file())
         .and_then(|path| std::path::absolute(path).ok())
 }

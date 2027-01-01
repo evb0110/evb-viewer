@@ -7,199 +7,7 @@ import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import type { IWorkspaceCheckpoint, IWorkspaceCheckpointAnnotationRecovery } from '@contracts/workspaceCheckpoint';
 import type fc from 'fast-check';
 import { vi } from 'vitest';
-
-interface ILockEntry {
-    mode: LockMode;
-    count: number;
-}
-
-interface ILockWaiter {
-    mode: LockMode;
-    grant: () => void;
-    reject: (error: unknown) => void;
-    cleanup?: () => void;
-}
-
-export interface ITestLockManagerHooks {
-    onRequest?: (name: string, options: LockOptions) => Promise<void> | void;
-    onAfterDecision?: (name: string, granted: boolean) => Promise<void> | void;
-    onQuery?: () => Promise<void> | void;
-}
-
-/**
- * In-memory Web Locks `LockManager` with real exclusive/shared exclusion, `ifAvailable`,
- * blocking FIFO queues, `AbortSignal`, and `query()`.
- */
-export class TestLockManager implements LockManager {
-    private readonly held = new Map<string, ILockEntry>();
-    private readonly waiters = new Map<string, ILockWaiter[]>();
-    private hooks: ITestLockManagerHooks;
-
-    public constructor(hooks: ITestLockManagerHooks = {}) {
-        this.hooks = hooks;
-    }
-
-    public setHooks(hooks: ITestLockManagerHooks) {
-        this.hooks = hooks;
-    }
-
-    public heldNames(): Set<string> {
-        return new Set(this.held.keys());
-    }
-
-    public acquireExternal(name: string): Promise<(() => void) | null> {
-        return new Promise((resolve) => {
-            let release: () => void = () => {};
-            const heldPromise = new Promise<void>((resolveHeld) => {
-                release = resolveHeld;
-            });
-            void this.request(name, { ifAvailable: true }, (lock) => {
-                resolve(lock ? release : null);
-                return lock ? heldPromise : undefined;
-            });
-        });
-    }
-
-    public request<T>(name: string, callback: LockGrantedCallback<T>): Promise<T>;
-    public request<T>(name: string, options: LockOptions, callback: LockGrantedCallback<T>): Promise<T>;
-    public async request<T>(
-        name: string,
-        optionsOrCallback: LockOptions | LockGrantedCallback<T>,
-        maybeCallback?: LockGrantedCallback<T>,
-    ): Promise<T> {
-        const options: LockOptions = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
-        const callback: LockGrantedCallback<T> = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!;
-        const mode: LockMode = options.mode ?? 'exclusive';
-
-        if (options.signal?.aborted) {
-            throw options.signal.reason ?? new DOMException('The lock request was aborted.', 'AbortError');
-        }
-
-        await this.hooks.onRequest?.(name, options);
-
-        if (options.signal?.aborted) {
-            throw options.signal.reason ?? new DOMException('The lock request was aborted.', 'AbortError');
-        }
-
-        if (options.ifAvailable) {
-            if (!this.canGrant(name, mode)) {
-                await this.hooks.onAfterDecision?.(name, false);
-                return (await callback(null)) as T;
-            }
-            return this.runGranted(name, mode, callback, false);
-        }
-
-        if (this.canGrant(name, mode)) {
-            return this.runGranted(name, mode, callback, false);
-        }
-
-        await new Promise<void>((resolve, reject) => {
-            const queue = this.waiters.get(name) ?? [];
-            const waiter: ILockWaiter = {
-                mode,
-                grant: () => {
-                    waiter.cleanup?.();
-                    resolve();
-                },
-                reject: (error) => {
-                    waiter.cleanup?.();
-                    reject(error);
-                },
-            };
-            if (options.signal) {
-                const onAbort = () => {
-                    const current = this.waiters.get(name);
-                    if (current) {
-                        const index = current.indexOf(waiter);
-                        if (index !== -1) {
-                            current.splice(index, 1);
-                            if (current.length === 0) {
-                                this.waiters.delete(name);
-                            }
-                        }
-                    }
-                    waiter.reject(options.signal?.reason ?? new DOMException('The lock request was aborted.', 'AbortError'));
-                };
-                options.signal.addEventListener('abort', onAbort, { once: true });
-                waiter.cleanup = () => options.signal?.removeEventListener('abort', onAbort);
-            }
-            queue.push(waiter);
-            this.waiters.set(name, queue);
-        });
-
-        return this.runGranted(name, mode, callback, true);
-    }
-
-    public async query(): Promise<LockManagerSnapshot> {
-        await this.hooks.onQuery?.();
-        const held: LockInfo[] = [];
-        for (const [name, entry] of this.held) {
-            for (let i = 0; i < entry.count; i += 1) {
-                held.push({ name, mode: entry.mode });
-            }
-        }
-        const pending: LockInfo[] = [];
-        for (const [name, queue] of this.waiters) {
-            for (const waiter of queue) {
-                pending.push({ name, mode: waiter.mode });
-            }
-        }
-        return { held, pending };
-    }
-
-    private canGrant(name: string, mode: LockMode): boolean {
-        const current = this.held.get(name);
-        if (!current) {
-            return true;
-        }
-        return mode === 'shared' && current.mode === 'shared' && (this.waiters.get(name)?.length ?? 0) === 0;
-    }
-
-    private acquire(name: string, mode: LockMode) {
-        const current = this.held.get(name);
-        if (current) {
-            current.count += 1;
-        } else {
-            this.held.set(name, { mode, count: 1 });
-        }
-    }
-
-    private release(name: string) {
-        const current = this.held.get(name);
-        if (!current) {
-            return;
-        }
-        current.count -= 1;
-        if (current.count <= 0) {
-            this.held.delete(name);
-        }
-        this.drainWaiters(name);
-    }
-
-    private drainWaiters(name: string) {
-        const queue = this.waiters.get(name);
-        while (queue && queue.length > 0 && this.canGrant(name, queue[0]!.mode)) {
-            const next = queue.shift()!;
-            if (queue.length === 0) {
-                this.waiters.delete(name);
-            }
-            // Reserve the lock synchronously before resuming the waiter so no racing request can jump ahead.
-            this.acquire(name, next.mode);
-            next.grant();
-        }
-    }
-
-    private async runGranted<T>(name: string, mode: LockMode, callback: LockGrantedCallback<T>, alreadyAcquired: boolean): Promise<T> {
-        if (!alreadyAcquired) {
-            this.acquire(name, mode);
-        }
-        try {
-            return (await callback({ name, mode })) as T;
-        } finally {
-            this.release(name);
-        }
-    }
-}
+import { FakeLockManager } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 /** Wraps an `IStorePort` so manifest reads (performed under document locks) yield to `fc.scheduler()`. */
 export function createScheduledStorePort(port: IStorePort, scheduler: fc.Scheduler): IStorePort {
@@ -321,7 +129,7 @@ function createWindowStub(href: string) {
 
 export interface IBrowserRecoveryCluster {
     readonly basePort: IStorePort;
-    readonly lockManager: TestLockManager;
+    readonly lockManager: FakeLockManager;
     spawnWindow: (windowId: string, options?: { directOnly?: boolean }) => Promise<IBrowserRecoveryWindow>;
     setScheduler: (scheduler: fc.Scheduler | null) => void;
     dispose: () => Promise<void>;
@@ -329,12 +137,12 @@ export interface IBrowserRecoveryCluster {
 
 /**
  * Multi-window browser recovery harness backed by a shared `createMemoryStorePort()` and
- * real exclusive `TestLockManager` on `navigator.locks`.
+ * real exclusive `FakeLockManager` on `navigator.locks`.
  */
 export function createBrowserRecoveryCluster(): IBrowserRecoveryCluster {
     const basePort = createMemoryStorePort();
     let activePort: IStorePort = basePort;
-    const lockManager = new TestLockManager();
+    const lockManager = new FakeLockManager();
     const windows: IBrowserRecoveryWindow[] = [];
 
     const dynamicPort: IStorePort = {

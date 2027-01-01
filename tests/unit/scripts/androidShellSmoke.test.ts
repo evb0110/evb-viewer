@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
-import { waitForMountedShellPage } from '../../integration/android/shellSmoke.mjs';
+import { attachAndroidWebViewPage, waitForMountedShellPage } from '../../integration/android/shellSmoke.mjs';
 
 interface IFakePage {
     id: string;
@@ -161,5 +161,28 @@ describe('waitForMountedShellPage', () => {
 
         await expect(waitForMountedShellPage(webview, page, '.app-shell-root', 1_000)).rejects.toThrow('Timeout 1000ms exceeded');
         expect(calls).toBe(1);
+    });
+});
+
+describe('attachAndroidWebViewPage', () => {
+    it('fails fast when the Android WebView closes before page() resolves', async () => {
+        const webview = Object.assign(new EventEmitter(), {
+            pkg: () => 'com.evbviewer.app',
+            pid: () => 42,
+            page: () => new Promise(() => {}),
+        });
+        queueMicrotask(() => webview.emit('close'));
+        await expect(attachAndroidWebViewPage(webview, 'emulator-5554', 5_000)).rejects.toThrow(
+            'Android WebView closed during attachment: emulator-5554 com.evbviewer.app (pid 42)',
+        );
+    });
+
+    it('times out when WebView page() never resolves', async () => {
+        const webview = Object.assign(new EventEmitter(), {
+            pkg: () => 'com.evbviewer.app',
+            pid: () => 42,
+            page: () => new Promise(() => {}),
+        });
+        await expect(attachAndroidWebViewPage(webview, 'emulator-5554', 20)).rejects.toThrow('Android WebView attachment timed out');
     });
 });

@@ -4,7 +4,7 @@
 //! tabs, header actions, close/clear buttons, colour swatches) takes a
 //! required localized `label` at construction time. That single label drives
 //! both the accessible name (`aria_label`) and the tooltip (with optional
-//! platform-formatted shortcut and disabled reason). There is no constructor
+//! platform-formatted shortcut and the reason of a refusal). There is no constructor
 //! without a label.
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        ControlStates as _, Held, StateColors, tokens,
+        ControlStates as _, Held, Press, StateColors, tokens,
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
@@ -21,9 +21,6 @@ use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
 };
-use std::rc::Rc;
-
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 enum Content {
     Icon(&'static str),
@@ -39,10 +36,8 @@ pub struct IconButton {
     tooltip_label: Option<SharedString>,
     description: Option<SharedString>,
     shortcut: SharedString,
-    disabled_reason: SharedString,
     content: Content,
     role: Role,
-    disabled: bool,
     navigates: bool,
     selected: Option<bool>,
     pressed: Option<bool>,
@@ -60,7 +55,7 @@ pub struct IconButton {
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
     hover_group: Option<SharedString>,
-    on_click: Option<ClickHandler>,
+    press: Option<Press>,
 }
 
 impl IconButton {
@@ -100,10 +95,8 @@ impl IconButton {
             tooltip_label: None,
             description: None,
             shortcut: SharedString::default(),
-            disabled_reason: SharedString::default(),
             content,
             role: Role::Button,
-            disabled: false,
             navigates: false,
             selected: None,
             pressed: None,
@@ -121,7 +114,7 @@ impl IconButton {
             border_color: None,
             focus: None,
             hover_group: None,
-            on_click: None,
+            press: None,
         }
     }
 
@@ -142,19 +135,6 @@ impl IconButton {
     /// Sets `aria_description` on the button.
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-        self
-    }
-
-    /// Marks the control disabled; it still exposes its hover tooltip (and any
-    /// `disabled_reason`) while preventing activation.
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    /// Optional localized reason appended to the tooltip when `disabled` is true.
-    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
-        self.disabled_reason = reason.into();
         self
     }
 
@@ -258,28 +238,29 @@ impl IconButton {
         self
     }
 
+    /// What it does for the pointer, the keys and a screen reader, or that it refuses now: then it
+    /// is grey and the tooltip says the reason. Without a press it only shows its tooltip.
+    pub fn press(mut self, press: Press) -> Self {
+        self.press = Some(press);
+        self
+    }
+
+    /// For the test in `state.rs`, until evb-ui has moved that file.
+    #[cfg(test)]
+    pub fn disabled(self, disabled: bool) -> Self {
+        self.press(Press::when(!disabled, |_, _, _| {}))
+    }
+
+    pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(handler))
+    }
+
     /// For a button whose row disappears when activated.
     pub(crate) fn on_remove(
         self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click(move |event, window, cx| {
-            if first_click(event.click_count()) {
-                handler(event, window, cx);
-            } else {
-                cx.stop_propagation();
-            }
-        })
-    }
-
-    /// Activation handler wired through GPUI `.on_click` so assistive
-    /// technology (AT-SPI, UIA, macOS AX) can press/invoke this control.
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
+        self.press(Press::once(true, handler))
     }
 }
 
@@ -290,6 +271,7 @@ pub(crate) fn first_click(count: usize) -> bool {
 
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let disabled = self.press.as_ref().is_some_and(Press::refused);
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -317,10 +299,9 @@ impl RenderOnce for IconButton {
             .hover_fg
             .unwrap_or(if selected { theme.primary } else { theme.text });
 
-        let detail = if self.disabled {
-            self.disabled_reason.clone()
-        } else {
-            SharedString::default()
+        let detail = match &self.press {
+            Some(Press::Refused(Some(reason))) => reason.clone(),
+            _ => SharedString::default(),
         };
         let label = self.label.clone();
         let tip_text = self.tooltip_label.unwrap_or_else(|| label.clone());
@@ -340,7 +321,7 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .role(self.role)
             .when_else(
-                self.navigates && !self.disabled,
+                self.navigates && !disabled,
                 super::navigation_cursor,
                 |el| el.cursor_default(),
             )
@@ -401,7 +382,7 @@ impl RenderOnce for IconButton {
         };
 
         let states = self.states.unwrap_or(theme.bar);
-        if self.disabled {
+        if disabled {
             button = button
                 .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -413,10 +394,8 @@ impl RenderOnce for IconButton {
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
-            if let Some(handler) = self.on_click {
-                button = button.on_click(move |event, window, cx| {
-                    handler(event, window, cx);
-                });
+            if let Some(Press::Run(action)) = self.press {
+                button = button.on_click(move |event, window, cx| action(event, window, cx));
             }
         }
 
@@ -469,68 +448,6 @@ impl RenderOnce for IconButton {
 mod tests {
     use super::*;
     use gpui::{Context, TestAppContext, VisualTestContext};
-    use std::cell::Cell;
-
-    struct Host {
-        clicks: Rc<Cell<usize>>,
-        disabled: bool,
-        focus: FocusHandle,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let clicks = self.clicks.clone();
-            div().size_full().child(
-                IconButton::new("test-icon-btn", "ph:floppy-disk", "Save")
-                    .shortcut("⌘S")
-                    .disabled(self.disabled)
-                    .disabled_reason("No unsaved changes")
-                    .focus_handle(self.focus.clone())
-                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
-            )
-        }
-    }
-
-    #[gpui::test]
-    fn icon_button_renders_enabled_and_disabled_with_tooltip_and_escape_dismiss(
-        cx: &mut TestAppContext,
-    ) {
-        let clicks = Rc::new(Cell::new(0));
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            cx.set_global(crate::shell::settings::Settings::load(None));
-            crate::ui::install(cx);
-            Host {
-                clicks: clicks.clone(),
-                disabled: false,
-                focus: cx.focus_handle().tab_stop(true),
-            }
-        });
-        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.draw(cx).clear(cx);
-        });
-
-        // Escape suppresses tooltips; arm re-enables them.
-        cx.update(|_, cx| {
-            arm_tooltips(cx);
-            assert!(!super::super::tooltip::is_dismissed(cx));
-            dismiss_active_tooltips(cx);
-            assert!(super::super::tooltip::is_dismissed(cx));
-            arm_tooltips(cx);
-            assert!(!super::super::tooltip::is_dismissed(cx));
-        });
-
-        // Disabled button renders cleanly with disabled_reason tooltip attached.
-        cx.update(|window, cx| {
-            host.update(cx, |h, cx| {
-                h.disabled = true;
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(clicks.get(), 0);
-    }
 
     struct ToggleHost;
 
@@ -605,7 +522,7 @@ mod tests {
         // Contrast themes keep their own active fill and inset frame (tested in ui::state).
         cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
         cx.update(|window, cx| {
-            contrast::set(Some(contrast::tests::AQUATIC), cx);
+            contrast::set(Some(contrast::AQUATIC), cx);
             window.refresh();
             window.draw(cx).clear(cx);
         });

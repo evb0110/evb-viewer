@@ -1,7 +1,3 @@
-import { createDjvuWorkerFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import { isIndirectDjvuHeader } from '@app/platform/browser-api/browserDjvuSource';
-import { openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
-import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { clamp } from 'es-toolkit/math';
 import { isAbortError } from '@contracts/isAbortError';
 import {
@@ -272,6 +268,10 @@ async function exportImages(
     signal?.throwIfAborted();
     const ref = local?.pinSource ? await local.pinSource() : path;
     signal?.throwIfAborted();
+    const [{ openBrowserPdfRevision }, { runBrowserEngine }] = await Promise.all([
+        import('@app/platform/browser-api/browserPdfRevision'),
+        import('@app/platform/browser-api/runBrowserEngine'),
+    ]);
     const revision = await openBrowserPdfRevision(ref);
     const format = multi
         ? 'multipage-tiff'
@@ -282,15 +282,19 @@ async function exportImages(
             : 'jpeg';
     const input = revision.getBlob();
     let components: Array<{ id: string; file: File }> = [];
-    if (source === 'djvu' && isIndirectDjvuHeader(new Uint8Array(await input.slice(0, 25).arrayBuffer()))) {
-        const viewer = await createDjvuWorkerFromPath(ref, {
-            ...(signal ? { signal } : {}),
-            priority: 'batch',
-            onIndirectComponents: (files) => {
-                components = files;
-            },
-        });
-        await viewer.terminate();
+    if (source === 'djvu') {
+        const { isIndirectDjvuHeader } = await import('@app/platform/browser-api/browserDjvuSource');
+        if (isIndirectDjvuHeader(new Uint8Array(await input.slice(0, 25).arrayBuffer()))) {
+            const { createDjvuWorkerFromPath } = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
+            const viewer = await createDjvuWorkerFromPath(ref, {
+                ...(signal ? { signal } : {}),
+                priority: 'batch',
+                onIndirectComponents: (files) => {
+                    components = files;
+                },
+            });
+            await viewer.terminate();
+        }
     }
     const { output, report } = await runBrowserEngine<'image-export'>(
         {

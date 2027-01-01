@@ -5,6 +5,7 @@
 //! subscribes to [`SelectChanged<T>`]. Pure GPUI + `ui::tokens` (no
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
+use super::Access;
 use super::tokens::{
     CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
     FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
@@ -311,8 +312,9 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the value may be changed now. What may not is grey and takes no focus.
+    pub fn access(mut self, access: Access) -> Self {
+        self.disabled = access == Access::ReadOnly;
         self
     }
 }
@@ -1075,10 +1077,10 @@ mod tests {
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .p(px(16.))
-                .w(px(300.))
-                .child(select(&self.select, "lang-select", "Language", cx).disabled(self.disabled))
+            div().p(px(16.)).w(px(300.)).child(
+                select(&self.select, "lang-select", "Language", cx)
+                    .access(Access::when(!self.disabled)),
+            )
         }
     }
 

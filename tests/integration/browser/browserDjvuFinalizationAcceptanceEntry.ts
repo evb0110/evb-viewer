@@ -11,6 +11,7 @@ import { openDocumentPaths } from '@app/platform/browser-api/browserWorkingCopyS
 import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversion';
 import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
 import { requirePageNumber } from '@contracts/pageNumbers';
+import { encodeBase64, stageDjvuFixture } from './acceptanceHelpers';
 
 async function runBrowserDjvuFinalizationAcceptance() {
     const fixtureResponse = await fetch('/fixtures/bitonal-faint-pencil.djvu');
@@ -91,31 +92,6 @@ async function runBrowserDjvuFinalizationAcceptance() {
 
 Reflect.set(globalThis, '__evbRunBrowserDjvuFinalizationAcceptance', runBrowserDjvuFinalizationAcceptance);
 
-function encodeBase64(bytes: Uint8Array) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return btoa(binary);
-}
-
-async function stageDjvuFixture(fixturePath: string) {
-    const fixtureResponse = await fetch(fixturePath);
-    if (!fixtureResponse.ok) {
-        throw new Error(`Failed to load browser DjVu fixture: ${fixtureResponse.status}`);
-    }
-    return browserDocumentStore.createStoredDocument(
-        'browser-djvu-image-export.djvu',
-        new Uint8Array(await fixtureResponse.arrayBuffer()),
-        {
-            mimeType: 'image/vnd.djvu',
-            kind: 'source',
-            retention: 'transient',
-            saveKind: 'generic',
-        },
-    );
-}
-
 async function stageIndirectDjvu() {
     async function file(name: string) {
         const response = await fetch(`/fixtures/indirect/${name}`);
@@ -133,7 +109,9 @@ async function stageIndirectDjvu() {
 }
 
 async function installDirectDjvuJpegAcceptance(indirect: boolean) {
-    const source = indirect ? await stageIndirectDjvu() : await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
+    const source = indirect
+        ? await stageIndirectDjvu()
+        : await stageDjvuFixture('/fixtures/mixed-dpi.djvu', 'browser-djvu-image-export.djvu');
     const output = await browserDocumentStore.createStoredDocument('direct-jpeg.pdf', new Uint8Array(), {
         mimeType: 'application/pdf',
         kind: 'working',

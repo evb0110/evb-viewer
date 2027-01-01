@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { format, resolveConfig } from 'prettier';
 import * as v from 'valibot';
@@ -32,7 +33,7 @@ const step = v.strictObject({
     id,
     shots: v.pipe(v.array(shot), v.nonEmpty()),
 });
-const storySchema = v.strictObject({
+export const storySchema = v.strictObject({
     slug: id,
     view: v.picklist(tutorialLayouts),
     lang: v.picklist(['en', 'ru']),
@@ -78,7 +79,7 @@ function detailWindow(scene, story, tip) {
     return [left, top, right - left, bottom - top];
 }
 
-function timeline(story, dir) {
+export function timeline(story, dir) {
     const details = [];
     const steps = [];
     const lines = [];
@@ -153,7 +154,7 @@ function timeline(story, dir) {
     return { lines, frames, scale, width, height, steps, details, stripWidth, stripHeight, duration: time(frames) };
 }
 
-function variantFor(take, other, lang) {
+export function variantFor(take, other, lang) {
     const { width, height, duration, steps, details } = take;
     const compatible =
         other?.width === width && other.height === height && other.duration === duration && isDeepStrictEqual(other.steps, steps);
@@ -161,20 +162,31 @@ function variantFor(take, other, lang) {
         if (!compatible) {
             throw new Error('Render English first. Russian needs the same dimensions, step IDs and clock.');
         }
-        return { ...other, ru: true, ruDetails: details };
+        const { ruDetails: _ignored, ...base } = other;
+        return isDeepStrictEqual(other.details, details) ? { ...base, ru: true } : { ...base, ru: true, ruDetails: details };
     }
     const variant = { width, height, duration, steps, details };
     if (other?.ru && compatible) {
-        return { ...variant, ru: true, ruDetails: other.ruDetails };
+        return other.ruDetails && !isDeepStrictEqual(details, other.ruDetails)
+            ? { ...variant, ru: true, ruDetails: other.ruDetails }
+            : { ...variant, ru: true };
     }
     return variant;
 }
 
-async function complete(child, name) {
-    const [status, signal] = await once(child, 'exit');
+export async function waitForProcess(child, name) {
+    const [status, signal] = await once(child, 'close');
     if (status !== 0) {
         throw new Error(name + ' failed (' + (signal ?? status) + ')');
     }
+}
+
+export function countVideoFrames(file) {
+    return Number(
+        execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', file], {
+            encoding: 'utf8',
+        }).trim(),
+    );
 }
 
 async function encode(story, take, work) {
@@ -232,13 +244,8 @@ async function encode(story, take, work) {
         ],
         { stdio: ['pipe', 'ignore', 'inherit'] },
     );
-    await Promise.all([complete(studio, 'Compositor'), complete(encoder, 'Encoder'), pipeline(studio.stdout, encoder.stdin)]);
-    const count = execFileSync(
-        'ffprobe',
-        ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', output],
-        { encoding: 'utf8' },
-    );
-    if (Number(count.trim()) !== take.frames) {
+    await Promise.all([waitForProcess(studio, 'Compositor'), waitForProcess(encoder, 'Encoder'), pipeline(studio.stdout, encoder.stdin)]);
+    if (countVideoFrames(output) !== take.frames) {
         throw new Error('Encoded film length differs from step clock');
     }
     const first = take.details.find((detail) => detail.end - detail.start > 0.75);
@@ -283,9 +290,12 @@ async function render(input) {
     }
 }
 
-if (process.argv.length < 3) {
-    throw new Error('Usage: node landing/recorder/guides/render.mjs story.json [...]');
-}
-for (const input of process.argv.slice(2)) {
-    await render(resolve(input));
+const isDirectRun = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+    if (process.argv.length < 3) {
+        throw new Error('Usage: node landing/recorder/guides/render.mjs story.json [...]');
+    }
+    for (const input of process.argv.slice(2)) {
+        await render(resolve(input));
+    }
 }

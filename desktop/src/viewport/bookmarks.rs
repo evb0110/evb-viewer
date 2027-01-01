@@ -19,8 +19,8 @@
 use super::{Source, Viewer};
 use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -3763,16 +3763,14 @@ impl Viewer {
         let choosing_parent = choosing.is_some_and(|r| matches!(r.kind, RenameKind::New { .. }));
         let choosing_target = choosing.is_some();
         let editable = !is_djvu && self.editable() && !choosing_target;
-        let icon_button =
-            |id: &'static str, key: &'static str, icon_name: &'static str, enabled: bool| {
-                crate::ui::IconButton::new(id, icon_name, strings.text(key).to_owned())
-                    .size(px(32. * scale))
-                    .icon_size(px(16. * scale))
-                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
-                    .disabled(!enabled)
-            };
-        let text_button = |id: &'static str, key: &'static str, enabled: bool| {
-            Button::outline(id, strings.text(key).to_owned(), theme, scale).disabled(!enabled)
+        let icon_button = |id: &'static str, label: String, icon_name: &'static str| {
+            crate::ui::IconButton::new(id, icon_name, label)
+                .size(px(32. * scale))
+                .icon_size(px(16. * scale))
+                .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+        };
+        let text_button = |id: &'static str, key: &'static str| {
+            Button::outline(id, strings.text(key).to_owned(), theme, scale)
         };
         let removed = roots(&chosen).len();
         let display_group = div()
@@ -3782,9 +3780,8 @@ impl Viewer {
             .child(
                 icon_button(
                     "bookmark-top-level",
-                    "bookmarks.topLevelOnly",
+                    strings.text("bookmarks.topLevelOnly").to_owned(),
                     "ph:rows",
-                    true,
                 )
                 .pressed(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -3794,9 +3791,8 @@ impl Viewer {
             .child(
                 icon_button(
                     "bookmark-expand-all",
-                    "bookmarks.expandAll",
+                    strings.text("bookmarks.expandAll").to_owned(),
                     "ph:tree-view",
-                    true,
                 )
                 .pressed(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -3806,9 +3802,8 @@ impl Viewer {
             .child(
                 icon_button(
                     "bookmark-expand-current",
-                    "bookmarks.expandCurrentPath",
+                    strings.text("bookmarks.expandCurrentPath").to_owned(),
                     "ph:crosshair-simple",
-                    true,
                 )
                 .pressed(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -3826,23 +3821,28 @@ impl Viewer {
             .items_center()
             .gap_1()
             .child(
-                crate::ui::IconButton::new("bookmark-remove", "ph:trash", remove_label)
-                    .size(px(32. * scale))
-                    .icon_size(px(16. * scale))
-                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
-                    .disabled(!can_remove)
+                icon_button("bookmark-remove", remove_label, "ph:trash")
                     .when(can_remove, |b| b.icon_color(theme.error))
-                    .on_remove(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.commit_inline_editors(window, cx);
-                        viewer.remove_bookmark(cx);
-                    })),
+                    .press(Press::once(
+                        can_remove,
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.commit_inline_editors(window, cx);
+                            viewer.remove_bookmark(cx);
+                        }),
+                    )),
             )
             .child(
-                icon_button("bookmark-add", "bookmarks.addBookmark", "ph:plus", editable).on_click(
+                icon_button(
+                    "bookmark-add",
+                    strings.text("bookmarks.addBookmark").to_owned(),
+                    "ph:plus",
+                )
+                .press(Press::when(
+                    editable,
                     cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.add_bookmark_from_toolbar(window, cx);
                     }),
-                ),
+                )),
             );
         let controls = column
             .toolbar(&theme, |bar| {
@@ -3934,10 +3934,11 @@ impl Viewer {
                     .child(draft.field.clone())
                     .when(choosing_parent, |panel| {
                         panel.child(
-                            text_button("bookmark-use-root", "bookmarks.addTopLevel", true)
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            text_button("bookmark-use-root", "bookmarks.addTopLevel").on_click(
+                                cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_bookmark_target(None, window, cx)
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -4011,7 +4012,7 @@ impl Viewer {
                         .child(draft.field.clone())
                 } else {
                     slot.child(
-                        text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
+                        text_button("bookmark-add-first", "bookmarks.addFirst").on_click(
                             cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.add_bookmark_from_toolbar(window, cx)
                             }),

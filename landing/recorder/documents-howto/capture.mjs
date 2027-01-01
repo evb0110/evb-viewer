@@ -1,10 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { PDFDocument, PDFName, degrees } from 'pdf-lib';
-import { chromium } from 'playwright';
 import { fixture } from '../extract-pages/atlas.mjs';
+import { bounds, chooseFiles, createAppTranslator, fileSha256, launchChrome, openViewerPage } from '../guides/browser.mjs';
 
 const [, , task] = process.argv;
 const viewport = { width: 1056, height: 762 };
@@ -25,10 +24,7 @@ if (!tasks.includes(task)) {
 const shots = '.devkit/films/' + task + '/';
 await mkdir(shots, { recursive: true });
 const originals = new Map();
-const checksum = async (path) =>
-    createHash('sha256')
-        .update(await readFile(path))
-        .digest('hex');
+const t = await createAppTranslator('en');
 const pdf = await PDFDocument.load(await readFile(fixture));
 async function subset(name, idx, turn = false) {
     const part = await PDFDocument.create();
@@ -41,17 +37,31 @@ async function subset(name, idx, turn = false) {
     }
     const dest = shots + name + '.pdf';
     await writeFile(dest, await part.save());
-    originals.set(dest, await checksum(dest));
+    originals.set(dest, await fileSha256(dest));
     return dest;
 }
-const browser = await chromium.launch();
-const captureOptions = {
+const browser = await launchChrome();
+const page = await openViewerPage(browser, {
     viewport,
-    deviceScaleFactor: 4,
-    colorScheme: 'light',
     locale: 'en',
-};
-const page = await browser.newPage(captureOptions);
+    timeout: 30000,
+    gotoTimeout: 30000,
+    dismissInstall: true,
+    initScript:
+        task === 'print-pages'
+            ? () => {
+                  // A disposable browser context, including its rendered sheet frame.
+                  // Replace native handoff before any viewer code runs; never talk to a printer.
+                  Object.defineProperty(window, 'print', {
+                      configurable: false,
+                      writable: false,
+                      value: () => {
+                          document.documentElement.dataset.capturedSheet = 'true';
+                      },
+                  });
+              }
+            : undefined,
+});
 const btn = (name) => page.getByRole('button', { name, exact: true }).first();
 const log = async () =>
     console.log(
@@ -77,8 +87,7 @@ const shot = async (name, target, delay = 320) => {
     // Hold hover for tooltip frames and let the visible camera target settle.
     await page.waitForTimeout(delay);
     if (target?.boundingBox) {
-        const { x, y, width, height } = await target.boundingBox();
-        targets[name] = [x, y, width, height].map(Math.round);
+        targets[name] = await bounds(target);
     } else if (target) {
         const [x, y, w = 30, h = 30] = target;
         targets[name] = [x - w / 2, y - h / 2, w, h].map(Math.round);
@@ -103,15 +112,11 @@ async function press(name, target) {
     await shot(name, target, 1480);
     await target.click();
 }
-async function choose(button, files) {
-    const chooser = page.waitForEvent('filechooser');
-    await button.click();
-    await (await chooser).setFiles(files);
-}
+const choose = (button, files) => chooseFiles(page, button, files);
 async function save() {
-    await press('save', btn('Save options'));
+    await press('save', btn(t('toolbar.saveOptions')));
 
-    const option = page.getByText(/^Save As/).first();
+    const option = page.getByText(t('toolbar.saveAs'), { exact: true }).first();
     await shot('save-as', option);
     const download = page.waitForEvent('download');
     await option.click();
@@ -128,21 +133,18 @@ async function save() {
 }
 async function reopen() {
     const pageScope = ['combine-pdfs', 'organize-pages', 'number-pages', 'insert-pages'].includes(task);
-    const reopened = await browser.newPage(captureOptions);
-    await reopened.addInitScript(() => Reflect.set(window, 'showOpenFilePicker', undefined));
-    await reopened.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
-    await reopened.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-    const picker = reopened.waitForEvent('filechooser');
-    await reopened.getByRole('button', { name: 'Open File', exact: true }).first().click();
-    await (await picker).setFiles(shots + 'out.pdf');
+    const reopened = await openViewerPage(browser, { viewport, locale: 'en', dismissInstall: true });
+    await chooseFiles(reopened, reopened.getByRole('button', { name: t('toolbar.openPdf'), exact: true }).first(), shots + 'out.pdf');
     await reopened.getByText('ATLAS', { exact: true }).first().waitFor({ state: 'attached' });
-    await reopened.getByRole('button', { name: 'Toggle Sidebar' }).first().click();
-    const dismiss = reopened.getByRole('button', { name: /^Dismiss install/ });
-    if (await dismiss.isVisible()) {
-        await dismiss.click();
-    }
+    await reopened
+        .getByRole('button', { name: t('toolbar.toggleSidebar') })
+        .first()
+        .click();
     if (!pageScope) {
-        await reopened.getByRole('tab', { name: 'Annotations' }).first().click();
+        await reopened
+            .getByRole('tab', { name: t('sidebar.annotations') })
+            .first()
+            .click();
     } else {
         await reopened.locator('[data-thumbnail-page="4"] img,[data-thumbnail-page="4"] canvas').first().waitFor({ state: 'attached' });
     }
@@ -152,10 +154,10 @@ async function reopen() {
     const expected = pageScope
         ? []
         : task === 'insert-image'
-          ? ['Image']
+          ? [t('annotations.imageLabel')]
           : task === 'annotate-pdf'
-            ? ['P. 3?', 'Highlight']
-            : ['A1', 'Arrow'];
+            ? ['P. 3?', t('annotations.highlightLabel')]
+            : ['A1', t('annotations.arrow')];
     for (const label of expected) {
         await reopened.getByText(label, { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 });
     }
@@ -164,40 +166,17 @@ async function reopen() {
 const text = page.getByText('ATLAS', { exact: true }).first();
 const thumb = (n) => page.locator('[data-thumbnail-page="' + n + '"]');
 try {
-    await page.addInitScript(() => {
-        Reflect.set(window, 'showOpenFilePicker', undefined);
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-    });
-    if (task === 'print-pages') {
-        // A disposable browser context, including its rendered sheet frame.
-        // Replace native handoff before any viewer code runs; never talk to a printer.
-        await page.addInitScript(() => {
-            Object.defineProperty(window, 'print', {
-                configurable: false,
-                writable: false,
-                value: () => {
-                    document.documentElement.dataset.capturedSheet = 'true';
-                },
-            });
-        });
-    }
-    await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, null, { timeout: 30000 });
-    const dismiss = page.getByRole('button', { name: /^Dismiss install/ });
-    if (await dismiss.isVisible()) {
-        await dismiss.click();
-    }
-
     if (task === 'combine-pdfs') {
         await shot('open', null, 500);
-        await press('start', btn('Combine Files'));
-        await shot('choose', btn('Choose Files'));
-        await choose(btn('Choose Files'), [await subset('B', [2, 3]), await subset('A', [0, 1])]);
+        await press('start', btn(t('dialogs.combineFiles')));
+        const chooseFilesButton = btn(t('combinePdf.chooseFiles'));
+        await shot('choose', chooseFilesButton);
+        await choose(chooseFilesButton, [await subset('B', [2, 3]), await subset('A', [0, 1])]);
         await page.locator('[data-combine-row]').last().waitFor();
-        await press('move', btn('Move down'));
+        await press('move', btn(t('combinePdf.moveDown')));
         await page.mouse.move(525, 454);
         await shot('order', null, 550);
-        await press('merge', btn('Combine 2 files'));
+        await press('merge', btn(t('combinePdf.combineCountAction', { count: 2 })));
         await text.waitFor({ state: 'attached' });
         await shot('merged', null, 900);
 
@@ -210,24 +189,24 @@ try {
             task === 'organize-pages'
                 ? await subset('Atlas', [0, 2, 1, 3], true)
                 : await subset('Atlas', task === 'insert-pages' ? [0, 2, 3] : [0, 1, 2, 3]);
-        await choose(btn('Open File'), input);
+        await choose(btn(t('toolbar.openPdf')), input);
         await text.waitFor({ state: 'attached' });
 
         await shot('open', null, 550);
-        await press('sidebar', btn('Toggle Sidebar'));
+        await press('sidebar', btn(t('toolbar.toggleSidebar')));
         await thumb(2).locator('img,canvas').first().waitFor();
         await shot('thumbs', null, 800);
         if (task === 'print-pages') {
-            await press('print', btn('Print'));
+            await press('print', btn(t('toolbar.print')));
             const dialog = page.getByRole('dialog');
-            const field = dialog.getByRole('textbox', { name: 'Page range' });
+            const field = dialog.getByRole('textbox', { name: t('print.scopeRange') });
             await shot('range', field);
             await field.fill('2-3');
             await shot('typed');
-            await press('facing', btn('Facing pages'));
+            await press('facing', btn(t('print.layoutFacing')));
             await dialog.getByText(/^Printing 2 pages with Facing pages/).waitFor();
             await shot('spread');
-            const proceed = dialog.getByRole('button', { name: 'Print…', exact: true });
+            const proceed = dialog.getByRole('button', { name: t('menu.print'), exact: true });
             await shot('proceed', proceed);
             await proceed.click();
             const frame = page.frameLocator('iframe[srcdoc]');
@@ -262,20 +241,24 @@ try {
             await shot('location', [567, 254]);
             await page.mouse.click(567, 254, { button: 'right' });
 
-            const icon = page.getByText(/^Insert Image from File/).first();
+            const icon = page.getByText(t('menu.insertImageFromFile'), { exact: true }).first();
             await shot('insert', icon);
             await choose(icon, '.devkit/extract-pages/art2.png');
-            await shot('position', btn('Resize image from the bottom-right corner'), 600);
+            await shot(
+                'position',
+                btn(t('annotations.resizeImageHandle', { direction: t('scanCleanup.preview.resizeDirections.se') })),
+                600,
+            );
             const [left, top, w, h] = targets.position;
             const x = left + w / 2,
                 y = top + h / 2;
             await page.mouse.move(x, y);
             await drag('resize', x, y, x - 70, y - 49);
-            await shot('smaller', btn('Move image'));
+            await shot('smaller', btn(t('annotations.moveImage')));
             const [sx, sy, sw, sh] = targets.smaller;
             await page.mouse.move(sx + sw / 2, sy + sh / 2);
             await drag('move', sx + sw / 2, sy + sh / 2, sx + sw / 2 + 70, sy + sh / 2 + 61);
-            await press('place-image', btn('Apply to Page'));
+            await press('place-image', btn(t('annotations.embedImageToPage')));
             await page.mouse.move(810, 450);
             await shot('applied-image', null, 800);
             const { result } = await save();
@@ -289,15 +272,15 @@ try {
                 throw new Error('Missing image appearance');
             }
         } else if (task === 'add-text-arrow') {
-            await press('annotations', page.getByRole('tab', { name: 'Annotations' }));
-            await press('text', btn('Text'));
+            await press('annotations', page.getByRole('tab', { name: t('sidebar.annotations') }));
+            await press('text', btn(t('annotations.text')));
             await shot('place-text', [592, 210]);
             await page.mouse.click(592, 210);
             const editor = page.locator('[contenteditable="true"]:visible').first();
             await editor.fill('A1');
             await shot('entered');
             await page.mouse.click(748, 410);
-            await press('arrow', btn('Arrow'));
+            await press('arrow', btn(t('annotations.arrow')));
             await page.mouse.move(638, 236);
             await shot('tail', [638, 236]);
             await drag('arrow-line', 638, 236, 726, 266);
@@ -319,13 +302,13 @@ try {
                 throw new Error('Missing label or arrow');
             }
         } else if (task === 'number-pages') {
-            await press('numbers', btn('Number Pages'));
+            await press('numbers', btn(t('pageNumbering.numberPages')));
             await shot('form');
             const prefix = page.locator('#page-label-prefix-input');
             await shot('prefix', prefix);
             await prefix.fill('A-');
             await shot('filled', prefix);
-            await press('apply', btn('Apply numbering'));
+            await press('apply', btn(t('pageNumbering.applyNumbering')));
             await page.mouse.move(850, 334);
             await shot('applied', null, 750);
             const { result } = await save();
@@ -337,7 +320,7 @@ try {
         } else if (task === 'insert-pages') {
             await shot('before', thumb(2));
             await thumb(2).click({ button: 'right' });
-            const insert = page.getByText('Insert Pages Before', { exact: true }).first();
+            const insert = page.getByText(t('pageOps.insertBefore'), { exact: true }).first();
             await shot('context', insert);
             await choose(insert, await subset('Second', [1]));
             await page.mouse.move(845, 388);
@@ -350,11 +333,12 @@ try {
             await press('check', thumb(1).locator('.pdf-thumbnail-selection-toggle'));
             await page.mouse.move(703, 348);
             await shot('selected', null, 550);
-            await press('export', btn('Export Pages'));
+            await press('export', btn(t('pageOps.exportPages')));
             await shot('dialog', null, 600);
-            await shot('export-modal', btn('Export Images'), 700);
+            const exportImages = btn(t('dialogs.exportImages'));
+            await shot('export-modal', exportImages, 700);
             const imageDownload = page.waitForEvent('download');
-            await btn('Export Images').click();
+            await exportImages.click();
             const image = await imageDownload;
             await image.saveAs(shots + 'Atlas.jpg');
             const bytes = await readFile(shots + 'Atlas.jpg');
@@ -362,7 +346,7 @@ try {
                 throw new Error('Expected a JPEG download.');
             }
             await page.mouse.move(710, 348);
-            await page.getByText('Images exported', { exact: true }).first().waitFor();
+            await page.getByText(t('export.successImages'), { exact: true }).first().waitFor();
             await shot('format', null, 450);
             await page.goto(pathToFileURL(shots + 'Atlas.jpg').href);
             const picture = page.locator('img').first();
@@ -387,7 +371,7 @@ try {
             await press('check', thumb(2).locator('.pdf-thumbnail-selection-toggle'));
             await page.mouse.move(678, 300);
             await shot('checked');
-            await press('rotate', btn('Rotate Clockwise'));
+            await press('rotate', btn(t('pageOps.rotateCw')));
             await page.mouse.move(710, 390);
             await shot('rotated', null, 1000);
             const { nums, rotations } = await save();
@@ -395,23 +379,23 @@ try {
                 throw new Error('Incorrect PDF pages');
             }
         } else {
-            await press('annotations', page.getByRole('tab', { name: 'Annotations' }));
-            await press('highlight', btn('Highlight'));
+            await press('annotations', page.getByRole('tab', { name: t('sidebar.annotations') }));
+            await press('highlight', btn(t('annotations.highlight')));
             const box = await text.boundingBox();
             const yy = box.y + box.height / 2;
             await page.mouse.move(box.x + 1, yy);
             await shot('word', [box.x + 1, yy, 6, box.height]);
             await drag('highlight-word', box.x + 1, yy, box.x + box.width, yy);
             await shot('marked', null, 650);
-            await press('note', btn('Sticky Note'));
+            await press('note', btn(t('annotations.createNotes')));
             const point = [box.x + box.width + 60, yy + 25];
             await shot('place', point);
             await page.mouse.click(...point);
 
-            const note = page.getByRole('textbox', { name: 'Write annotation note' });
+            const note = page.getByRole('textbox', { name: t('noteWindow.writeNote') });
             await note.fill('P. 3?');
             await shot('comment', null, 480);
-            await press('written', btn('Minimize note'));
+            await press('written', btn(t('noteWindow.minimizeNote')));
             await page.mouse.move(882, 603);
             await shot('final-note', null, 750);
             const { result } = await save();
@@ -433,7 +417,7 @@ try {
         await reopen();
     }
     for (const [file, original] of originals) {
-        if ((await checksum(file)) !== original) {
+        if ((await fileSha256(file)) !== original) {
             throw new Error('Source changed');
         }
         console.log('Verified unchanged input', file, original);

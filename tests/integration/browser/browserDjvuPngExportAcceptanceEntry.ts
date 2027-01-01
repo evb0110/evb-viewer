@@ -5,28 +5,7 @@ import { createBrowserImageExportCapability } from '@app/platform/browser-api/cr
 import { createDjvuWorkerFromPath, getDjvuWorkerPageSizes } from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
-
-async function stageDjvuFixture(fixturePath: string) {
-    const response = await fetch(fixturePath);
-    if (!response.ok) {
-        throw new Error(`Failed to load browser DjVu fixture ${fixturePath}: ${response.status}`);
-    }
-    return browserDocumentStore.createStoredDocument('browser-djvu-png-export.djvu', new Uint8Array(await response.arrayBuffer()), {
-        mimeType: 'image/vnd.djvu',
-        kind: 'source',
-        retention: 'transient',
-        saveKind: 'generic',
-    });
-}
-
-// Chunked so a multi-megabyte PNG stays under the argument limit of fromCharCode.
-function encodeBase64(bytes: Uint8Array) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return btoa(binary);
-}
+import { encodeBase64, stageDjvuFixture } from './acceptanceHelpers';
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -35,7 +14,7 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
 
 /** Runs the production one-page image export and times the whole user action. */
 async function exportDjvuPageAsPng(fixturePath: string, pageNumber: number) {
-    const sourcePath = await stageDjvuFixture(fixturePath);
+    const sourcePath = await stageDjvuFixture(fixturePath, 'browser-djvu-png-export.djvu');
     const directory = await navigator.storage.getDirectory();
     const name = `djvu-png-${crypto.randomUUID()}.png`;
     const handle = await directory.getFileHandle(name, { create: true });
@@ -66,7 +45,7 @@ async function exportDjvuPageAsPng(fixturePath: string, pageNumber: number) {
 
 /** Independently render the viewer pixels for the RGB digest and alpha census. */
 async function readDjvuReferencePixels(fixturePath: string, pageNumber: number) {
-    const sourcePath = await stageDjvuFixture(fixturePath);
+    const sourcePath = await stageDjvuFixture(fixturePath, 'browser-djvu-png-export.djvu');
     const worker = await createDjvuWorkerFromPath(sourcePath);
     try {
         const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1]!;

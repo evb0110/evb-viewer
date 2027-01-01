@@ -17,11 +17,14 @@ import { expandUnitAppShardMatrix } from '../lib/unit-app-shards.mjs';
 import {
     ANDROID_OWN_INPUTS,
     CI_POLICY_MODE,
+    DESKTOP_LINUX_GATE_JOBS,
     DESKTOP_NATIVE_EXTERNAL_INPUTS,
     DESKTOP_NATIVE_OWN_INPUTS,
     DOCS_INPUTS,
     LANDING_OWN_INPUTS,
+    NATIVE_RUST_INPUTS,
     PACKAGING_SCRIPT_INPUTS,
+    RUST_WORKSPACE_INPUTS,
     buildCiRunLaneSummary,
     isDesktopFocusMode,
     listAfterMergeLaneIds,
@@ -29,7 +32,7 @@ import {
     selectDesktopMatrixLanes,
 } from './lanes.ts';
 
-export { CI_POLICY_MODE, expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix };
+export { CI_POLICY_MODE, DESKTOP_LINUX_GATE_JOBS, expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix };
 
 /**
  * @typedef {{
@@ -92,13 +95,6 @@ export const ALL_GATED_JOBS = Object.freeze([
 ]);
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
-
-export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
-    'desktop_native_linux_build',
-    'desktop_native_linux_tests',
-    'desktop_native_linux_roundtrip',
-    'desktop_engine_tests',
-]);
 
 // Renderer-only changes keep the desktop and browser gates.
 const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'browser_integration']);
@@ -163,16 +159,9 @@ const NATIVE_FUZZ_PATTERNS = Object.freeze(['native/*/fuzz/**']);
 
 const OCR_QUALITY_CORPUS_FIXTURE = 'scripts/fixtures/ocr-quality-corpus.json';
 
-const RUST_WORKSPACE_PATTERNS = Object.freeze(['**/Cargo.*', '**/rust-toolchain*', '**/nextest.toml', '**/.cargo/**']);
+const RUST_WORKSPACE_PATTERNS = RUST_WORKSPACE_INPUTS;
 
-const NATIVE_PATTERNS = Object.freeze([
-    'native/**',
-    ...RUST_WORKSPACE_PATTERNS,
-    'packages/contracts/**',
-    'public/fonts/annotation/**',
-    'tests/fixtures/fonts/liberation-sans/**',
-    'tests/fixtures/electron/interop/**',
-]);
+const NATIVE_PATTERNS = NATIVE_RUST_INPUTS;
 
 // Rust tests also embed inputs outside the Cargo dependency graph.
 const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
@@ -500,6 +489,7 @@ const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
     'desktop/.cargo/**',
     'desktop/rust-toolchain*',
     'desktop/vendor/**',
+    'desktop/crates/**',
 ]);
 
 const CANONICAL_DESKTOP_CRATES = Object.freeze(['evb-desktop', 'evb-updater']);

@@ -2,7 +2,7 @@
 //! `SettingsAgentInstanceCard.vue` and `SettingsAgentAddProviderModal.vue`
 //! keep and do. A field holds a draft until Enter or the loss of focus; each
 //! committed change goes through `assistant::runtime` to the profile's file.
-use super::text;
+use super::{can_edit_settings, text};
 use crate::{
     assistant::{
         chat::Notice,
@@ -95,6 +95,14 @@ impl Setting {
     /// Only Codex has a home for one account beside the shared one.
     pub(super) fn applies(self, driver: Driver) -> bool {
         self != Self::ShadowHomePath || driver == Driver::Codex
+    }
+
+    /// What is saved of the text in its field. The launch arguments stay as they were typed.
+    fn saved(self, text: &str) -> &str {
+        match self {
+            Self::LaunchArgs => text,
+            _ => text.trim(),
+        }
     }
 
     fn read(self, instance: &Instance) -> String {
@@ -248,6 +256,14 @@ pub(super) fn instances(cx: &App) -> Vec<Instance> {
     cx.try_global::<Assistant>()
         .and_then(|a| a.instances.clone())
         .unwrap_or_default()
+}
+
+/// Whether the providers can be changed now. A file this version cannot read is not changed.
+pub(super) fn may_edit(cx: &App) -> bool {
+    can_edit_settings(cx)
+        && cx
+            .try_global::<Assistant>()
+            .is_some_and(|a| a.instances_error.is_none())
 }
 
 fn language(cx: &App) -> usize {
@@ -500,9 +516,10 @@ impl AssistantSettingsState {
         saved
     }
 
-    /// Changes the shown instance, except for new values of its secret fields.
+    /// Changes the shown instance, except for new values of its secret fields. A field left
+    /// while nothing may be changed keeps its text.
     fn edit(&mut self, change: impl FnOnce(&mut Instance), cx: &mut Context<Self>) -> bool {
-        let Some(detail) = &self.detail else {
+        let Some(detail) = self.detail.as_ref().filter(|_| may_edit(cx)) else {
             return false;
         };
         let result = runtime::edit_instance(&detail.seen.id, change, cx);
@@ -537,10 +554,9 @@ impl AssistantSettingsState {
             }
             return;
         }
-        let text = match setting {
-            Setting::LaunchArgs => raw,
-            Setting::DisplayName if raw.trim().is_empty() => detail.seen.driver.label().into(),
-            _ => raw.trim().to_owned(),
+        let text = match setting.saved(&raw) {
+            "" if setting == Setting::DisplayName => detail.seen.driver.label().into(),
+            text => text.to_owned(),
         };
         let changed = text != setting.read(&detail.seen);
         set(&field, &text, cx);
@@ -556,7 +572,7 @@ impl AssistantSettingsState {
     /// Stores the text of the launch arguments as their secret. It stays in the field until then.
     /// `plain`: a value that is not stored leaves them plain.
     fn store_args(&mut self, value: String, plain: bool, cx: &mut Context<Self>) {
-        let Some(detail) = &mut self.detail else {
+        let Some(detail) = self.detail.as_mut().filter(|_| may_edit(cx)) else {
             return;
         };
         detail.args_error = None;
@@ -897,7 +913,7 @@ impl AssistantSettingsState {
     }
 
     pub(super) fn commit_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(detail) = &self.detail else {
+        let Some(detail) = self.detail.as_ref().filter(|_| may_edit(cx)) else {
             return;
         };
         let (entries, values) = self.draft_environment(cx);
@@ -1174,7 +1190,7 @@ impl AssistantSettingsState {
     }
 
     pub(super) fn submit_add(&mut self, cx: &mut Context<Self>) {
-        if self.storing {
+        if self.storing || !may_edit(cx) {
             return;
         }
         self.error = None;
@@ -1183,7 +1199,12 @@ impl AssistantSettingsState {
         };
         form.attempted = true;
         cx.notify();
-        if !Self::new_id_is_valid(form, cx) {
+        // An IME preedit is provisional: nothing is saved before it is committed.
+        let composing = [&form.id]
+            .into_iter()
+            .chain(&form.fields)
+            .any(|field| field.read(cx).is_composing());
+        if composing || !Self::new_id_is_valid(form, cx) {
             return;
         }
         let id = form.id.read(cx).text().trim().to_owned();
@@ -1191,7 +1212,9 @@ impl AssistantSettingsState {
         instance.accent_color = form.accent.clone();
         let mut values = Vec::new();
         for setting in Setting::ALL {
-            let text = form.field(setting).read(cx).text().trim().to_owned();
+            let text = setting
+                .saved(form.field(setting).read(cx).text())
+                .to_owned();
             if text.is_empty() || !setting.applies(form.driver) {
                 continue;
             }

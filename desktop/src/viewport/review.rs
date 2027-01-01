@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
+use crate::ui::{Access, Button, Press};
 use crate::{
     field::Field,
     ocr::{
@@ -1176,7 +1176,7 @@ impl Viewer {
                 editable
                     && active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
             ));
-            tools.push((Tool::Copy, true));
+            tools.push((Tool::Copy, !self.review_controls_dimmed(cx)));
             if has_correction {
                 tools.push((Tool::Apply, editable && !locked));
             }
@@ -1702,21 +1702,23 @@ impl Viewer {
             "ph:trash",
             text(cx, "tabs.discardChanges"),
         )
-        .disabled(unavailable || self.review_locked(cx))
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
-                return;
-            };
-            if viewer.review_locked(cx) || (page, version) != (number, generation) {
-                return;
-            }
-            if let Some(shared) = viewer.shared() {
-                shared.update(cx, |doc, cx| {
-                    doc.discard_previous_review(number as u32, &expected, cx)
-                });
-            }
-            cx.notify();
-        }));
+        .press(Press::when(
+            !(unavailable || self.review_locked(cx)),
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
+                    return;
+                };
+                if viewer.review_locked(cx) || (page, version) != (number, generation) {
+                    return;
+                }
+                if let Some(shared) = viewer.shared() {
+                    shared.update(cx, |doc, cx| {
+                        doc.discard_previous_review(number as u32, &expected, cx)
+                    });
+                }
+                cx.notify();
+            }),
+        ));
         Some(
             div()
                 .flex()
@@ -1911,7 +1913,7 @@ impl Viewer {
                         )
                         .compact()
                         .fit_content()
-                        .disabled(!editable || active_paragraph.is_none()),
+                        .access(Access::when(editable && active_paragraph.is_some())),
                     ),
                 Tool::Direction,
             );
@@ -1929,11 +1931,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_undo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_undo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Undo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Undo,
@@ -1952,11 +1954,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_redo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_redo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Redo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Redo,
@@ -1965,11 +1967,13 @@ impl Viewer {
             let reset_label = text(cx, "textReview.reset");
             let reset_button = Button::quiet("review-reset", reset_label, theme, scale)
                 .small()
-                .disabled(!can_reset)
                 .hosted(selected_tool == Some(Tool::Reset))
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.review_activate(Tool::Reset, window, cx);
-                }));
+                .press(Press::when(
+                    can_reset,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::Reset, window, cx);
+                    }),
+                ));
 
             let edit_group = div()
                 .id("review-tool-group")
@@ -1998,11 +2002,13 @@ impl Viewer {
                         .small()
                         .trailing("ph:caret-down")
                         .opens(copy_open)
-                        .disabled(!can_copy)
                         .hosted(selected_tool == Some(Tool::Copy))
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.review_activate(Tool::Copy, window, cx);
-                        })),
+                        .press(Press::when(
+                            can_copy,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.review_activate(Tool::Copy, window, cx);
+                            }),
+                        )),
                 )
                 .child(
                     canvas(move |bounds, _, _| copy_bounds.set(bounds), |_, _, _, _| {})
@@ -2013,11 +2019,13 @@ impl Viewer {
             let export_label = text(cx, "toolbar.exportDocx");
             let export_button = Button::primary("review-exportdocx", export_label, theme, scale)
                 .small()
-                .disabled(!can_export)
                 .hosted(selected_tool == Some(Tool::ExportDocx))
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.review_activate(Tool::ExportDocx, window, cx);
-                }));
+                .press(Press::when(
+                    can_export,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::ExportDocx, window, cx);
+                    }),
+                ));
 
             let action_group = div()
                 .id("review-actions")
@@ -2094,11 +2102,13 @@ impl Viewer {
             if has_correction {
                 let apply_label = text(cx, "textReview.apply");
                 let apply_button = Button::outline("review-apply", apply_label, theme, scale)
-                    .disabled(!tools.contains(&(Tool::Apply, true)))
                     .hosted(selected_tool == Some(Tool::Apply))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::Apply, window, cx);
-                    }));
+                    .press(Press::when(
+                        tools.contains(&(Tool::Apply, true)),
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.review_activate(Tool::Apply, window, cx);
+                        }),
+                    ));
                 Some(
                     div()
                         .flex()
@@ -4892,6 +4902,8 @@ pub(super) mod tests {
                     .review_loading
                     .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
                 assert!(viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::Copy, window, cx);
+                assert!(viewer.review.copy_menu.is_none(), "a grey Copy opened");
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = false);
                 viewer.sync_loading_delays(cx);

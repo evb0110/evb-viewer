@@ -100,12 +100,20 @@ impl PdfCopy {
         output: &Path,
         strings: &Strings,
     ) -> Result<Written, Error> {
-        self.publish(stop, output).map_err(|failure| match failure {
-            Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
-            Failure::Failed(_) => Error::new("destination", failure.notice(strings)),
-            Failure::Kept(..) | Failure::Recovery(..) | Failure::Unconfirmed(..) => {
-                Error::new("destination", failure.notice(strings))
-                    .with_reason(UserReason::PublicationUncertain)
+        self.publish(stop, output).map_err(|failure| {
+            if failure.cancelled(stop) {
+                return Error::new("cancelled", "Job stopped");
+            }
+            let uncertain = !matches!(failure, Failure::Failed(_));
+            let report = failure.report(strings);
+            if let Some(detail) = report.detail {
+                crate::app_log::error(&format!("output publication failed: {detail}"));
+            }
+            let error = Error::new("destination", report.line);
+            if uncertain {
+                error.with_reason(UserReason::PublicationUncertain)
+            } else {
+                error
             }
         })
     }

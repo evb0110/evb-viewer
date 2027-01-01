@@ -194,7 +194,7 @@ describe('document workspace failure presentation (C4)', () => {
 
 it('ends a cold Start Recent open whose claim another open took while its workspace mounts', async () => {
     vi.stubGlobal('useToast', () => ({ add: () => undefined }));
-    setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser' }));
+    setBrowserPlatformApi(createPlatformApiFixture());
     const state = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
         if (!state.has(key)) {

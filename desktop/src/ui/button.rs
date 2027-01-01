@@ -2,7 +2,7 @@
 //! the caller says what it is for and gives the theme and the scale.
 //!
 //! The dialog's footer buttons are the model, since readers meet them most.
-use super::{ControlStates as _, Held, TooltipExt as _, motion, state::focus_ring, tokens};
+use super::{ControlStates as _, Held, Press, TooltipExt as _, motion, state::focus_ring, tokens};
 use crate::shell::theme::{KeyboardControl as _, Theme};
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
@@ -10,8 +10,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     relative,
 };
-
-type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Height, side padding, text and icon.
 const NORMAL: (f32, f32, f32, f32) = (
@@ -65,14 +63,13 @@ pub struct Button {
     truncated: bool,
     aria_label: Option<SharedString>,
     tooltip: Option<SharedString>,
-    disabled: bool,
     opens: Option<bool>,
     focus: Option<FocusHandle>,
     hosted: Option<bool>,
     navigates: bool,
     stops: bool,
     place: bool,
-    on_click: Option<Handler>,
+    press: Press,
 }
 
 impl Button {
@@ -98,14 +95,13 @@ impl Button {
             truncated: false,
             aria_label: None,
             tooltip: None,
-            disabled: false,
             opens: None,
             focus: None,
             hosted: None,
             navigates: false,
             stops: false,
             place: false,
-            on_click: None,
+            press: Press::Refused(None),
         }
     }
 
@@ -196,12 +192,6 @@ impl Button {
         self
     }
 
-    /// Grey in its place. Say why with [`Self::tooltip`] where it is not plain to see.
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     /// It opens a menu or a panel, which is open now or not.
     pub fn opens(mut self, open: bool) -> Self {
         self.opens = Some(open);
@@ -238,13 +228,15 @@ impl Button {
         self
     }
 
-    /// For the pointer, Enter, Space and screen readers alike.
-    pub fn on_click(
-        mut self,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(on_click));
+    /// For the pointer, Enter, Space and screen readers alike. A refused press is grey in its
+    /// place; without one the button is grey.
+    pub fn press(mut self, press: Press) -> Self {
+        self.press = press;
         self
+    }
+
+    pub fn on_click(self, action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(action))
     }
 }
 
@@ -269,11 +261,15 @@ impl RenderOnce for Button {
             Some(true) => Held::Open,
             _ => Held::Off,
         };
+        let refused = self.press.refused();
         let name = self.aria_label.unwrap_or_else(|| self.label.clone());
-        let description = self.tooltip.clone().filter(|text| *text != name);
-        let tooltip = self
-            .tooltip
-            .or_else(|| self.icon_only.then(|| name.clone()));
+        let reason = match &self.press {
+            Press::Refused(reason) => reason.clone(),
+            Press::Run(_) => None,
+        };
+        let tooltip = reason.or(self.tooltip);
+        let description = tooltip.clone().filter(|text| *text != name);
+        let tooltip = tooltip.or_else(|| self.icon_only.then(|| name.clone()));
         let icon = |name| motion::icon(name, s(icon_size), ink);
         let selector = self.id.to_string();
         let el = div()
@@ -314,7 +310,7 @@ impl RenderOnce for Button {
             .when_some(description, |el, text| el.aria_description(text))
             .when_some(self.opens, |el, open| el.aria_expanded(open))
             .when(self.hosted == Some(true), |el| el.aria_active_descendant())
-            .when(self.navigates && !self.disabled, super::navigation_cursor)
+            .when(self.navigates && !refused, super::navigation_cursor)
             .when_some(fill, |el, fill| el.bg(fill))
             .children(self.stops.then_some(super::stop_place::StopPlace))
             .when_some(tooltip, |el, tooltip| el.app_tooltip(tooltip, ""));
@@ -332,21 +328,21 @@ impl RenderOnce for Button {
             None => el
                 .when_some(self.focus, |el, focus| el.track_focus(&focus))
                 .focusable()
-                .tab_stop(!self.disabled)
+                .tab_stop(!refused)
                 .focus_visible(move |style| style.shadow(ring)),
         };
-        if self.disabled {
+        let Press::Run(action) = self.press else {
             return el
                 .opacity(tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-        }
+        };
         match self.look {
             ButtonLook::Outline | ButtonLook::Quiet => el.control_states(theme.row, held),
             _ => el.hover(move |style| style.bg(hover)),
         }
         .keeps_press_keys()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .when_some(self.on_click, |el, on_click| el.on_click(on_click))
+        .on_click(move |event, window, cx| action(event, window, cx))
     }
 }
 
@@ -377,9 +373,11 @@ mod tests {
                 .child(
                     Button::primary("go", "Go", Theme::new(false), 1.)
                         .focus_handle(&self.focus)
-                        .disabled(self.disabled)
                         .when(self.hosted, |button| button.hosted(true))
-                        .on_click(cx.listener(|host, _, _, _| host.pressed += 1)),
+                        .press(Press::when(
+                            !self.disabled,
+                            cx.listener(|host, _: &ClickEvent, _, _| host.pressed += 1),
+                        )),
                 )
         }
     }

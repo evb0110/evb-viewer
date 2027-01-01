@@ -6,8 +6,8 @@
 // Keep one recording of the same released build per locale/theme. The desktop
 // archive and its older timing are not inputs to the browser demonstration.
 import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
+import { countVideoFrames, waitForProcess } from '../guides/render.mjs';
 import { webFrames } from './webFrames.mjs';
 import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -131,23 +131,8 @@ for (const variant of Object.keys(source.variants)) {
         ],
         { stdio: ['pipe', 'ignore', 'inherit'] },
     );
-    const [[status]] = await Promise.all([once(encoder, 'close'), pipeline(webFrames(folder, take, index), encoder.stdin)]);
-    if (status !== 0) {
-        throw new Error('Could not encode ' + variant);
-    }
-    const count = Number(
-        execFileSync('ffprobe', [
-            '-v',
-            'error',
-            '-select_streams',
-            'v:0',
-            '-show_entries',
-            'stream=nb_frames',
-            '-of',
-            'csv=p=0',
-            `${target}.mp4`,
-        ]),
-    );
+    await Promise.all([waitForProcess(encoder, 'Encoder ' + variant), pipeline(webFrames(folder, take, index), encoder.stdin)]);
+    const count = countVideoFrames(`${target}.mp4`);
     if (count !== total) {
         throw new Error(`Expected ${total} frames, got ${count}`);
     }

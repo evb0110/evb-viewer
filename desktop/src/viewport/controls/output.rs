@@ -2,7 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -613,11 +613,11 @@ impl OutputDialog {
                     ("print-layout-option", index),
                     s.text(layout_key(mode)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Layout, |p| p.layout = mode, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Layout)),
             );
@@ -631,11 +631,11 @@ impl OutputDialog {
                     ("print-orientation-option", index),
                     s.text(orientation_key(orientation)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Orientation, |p| p.orientation = orientation, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
             );
@@ -653,13 +653,12 @@ impl OutputDialog {
                 ("print-scale-option", index),
                 s.text(key).to_owned(),
                 selected,
-                move |_, cx| {
+                Press::task(options.offers_actual_size(), move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
                     })
-                },
+                }),
             )
-            .disabled(!options.offers_actual_size())
             .keyboard_focus(selected && active_row == Some(Row::Scale));
             scales = scales.child(
                 div()
@@ -1987,17 +1986,17 @@ impl Viewer {
         );
         for (index, row) in scope_rows.iter().copied().enumerate() {
             let entity = cx.entity();
-            scope = scope.option(
-                ui::ChoiceRow::new(
-                    ("output-row", index),
-                    d.caption(row, &s),
-                    d.scope == row,
+            scope = scope.option(ui::ChoiceRow::new(
+                ("output-row", index),
+                d.caption(row, &s),
+                d.scope == row,
+                Press::task(
+                    row != Row::Selected || !d.selection.is_empty(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
                     },
-                )
-                .disabled(row == Row::Selected && d.selection.is_empty()),
-            );
+                ),
+            ));
         }
 
         // Print and raster export keep the range field in place as scopes change.
@@ -2170,7 +2169,7 @@ impl Viewer {
                     };
                     let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
-                        .disabled(disabled);
+                        .refused(disabled);
                     if let Some(range) = dpi_range {
                         card = card.title_meta(dpi_label(&s, range, sub));
                     }
@@ -2183,9 +2182,8 @@ impl Viewer {
                         );
                     }
                     if !allowed {
-                        card = card.disabled_reason(
-                            s.text("djvu.convertDialog.directDisabledReason").to_owned(),
-                        );
+                        card = card
+                            .reason(s.text("djvu.convertDialog.directDisabledReason").to_owned());
                     }
                     card
                 })
@@ -2264,8 +2262,7 @@ impl Viewer {
                     Checkbox::new("djvu-preserve-bookmarks-cb", bm_checked)
                         .label(bm_label)
                         .size(CheckboxSize::Md)
-                        .disabled(!bm_available)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(bm_available, move |&checked, _, cx| {
                             bm_entity.update(cx, |viewer, cx| {
                                 if let Some(Dialog {
                                     panel: Panel::Output(out),
@@ -2277,7 +2274,7 @@ impl Viewer {
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
             body = body
                 .child(presets)
@@ -2340,7 +2337,7 @@ impl Viewer {
                         div().min_w_0().flex_1().child(
                             ui::select(&select.field, ("pdf-select", row as usize), label, cx)
                                 .whole_label()
-                                .disabled(row == Row::Marks && d.layout.imposed()),
+                                .access(Access::when(row != Row::Marks || !d.layout.imposed())),
                         ),
                     ),
             )
@@ -2388,10 +2385,9 @@ impl Viewer {
                         theme.chrome
                     })
                     .border_color(theme.border)
-                    .disabled(disabled)
-                    .on_click(move |_, w, cx| {
+                    .press(Press::when(!disabled, move |_, w, cx| {
                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
-                    })
+                    }))
             };
             let mut rows = d.rows();
             if d.layout.imposed() && !d.layout.combine {
@@ -2578,13 +2574,13 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
-        let apply_disabled = !can_apply || (pdf && !ready);
-        let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
+        let may_apply = can_apply && (!pdf || ready);
+        let apply = Press::task(may_apply, move |window, cx| {
             apply.update(cx, |viewer, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             })
-        })
-        .disabled(apply_disabled);
+        });
+        let apply = ui::DialogButton::with(ButtonLook::Primary, apply_label, apply);
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
@@ -2597,11 +2593,14 @@ impl Viewer {
         if printable {
             let viewer = cx.entity();
             modal = modal.button(
-                ui::DialogButton::secondary(d.caption(Row::PrintLayout, &s), move |w, cx| {
-                    viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
-                })
-                .leading()
-                .disabled(apply_disabled),
+                ui::DialogButton::with(
+                    ButtonLook::Outline,
+                    d.caption(Row::PrintLayout, &s),
+                    Press::task(may_apply, move |w, cx| {
+                        viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
+                    }),
+                )
+                .leading(),
             );
         }
         modal

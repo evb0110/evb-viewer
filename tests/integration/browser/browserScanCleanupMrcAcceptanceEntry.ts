@@ -4,6 +4,7 @@ import * as v from 'valibot';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import type { IScanCleanupDetectionResult, IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { SCAN_DETECTION_RECORD_SCHEMA } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { encodeBase64 } from './acceptanceHelpers';
 
 /*
  * Browser Scan Cleanup's compact MRC detection, preview, ink-calibrated B&W
@@ -40,14 +41,6 @@ function baseSettings(overrides?: Partial<IScanCleanupOptions>): IScanCleanupOpt
         pageOverrides: {},
         ...overrides,
     };
-}
-
-function toBase64(bytes: Uint8Array) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return binary.length === 0 ? '' : btoa(binary);
 }
 
 /** Reads every detection record from the engine's little-endian u64 offset-table output. */
@@ -193,21 +186,21 @@ async function run(pageCount: number) {
             firstOutputHeader,
         },
         bw: {
-            base64: toBase64(bwPdfBytes),
+            base64: encodeBase64(bwPdfBytes),
             summary: bwRun.report.summary ?? null,
             resolvedPlanSha256: bwRun.report.resolvedPlanSha256 ?? null,
             diagnostics: bwRun.report.perPageStreamSizes,
             ms: bwMs,
         },
         auto: {
-            base64: toBase64(autoPdfBytes),
+            base64: encodeBase64(autoPdfBytes),
             summary: autoRun.report.summary ?? null,
             resolvedPlanSha256: autoRun.report.resolvedPlanSha256 ?? null,
             diagnostics: autoRun.report.perPageStreamSizes,
         },
         threshold: {
-            thinBase64: toBase64(new Uint8Array(await thinRun.output.arrayBuffer())),
-            thickBase64: toBase64(new Uint8Array(await thickRun.output.arrayBuffer())),
+            thinBase64: encodeBase64(new Uint8Array(await thinRun.output.arrayBuffer())),
+            thickBase64: encodeBase64(new Uint8Array(await thickRun.output.arrayBuffer())),
             thinPlanSha256: thinRun.report.resolvedPlanSha256 ?? null,
             thickPlanSha256: thickRun.report.resolvedPlanSha256 ?? null,
         },

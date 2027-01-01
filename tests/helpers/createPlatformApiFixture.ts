@@ -16,7 +16,6 @@ export type TDeepPartial<T> = {
 export type TPlatformApiFixtureOverrides = TDeepPartial<IPlatformApi>;
 
 interface ICreatePlatformApiFixtureOptions<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides> {
-    backend?: 'electron' | 'browser';
     overrides?: TOverrides;
 }
 

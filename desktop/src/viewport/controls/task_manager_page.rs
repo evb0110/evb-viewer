@@ -4,8 +4,8 @@
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -1034,12 +1034,14 @@ impl Viewer {
                         .small()
                         .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
                         .tooltip(tip)
-                        .disabled(!enabled || restarts)
-                        .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                            if crate::ui::icon_button::first_click(event.click_count()) {
-                                viewer.execute_end_action(end_action.clone(), cx);
-                            }
-                        }))
+                        .press(Press::when(
+                            enabled && !restarts,
+                            cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                                if crate::ui::icon_button::first_click(event.click_count()) {
+                                    viewer.execute_end_action(end_action.clone(), cx);
+                                }
+                            }),
+                        ))
                         .into_any_element()
                     });
 

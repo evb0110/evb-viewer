@@ -6,6 +6,8 @@ mod selection;
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ButtonLook;
+use crate::ui::Press;
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -1260,11 +1262,11 @@ impl Viewer {
                 ("crop-unit-option", index),
                 strings.text(unit_option.label_key()).to_owned(),
                 crop.unit == unit_option,
-                move |window, cx| {
+                Press::task(true, move |window, cx| {
                     entity.update(cx, |viewer, cx| {
                         viewer.set_crop_unit(unit_option, window, cx);
                     });
-                },
+                }),
             ));
         }
 
@@ -1288,19 +1290,19 @@ impl Viewer {
         );
         for (index, scope_choice) in scope_choices.into_iter().enumerate() {
             let entity = view.clone();
-            scope_group = scope_group.option(
-                ui::ChoiceRow::new(
-                    ("crop-scope-option", index),
-                    crop.scope_option_label(scope_choice, &strings),
-                    crop.scope == scope_choice,
+            scope_group = scope_group.option(ui::ChoiceRow::new(
+                ("crop-scope-option", index),
+                crop.scope_option_label(scope_choice, &strings),
+                crop.scope == scope_choice,
+                Press::task(
+                    scope_choice != Scope::Selected || crop.has_selected_scope(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.select_crop_scope(scope_choice, window, cx);
                         });
                     },
-                )
-                .disabled(scope_choice == Scope::Selected && !crop.has_selected_scope()),
-            );
+                ),
+            ));
         }
 
         let mut scope_section = div()
@@ -1339,12 +1341,11 @@ impl Viewer {
         let mut mirror_checkbox = ui::Checkbox::new("crop-mirror-checkbox", mirror_effective)
             .size(ui::CheckboxSize::Sm)
             .label(strings.text("crop.mirrorMargins").to_owned())
-            .disabled(!can_mirror)
-            .on_change(move |checked, window, cx| {
+            .press(Press::when(can_mirror, move |&checked, window, cx| {
                 mirror_view.update(cx, |viewer, cx| {
                     viewer.set_crop_mirror(checked, window, cx);
                 });
-            });
+            }));
         if let Some(fields) = &crop.fields {
             mirror_checkbox = mirror_checkbox.focus_handle(fields.mirror.clone());
         }
@@ -1440,14 +1441,14 @@ impl Viewer {
             .selected(selected_button)
             .child(layout)
             .button(
-                DialogButton::secondary(
+                DialogButton::with(
+                    ButtonLook::Outline,
                     strings.text("crop.removeCrop").to_owned(),
-                    move |w, cx| {
+                    Press::task(has_pages, move |w, cx| {
                         remove_view.update(cx, |viewer, cx| viewer.crop_remove(w, cx));
-                    },
+                    }),
                 )
-                .leading()
-                .disabled(!has_pages),
+                .leading(),
             )
             .button(DialogButton::ghost(
                 strings.text("common.cancel").to_owned(),
@@ -1455,12 +1456,13 @@ impl Viewer {
                     cancel_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
                 },
             ))
-            .button(
-                DialogButton::primary(strings.text("crop.apply").to_owned(), move |w, cx| {
+            .button(DialogButton::with(
+                ButtonLook::Primary,
+                strings.text("crop.apply").to_owned(),
+                Press::task(is_valid, move |w, cx| {
                     apply_view.update(cx, |viewer, cx| viewer.crop_apply(w, cx));
-                })
-                .disabled(!is_valid),
-            )
+                }),
+            ))
             .on_dismiss(strings.text("common.close").to_owned(), move |w, cx| {
                 dismiss_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
             })

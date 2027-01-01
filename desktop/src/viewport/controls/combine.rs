@@ -9,8 +9,8 @@
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
 use super::{Viewer, settings_page::StartRailSection};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     application::update,
     engine::Error,
@@ -1165,8 +1165,10 @@ impl Viewer {
             )
         }
         .icon("ph:folder-open")
-        .disabled(locked)
-        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.combine_pick(cx)));
+        .press(Press::when(
+            !locked,
+            cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.combine_pick(cx)),
+        ));
 
         let drop_icon_size = if compact_dropzone { 18.0 } else { 32.0 } * scale;
         let drop_copy = div()
@@ -1290,14 +1292,16 @@ impl Viewer {
             let clear_btn = Button::quiet("combine-clear", t("combinePdf.clear"), theme, scale)
                 .small()
                 .icon("ph:trash")
-                .disabled(locked)
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    if let Some(page) = viewer.controls.combine_page.as_mut()
-                        && page.clear_files()
-                    {
-                        cx.notify();
-                    }
-                }));
+                .press(Press::when(
+                    !locked,
+                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.clear_files()
+                        {
+                            cx.notify();
+                        }
+                    }),
+                ));
             header_actions = header_actions.child(clear_btn);
 
             let wb_header = div()
@@ -1680,15 +1684,14 @@ impl Viewer {
                         .size(SwitchSize::Sm)
                         .label(t("combinePdf.matchImagePageWidths"))
                         .description(t("combinePdf.matchImagePageWidthsHint"))
-                        .disabled(running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!running, move |&checked, _, cx| {
                             entity.update(cx, |viewer, cx| {
                                 if let Some(page) = viewer.controls.combine_page.as_mut() {
                                     page.match_widths = checked;
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
 
             // Footer: output hint + Cancel (when running) + Primary Combine action.
@@ -1700,10 +1703,12 @@ impl Viewer {
             // `combine-progress` owns the single combining progress mark; keep the disabled button static.
             let primary_btn = Button::primary("combine-submit", primary_label, theme, scale)
                 .icon("ph:stack-plus")
-                .disabled(running || page.probing.is_some())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.combine_run(cx);
-                }));
+                .press(Press::when(
+                    !running && !page.probing.is_some(),
+                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.combine_run(cx);
+                    }),
+                ));
 
             let cancel_btn = running.then(|| {
                 Button::outline("combine-cancel", t("common.cancel"), theme, scale)

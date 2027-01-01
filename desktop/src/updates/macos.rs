@@ -134,7 +134,7 @@ impl Installer for Mac {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
         let bundle = self.verifier.installed();
         let image = macos::recover_image(bundle, running).map(|why| (Problem::NotOpened, why));
         let copy = macos::copy_not_opened(bundle).map(|why| (Problem::DidNotStart, why));
@@ -154,22 +154,20 @@ impl Installer for Mac {
         };
         if *settled && awaited() {
             *settled = false;
-            return Ok(Some((PreviousHandoff::Finalizing, None)));
+            return Ok(Settled::kept(PreviousHandoff::Finalizing, None));
         }
         // The person asked for either after whatever else is settled here.
         if *settled && let Some((problem, why)) = copy.or(image) {
-            return Ok(Some((PreviousHandoff::NotOpened(problem, why), None)));
+            return Ok(Settled::kept(
+                PreviousHandoff::NotOpened(problem, why),
+                None,
+            ));
         }
         let attempted = Journal::load(&self.dir)
             .ok()
             .flatten()
             .and_then(|journal| ReleaseTag::parse_version(&journal.new_version));
-        // Told once, as on the other systems.
-        if matches!(previous, Some(PreviousHandoff::Mac(_)))
-            && let Err(error) = macos::forget(&self.dir)
-        {
-            log::warn!("the last update will be reported again: {error}");
-        }
+        let told = matches!(previous, Some(PreviousHandoff::Mac(_)));
         // It is in place whatever became of that update, or a newer one came
         // another way since.
         let previous = previous.filter(|previous| {
@@ -177,7 +175,15 @@ impl Installer for Mac {
                 || previous.is_open()
                 || attempted.as_ref().is_none_or(|version| version > running)
         });
-        Ok(previous.map(|previous| (previous, attempted)))
+        Ok(Settled {
+            previous,
+            attempted,
+            told,
+        })
+    }
+
+    fn acknowledge(&self) -> Result<(), String> {
+        macos::forget(&self.dir).map_err(|error| error.to_string())
     }
 
     fn report(&self, running: &ReleaseTag) -> Result<(), String> {

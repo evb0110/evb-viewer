@@ -10,8 +10,8 @@
 //! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::{
     engine::Error,
     jobs::{self, Ran, Stop, files},
@@ -1716,21 +1716,25 @@ impl Viewer {
                 ));
             let adjust_entity = entity.clone();
             footer_buttons.push(
-                DialogButton::secondary(
+                DialogButton::with(
+                    ButtonLook::Outline,
                     strings.text("optimizePdf.adjustAction").to_owned(),
-                    move |_, cx| adjust_entity.update(cx, |v, cx| v.optimize_adjust(cx)),
+                    Press::task(!dialog.is_saving, move |_, cx| {
+                        adjust_entity.update(cx, |v, cx| v.optimize_adjust(cx))
+                    }),
                 )
-                .icon("ph:sliders-horizontal")
-                .disabled(dialog.is_saving),
+                .icon("ph:sliders-horizontal"),
             );
             let save_entity = entity.clone();
             footer_buttons.push(
-                DialogButton::primary(
+                DialogButton::with(
+                    ButtonLook::Primary,
                     strings.text("optimizePdf.saveCopyAction").to_owned(),
-                    move |_, cx| save_entity.update(cx, |v, cx| v.optimize_save_copy(cx)),
+                    Press::task(!dialog.is_saving, move |_, cx| {
+                        save_entity.update(cx, |v, cx| v.optimize_save_copy(cx))
+                    }),
                 )
-                .icon("ph:floppy-disk")
-                .disabled(dialog.is_saving),
+                .icon("ph:floppy-disk"),
             );
         } else {
             // PDF/A warning with embedded consent checkbox
@@ -1739,17 +1743,19 @@ impl Viewer {
                 let checkbox = Checkbox::new("optimize-pdfa-accept", *accepted)
                     .size(CheckboxSize::Sm)
                     .label(strings.text("optimizePdf.pdfa.acceptLabel").to_owned())
-                    .disabled(is_running || dialog.is_saving)
-                    .on_change(move |checked, _, cx| {
-                        pdfa_entity.update(cx, |viewer, cx| {
-                            if let Some((_, dialog)) = viewer.optimize_dialog()
-                                && let Some((_, acc)) = &mut dialog.pdfa
-                            {
-                                *acc = checked;
-                                cx.notify();
-                            }
-                        });
-                    })
+                    .press(Press::when(
+                        !is_running && !dialog.is_saving,
+                        move |&checked, _, cx| {
+                            pdfa_entity.update(cx, |viewer, cx| {
+                                if let Some((_, dialog)) = viewer.optimize_dialog()
+                                    && let Some((_, acc)) = &mut dialog.pdfa
+                                {
+                                    *acc = checked;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ))
                     .into_any_element();
                 body = body.child(render_alert(
                     "optimize-pdfa-warning",
@@ -1837,12 +1843,14 @@ impl Viewer {
                         .hide_legend(true)
                         .variant(RadioCardVariant::Table)
                         .compact(true)
-                        .disabled(is_running)
-                        .on_change(move |index, window, cx| {
-                            preset_entity.update(cx, |viewer, cx| {
-                                viewer.optimize_select_preset(index, window, cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            !is_running,
+                            move |&index, window, cx| {
+                                preset_entity.update(cx, |viewer, cx| {
+                                    viewer.optimize_select_preset(index, window, cx);
+                                });
+                            },
+                        )),
                     ),
             );
 
@@ -1934,10 +1942,11 @@ impl Viewer {
                         theme,
                         scale,
                     ));
-                    footer_buttons.push(
-                        DialogButton::ghost(strings.text("common.cancel").to_owned(), |_, _| {})
-                            .disabled(true),
-                    );
+                    footer_buttons.push(DialogButton::with(
+                        ButtonLook::Quiet,
+                        strings.text("common.cancel").to_owned(),
+                        Press::Refused(None),
+                    ));
                 }
                 State::Choosing | State::Notice(..) => {
                     if let State::Notice(title_key, message, suggestion) = &dialog.state {
@@ -2020,12 +2029,14 @@ impl Viewer {
                     ));
                     let start_entity = entity.clone();
                     footer_buttons.push(
-                        DialogButton::primary(
+                        DialogButton::with(
+                            ButtonLook::Primary,
                             strings.text("optimizePdf.optimizeAction").to_owned(),
-                            move |_, cx| start_entity.update(cx, |v, cx| v.optimize_start(cx)),
+                            Press::task(dialog.can_optimize(), move |_, cx| {
+                                start_entity.update(cx, |v, cx| v.optimize_start(cx))
+                            }),
                         )
-                        .icon("ph:gauge")
-                        .disabled(!dialog.can_optimize()),
+                        .icon("ph:gauge"),
                     );
                 }
                 State::Ready(..) => {}
@@ -2080,11 +2091,11 @@ impl Viewer {
             .unwrap_or(0);
 
         let toggle_entity = entity.clone();
-        let mut disclosure = Disclosure::new(
+        let mut disclosure = Disclosure::with(
             "optimize-custom-disclosure",
             strings.text("optimizePdf.custom.toggle").to_owned(),
             dialog.custom_open,
-            move |next_open, _, cx| {
+            Press::when(!is_running, move |&next_open, _, cx| {
                 toggle_entity.update(cx, |viewer, cx| {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.custom_open = next_open;
@@ -2092,10 +2103,9 @@ impl Viewer {
                         cx.notify();
                     }
                 });
-            },
+            }),
         )
-        .full_width(false)
-        .disabled(is_running);
+        .full_width(false);
 
         if dialog.custom.is_some() {
             disclosure = disclosure.badge(
@@ -2126,12 +2136,11 @@ impl Viewer {
                 ],
                 values.lossy,
             )
-            .disabled(is_running)
-            .on_change(move |lossy, _, cx| {
+            .press(Press::when(!is_running, move |&lossy, _, cx| {
                 mode_entity.update(cx, |viewer, cx| {
                     viewer.optimize_update_custom(|_, v| v.lossy = lossy, cx);
                 });
-            });
+            }));
 
             // Max DPI
             let dpi_entity = entity.clone();
@@ -2157,40 +2166,42 @@ impl Viewer {
                 dpi_options,
                 dpi_choice,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |choice, window, cx| {
-                dpi_entity.update(cx, |viewer, cx| {
-                    let mut sync_dpi = None;
-                    viewer.optimize_update_custom(
-                        |dialog, v| match choice {
-                            DpiChoice::Original => {
-                                dialog.custom_dpi_chosen = false;
-                                v.max_dpi = None;
-                            }
-                            DpiChoice::Preset(dpi) => {
-                                dialog.custom_dpi_chosen = false;
-                                v.max_dpi = Some(dpi);
-                                sync_dpi = Some(dpi);
-                            }
-                            DpiChoice::Custom => {
-                                dialog.custom_dpi_chosen = true;
-                                let dpi = v.max_dpi.unwrap_or(DEFAULT_CUSTOM_DPI);
-                                v.max_dpi = Some(dpi);
-                                sync_dpi = Some(dpi);
-                            }
-                        },
-                        cx,
-                    );
-                    if let Some(dpi) = sync_dpi
-                        && let Some((_, dialog)) = viewer.optimize_dialog()
-                    {
-                        let field = dialog.dpi_field.clone();
-                        field.update(cx, |f, cx| {
-                            f.set_value(Some(f64::from(dpi)), Some(window), cx);
-                        });
-                    }
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&choice, window, cx| {
+                    dpi_entity.update(cx, |viewer, cx| {
+                        let mut sync_dpi = None;
+                        viewer.optimize_update_custom(
+                            |dialog, v| match choice {
+                                DpiChoice::Original => {
+                                    dialog.custom_dpi_chosen = false;
+                                    v.max_dpi = None;
+                                }
+                                DpiChoice::Preset(dpi) => {
+                                    dialog.custom_dpi_chosen = false;
+                                    v.max_dpi = Some(dpi);
+                                    sync_dpi = Some(dpi);
+                                }
+                                DpiChoice::Custom => {
+                                    dialog.custom_dpi_chosen = true;
+                                    let dpi = v.max_dpi.unwrap_or(DEFAULT_CUSTOM_DPI);
+                                    v.max_dpi = Some(dpi);
+                                    sync_dpi = Some(dpi);
+                                }
+                            },
+                            cx,
+                        );
+                        if let Some(dpi) = sync_dpi
+                            && let Some((_, dialog)) = viewer.optimize_dialog()
+                        {
+                            let field = dialog.dpi_field.clone();
+                            field.update(cx, |f, cx| {
+                                f.set_value(Some(f64::from(dpi)), Some(window), cx);
+                            });
+                        }
+                    });
+                },
+            ));
             let mut dpi_col = div()
                 .flex()
                 .flex_col()
@@ -2210,7 +2221,7 @@ impl Viewer {
                     )
                     .density(NumberDensity::Compact)
                     .width(s(tokens::CROP_DIALOG_INPUT_WIDTH))
-                    .disabled(is_running || is_lossless),
+                    .access(Access::when(!is_running && !is_lossless)),
                 );
             }
             dpi_col = dpi_col.child(
@@ -2252,15 +2263,17 @@ impl Viewer {
                         scale_options,
                         scale_index,
                     )
-                    .disabled(is_running || is_lossless)
-                    .on_change(move |ix, _, cx| {
-                        scale_entity.update(cx, |viewer, cx| {
-                            viewer.optimize_update_custom(
-                                |_, v| v.image_scale = SCALE_CHOICES[ix],
-                                cx,
-                            );
-                        });
-                    }),
+                    .press(Press::when(
+                        !is_running && !is_lossless,
+                        move |&ix, _, cx| {
+                            scale_entity.update(cx, |viewer, cx| {
+                                viewer.optimize_update_custom(
+                                    |_, v| v.image_scale = SCALE_CHOICES[ix],
+                                    cx,
+                                );
+                            });
+                        },
+                    )),
                 )
                 .child(
                     div()
@@ -2291,16 +2304,18 @@ impl Viewer {
                             .text("optimizePdf.custom.colorBlackAndWhite")
                             .to_owned(),
                     )
-                    .disabled(!values.all),
+                    .refused(!values.all),
                 ],
                 values.color,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |color, _, cx| {
-                color_entity.update(cx, |viewer, cx| {
-                    viewer.optimize_update_custom(|_, v| v.color = color, cx);
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&color, _, cx| {
+                    color_entity.update(cx, |viewer, cx| {
+                        viewer.optimize_update_custom(|_, v| v.color = color, cx);
+                    });
+                },
+            ));
 
             // Scope
             let scope_entity = entity.clone();
@@ -2318,16 +2333,18 @@ impl Viewer {
                             .text("optimizePdf.custom.scopeEmbeddedImagesOnly")
                             .to_owned(),
                     )
-                    .disabled(values.color == 2),
+                    .refused(values.color == 2),
                 ],
                 values.all,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |all, _, cx| {
-                scope_entity.update(cx, |viewer, cx| {
-                    viewer.optimize_update_custom(|_, v| v.all = all, cx);
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&all, _, cx| {
+                    scope_entity.update(cx, |viewer, cx| {
+                        viewer.optimize_update_custom(|_, v| v.all = all, cx);
+                    });
+                },
+            ));
 
             // JPEG Quality slider + fixed-width monospace value readout
             let slider_wrap = div()
@@ -2393,15 +2410,17 @@ impl Viewer {
                                 .text("optimizePdf.custom.recompressFlateImages")
                                 .to_owned(),
                         )
-                        .disabled(is_running || is_lossless)
-                        .on_change(move |checked, _, cx| {
-                            flate_entity.update(cx, |viewer, cx| {
-                                viewer.optimize_update_custom(
-                                    |_, v| v.recompress_flate = checked,
-                                    cx,
-                                );
-                            });
-                        }),
+                        .press(Press::when(
+                            !is_running && !is_lossless,
+                            move |&checked, _, cx| {
+                                flate_entity.update(cx, |viewer, cx| {
+                                    viewer.optimize_update_custom(
+                                        |_, v| v.recompress_flate = checked,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )),
                 )
                 .child(
                     Checkbox::new("optimize-cb-lossless-images", values.lossless_images)
@@ -2411,13 +2430,12 @@ impl Viewer {
                                 .text("optimizePdf.custom.losslessImageOptimization")
                                 .to_owned(),
                         )
-                        .disabled(is_running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!is_running, move |&checked, _, cx| {
                             lossless_img_entity.update(cx, |viewer, cx| {
                                 viewer
                                     .optimize_update_custom(|_, v| v.lossless_images = checked, cx);
                             });
-                        }),
+                        })),
                 )
                 .child(
                     Checkbox::new("optimize-cb-thumbnails", values.strip_thumbnails)
@@ -2427,15 +2445,14 @@ impl Viewer {
                                 .text("optimizePdf.custom.stripThumbnails")
                                 .to_owned(),
                         )
-                        .disabled(is_running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!is_running, move |&checked, _, cx| {
                             thumb_entity.update(cx, |viewer, cx| {
                                 viewer.optimize_update_custom(
                                     |_, v| v.strip_thumbnails = checked,
                                     cx,
                                 );
                             });
-                        }),
+                        })),
                 );
 
             let reveal = dialog.reveal_max_resolution.clone();
@@ -2863,10 +2880,9 @@ impl Viewer {
                     .icon_size(s(tokens::CONTROL_ICON_SM))
                     .bg(theme.chrome)
                     .border_color(theme.strong_border)
-                    .disabled(at_start)
-                    .on_click(move |_, _, cx| {
+                    .press(Press::when(!at_start, move |_, _, cx| {
                         prev_entity.update(cx, |v, cx| v.optimize_step_preview_page(-1, cx));
-                    }),
+                    })),
                 )
                 .child(
                     div().min_w_0().max_w_full().child(
@@ -2889,10 +2905,9 @@ impl Viewer {
                     .icon_size(s(tokens::CONTROL_ICON_SM))
                     .bg(theme.chrome)
                     .border_color(theme.strong_border)
-                    .disabled(at_end)
-                    .on_click(move |_, _, cx| {
+                    .press(Press::when(!at_end, move |_, _, cx| {
                         next_entity.update(cx, |v, cx| v.optimize_step_preview_page(1, cx));
-                    }),
+                    })),
                 )
                 .into_any_element()
         } else {
@@ -3485,8 +3500,7 @@ fn render_alert(
             div().flex().pt(s(tokens::SPACE_SM)).child(
                 Button::outline(action.id, action.label, theme, scale)
                     .small()
-                    .disabled(action.disabled)
-                    .on_click(move |_, window, cx| on_click(window, cx)),
+                    .press(Press::task(!action.disabled, on_click)),
             ),
         );
     }
