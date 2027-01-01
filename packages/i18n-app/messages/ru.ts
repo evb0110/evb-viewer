@@ -2373,6 +2373,7 @@ export default {
         newBookmark: 'Новая закладка',
     },
     status: {
+        earlierVersion: 'Прежняя версия',
         saved: 'Сохранено',
         noFileOpen: 'Файл не открыт',
         unsavedChanges: 'Есть несохранённые изменения. Нажмите, чтобы сохранить',

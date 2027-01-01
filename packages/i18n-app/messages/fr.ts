@@ -2304,6 +2304,7 @@ export default {
         newBookmark: 'Nouveau signet',
     },
     status: {
+        earlierVersion: 'Version précédente',
         saved: 'Enregistré',
         noFileOpen: 'Aucun fichier ouvert',
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',

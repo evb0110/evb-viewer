@@ -2297,6 +2297,7 @@ export default {
         newBookmark: 'Nuovo segnalibro',
     },
     status: {
+        earlierVersion: 'Versione precedente',
         saved: 'Salvato',
         noFileOpen: 'Nessun file aperto',
         unsavedChanges: 'Modifiche non salvate: fai clic per salvare',

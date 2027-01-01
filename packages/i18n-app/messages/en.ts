@@ -2267,6 +2267,7 @@ export default {
         newBookmark: 'New Bookmark',
     },
     status: {
+        earlierVersion: 'Earlier version',
         saved: 'Saved',
         noFileOpen: 'No file open',
         unsavedChanges: 'Unsaved changes – click to save',

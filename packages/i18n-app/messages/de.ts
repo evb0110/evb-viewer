@@ -2313,6 +2313,7 @@ export default {
         newBookmark: 'Neues Lesezeichen',
     },
     status: {
+        earlierVersion: 'Frühere Version',
         saved: 'Gespeichert',
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',

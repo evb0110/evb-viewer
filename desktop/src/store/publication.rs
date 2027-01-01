@@ -20,6 +20,26 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
+// Save and exports both know the file they replaced. Tell the live session only after
+// publication succeeds, even when adopting the new name or recording the save fails.
+type Replacement = (PathBuf, String);
+static REPLACED: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<Replacement>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn replacements() -> futures::channel::mpsc::UnboundedReceiver<Replacement> {
+    let (send, receive) = futures::channel::mpsc::unbounded();
+    let _ = REPLACED.set(send);
+    receive
+}
+
+pub(crate) fn report_replacement(path: &Path, before: Option<&str>, after: &str) {
+    if let (Some(send), Some(before)) = (REPLACED.get(), before)
+        && !witness::same(Some(before), Some(after))
+    {
+        let _ = send.unbounded_send((path.to_owned(), before.to_owned()));
+    }
+}
+
 pub enum Outcome {
     Published {
         /// Asked once more right before the acknowledgement.
@@ -1224,7 +1244,8 @@ pub fn publish(
                 None,
             )?
         };
-        Ok(if installed.witness().is_some() {
+        Ok(if let Some(after) = installed.witness() {
+            report_replacement(destination, existing.as_deref(), &after);
             Outcome::Published {
                 installed,
                 sha256,
