@@ -2738,8 +2738,6 @@ export default {
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
         },
         capture: {
-            smallerPixels: 'Seleziona un’area più piccola (al massimo {limit} pixel per lato).',
-            smallerFile: 'Seleziona un’area più piccola (al massimo {limit} MiB in formato PNG).',
             failed: 'Impossibile copiare l’acquisizione dello schermo. Riprova.',
         },
         copy: {

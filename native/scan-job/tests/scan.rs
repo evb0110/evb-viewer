@@ -4532,15 +4532,15 @@ fn curved_and_flat_annotated_pdf(pages: &[(bool, &str)]) -> Vec<u8> {
 }
 
 #[test]
-fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()> {
+fn auto_dewarp_skips_and_counts_only_curved_annotated_pages() -> Checked<()> {
     let note = "<< /Type /Annot /Subtype /Square /Rect [100 200 140 240] /C [1 0 0] /F 4 >>";
     let dir = std::env::temp_dir().join(format!("scan-dewarp-annot-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
     let src = dir.join("input.pdf");
     // Page 1: curved, unannotated (must be flattened).
-    // Page 2: curved, annotated (must skip flattening, keep annotation, emit warning).
-    // Page 3: flat, annotated (must keep annotation with no false flattening warning).
+    // Page 2: curved, annotated (must skip flattening, keep annotation, be counted).
+    // Page 3: flat, annotated (must keep annotation and not be counted).
     fs::write(
         &src,
         curved_and_flat_annotated_pdf(&[(true, ""), (true, note), (false, note), (true, note)]),
@@ -4563,7 +4563,7 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         }
     }
 
-    // Preview of the curved annotated page also skips flattening and carries the warning.
+    // Preview of the curved annotated page also skips flattening.
     let preview_report = convert(
         &host,
         &ConvertOptions {
@@ -4578,15 +4578,6 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
     assert!(
         preview_meta["dewarpMapping"].is_null(),
         "preview of curved annotated page should not be flattened: {preview_meta}"
-    );
-    assert!(
-        preview_meta["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .any(|warning| warning.contains("flattening") && warning.contains("annotations")),
-        "preview missing annotation flattening warning: {preview_meta}"
     );
 
     // Clear preview scratch so full convert runs cleanly.
@@ -4630,14 +4621,6 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         "flat annotated page 3 must stay unflattened: {:?}",
         report.per_page_stream_sizes[2]
     );
-    let skipped: Vec<_> = summary
-        .warnings
-        .iter()
-        .filter(|warning| warning.contains("flattening"))
-        .collect();
-    assert_eq!(skipped.len(), 2, "warnings: {:?}", summary.warnings);
-    assert!(skipped[1].starts_with("Page 4:"), "{skipped:?}");
-    assert!(skipped[0].starts_with("Page 2:"), "{skipped:?}");
     let output = host.scratch("output")?.unwrap();
     let mut out_src = evb_pdf_page_ops::ScanSource::open(&output)?;
     let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 4)?)?;

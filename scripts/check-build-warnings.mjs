@@ -89,10 +89,6 @@ function parseWarningBlocks(logText) {
     return warnings;
 }
 
-function normalizeWarningBlock(block) {
-    return block.replace(ansiEscapePattern, '').replaceAll(nulCharacter, '').trim();
-}
-
 function normalizeWarningLog(logText) {
     return logText.replace(ansiEscapePattern, '').replaceAll(nulCharacter, '');
 }
@@ -114,8 +110,7 @@ async function main() {
     const allowlistMatchers = allowedWarningPatterns.map((pattern) => new RegExp(pattern, 'u'));
 
     const warningBlocks = parseWarningBlocks(normalizeWarningLog(logRaw));
-    const normalizedWarningBlocks = warningBlocks.map((block) => normalizeWarningBlock(block));
-    const unknownWarnings = normalizedWarningBlocks.filter((block) => !allowlistMatchers.some((matcher) => matcher.test(block)));
+    const unknownWarnings = warningBlocks.filter((block) => !allowlistMatchers.some((matcher) => matcher.test(block)));
 
     if (unknownWarnings.length > 0) {
         console.error('Build warning check failed. Unknown warnings found:');
@@ -125,12 +120,12 @@ async function main() {
         process.exit(1);
     }
 
-    if (normalizedWarningBlocks.length === 0) {
+    if (warningBlocks.length === 0) {
         console.log('Build warning check passed: no warnings found.');
         return;
     }
 
-    console.log(`Build warning check passed: ${normalizedWarningBlocks.length} known warning(s).`);
+    console.log(`Build warning check passed: ${warningBlocks.length} known warning(s).`);
 }
 
 main().catch((error) => {

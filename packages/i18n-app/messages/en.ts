@@ -2700,8 +2700,6 @@ export default {
             temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
         },
         capture: {
-            smallerPixels: 'Select a smaller region (at most {limit} pixels per side).',
-            smallerFile: 'Select a smaller region (at most {limit} MiB as PNG).',
             failed: 'The screenshot could not be copied. Try again.',
         },
         copy: {

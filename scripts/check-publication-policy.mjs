@@ -399,12 +399,17 @@ export function findDenylistedTerms({ paths, patch }, terms) {
     return terms.filter((term) => haystack.includes(term.toLowerCase()));
 }
 
+/** @param {string[]} revisionArguments @param {string} cwd @returns {string[]} */
+function readChangedPaths(revisionArguments, cwd) {
+    return runGit([...revisionArguments, '--name-only', '-z', '--no-renames', '--diff-filter=d'], cwd)
+        .split('\0')
+        .filter(Boolean);
+}
+
 /** @param {string[]} revisionArguments @param {string} cwd @returns {{paths: string[], patch: string}} */
 function readChange(revisionArguments, cwd) {
     return {
-        paths: runGit([...revisionArguments, '--name-only', '-z', '--no-renames', '--diff-filter=d'], cwd)
-            .split('\0')
-            .filter(Boolean),
+        paths: readChangedPaths(revisionArguments, cwd),
         patch: runGit([...revisionArguments, '--no-color', '--no-renames', '--unified=0'], cwd),
     };
 }
@@ -425,21 +430,21 @@ function findHistoryDenylistViolations(commits, terms, cwd) {
 // the very first commit of a repository is checked like any other.
 /** @param {string} [cwd] @returns {string[]} */
 export function findStagedArtifactViolations(cwd = process.cwd()) {
-    const output = runGit(['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=d'], cwd);
+    return describeForbiddenArtifactPaths(readChangedPaths(['diff', '--cached'], cwd));
+}
 
-    return output
-        .split('\0')
-        .filter(Boolean)
-        .map((path) => describeForbiddenArtifactPath(path))
-        .filter((match) => match !== null);
+/** @param {string[]} paths @returns {string[]} */
+function describeForbiddenArtifactPaths(paths) {
+    return paths.map((path) => describeForbiddenArtifactPath(path)).filter((match) => match !== null);
 }
 
 /** @param {string} cwd @returns {void} */
 function runStagedCheck(cwd) {
-    const denylistMatches = findDenylistedTerms(readChange(['diff', '--cached'], cwd), readPrivateDenylist()).map(
+    const change = readChange(['diff', '--cached'], cwd);
+    const denylistMatches = findDenylistedTerms(change, readPrivateDenylist()).map(
         (term) => `private denylist term "${term}" in staged changes`,
     );
-    const matches = [...new Set([...findStagedArtifactViolations(cwd), ...denylistMatches])];
+    const matches = [...new Set([...describeForbiddenArtifactPaths(change.paths), ...denylistMatches])];
     if (matches.length === 0) {
         return;
     }

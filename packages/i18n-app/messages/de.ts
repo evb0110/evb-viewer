@@ -2761,8 +2761,6 @@ export default {
             temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         },
         capture: {
-            smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
-            smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
             failed: 'Der Screenshot konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         copy: {

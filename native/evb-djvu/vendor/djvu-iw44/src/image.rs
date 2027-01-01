@@ -191,7 +191,7 @@ impl Iw44Image {
             // fuzz instrumentation; that overhead is fuzz-only, not a codec
             // gap. See PERF_EXPERIMENTS.md (near-cap slow-unit triage).
             let pixels = w as u64 * h as u64;
-            let limit = if is_grayscale {
+            let limit = if is_grayscale || !cfg!(target_family = "wasm") {
                 128_000_000
             } else {
                 64 * 1024 * 1024

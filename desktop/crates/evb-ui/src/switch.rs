@@ -6,7 +6,7 @@ use crate::press::keep;
 use crate::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
 use crate::{Look, Press, Theme};
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     transparent_black,
 };
@@ -201,6 +201,10 @@ impl RenderOnce for Switch {
         if let Some(description) = self.description {
             copy = copy.child(
                 div()
+                    .id("description")
+                    .role(Role::Label)
+                    .aria_label(description.clone())
+                    .aria_value(description.clone())
                     .text_size(look.font_px(FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(description),

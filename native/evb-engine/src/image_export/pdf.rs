@@ -240,7 +240,7 @@ impl Page {
         if cancelled() {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
-        let budget = ImageBudget::for_job(self.picture_bytes);
+        let budget = ImageBudget::for_job(self.picture_bytes).with_smaller_jpx();
         let mut pdf = SinglePageSlice::open_with_image_budget(slice, budget)?;
         let s = self.unit * dpi as f64 / 72.;
         let PdfRect { x1, x2, y1, y2 } = self.view;

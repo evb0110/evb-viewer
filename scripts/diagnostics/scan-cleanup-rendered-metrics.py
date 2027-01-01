@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import shutil
 import subprocess
@@ -217,6 +218,8 @@ def exact_mask_difference(original: Image.Image, candidate: Image.Image) -> int:
     return sum(histogram[1:])
 
 
+# Source, output and reference stay; boxes on one page reuse them.
+@functools.lru_cache(maxsize=3)
 def render_page(pdf: Path, page: int, dpi: int, destination: Path) -> Image.Image:
     destination.mkdir(parents=True, exist_ok=True)
     prefix = destination / f"page-{page}"
@@ -314,8 +317,16 @@ def source_box_to_candidate_affine(
     input_height = _positive_number(geometry.get("inputHeightPx"), "inputHeightPx", label)
     canvas_width = _positive_number(geometry.get("canvasWidthPx"), "canvasWidthPx", label)
     canvas_height = _positive_number(geometry.get("canvasHeightPx"), "canvasHeightPx", label)
-    intrinsic_width = _positive_number(geometry.get("outputWidthPx"), "outputWidthPx", label)
-    intrinsic_height = _positive_number(geometry.get("outputHeightPx"), "outputHeightPx", label)
+    intrinsic_width = _positive_number(
+        geometry.get("intrinsicRasterWidthPx", geometry.get("outputWidthPx")),
+        "intrinsicRasterWidthPx",
+        label,
+    )
+    intrinsic_height = _positive_number(
+        geometry.get("intrinsicRasterHeightPx", geometry.get("outputHeightPx")),
+        "intrinsicRasterHeightPx",
+        label,
+    )
     content_width = _positive_number(
         geometry.get("matchedCanvasContentWidthPx", geometry.get("outputWidthPx")),
         "matchedCanvasContentWidthPx",
@@ -326,8 +337,12 @@ def source_box_to_candidate_affine(
         "matchedCanvasContentHeightPx",
         label,
     )
-    placement_x = _finite_number(geometry.get("placementOffsetXPx"), "placementOffsetXPx", label)
-    placement_y = _finite_number(geometry.get("placementOffsetYPx"), "placementOffsetYPx", label)
+    placement_x = _finite_number(
+        geometry.get("placementOffsetXPx"), "placementOffsetXPx", label
+    ) - geometry.get("matchedCanvasIntrinsicOverflowLeftPx", 0)
+    placement_y = _finite_number(
+        geometry.get("placementOffsetYPx"), "placementOffsetYPx", label
+    ) - geometry.get("matchedCanvasIntrinsicOverflowTopPx", 0)
     a, b, c = (
         _finite_number(value, f"forwardTransform.matrix[0][{index}]", label)
         for index, value in enumerate(matrix[0][:3])
@@ -510,8 +525,7 @@ def photo_metrics(args: argparse.Namespace) -> None:
                 page = int(row["page"])
                 raw_box, box_at_box_dpi = parse_box(row)
                 source_box = scaled_box(box_at_box_dpi, scale)
-                page_dir = scratch / f"page-{page}-box-{row_index}"
-                page_dir.mkdir()
+                page_dir = scratch / f"page-{page}"
                 source = render_page(args.source, page, args.render_dpi, page_dir / "source")
                 if (
                     source_box[2] > source.width

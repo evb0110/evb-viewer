@@ -25,6 +25,7 @@ use crate::{
     shell::{
         catalog::{LANGUAGES, NoticeText},
         settings::Settings,
+        status::{Message as _, Voice},
         theme::Theme,
     },
     ui::{
@@ -1549,8 +1550,11 @@ impl Viewer {
 
         // Summary line or localized error banner.
         if let Some(error) = &eq.error {
+            let error = error.render(&active.strings);
             body = body.child(
                 div()
+                    .id("equalize-error")
+                    .message(Voice::Alert, error.clone())
                     .px(pad(tokens::SPACE_6XL))
                     .py(pad(tokens::SPACE_3XL))
                     .rounded(pad(tokens::CONTROL_RADIUS))
@@ -1560,15 +1564,18 @@ impl Viewer {
                     .text_size(pad(tokens::FONT_SIZE_XS))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(error.render(&active.strings)),
+                    .child(error),
             );
         } else if !target_valid {
+            let invalid = text(cx, "equalizeSizes.invalidTarget");
             body = body.child(
                 div()
+                    .id("equalize-invalid")
+                    .message(Voice::Status, invalid.clone())
                     .text_size(pad(tokens::FONT_SIZE_XS))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(text(cx, "equalizeSizes.invalidTarget")),
+                    .child(invalid),
             );
         } else if apply_count > 0 {
             let summary = if apply_count == 1 {
