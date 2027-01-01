@@ -576,7 +576,42 @@ pub(super) fn cut_probe(
 }
 
 /// `DocumentPanelEmptyState.vue`.
-pub(super) fn empty_state(
+pub(super) fn empty_panel(
+    theme: Theme,
+    scale: f32,
+    column: crate::ui::panel::Column,
+) -> impl Fn(Voice, &'static str, &str, String, Option<Button>) -> Option<AnyElement> {
+    move |voice, icon, title, description, way_on| {
+        Some(
+            div()
+                .id("search-empty")
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("search-status")
+                        .message(voice, format!("{title}. {description}"))
+                        .debug_selector(|| "search-status".into())
+                        .child(empty_state(icon, title, description, theme, scale, column)),
+                )
+                .children(way_on.map(|button| {
+                    div()
+                        .flex()
+                        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                            + EMPTY_ICON
+                            + tokens::SPACE_3XL)
+                            * scale))
+                        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                        .pb(px(tokens::SPACE_12XL * scale))
+                        .child(button)
+                }))
+                .map(crate::ui::scroll_y)
+                .into_any_element(),
+        )
+    }
+}
+
+fn empty_state(
     icon: &'static str,
     title: &str,
     description: String,
@@ -682,15 +717,11 @@ impl Viewer {
         &self,
         coverage: Option<&search::Coverage>,
         window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let coverage = coverage?;
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        coverage.filter(|c| c.fully_searched())?;
         let action = Action::Reader(Command::Ocr).state(self.focus_state(window, cx));
-        if !action.visible
-            || coverage.pages_scanned != coverage.page_count
-            || coverage.truncated
-            || coverage.incomplete_text
-        {
+        if !action.visible {
             return None;
         }
         let active = &cx.global::<Settings>().active;
@@ -709,18 +740,7 @@ impl Viewer {
         } else {
             button
         };
-        Some(
-            div()
-                .flex()
-                .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
-                    + EMPTY_ICON
-                    + tokens::SPACE_3XL)
-                    * scale))
-                .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                .pb(px(tokens::SPACE_12XL * scale))
-                .child(button)
-                .into_any_element(),
-        )
+        Some(button)
     }
 
     /// Everything below the query bar. The keyboard's row shows a ring while
@@ -736,24 +756,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
-        let empty = |voice, icon, title: &str, description: String, way_on: Option<AnyElement>| {
-            Some(
-                div()
-                    .id("search-empty")
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("search-status")
-                            .message(voice, format!("{title}. {description}"))
-                            .debug_selector(|| "search-status".into())
-                            .child(empty_state(icon, title, description, theme, scale, column)),
-                    )
-                    .children(way_on)
-                    .map(crate::ui::scroll_y)
-                    .into_any_element(),
-            )
-        };
+        let empty = empty_panel(theme, scale, column);
         let Some(found) = found else {
             return empty(
                 Voice::Quiet,
