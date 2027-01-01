@@ -6554,7 +6554,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     // Existing regular file at the next revision path must survive failed exclusive creation.
     fs::write(&target, EXTERNAL).unwrap();
     assert!(
-        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)),)
+        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)))
             .is_err()
     );
     assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
@@ -6564,7 +6564,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     fs::create_dir(&target).unwrap();
     fs::write(target.join("child"), EXTERNAL).unwrap();
     assert!(
-        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)),)
+        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)))
             .is_err()
     );
     assert!(target.is_dir());
@@ -6577,7 +6577,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
         Err(io::Error::other(drill::Forced))
     };
     assert!(
-        doc.mutate(expected, rewrite_mutation(Source::Writer(&mut write_cut)),)
+        doc.mutate(expected, rewrite_mutation(Source::Writer(&mut write_cut)))
             .is_err()
     );
     assert!(!target.exists());
