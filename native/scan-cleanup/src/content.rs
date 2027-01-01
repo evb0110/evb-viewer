@@ -865,9 +865,12 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Semantic) {
         // The text evidence is complete here. Everything below trims and
         // qualifies crop bounds, which only the crop scan reports.
+        let (text_line_count, median_line_height) =
+            written_columns(&candidate_image, &blocks, calibration)
+                .unwrap_or((text.summary.line_count, text.median_line_height));
         return ContentScan::Semantic(ContentAnalysisEvidence {
-            text_line_count: text.summary.line_count,
-            median_line_height: text.median_line_height,
+            text_line_count,
+            median_line_height,
             protected_blocks,
             text_mask: text.mask,
             text_vicinity_mask: text.vicinity_mask,
@@ -2785,6 +2788,9 @@ fn block_evidence(block: &BlockStats) -> ContentBlockEvidence {
     }
 }
 
+/// Fewest columns that show a page is written from top to bottom.
+const MIN_WRITTEN_COLUMNS: usize = 3;
+
 struct TextLineMask {
     median_line_height: usize,
     mask: BinaryImage,
@@ -2912,6 +2918,41 @@ fn build_text_line_mask(
         mask,
         vicinity_mask,
     }
+}
+
+/// The columns of a page written from top to bottom and their usual width.
+/// Rows across such columns hold no lines, only chance gaps between signs.
+/// `None` unless most of the ink stands in long columns one sign wide with
+/// clean paper between them.
+fn written_columns(
+    content: &BinaryImage,
+    blocks: &[BlockStats],
+    calibration: PageCalibration,
+) -> Option<(usize, usize)> {
+    let sign = calibration.nominal_text_height();
+    let mut widths = Vec::new();
+    let (mut ink, mut column_ink) = (0, 0);
+    for block in blocks.iter().filter(|block| block.initialized) {
+        let mut histogram = vec![0usize; block.width()];
+        for y in block.top..=block.bottom {
+            for (i, count) in histogram.iter_mut().enumerate() {
+                *count += usize::from(content.get(block.left + i, y));
+            }
+        }
+        ink += histogram.iter().sum::<usize>();
+        for column in histogram.split(|&count| count == 0) {
+            let width = column.len();
+            if (0.5 * sign..=2.5 * sign).contains(&(width as f64)) && block.height() >= 4 * width {
+                widths.push(width);
+                column_ink += column.iter().sum::<usize>();
+            }
+        }
+    }
+    if widths.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
+        return None;
+    }
+    let middle = widths.len() / 2;
+    Some((widths.len(), *widths.select_nth_unstable(middle).1))
 }
 
 fn split_histogram_bands(
@@ -4257,6 +4298,44 @@ mod tests {
             Some([0.0; 4]),
             calibration,
         )
+    }
+
+    #[test]
+    fn a_page_written_in_columns_counts_its_columns_as_lines() {
+        let page = |columns: bool| {
+            let mut image = GrayImage::new(620, 620, 235);
+            for line in 0..14 {
+                for sign in 0..26 {
+                    let (along, across) = (80 + sign * 18, 90 + line * 32);
+                    for i in 0..14 {
+                        for j in (0..14).filter(|j| [0, 1, 6, 7, 12, 13].contains(j) || i / 2 == 3)
+                        {
+                            let (x, y) = if columns {
+                                (across + i, along + j)
+                            } else {
+                                (along + i, across + j)
+                            };
+                            image.set(x, y, 30);
+                        }
+                    }
+                }
+            }
+            analyze_content_evidence_calibrated_with_wolf(
+                &image,
+                None,
+                calibration_at_150_dpi(2.0, 14.0),
+                None,
+            )
+        };
+        for columns in [true, false] {
+            let evidence = page(columns);
+            assert_eq!(evidence.text_line_count, 14, "columns={columns}");
+            assert!(
+                (12..=16).contains(&evidence.median_line_height),
+                "columns={columns} {}",
+                evidence.median_line_height
+            );
+        }
     }
 
     #[test]
