@@ -1,0 +1,89 @@
+.pdf-region-selection-overlay {
+    --app-region-selection-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
+    --app-region-selection-border: color-mix(in oklab, var(--app-primary) 88%, var(--app-bg) 12%);
+    --app-region-selection-border-width: 2px;
+    --app-region-selection-radius: 2px;
+    --app-region-selection-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
+    --app-region-selection-hint-fg: var(--app-text-muted);
+    --app-region-selection-hint-border: var(--app-border);
+    --app-region-selection-hint-padding: 0.33rem 0.55rem;
+    --app-region-selection-hint-radius: 999px;
+    --app-region-selection-hint-font-size: 0.7rem;
+    --app-region-selection-hint-offset-top: 0.65rem;
+
+    position: absolute;
+    inset: 0;
+    z-index: var(--app-z-pdf-selection-overlay);
+    overflow: clip;
+    pointer-events: none;
+    user-select: none;
+    outline: none;
+}
+
+html.dark .pdf-region-selection-overlay {
+    --app-region-selection-cutout-fill: color-mix(in oklab, var(--app-bg) 48%, transparent);
+    --app-region-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
+    --app-region-selection-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
+    --app-region-selection-hint-fg: var(--app-text);
+    --app-region-selection-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
+}
+
+.pdf-region-selection-overlay.is-active {
+    pointer-events: auto;
+    cursor: crosshair;
+    touch-action: none;
+}
+
+.pdf-region-selection-box {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: var(--app-region-selection-radius);
+    border: var(--app-region-selection-border-width) solid var(--app-region-selection-border);
+    box-shadow: 0 0 0 9999px var(--app-region-selection-cutout-fill);
+}
+
+.pdf-region-selection-hint {
+    position: sticky;
+    top: var(--app-region-selection-hint-offset-top);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--app-space-3xl);
+    width: fit-content;
+    max-width: calc(100% - var(--app-space-12xl));
+    margin-inline: auto;
+    padding: var(--app-region-selection-hint-padding);
+    border-radius: var(--app-region-selection-hint-radius);
+    border: 1px solid var(--app-region-selection-hint-border);
+    background: var(--app-region-selection-hint-bg);
+    color: var(--app-region-selection-hint-fg);
+    font-size: var(--app-region-selection-hint-font-size);
+    line-height: 1.25;
+    text-align: center;
+    pointer-events: auto;
+    animation: pdf-region-selection-hint-enter 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pdf-region-selection-hint {
+        animation: none;
+    }
+}
+
+@keyframes pdf-region-selection-hint-enter {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* On a phone the mode bar below the page carries the hint and Cancel. */
+html[data-shell-layout='compact'] .pdf-region-selection-hint {
+    display: none;
+}

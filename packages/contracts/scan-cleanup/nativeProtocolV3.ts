@@ -2,7 +2,6 @@ import type {
     AnalysisOutputMetadata,
     CleanupMetadata,
     CleanupOptions,
-    FoldBandUnmeasuredReason,
     LosslessPlacement,
     OutputModeDiagnostics,
     PageResultMetadata,
@@ -50,36 +49,10 @@ export type INativeScanCleanupAnalysisOutputV3 = AnalysisOutputMetadata;
 export type INativeScanCleanupSplitDiagnosticsV3 = SplitDiagnostics;
 export type INativeScanCleanupPageMetadataV3 = PageResultMetadata;
 
-const FOLD_BAND_UNMEASURED_REASONS = [
-    'not-applicable',
-    'no-fold-evidence',
-    'fold-evidence-unquantified',
-    'cutter-invalidated',
-    'measurement-unavailable',
-] as const satisfies readonly FoldBandUnmeasuredReason[];
-
-const foldBandNumber = v.pipe(v.number(), v.finite(), v.minValue(0));
-const foldBandSchema = v.variant('status', [
-    v.pipe(
-        v.strictObject({
-            status: v.literal('measured'),
-            leftXPx: foldBandNumber,
-            rightXPx: foldBandNumber,
-        }),
-        v.check((value) => value.rightXPx >= value.leftXPx),
-    ),
-    v.strictObject({
-        status: v.literal('unmeasured'),
-        reason: v.picklist(FOLD_BAND_UNMEASURED_REASONS),
-        nominalHalfWidthPx: foldBandNumber,
-    }),
-]);
-
 const finiteNumber = v.pipe(v.number(), v.finite());
 const nonNegativeInteger = (message: string) => v.message(v.pipe(finiteNumber, v.integer(), v.minValue(0)), message);
 
 export const NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA = v.strictObject({
-    foldBand: foldBandSchema,
     analysisDpi: finiteNumber,
     deskewAngleDegrees: finiteNumber,
     deskewConfidence: finiteNumber,

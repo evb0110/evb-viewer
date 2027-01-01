@@ -3,8 +3,8 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, place_copy,
-    prepare_helper, recover, report_launch,
+    MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, place_copy, prepare_helper, recover,
+    report_launch,
 };
 use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
@@ -154,8 +154,6 @@ struct Case {
     new: &'static str,
     /// How long the launched app runs; without it, it never starts.
     runs_ms: Option<&'static str>,
-    /// How the helper is started.
-    flag: &'static str,
 }
 
 impl Case {
@@ -222,30 +220,15 @@ impl Case {
             zip,
             new,
             runs_ms: None,
-            flag: "--handoff",
         }
     }
 
-    /// EVB Viewer Next replaces an Electron EVB Viewer with the native one.
+    /// As the helper of the last EVB Viewer Next replaces an Electron EVB Viewer
+    /// with the native one.
     fn moving() -> Self {
-        let mut case = Self::updating_to(NEW, NATIVE);
+        let case = Self::updating_to(NEW, NATIVE);
         fs::remove_dir_all(&case.target).unwrap();
         make_bundle(&case.target, OLD, Edition::Electron);
-        let next = case.target.with_file_name("Next.app");
-        let helper = env!("CARGO_BIN_EXE_evb-update-helper");
-        let edition = Edition::Native { helper };
-        make_app(&next, "0.1.3", edition, fixture::NEXT_BUNDLE_ID);
-        let manifest = HandoffManifest {
-            schema: HANDOFF_SCHEMA,
-            target: case.target.clone(),
-            version: NEW.to_owned(),
-            channel: HandoffChannel::Stable,
-            native_nightly: Some(true),
-            cohort: None,
-            app: None,
-        };
-        fixture::prepare_move(&case.stage, &manifest, &next).unwrap();
-        case.flag = MOVE_FLAG;
         case
     }
 
@@ -288,7 +271,7 @@ impl Case {
     fn start(&self, stop: &str) -> Child {
         let mut child = self
             .helper()
-            .arg(self.flag)
+            .arg("--handoff")
             .env(fixture::STOP_ENV, stop)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1399,45 +1382,6 @@ fn a_move_is_finished_by_the_first_page_of_the_new_app() {
     assert!(child.wait().unwrap().success());
     case.version(&case.target, NEW);
     assert!(!case.stage.join("swap.app").exists());
-}
-
-#[test]
-fn a_cancelled_move_leaves_electron_in_place() {
-    let case = Case::moving();
-    let mut child = case.start("");
-    decide(&mut child, "cancel");
-    assert_eq!(child.wait().unwrap().code(), Some(10));
-    case.version(&case.target, OLD);
-    assert!(!case.stage.join("swap.app").exists());
-}
-
-/// The power goes at each step, and Next is what the user starts afterwards.
-#[test]
-fn next_puts_electron_back_after_a_cut_move() {
-    for (stop, swapped) in [
-        ("committed", false),
-        ("swapping", false),
-        ("exchanged", true),
-        ("swapped", true),
-        ("launched", true),
-    ] {
-        let case = Case::moving();
-        let mut child = case.start(stop);
-        decide(&mut child, "commit");
-        assert_eq!(
-            child.wait().unwrap().code(),
-            Some(fixture::STOP_EXIT_CODE),
-            "{stop}"
-        );
-        case.version(&case.target, if swapped { NEW } else { OLD });
-        let settled = fixture::recover_move(&case.stage).unwrap();
-        assert!(
-            matches!(settled, Recovery::Resolved(_)),
-            "{stop}: {settled:?}"
-        );
-        case.version(&case.target, OLD);
-        assert!(!case.stage.join("swap.app").exists(), "{stop}");
-    }
 }
 
 #[test]

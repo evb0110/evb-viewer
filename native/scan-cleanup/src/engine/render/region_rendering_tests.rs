@@ -599,8 +599,6 @@ fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
     });
 
     assert!(output.effectively_blank);
-    assert!(output.fold_edge_blank_leaf);
-    assert!(output.unowned_fold_edge_blank_leaf);
     assert!(output.ink_ownership_mask.is_none());
     assert!(!output.trusted_selection_applied);
 }
@@ -650,8 +648,6 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
         region: Rect::new(0.0, 0.0, 8.0, 8.0),
         render_plan: &plan,
         source_content_box: None,
-        fold_edge_blank_leaf: false,
-        unowned_fold_edge_blank_leaf: false,
         suppress_bilevel_collapse: false,
         effectively_blank: false,
         pale_tonal_structure: false,
@@ -707,8 +703,6 @@ fn mixed_stage(picture: Option<BinaryImage>, create_layers: bool) -> MixedProces
         region: Rect::new(0.0, 0.0, 8.0, 8.0),
         render_plan: &plan,
         source_content_box: None,
-        fold_edge_blank_leaf: false,
-        unowned_fold_edge_blank_leaf: false,
         suppress_bilevel_collapse: false,
         pale_tonal_structure: false,
         preserve_confirmed_photo_tones: false,
@@ -1209,8 +1203,6 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
             accepted: false,
         },
         effective_dewarp: false,
-        fold_edge_blank_leaf: false,
-        unowned_fold_edge_blank_leaf: false,
         suppress_bilevel_collapse: false,
         effectively_blank: true,
         pale_tonal_structure: false,

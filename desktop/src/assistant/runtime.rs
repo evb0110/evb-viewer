@@ -109,6 +109,19 @@ pub struct Panel {
     pub timer_key: Option<super::chat::Key>,
 }
 
+impl Panel {
+    /// The provider this tab's questions go to, if one was chosen for them.
+    fn talks_to<'a>(&'a self, default: Option<&'a str>) -> Option<&'a str> {
+        if self.choose_again {
+            return None;
+        }
+        let asked = self.pending_send.as_ref();
+        self.instance
+            .as_deref()
+            .or_else(|| default.filter(|_| asked.is_none_or(|p| p.instance.is_some())))
+    }
+}
+
 /// An instance's reported models: read once, when the user first opens its
 /// model choice, by a short CLI run that starts no conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +139,15 @@ impl Catalog {
 
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Blocked(providers::Blocked::Missing))
+    }
+
+    /// The state of a provider that cannot be used, in two words.
+    pub fn failure_key(&self) -> &'static str {
+        if self.is_missing() {
+            "assistant.statusNotFound"
+        } else {
+            "assistant.statusUnavailable"
+        }
     }
 
     pub fn reason(&self, instance: &Instance, strings: &Strings) -> Option<String> {
@@ -1303,18 +1325,10 @@ fn store(profile: &std::path::Path) -> secrets::Store {
 /// The provider instance one tab talks to.
 pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     let assistant = cx.global::<Assistant>();
+    let default = assistant.default_instance();
     match assistant.panels.get(owner) {
-        Some(panel) if panel.choose_again => None,
-        Some(panel) if panel.instance.is_some() => panel.instance.clone(),
-        Some(panel)
-            if panel
-                .pending_send
-                .as_ref()
-                .is_some_and(|p| p.instance.is_none()) =>
-        {
-            None
-        }
-        _ => assistant.default_instance(),
+        Some(panel) => panel.talks_to(default.as_deref()).map(str::to_owned),
+        None => default,
     }
 }
 
@@ -1689,12 +1703,7 @@ fn saved(
         assistant.statuses.remove(id);
         let default = assistant.default_instance();
         for panel in assistant.panels.values_mut() {
-            let selected = if panel.choose_again {
-                None
-            } else {
-                panel.instance.as_deref().or(default.as_deref())
-            };
-            if selected == Some(id) {
+            if panel.talks_to(default.as_deref()) == Some(id) {
                 panel.checking_requested = false;
             }
             if panel
@@ -2033,12 +2042,7 @@ pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut 
         let default = assistant.default_instance();
         let mut waiting = Vec::new();
         for (owner, panel) in &mut assistant.panels {
-            let selected = if panel.choose_again {
-                None
-            } else {
-                panel.instance.as_deref().or(default.as_deref())
-            };
-            if selected == Some(id) {
+            if panel.talks_to(default.as_deref()) == Some(id) {
                 if !failed {
                     panel.dismissed_banner = None;
                 }
@@ -2216,6 +2220,15 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
 pub(crate) fn checking_indicator_shown(cx: &App) -> bool {
     cx.try_global::<Assistant>()
         .is_some_and(|assistant| assistant.checking_delay.is_shown())
+}
+
+/// The mark of a running check: still until it has lasted long enough to spin.
+pub(crate) fn checking_icon(cx: &App) -> &'static str {
+    if checking_indicator_shown(cx) {
+        "ph:circle-notch"
+    } else {
+        "ph:dots-three"
+    }
 }
 
 #[cfg(test)]

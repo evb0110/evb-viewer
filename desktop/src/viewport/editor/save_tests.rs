@@ -5063,7 +5063,7 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
         );
     });
 
-    // 2. Undo caller must not record changed_places / jump view when commit_edits refuses.
+    // 2. Undo keeps the annotation when commit_edits refuses.
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             viewer.cancel_note(window, cx);
@@ -5072,7 +5072,6 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
                 .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
                 .unwrap();
             assert!(viewer.commit_edits(edits, cx));
-            viewer.tab.changed_places = None;
         });
         test_support::set_state(
             StateSummary::Rechecking {
@@ -5086,10 +5085,6 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
                 viewer.edit_snapshot().unwrap().1.live().count(),
                 1,
                 "refused undo must keep annotation"
-            );
-            assert!(
-                viewer.tab.changed_places.is_none(),
-                "refused undo must not schedule view jump"
             );
         });
     });

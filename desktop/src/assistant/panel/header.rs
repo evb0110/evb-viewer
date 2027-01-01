@@ -288,7 +288,7 @@ fn banner_card(cx: &App, theme: Theme) -> gpui::Stateful<gpui::Div> {
         .mx(px(tokens::SPACE_9XL))
         .mt(px(tokens::SPACE_3XL))
         .p(px(tokens::SPACE_9XL))
-        .rounded(px(tokens::RADIUS_3XL))
+        .rounded(px(tokens::RADIUS_2XL))
         .border_1()
         .border_color(theme.border)
         .bg(theme.elevated)
@@ -653,7 +653,7 @@ pub(super) fn render_provider_banner(
                 .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                 .text_color(theme.muted)
                 .child(crate::ui::motion::icon(
-                    "ph:circle-notch",
+                    runtime::checking_icon(cx),
                     px(tokens::ICON_SIZE_XS),
                     theme.muted,
                 ))

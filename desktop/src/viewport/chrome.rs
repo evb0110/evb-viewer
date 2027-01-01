@@ -285,7 +285,6 @@ impl Viewer {
         !self.toolbar_cacheable(cx)
             || self.controls.menu_stale()
             || self.controls.page_editor_field().is_some()
-            || self.changed_places_ready()
             || self.review_open()
             || self.editor.composing()
     }
@@ -732,6 +731,7 @@ impl Render for ChromeViewerHost {
         self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
         let halves = self.viewer.clone().into_any_element();
         let body = self.chrome.with_sidebar(halves, body.width, window, cx);
+        let body = crate::ui::dialog::modal_host(div().flex_1().min_h_0().child(body), window, cx);
         div()
             .size_full()
             .flex()
@@ -741,7 +741,7 @@ impl Render for ChromeViewerHost {
             .capture_key_up(cx.listener(|host, event, _, cx| host.chrome.scan_key_up(event, cx)))
             .on_key_down(crate::workspace::window::navigate_tab)
             .child(self.chrome.toolbar().clone())
-            .child(div().flex_1().min_h_0().child(body))
+            .child(body)
             .children((!zen).then(|| self.chrome.status_bar().clone()))
     }
 }

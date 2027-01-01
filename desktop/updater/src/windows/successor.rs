@@ -1,10 +1,10 @@
-//! Runs EVB Viewer's setup from EVB Viewer Next. Both products come from the same per-user NSIS setup, which
-//! records its folder under a fixed key.
+//! What the setups of EVB Viewer and EVB Viewer Next have left in the registry. Both products come
+//! from the same per-user NSIS setup, which records its folder under a fixed key.
 
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
@@ -12,15 +12,9 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
 };
 
-use super::sys::{WindowsPlatform, is_running};
-use super::{
-    AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
-    setup_problem,
-};
-use crate::successor::{Native, NextApp, Open, Place};
-use crate::{
-    Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
-};
+use super::Scope;
+use crate::Identity;
+use crate::successor::NextApp;
 
 /// `None` only if there is no such value.
 pub(super) fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<String>> {
@@ -87,11 +81,6 @@ fn registry_values(root: HKEY, key: &str) -> io::Result<u32> {
         ERROR_SUCCESS => Ok(values),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
-}
-
-fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
-    let text = registry_value(root, key, value).ok()??;
-    (!text.is_empty()).then_some(text)
 }
 
 const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -203,206 +192,6 @@ pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
         }
     }
     Ok(setups)
-}
-
-/// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
-/// certainly none: an app that is missing for the moment is an error.
-fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
-    let key = format!(r"Software\{STABLE_KEY}");
-    let dir = registry_value(root(scope), &key, "InstallLocation")?.map(PathBuf::from);
-    if let Some(dir) = &dir {
-        if !dir.is_absolute() {
-            return Err(io::Error::other("the setup recorded no folder"));
-        }
-        let app = dir.join(Identity::Stable.windows_executable());
-        if app.try_exists()? {
-            return Ok(Some(app));
-        }
-    }
-    // An uninstaller that the setup runs deletes the folder's entry before the
-    // setup deletes its record.
-    if interrupted(scope)? {
-        return Err(io::Error::other("a setup was interrupted"));
-    }
-    match dir {
-        Some(dir) if dir.try_exists()? => Err(io::Error::other(format!(
-            "{} is there without the app",
-            dir.display()
-        ))),
-        _ => Ok(None),
-    }
-}
-
-/// The scope of the one installation that the move is about. This user's own
-/// comes first, and a first installation is for this user too. Any other
-/// installation stays as it is, whatever its version: it is not the one that
-/// this user starts.
-fn scope() -> Result<Scope, Blocked> {
-    let there = |scope| {
-        installed(scope).map(|app| app.is_some()).map_err(|error| {
-            Blocked::new(
-                Problem::ByHand,
-                format!("reading where EVB Viewer is installed: {error}"),
-            )
-        })
-    };
-    Ok(if !there(Scope::ThisUser)? && there(Scope::AllUsers)? {
-        Scope::AllUsers
-    } else {
-        Scope::ThisUser
-    })
-}
-
-/// The EVB Viewer of `scope`, unless it is the Electron app, which has the same
-/// name but no launcher.
-fn native_of(scope: Scope) -> Option<Native> {
-    let app = installed(scope).ok()??;
-    app.with_file_name(LAUNCHER_EXECUTABLE)
-        .is_file()
-        .then(|| Native {
-            app,
-            version: version(scope),
-        })
-}
-
-/// The setup records the version after it has replaced the files.
-fn version(scope: Scope) -> Option<ReleaseTag> {
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{STABLE_KEY}");
-    ReleaseTag::parse_version(&registry_text(root(scope), &key, "DisplayVersion")?)
-}
-
-/// The app that a setup for `scope` has put in place.
-fn put_in_place(scope: Scope, tag: &ReleaseTag) -> Result<PathBuf, String> {
-    native_of(scope)
-        .filter(|native| {
-            native
-                .version
-                .as_ref()
-                .is_some_and(|version| version >= tag)
-        })
-        .map(|native| native.app)
-        .ok_or_else(|| {
-            format!(
-                "the setup finished but EVB Viewer {} is not there",
-                tag.version()
-            )
-        })
-}
-
-pub(crate) struct Successor {
-    staging: PathBuf,
-}
-
-impl Successor {
-    pub(crate) fn for_this_user() -> Result<Self, String> {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .ok_or("missing local application data directory")?;
-        Ok(Self {
-            staging: local.join("evb-viewer-next-successor"),
-        })
-    }
-}
-
-impl PublisherVerifier for Successor {
-    fn verify(
-        &self,
-        artifact: &Path,
-        scratch: &Path,
-        policy: &PublisherPolicy,
-    ) -> Result<String, String> {
-        AuthenticodeVerifier {
-            platform: &WindowsPlatform,
-        }
-        .verify(artifact, scratch, policy)
-    }
-}
-
-impl Place for Successor {
-    fn staging(&self) -> &Path {
-        &self.staging
-    }
-
-    fn native(&self) -> Option<Native> {
-        native_of(scope().ok()?)
-    }
-
-    /// The setup finds a running app by this name too, in any folder.
-    fn occupied(&self) -> Result<bool, String> {
-        is_running(Identity::Stable.windows_executable()).map_err(|error| error.to_string())
-    }
-
-    /// The setup replaces an EVB Viewer for all users where it is.
-    fn obstacle(&self) -> Option<Blocked> {
-        match scope() {
-            Ok(Scope::ThisUser) => None,
-            Ok(Scope::AllUsers) => rights::refused(),
-            Err(blocked) => Some(blocked),
-        }
-    }
-
-    /// The setup deletes the previous version itself, so nothing is kept here,
-    /// the same as in an update of EVB Viewer.
-    fn install(
-        &self,
-        stage: VerifiedStage,
-        _: Option<&str>,
-        policy: &PublisherPolicy,
-        proceed: &dyn Fn() -> bool,
-        _: &dyn Fn() -> bool,
-    ) -> Result<Open, Blocked> {
-        let scope = scope()?;
-        if !proceed() {
-            return Err("the move was cancelled".into());
-        }
-        // Without a folder the setup takes the one EVB Viewer already has, or
-        // its default.
-        let arguments = [
-            "--updated".to_owned(),
-            scope.argument().to_owned(),
-            "/S".to_owned(),
-            String::new(),
-        ];
-        let exit = WindowsPlatform
-            .run_installer(
-                stage.artifact_path(),
-                &arguments,
-                &self.staging,
-                Timeouts::default(),
-            )
-            .map_err(|error| format!("starting the setup: {error}"))?;
-        let problem = match exit {
-            InstallerExit::Code(0) | InstallerExit::UntrackedCode(0) => None,
-            InstallerExit::Code(code)
-            | InstallerExit::UntrackedCode(code)
-            | InstallerExit::TreeUnconfirmed(code) => Some(setup_problem(code)),
-            InstallerExit::TimedOut => Some(Problem::Busy),
-        };
-        if let Some(problem) = problem {
-            return Err(Blocked::new(
-                problem,
-                format!("the setup ended with {exit:?}"),
-            ));
-        }
-        let app = put_in_place(scope, stage.tag())?;
-        if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
-            WindowsPlatform.verify_publisher(&app, publisher)?;
-        }
-        Ok(Box::new(move || {
-            start(&app).map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
-        }))
-    }
-
-    fn launch(&self, app: &Path) -> Result<(), String> {
-        start(app)
-    }
-}
-
-fn start(app: &Path) -> Result<(), String> {
-    WindowsPlatform
-        .launch_app(app, false)
-        .map_err(|error| error.to_string())
 }
 
 /// Some older uninstallers delete the entire folder. Check both registrations
@@ -532,33 +321,12 @@ mod tests {
         assert_eq!(status, ERROR_SUCCESS);
     }
 
-    /// Records a copy in `dir` under `root`, as the setup does.
-    fn copy(root: HKEY, dir: &Path, version: &str, native: bool) -> PathBuf {
-        fs::create_dir_all(dir).unwrap();
-        let app = dir.join(Identity::Stable.windows_executable());
-        fs::write(&app, "app").unwrap();
-        if native {
-            fs::write(dir.join(LAUNCHER_EXECUTABLE), "launcher").unwrap();
-        }
-        let key = format!(r"Software\{STABLE_KEY}");
-        set(root, &key, "InstallLocation", dir.to_str().unwrap());
-        let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{STABLE_KEY}");
-        set(root, &key, "DisplayVersion", version);
-        app
-    }
-
     /// One test, because the roots belong to the whole process.
     #[test]
-    fn only_the_installation_that_this_user_starts_counts() {
-        let place = Successor {
-            staging: PathBuf::new(),
-        };
-        let found = || place.native().map(|native| native.app);
-        let offered = ReleaseTag::parse_version("0.2.0").unwrap();
+    fn what_setups_left_is_read_for_this_user_and_for_all() {
         let folder = tempfile::tempdir().unwrap();
         let (ours, shared) = (folder.path().join("ours"), folder.path().join("shared"));
 
-        // Only a copy for all users: it is started, or replaced for all users.
         let registry = Registry::new();
         let next = folder.path().join("next");
         fs::create_dir(&next).unwrap();
@@ -579,64 +347,25 @@ mod tests {
             assert_eq!(fs::read(&exe).unwrap(), b"Next");
             delete(root, &key);
         }
-        assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
         assert!(!setup_unfinished());
-        let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);
-        assert_eq!(scope().unwrap(), Scope::AllUsers);
-        assert_eq!(found().as_ref(), Some(&for_all));
-
-        // This user starts an Electron app of their own. The other copy does not
-        // stand for it, neither before the setup nor after one that did nothing.
-        let own = copy(HKEY_CURRENT_USER, &ours, "0.1.637", false);
-        assert_eq!(found(), None);
-        assert_eq!(scope().unwrap(), Scope::ThisUser);
-        assert!(place.obstacle().is_none());
-        put_in_place(Scope::ThisUser, &offered).unwrap_err();
-        copy(HKEY_CURRENT_USER, &ours, "0.2.0", true);
-        assert_eq!(put_in_place(Scope::ThisUser, &offered).unwrap(), own);
-        assert_eq!(found().as_ref(), Some(&own));
-
-        // Nobody can say what is installed, so nothing is found or replaced.
-        let unclear = |what: &str| {
-            assert_eq!(found(), None, "{what}");
-            let obstacle = place.obstacle().expect(what);
-            assert_eq!(obstacle.problem, Problem::ByHand, "{what}");
-        };
-        fs::remove_file(&own).unwrap();
-        unclear("a folder without the app");
 
         // A setup was cut between its two moves.
-        fs::remove_dir_all(&ours).unwrap();
         let key = format!(r"Software\{STABLE_KEY}");
         let record = format!("{key}-setup");
         set(HKEY_CURRENT_USER, &record, "Folder", ours.to_str().unwrap());
-        unclear("a replacement under way");
         assert!(setup_unfinished());
 
-        // Another cut left only the version that must return, and then not even
-        // the entry of its folder.
+        // Another cut left only the version that must return.
         delete(HKEY_CURRENT_USER, &record);
         let aside = folder.path().join("ours.old-1");
         let back = format!(r"{record}\Back");
         set(HKEY_CURRENT_USER, &back, aside.to_str().unwrap(), "unknown");
-        unclear("a version that must return");
-        delete(HKEY_CURRENT_USER, &key);
-        unclear("a version that must return, without an entry");
         assert!(setup_unfinished());
 
-        // A copy that is gone as a whole was removed by hand. What the setup
-        // still wants to clear says nothing about it.
+        // What the setup still wants to clear needs no setup to stay.
         delete(HKEY_CURRENT_USER, &record);
-        set(
-            HKEY_CURRENT_USER,
-            &key,
-            "InstallLocation",
-            ours.to_str().unwrap(),
-        );
         let folders = format!(r"{record}\Folders");
         set(HKEY_CURRENT_USER, &folders, aside.to_str().unwrap(), "");
-        assert_eq!(found().as_ref(), Some(&for_all));
-        assert_eq!(scope().unwrap(), Scope::AllUsers);
         assert!(!setup_unfinished());
 
         // An old version that the next setup removes needs no setup to stay.
@@ -824,8 +553,6 @@ mod tests {
             delete(root, &own);
         }
 
-        set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
-        unclear("no folder");
         drop(registry);
     }
 }

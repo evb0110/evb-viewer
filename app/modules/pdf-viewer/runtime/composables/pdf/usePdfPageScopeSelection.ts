@@ -2,26 +2,22 @@ import {
     createAllPageSelection,
     createExplicitPageSelection,
     createPredicatePageSelection,
-    createRangePageSelection,
-    materializePageSelection,
     normalizeSelectedPageNumbers,
     pageSelectionCount,
 } from '@app/utils/pdfPageSelection';
 import type { TPageSelection } from '@app/utils/pdfPageSelection';
+import { getVisiblePageLabel, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 
 export type TPdfPageScope = 'all' | 'current' | 'selected' | 'range' | 'even' | 'odd';
 
 interface IPdfPageScopeSelectionOptions {
     totalPages: () => number;
     currentPage: () => number;
+    pageLabels?: () => TDocumentPageLabelLookup | null | undefined;
+    formatPdfPage?: (page: number) => string;
     selectedPages?: () => number[];
     selectedPageSelection?: () => TPageSelection | null;
-    resolveRangePages?: () => number[] | null;
     resolveRangeSelection?: () => TPageSelection | null;
-}
-
-interface IResolveScopedPageNumbersOptions {
-    includeAllPages?: boolean;
 }
 
 export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions) => {
@@ -39,66 +35,25 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
         },
     });
 
-    const normalizedSelectedPages = computed(() => normalizeSelectedPageNumbers(options.selectedPages?.() ?? [], options.totalPages()));
-
     const normalizedSelectedPageSelection = computed<TPageSelection>(() => {
         const pageCount = options.totalPages();
         const provided = options.selectedPageSelection?.();
         if (provided && provided.pageCount === pageCount) {
             return provided;
         }
-        return createExplicitPageSelection(pageCount, normalizedSelectedPages.value);
+        return createExplicitPageSelection(pageCount, normalizeSelectedPageNumbers(options.selectedPages?.() ?? [], pageCount));
+    });
+
+    const currentPageCaption = computed(() => {
+        const page = options.currentPage();
+        const label = getVisiblePageLabel(page, options.pageLabels?.() ?? null);
+        return label && label !== String(page) && options.formatPdfPage ? [label, options.formatPdfPage(page)].join(' · ') : page;
     });
 
     function resetScopeForOpen(defaultScope?: TPdfPageScope) {
         scope.value = defaultScope ?? (pageSelectionCount(normalizedSelectedPageSelection.value) > 0 ? 'selected' : 'all');
         rangeInput.value = '';
         rangeTouched.value = false;
-    }
-
-    function resolveScopedPageNumbers(resolveOptions: IResolveScopedPageNumbersOptions = {}): number[] | undefined | null {
-        if (scope.value === 'all') {
-            return resolveOptions.includeAllPages ? materializePageSelection(createAllPageSelection(options.totalPages())) : undefined;
-        }
-        if (scope.value === 'current') {
-            const page = options.currentPage();
-            return page >= 1 && page <= options.totalPages() ? [page] : null;
-        }
-        if (scope.value === 'even') {
-            return materializePageSelection(createPredicatePageSelection(options.totalPages(), 'even'));
-        }
-        if (scope.value === 'odd') {
-            return materializePageSelection(createPredicatePageSelection(options.totalPages(), 'odd'));
-        }
-        if (scope.value === 'selected') {
-            return normalizedSelectedPages.value.length > 0 ? normalizedSelectedPages.value : null;
-        }
-        const selection = resolveRangeSelection();
-        return selection ? materializePageSelection(selection) : null;
-    }
-
-    function resolveRangeSelection(): TPageSelection | null {
-        const provided = options.resolveRangeSelection?.();
-        if (provided) {
-            return provided;
-        }
-        const pages = options.resolveRangePages?.();
-        if (!pages || pages.length === 0) {
-            return null;
-        }
-        const normalized = normalizeSelectedPageNumbers(pages, options.totalPages());
-        if (normalized.length === 0) {
-            return null;
-        }
-        const first = normalized[0];
-        const last = normalized.at(-1);
-        if (first === undefined || last === undefined) {
-            return null;
-        }
-        const isContiguous = normalized.every((page, index) => page === first + index);
-        return isContiguous
-            ? createRangePageSelection(options.totalPages(), first, last)
-            : createExplicitPageSelection(options.totalPages(), normalized);
     }
 
     function resolveScopedPageSelection(): TPageSelection | null | undefined {
@@ -117,7 +72,7 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
             case 'selected':
                 return pageSelectionCount(normalizedSelectedPageSelection.value) > 0 ? normalizedSelectedPageSelection.value : null;
             case 'range':
-                return resolveRangeSelection();
+                return options.resolveRangeSelection?.() ?? null;
         }
     }
 
@@ -131,10 +86,9 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
         scope,
         rangeInput,
         rangeTouched,
-        normalizedSelectedPages,
+        currentPageCaption,
         normalizedSelectedPageSelection,
         resetScopeForOpen,
-        resolveScopedPageNumbers,
         resolveScopedPageSelection,
     };
 };

@@ -20,8 +20,8 @@ use crate::{
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point,
+    prelude::*, px, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
@@ -974,7 +974,8 @@ impl Viewer {
             let Some(&target) = (if last {
                 enabled.last()
             } else {
-                enabled.first()
+                // The first result has the mark while the reader types.
+                (enabled.get(usize::from(sheet.filtering()))).or(enabled.first())
             }) else {
                 return;
             };
@@ -1267,19 +1268,6 @@ impl Viewer {
 
         let dismiss_viewer = cx.entity().downgrade();
         let viewport = window.viewport_size();
-        let overlay = |modal| {
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .relative()
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .child(modal),
-                ),
-            )
-            .with_priority(100)
-            .into_any_element()
-        };
         let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
         let modal = ui::Dialog::new(&dialog.focus, title.clone())
             .width(SHEET_WIDTH)
@@ -1385,7 +1373,7 @@ impl Viewer {
                     .text_color(theme.muted)
                     .child(empty_text),
             );
-            return overlay(modal.child(body));
+            return modal.child(body).into_any_element();
         }
 
         // Read out, not drawn: a drawn count would push the list down as the reader types.
@@ -1518,7 +1506,8 @@ impl Viewer {
                     target,
                 } => {
                     let is_submenu = matches!(target, RowTarget::Submenu(_));
-                    let selected = list_focused && !disabled && dialog.selected == index;
+                    let selected =
+                        (list_focused || filtering) && !disabled && dialog.selected == index;
                     let text_color = if primary { theme.primary } else { theme.text };
                     let icon_color = theme.muted;
                     let mut el = div()
@@ -1548,9 +1537,8 @@ impl Viewer {
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .text_size(px(text_size * scale))
                         .text_color(text_color)
-                        .when(selected, |s| {
-                            s.bg(theme.raised.hover).aria_active_descendant()
-                        })
+                        .when(selected, |s| s.bg(theme.raised.hover))
+                        .when(selected && list_focused, |s| s.aria_active_descendant())
                         .when(disabled, |s| {
                             s.opacity(tokens::OPACITY_DISABLED)
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1580,8 +1568,15 @@ impl Viewer {
                         el = el.child(div().size(px(icon_size * scale)).flex_none());
                     }
                     el = el.child(
-                        ui::menu::label_with_note(label.into(), note, scale, theme.muted)
-                            .whitespace_normal(),
+                        ui::menu::label_with_note(
+                            label.into(),
+                            note,
+                            text_size,
+                            scale,
+                            theme.muted,
+                            window,
+                        )
+                        .whitespace_normal(),
                     );
                     if checked {
                         el = el.child(
@@ -1607,7 +1602,9 @@ impl Viewer {
 
         // The summary sits above the scrolling rows, which keep their own indices.
         let list = ui::scroll_area(list, &sheet.list_scroll);
-        overlay(modal.child(body.children(summary).child(list)))
+        modal
+            .child(body.children(summary).child(list))
+            .into_any_element()
     }
 }
 

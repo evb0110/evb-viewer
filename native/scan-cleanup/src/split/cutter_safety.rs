@@ -153,15 +153,6 @@ impl GutterProfile {
         best
     }
 
-    /// No protected column between `left` and `right`.
-    pub(super) fn clean(&self, left: f64, right: f64) -> bool {
-        let left = left.max(0.0).floor() as usize;
-        let right = (right.ceil() as usize).min(self.width());
-        self.columns[left.min(right)..right]
-            .iter()
-            .all(|&count| count <= self.clean_limit)
-    }
-
     fn occupied(&self, left: f64, right: f64) -> bool {
         let left = left.max(0.0).round() as usize;
         let right = (right.round() as usize).min(self.width());
@@ -237,66 +228,14 @@ pub(crate) fn fold_ink(
     range: std::ops::Range<usize>,
 ) -> BinaryImage {
     let mut ink = BinaryImage::new(raw.width(), raw.height());
-    for (x, profile) in range.clone().zip(super::gutter_column_profiles(raw, range)) {
+    for (x, paper) in range.clone().zip(super::column_paper_tones(raw, range)) {
         for y in 0..raw.height() {
-            if local.get(x, y) && f64::from(raw.get(x, y)) < profile.bright - 12.0 {
+            if local.get(x, y) && f64::from(raw.get(x, y)) < paper - 12.0 {
                 ink.set(x, y, true);
             }
         }
     }
     ink
-}
-
-/// Adds tonal shadow support inside a measured fold. A repeatable, gradual
-/// cross-fold luminance profile is evidence of paper shading. Darker taps
-/// that depart from that profile remain available to protect authored ink.
-pub(crate) fn own_tonal_fold(
-    owned: &mut BinaryImage,
-    raw: &GrayImage,
-    (left, right): (usize, usize),
-    dpi: f64,
-) {
-    let profile: Vec<f64> = super::gutter_column_profiles(raw, left..right)
-        .into_iter()
-        .map(|column| column.bright)
-        .collect();
-    let mut paper = profile.clone();
-    let slope = (12.0 * SPLIT_ANALYSIS_DPI / dpi.max(1.0)).clamp(6.0, 24.0);
-    // Sharp dips in the bright profile are potential print. Bridge them
-    // from both sides with the steepest slope allowed for gradual shading.
-    for x in 1..paper.len() {
-        paper[x] = paper[x].max(paper[x - 1] - slope);
-    }
-    for x in (1..paper.len()).rev() {
-        paper[x - 1] = paper[x - 1].max(paper[x] - slope);
-    }
-    let Some((base, &trough)) = paper
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-    else {
-        return;
-    };
-    let gradual = |from: usize, to: usize, direction: f64| {
-        profile[from..=to]
-            .windows(2)
-            .filter(|pair| (2.0..=slope).contains(&((pair[1] - pair[0]) * direction)))
-            .take(3)
-            .count()
-            == 3
-    };
-    if trough < 64.0 || !gradual(0, base, -1.0) || !gradual(base, paper.len() - 1, 1.0) {
-        return;
-    }
-    for (offset, &expected) in paper.iter().enumerate() {
-        let x = left + offset;
-        for y in 0..raw.height() {
-            let value = f64::from(raw.get(x, y));
-            if (value - expected).abs() <= 12.0 {
-                owned.set(x, y, true);
-            }
-        }
-    }
 }
 
 /// The scanner's own edge on a scan placed on a slightly larger page: one
@@ -542,29 +481,19 @@ impl ProtectedSupport {
         )
     }
 
-    /// Certifies the rounded cut and the fold interval it discards, both
-    /// with one column of rounding allowance, then repairs an unsafe cut to
-    /// the nearest certified column of `corridor`. `expected` breaks ties.
+    /// Certifies the rounded cut with one column of rounding allowance, or
+    /// repairs an unsafe one to the nearest certified column of `corridor`.
+    /// `expected` breaks ties.
     pub(crate) fn certify(
         &self,
         cut: f64,
-        fold: (f64, f64),
         corridor: (f64, f64),
         expected: f64,
     ) -> Option<CertifiedCut> {
-        let column = |value: f64| value.max(0.0) as usize;
         if self.cut_clear(cut) {
-            let fold_clean = self.clean(
-                column(fold.0.min(cut).floor()).saturating_sub(1),
-                column(fold.1.max(cut).ceil()) + 1,
-            );
             return Some(CertifiedCut {
                 x: cut,
-                certification: if fold_clean || fold.1 - fold.0 <= 0.5 {
-                    CutterCertification::Kept
-                } else {
-                    CutterCertification::FoldCollapsed
-                },
+                certification: CutterCertification::Kept,
             });
         }
         self.repair(corridor, cut, expected).map(|x| CertifiedCut {

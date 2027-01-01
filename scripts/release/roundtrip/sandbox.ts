@@ -51,7 +51,9 @@ export type TSandbox = ReturnType<typeof sandboxAt>;
 export async function createSandbox(root: string) {
     await mkdir(root, { mode: 0o700 });
     const sandbox = sandboxAt(root);
-    for (const dir of [sandbox.userData, sandbox.appData, sandbox.appState, sandbox.external, sandbox.home, sandbox.tmp]) {
+    // Windows looks for the roaming folder under USERPROFILE, not at APPDATA, and every real account has one.
+    const roaming = join(sandbox.home, 'AppData', 'Roaming');
+    for (const dir of [sandbox.userData, sandbox.appData, sandbox.appState, sandbox.external, roaming, sandbox.tmp]) {
         await mkdir(dir, { recursive: true });
     }
     return sandbox;

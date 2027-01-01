@@ -1605,45 +1605,6 @@ use blankness_policy::{
     should_fallback_bilevel_collapse, BlanknessPolicyInput, BlanknessPolicyOutput,
 };
 
-/// A pale, otherwise blank spread leaf can legitimately fall back to the raw
-/// grayscale rendition after its bilevel layer collapses. The fold filter has
-/// already proved which binary components are scanner/fold residue, but the
-/// raw fallback would put their continuous-tone halo back on the page. When
-/// that proof exists, neutralize only the narrow physical fold margin. The
-/// caller admits only a leaf with no material text or picture ownership, so a
-/// pale plate and a tight-rebind text page retain the conservative fallback.
-fn whiten_collapsed_blank_fold_margin(
-    mut grayscale: GrayImage,
-    removed_fold_edge: Option<&BinaryImage>,
-    half: PageHalf,
-    split: &SplitResult,
-    unowned_blank_leaf: bool,
-) -> GrayImage {
-    let measured_gutter_band = split
-        .cutter_x
-        .is_some_and(|cutter| split.diagnostics.fold_band.has_suppression(cutter));
-    if !unowned_blank_leaf
-        || !measured_gutter_band
-        || removed_fold_edge.is_none_or(|mask| mask.count_black() == 0)
-        || half == PageHalf::Full
-    {
-        return grayscale;
-    }
-
-    let margin = (grayscale.width() as f64 * FOLD_EDGE_FRAGMENT_MARGIN_FRACTION)
-        .ceil()
-        .max(1.0) as usize;
-    let (left, right) = match half {
-        PageHalf::Left => (grayscale.width().saturating_sub(margin), grayscale.width()),
-        PageHalf::Right => (0, margin.min(grayscale.width())),
-        PageHalf::Full => return grayscale,
-    };
-    for y in 0..grayscale.height() {
-        grayscale.row_mut(y)[left..right].fill(255);
-    }
-    grayscale
-}
-
 /// The physical fold margin is deliberately much narrower than an ordinary
 /// page margin. Only fragments that are both cut by the fold-side boundary and
 /// small enough to be a piece of a glyph may be removed here. Picture
@@ -1657,12 +1618,6 @@ const FOLD_EDGE_FRAGMENT_MAX_MAJOR_MM: f64 = 4.0;
 const FOLD_EDGE_FRAGMENT_MAX_MINOR_MM: f64 = 2.5;
 const FOLD_EDGE_FRAGMENT_MAX_AREA_MM2: f64 = 2.5;
 const FOLD_EDGE_RULE_MIN_MAJOR_MM: f64 = 3.0;
-const FOLD_EDGE_RAIL_MAX_WIDTH_MM: f64 = 2.5;
-const FOLD_EDGE_RAIL_ALIGNMENT_MM: f64 = 1.0;
-const FOLD_EDGE_RAIL_MIN_SINGLE_HEIGHT_MM: f64 = 8.0;
-const FOLD_EDGE_RAIL_MIN_CHAIN_SPAN_MM: f64 = 20.0;
-const FOLD_EDGE_RAIL_MIN_CHAIN_COVERAGE_MM: f64 = 6.0;
-const FOLD_EDGE_RAIL_MAX_SINGLE_FILL: f64 = 0.85;
 
 fn manual_picture_crop_authority(
     options: &CleanupOptions,
@@ -2683,20 +2638,6 @@ fn prepare_page<'a>(
     })
 }
 
-/// A cohort-reconciled cut keeps the leaf edges classification verified
-/// against protected content: a raw shadow band was never checked for ink.
-fn gutter_band_needs_raw_remeasurement(split: &SplitResult) -> bool {
-    let primary = split.classification == LayoutClassification::TwoPageSpread
-        && split.decision_basis != crate::split::LayoutDecisionBasis::CohortReconciled
-        && split
-            .cutter_x
-            .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter));
-    let physical = split
-        .physical_fold
-        .is_some_and(|fold| fold.fold_band.needs_raw_remeasurement(fold.cutter_x));
-    primary || physical
-}
-
 /// Compare canonical and working region geometry after placing both planes in
 /// the same unit square. Each output region is rounded independently on its
 /// raster, so permit one sample from each plane at every edge while still
@@ -2754,11 +2695,7 @@ fn scale_split_result(
     full_height: usize,
 ) {
     split.cutter_x = split.cutter_x.map(|x| x / scale_x);
-    split.diagnostics.fold_band.scale_x(scale_x, full_width);
-    if let Some(physical) = &mut split.physical_fold {
-        physical.cutter_x /= scale_x;
-        physical.fold_band.scale_x(scale_x, full_width);
-    }
+    split.physical_fold = split.physical_fold.map(|x| x / scale_x);
     if let Some(seam) = &mut split.split_seam {
         for point in &mut seam.points {
             point.x = (point.x / scale_x).clamp(0.0, full_width as f64);

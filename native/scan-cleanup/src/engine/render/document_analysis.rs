@@ -2388,12 +2388,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             if let Some((gx, _)) = perception_spread_gutter() {
                 split.diagnostics.decision_x = gx;
                 split.diagnostics.whitespace_x = gx;
-                split.physical_fold = Some(crate::split::PhysicalFold {
-                    cutter_x: gx,
-                    fold_band: crate::split::FoldBand::unmeasured(
-                        crate::split::FoldBandUnmeasuredReason::NotApplicable,
-                    ),
-                });
+                split.physical_fold = Some(gx);
             }
         }
         if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {
@@ -2478,7 +2473,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             raw_color: color_source
                 .filter(|im| im.width() == source.width() && im.height() == source.height()),
             raw_source: canonical_routing_source.as_deref().unwrap_or(&rotated),
-            prepare_quality_raster,
             effective_dpi,
             calibration,
             scale_x,
@@ -2583,13 +2577,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     }
     // An automatic cut is the fold of its halves. A hand-set cut can lie
     // elsewhere, and an undivided sheet has no cut.
-    let page_physical_fold_x = split
-        .physical_fold
-        .map(|fold| fold.cutter_x * scale_x)
-        .or_else(|| {
-            (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
-                .then_some(split.diagnostics.fold_x)
-        });
+    let page_physical_fold_x = split.physical_fold.map(|fold| fold * scale_x).or_else(|| {
+        (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
+            .then_some(split.diagnostics.fold_x)
+    });
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs

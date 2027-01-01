@@ -1,6 +1,5 @@
 import type { IAnnotationCommentSummary } from '@app/types/annotations';
-import { parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
-import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import { resolvePdfAnnotationCommentRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
 import type { IPdfNativeAnnotationDelete } from '@contracts/electronApiDocuments';
 import { parsePageIndex } from '@contracts/pageNumbers';
 import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
@@ -8,21 +7,12 @@ import { createEpochMs } from '@contracts/timestamps';
 import { isReplayableEditorOnlyFreeTextNote } from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
 import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
-function resolveNativeAnnotationDeleteRef(comment: IAnnotationCommentSummary) {
-    return (
-        parsePdfAnnotationStableKeyRef(comment.stableKey)?.ref ??
-        parsePdfAnnotationRef(comment.annotationId) ??
-        parsePdfAnnotationRef(comment.uid) ??
-        parsePdfAnnotationRef(comment.id)
-    );
-}
-
 export function getNativeAnnotationDeleteCommentTargetKey(comment: IAnnotationCommentSummary) {
     const pageIndex = parsePageIndex(comment.pageIndex);
     if (pageIndex === null) {
         return null;
     }
-    const targetRef = resolveNativeAnnotationDeleteRef(comment);
+    const targetRef = resolvePdfAnnotationCommentRef(comment);
     if (targetRef && targetRef.generationNumber <= MAX_PDF_OBJECT_GENERATION) {
         return `ref:${pageIndex}:${targetRef.objectNumber}:${targetRef.generationNumber}`;
     }
@@ -61,7 +51,7 @@ export function projectNativeAnnotationDeletes(opts: {
     const deletesByRef = new Map<string, IPdfNativeAnnotationDelete>();
     const deletesByStableKey = new Map<string, IPdfNativeAnnotationDelete>();
     for (const comment of opts.pendingDeletes) {
-        const targetRef = resolveNativeAnnotationDeleteRef(comment);
+        const targetRef = resolvePdfAnnotationCommentRef(comment);
         const stableKey = comment.stableKey?.trim();
         const pageIndex = parsePageIndex(comment.pageIndex);
         if (!targetRef && stableKey && isReplayableEditorOnlyFreeTextNote(comment)) {

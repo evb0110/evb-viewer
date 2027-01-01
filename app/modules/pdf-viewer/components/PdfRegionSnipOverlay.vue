@@ -10,7 +10,7 @@
     <div
         v-if="shouldRender"
         ref="overlayRef"
-        class="snip-overlay"
+        class="pdf-region-selection-overlay snip-overlay"
         :class="{ 'is-active': active, 'is-clean': keyboardController?.state.value === 'capturing' }"
         :role="active ? 'dialog' : undefined"
         :aria-modal="active ? 'true' : undefined"
@@ -27,7 +27,7 @@
         <div
             v-if="selectionRect"
             :ref="setCropTarget"
-            class="snip-selection"
+            class="pdf-region-selection-box snip-selection"
             :style="selectionStyle"
         />
         <div
@@ -45,7 +45,7 @@
         </div>
         <div
             v-if="active && keyboardController?.state.value !== 'selecting'"
-            class="snip-controls"
+            class="pdf-region-selection-hint snip-controls"
             @pointerdown.stop
             @pointerup.stop
             @keydown.stop
@@ -68,7 +68,7 @@
         </div>
         <div
             v-if="active && !selectionRect"
-            class="snip-hint"
+            class="pdf-region-selection-hint snip-hint"
             @pointerdown.stop
             @pointerup.stop
         >
@@ -185,12 +185,10 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 });
 </script>
 
+<style scoped src="./pdfRegionSelectionOverlay.css"></style>
+
 <style scoped>
 .snip-overlay {
-    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 62%, transparent);
-    --app-snip-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
-    --app-snip-selection-border-width: 1.5px;
-    --app-snip-selection-radius: 2px;
     --app-snip-flash-fill: color-mix(in oklab, var(--app-bg) 60%, var(--app-primary) 40%);
     --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 36%, transparent);
     --app-snip-badge-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-primary) 22%);
@@ -198,24 +196,17 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     --app-snip-badge-padding: 0.35rem 0.6rem;
     --app-snip-badge-radius: 999px;
     --app-snip-badge-font-size: 0.74rem;
-    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
-    --app-snip-hint-fg: var(--app-text-muted);
-    --app-snip-hint-border: var(--app-border);
-    --app-snip-hint-padding: 0.33rem 0.55rem;
-    --app-snip-hint-radius: 999px;
-    --app-snip-hint-font-size: 0.7rem;
-    --app-snip-hint-offset-top: 0.65rem;
 }
 
 html.dark .snip-overlay {
-    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
     --app-snip-flash-fill: color-mix(in oklab, var(--app-bg-elevated) 45%, var(--app-primary) 55%);
     --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 44%, transparent);
     --app-snip-badge-bg: color-mix(in oklab, var(--app-bg-elevated) 74%, var(--app-primary) 26%);
     --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 52%, var(--app-border) 48%);
-    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
-    --app-snip-hint-fg: var(--app-text);
-    --app-snip-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
+}
+
+.snip-overlay.is-clean {
+    cursor: none;
 }
 
 .snip-overlay.is-clean .snip-selection {
@@ -228,62 +219,20 @@ html.dark .snip-overlay {
     visibility: hidden;
 }
 
-.snip-controls,
-.snip-hint {
-    position: sticky;
-    top: var(--app-snip-hint-offset-top);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: var(--app-space-3xl);
-    width: fit-content;
-    max-width: calc(100% - var(--app-space-12xl));
-    margin-inline: auto;
-    padding: var(--app-snip-hint-padding);
-    background: var(--app-snip-hint-bg);
-    color: var(--app-snip-hint-fg);
-    border-radius: var(--app-snip-hint-radius);
-    text-align: center;
-}
-
 .snip-controls {
-    gap: var(--app-snip-hint-offset-top);
+    border: 0;
+    font-size: inherit;
+    animation: none;
 }
 
-.snip-overlay {
-    position: absolute;
-    inset: 0;
-    z-index: var(--app-z-pdf-selection-overlay);
-    overflow: clip;
-    pointer-events: none;
-    user-select: none;
-    outline: none;
+html[data-shell-layout='compact'] .snip-controls {
+    display: flex;
 }
 
-.snip-overlay.is-active {
-    pointer-events: auto;
-    cursor: crosshair;
-    touch-action: none;
-}
-
-.snip-overlay.is-clean {
-    cursor: none;
-}
-
-.snip-selection,
 .snip-flash {
     position: absolute;
     box-sizing: border-box;
-    border-radius: var(--app-snip-selection-radius);
-}
-
-.snip-selection {
-    border: var(--app-snip-selection-border-width) solid var(--app-snip-selection-border);
-    box-shadow: 0 0 0 9999px var(--app-snip-cutout-fill);
-}
-
-.snip-flash {
+    border-radius: var(--app-region-selection-radius, var(--app-radius-xs));
     border: 2px solid var(--app-primary);
     background: var(--app-snip-flash-fill);
     box-shadow: 0 0 12px 2px var(--app-snip-flash-glow);
@@ -317,13 +266,6 @@ html.dark .snip-overlay {
     pointer-events: none;
 }
 
-.snip-hint {
-    border: 1px solid var(--app-snip-hint-border);
-    font-size: var(--app-snip-hint-font-size);
-    line-height: 1;
-    animation: snip-hint-enter 180ms ease-out;
-}
-
 @media (prefers-reduced-motion: reduce) {
     .snip-flash {
         background: transparent;
@@ -331,8 +273,7 @@ html.dark .snip-overlay {
     }
 
     .snip-flash,
-    .snip-badge,
-    .snip-hint {
+    .snip-badge {
         animation: none;
     }
 }
@@ -362,22 +303,5 @@ html.dark .snip-overlay {
         opacity: 1;
         transform: translateX(-50%) translateY(0) scale(1);
     }
-}
-
-@keyframes snip-hint-enter {
-    from {
-        opacity: 0;
-        transform: translateY(-4px);
-    }
-
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-/* On a phone the mode bar below the page carries the hint and Cancel. */
-html[data-shell-layout='compact'] .snip-hint {
-    display: none;
 }
 </style>

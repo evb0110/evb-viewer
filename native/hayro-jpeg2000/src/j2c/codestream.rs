@@ -19,7 +19,19 @@ pub(crate) struct Header {
     pub(crate) ppm_packets: Vec<PpmPacket>,
     pub(crate) progression_changes: Vec<ProgressionChange>,
     pub(crate) skipped_resolution_levels: u8,
+    /// The rows of the decoded picture that are wanted, see [`crate::Image::want_rows`].
+    pub(crate) rows: core::ops::Range<u32>,
     pub(crate) strict: bool,
+}
+
+impl Header {
+    /// The rows that the wanted ones need `levels` decompositions further down.
+    /// A 9/7 step reads four rows on each side, a 5/3 step two.
+    pub(crate) fn rows_below(&self, levels: u8) -> core::ops::Range<u32> {
+        (0..levels).fold(self.rows.clone(), |rows, _| {
+            rows.start.saturating_sub(6) / 2..(rows.end.saturating_add(6)) / 2 + 1
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +187,7 @@ pub(crate) fn read_header<'a>(
         ppm_packets,
         progression_changes,
         skipped_resolution_levels,
+        rows: 0..u32::MAX,
         strict: settings.strict,
     };
 

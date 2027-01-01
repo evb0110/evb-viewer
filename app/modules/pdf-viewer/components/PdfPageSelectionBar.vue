@@ -68,7 +68,7 @@
                     variant="ghost"
                     size="xs"
                     square
-                    icon="i-ph-file-arrow-down"
+                    icon="i-ph-export"
                     :aria-label="t('pageOps.extractPages')"
                     :disabled="isOperationInProgress || isDjvuMode"
                     @click="onExtractPages"

@@ -4385,14 +4385,7 @@ mod tests {
         // With 2 selected pages, Selected becomes enabled in the menu.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.scan_select_page(
-                    2,
-                    Modifiers {
-                        control: true,
-                        ..Modifiers::default()
-                    },
-                    cx,
-                );
+                viewer.scan_select_page(2, Modifiers::secondary_key(cx), cx);
                 viewer.scan_open_apply_scope_menu(window, cx);
                 let ui = viewer.scan.controls_ui.as_ref().expect("controls ui");
                 let menu = ui.apply_scope_menu.read(cx);
@@ -4522,14 +4515,7 @@ mod tests {
                 );
                 // Select page 1 (leader, single) and page 2 (spread).
                 viewer.scan_select_page(1, Modifiers::default(), cx);
-                viewer.scan_select_page(
-                    2,
-                    Modifiers {
-                        control: true,
-                        ..Modifiers::default()
-                    },
-                    cx,
-                );
+                viewer.scan_select_page(2, Modifiers::secondary_key(cx), cx);
                 viewer.scan.page = 1;
                 viewer.scan.settings_tab = SettingsTab::Page;
                 viewer.scan.advanced_open = true;
@@ -4757,14 +4743,7 @@ mod tests {
                     },
                     cx,
                 );
-                v.scan_select_page(
-                    2,
-                    Modifiers {
-                        control: true,
-                        ..Modifiers::default()
-                    },
-                    cx,
-                );
+                v.scan_select_page(2, Modifiers::secondary_key(cx), cx);
                 v.scan.margins_linked = false;
                 cx.notify();
             });
@@ -4798,14 +4777,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
                 v.scan_select_page(2, Modifiers::none(), cx);
-                v.scan_select_page(
-                    4,
-                    Modifiers {
-                        control: true,
-                        ..Modifiers::default()
-                    },
-                    cx,
-                );
+                v.scan_select_page(4, Modifiers::secondary_key(cx), cx);
                 v.scan.page = 2;
                 v.scan.selected.anchor = Some(2);
                 let generation = v.shared().unwrap().read(cx).generation;

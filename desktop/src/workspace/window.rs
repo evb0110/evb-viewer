@@ -1383,9 +1383,15 @@ impl WorkspaceWindow {
             .iter()
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
+        let shown_readers: Vec<_> = (visibility_updates.iter().filter(|(_, shown)| *shown))
+            .filter_map(|(viewer, _)| viewer.read(cx).reader_key())
+            .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_visibility(shown, cx);
+                if v.reconcile_visibility(shown, cx) {
+                    let key = v.reader_key();
+                    v.release_later(key.is_some_and(|key| !shown_readers.contains(&key)), cx);
+                }
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -7076,6 +7082,16 @@ impl Render for WorkspaceWindow {
             }
         });
         let overlays = self.caption_overlays(theme, window, cx);
+        let workspace_body = ui::dialog::modal_host(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().size_full().child(panes))
+                .children(assistant),
+            window,
+            cx,
+        );
         let root = div()
             .id("workspace")
             .relative()
@@ -7355,14 +7371,7 @@ impl Render for WorkspaceWindow {
         .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(div().flex_1().min_w_0().size_full().child(panes))
-                .children(assistant),
-        )
+        .child(workspace_body)
         .children(shared_status_bar)
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, window, cx))

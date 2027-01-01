@@ -105,6 +105,7 @@ pub(crate) fn apply(
             &mut output.coefficients
         },
         &decompositions[0],
+        header.rows_below((decompositions.len() - 1) as u8),
         transform,
         storage,
         low_buf,
@@ -113,14 +114,16 @@ pub(crate) fn apply(
         cancel,
     )?;
 
-    for decomposition in decompositions.iter().skip(1) {
+    for (level, decomposition) in decompositions.iter().enumerate().skip(1) {
         use_scratch = !use_scratch;
+        let rows = header.rows_below((decompositions.len() - 1 - level) as u8);
 
         temp_output = if use_scratch {
             filter_2d(
                 IDWTInput::from_output(&output.coefficients),
                 scratch_buf,
                 decomposition,
+                rows,
                 transform,
                 storage,
                 low_buf,
@@ -133,6 +136,7 @@ pub(crate) fn apply(
                 IDWTInput::from_output(scratch_buf),
                 &mut output.coefficients,
                 decomposition,
+                rows,
                 transform,
                 storage,
                 low_buf,
@@ -171,6 +175,7 @@ fn filter_2d(
     input: IDWTInput<'_>,
     coefficients: &mut [f32],
     decomposition: &Decomposition,
+    wanted: core::ops::Range<u32>,
     transform: WaveletTransform,
     storage: &DecompositionStorage<'_>,
     low_buf: &mut Vec<f32>,
@@ -214,7 +219,10 @@ fn filter_2d(
         // phase. Each of the four 9/7 lifting steps reads one neighbouring row,
         // so four extra rows on each side isolate the result from the band edges.
         let rows = 2 * ((1 << 17) / width);
-        dst.par_chunks_mut(rows * width)
+        let top = (wanted.start.saturating_sub(rect.y0) as usize).min(height) & !1;
+        let bottom = (wanted.end.saturating_sub(rect.y0) as usize).clamp(top, height);
+        dst[top * width..bottom * width]
+            .par_chunks_mut(rows * width)
             .enumerate()
             .try_for_each_init(
                 || {
@@ -227,7 +235,7 @@ fn filter_2d(
                 },
                 |(buf, low, high, strip), (index, out)| -> Result<()> {
                     cancel.check()?;
-                    let first = index * rows;
+                    let first = top + index * rows;
                     let start = first.saturating_sub(4);
                     let end = (first + out.len() / width + 4).min(height);
                     buf.resize((end - start) * width, 0.0);

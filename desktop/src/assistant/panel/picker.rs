@@ -317,8 +317,11 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
     let (sel_model, sel_effort, sel_fast) = if let Some(ref inst) = sel_instance {
         let catalog = runtime::catalog(inst, cx);
         let choice = runtime::choice_for(owner, &inst.id, cx);
-        let resolved = models::resolve(&catalog, &choice);
-        let chosen = models::chosen(&catalog, &choice).cloned();
+        // The model the next turn really goes to, also while the provider's own list is not there.
+        let resolved = runtime::settings_for(owner, inst, cx);
+        let chosen = resolved
+            .model
+            .and_then(|id| catalog.iter().find(|model| model.id == id).cloned());
         let fast = choice.fast && chosen.as_ref().is_some_and(model_supports_fast);
         (chosen, resolved.effort.unwrap_or_default(), fast)
     } else {
@@ -908,7 +911,7 @@ fn provider_rail_tooltip(
         Some(Catalog::Checking) => ("assistant.stateChecking", None),
         _ if signed_out.is_some() => ("assistant.statusNotAuthenticated", signed_out),
         Some(c @ (Catalog::Blocked(_) | Catalog::Failed(_))) => {
-            ("assistant.stateError", c.reason(instance, strings))
+            (c.failure_key(), c.reason(instance, strings))
         }
         Some(Catalog::Ready(_)) => ("assistant.stateReady", None),
         None => ("assistant.stateChecking", None),
@@ -1515,7 +1518,7 @@ fn render_picker_content(
                         .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(crate::ui::motion::icon(
-                            "ph:circle-notch",
+                            runtime::checking_icon(cx),
                             px(tokens::ICON_SIZE_XS),
                             theme.muted,
                         ))
