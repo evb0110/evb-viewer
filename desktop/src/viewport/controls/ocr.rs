@@ -2833,6 +2833,7 @@ mod tests {
     fn a_running_ocr_says_that_reading_goes_on(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-keep-reading", cx);
         cx.executor().allow_parking();
+        cx.simulate_accessibility_activation();
         open(&view, cx);
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -2849,7 +2850,7 @@ mod tests {
         assert!(cx.debug_bounds("ocr-keep-reading").is_some());
         // Enter in a window that was only opened to look must not throw the finished pages away.
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        Viewer::assert_save_label(cx, "tabs.unsavedChanges");
         cx.read(|cx| {
             assert!(!view.read(cx).ocr_dialog_open());
             assert!(!view.read(cx).ocr_document().unwrap().read(cx).ocr.stopping);

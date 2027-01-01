@@ -3512,11 +3512,21 @@ pub(super) mod tests {
         use crate::workspace::close::{Confirmations, Decision, Scope};
         let (root, view, cx) = tab::tests::editable_tab("review-close", cx);
         let page = seeded_paragraphs_page(&["A word"]);
-        view.update_in(cx, |viewer, window, cx| {
-            open_seeded_review(viewer, page.clone(), cx);
-            viewer.review_edit(&page, cx, |draft| {
-                draft.edit(0, "A correction".into(), Choice::Rtl)
+        cx.simulate_accessibility_activation();
+        let field = view.update(cx, |viewer, cx| {
+            viewer.first_review_field_for_test(page.clone(), cx)
+        });
+        cx.update(|window, cx| {
+            use gpui::EntityInputHandler;
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(2..6), "correction", window, cx);
             });
+        });
+        Viewer::assert_save_label(cx, "tabs.unsavedChanges");
+        view.update_in(cx, |viewer, window, cx| {
+            use crate::shell::{catalog::Command, commands::Action};
+            let focus = viewer.focus_state(window, cx);
+            assert!(!Action::Reader(Command::Save).state(focus).enabled);
             let answers = Confirmations::default();
             assert_eq!(
                 viewer.may_close(Scope::Tab, true, &answers, window, cx),

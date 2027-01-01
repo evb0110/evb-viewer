@@ -10,6 +10,7 @@ use crate::{
     application::update,
     shell::{
         catalog::Strings,
+        commands::Focus,
         reveal,
         theme::{KeyboardControl, Theme},
     },
@@ -23,40 +24,31 @@ use std::time::Duration;
 /// Stable's status-bar tooltip delay (`PdfStatusBar.vue`: `:delay-duration="800"`).
 const STATUSBAR_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 
-/// Stable's status-bar save indicator state (`TSaveDotState`), evaluated in
-/// exact precedence order: `Saving` > `Failed` > `Dirty` > `Clean` > `Idle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SaveDotState {
     Idle,
     Saving,
     Failed,
     Dirty,
+    /// Work is pending, but there are no PDF edits to write yet.
+    Unsaved,
     Clean,
 }
 
-/// Resolves the save indicator state in Stable's precedence order (`usePageStatusBar.ts`):
-/// a failed save outranks the dirty flag so an unwritten document stays visible
-/// and clickable for retry even if the dirty flag cleared.
-pub(crate) fn resolve_save_dot_state(
-    has_pdf: bool,
-    visual_pending: bool,
-    saving: bool,
-    save_failed: bool,
-    dirty: bool,
-) -> SaveDotState {
-    if !has_pdf || visual_pending {
-        return SaveDotState::Idle;
+fn resolve_save_dot_state(focus: Focus, visual_pending: bool, unsaved: bool) -> SaveDotState {
+    if !focus.pdf || visual_pending {
+        SaveDotState::Idle
+    } else if focus.saving {
+        SaveDotState::Saving
+    } else if focus.save_failed {
+        SaveDotState::Failed
+    } else if focus.dirty {
+        SaveDotState::Dirty
+    } else if focus.recognizing || unsaved {
+        SaveDotState::Unsaved
+    } else {
+        SaveDotState::Clean
     }
-    if saving {
-        return SaveDotState::Saving;
-    }
-    if save_failed {
-        return SaveDotState::Failed;
-    }
-    if dirty {
-        return SaveDotState::Dirty;
-    }
-    SaveDotState::Clean
 }
 
 /// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
@@ -73,7 +65,7 @@ pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
         SaveDotState::Idle => theme.muted.opacity(tokens::OPACITY_DISABLED),
         SaveDotState::Saving | SaveDotState::Clean => theme.muted,
         SaveDotState::Failed => theme.error,
-        SaveDotState::Dirty => theme.primary,
+        SaveDotState::Dirty | SaveDotState::Unsaved => theme.primary,
     }
 }
 
@@ -104,19 +96,13 @@ pub(crate) fn status_save_copy(
     failure: Option<SaveKind>,
     strings: &Strings,
 ) -> (&'static str, String, String, String) {
-    let (icon_name, label_key, aria_key, tooltip_key) = match state {
-        SaveDotState::Saving => (
-            "ph:circle-notch",
-            "status.savingChanges",
-            "status.savingChanges",
-            "status.savingChanges",
-        ),
-        SaveDotState::Failed if failure.is_none() => (
-            "ph:warning-circle",
-            "status.saveFailed",
-            "status.saveFailed",
-            "status.saveFailed",
-        ),
+    let same = |icon, text: String| (icon, text.clone(), text.clone(), text);
+    let text = |key| strings.text(key).to_owned();
+    match state {
+        SaveDotState::Saving => same("ph:circle-notch", text("status.savingChanges")),
+        SaveDotState::Failed if failure.is_none() => {
+            same("ph:warning-circle", text("status.saveFailed"))
+        }
         SaveDotState::Failed => {
             // Lead with the action so a narrow status bar never hides the destination choice.
             let action = strings.text(match failure {
@@ -124,36 +110,31 @@ pub(crate) fn status_save_copy(
                 Some(SaveKind::NewCopy) => "localPdf.saveCopy",
                 _ => status_save_action(failure).descriptor().1,
             });
-            let text = format!("{action} · {}", strings.text("status.saveFailed"));
-            return ("ph:warning-circle", text.clone(), text.clone(), text);
+            same(
+                "ph:warning-circle",
+                format!("{action} · {}", strings.text("status.saveFailed")),
+            )
         }
+        SaveDotState::Unsaved => same("ph:floppy-disk", text("tabs.unsavedChanges")),
         SaveDotState::Dirty => (
             "ph:floppy-disk",
-            "status.saveChanges",
-            "status.saveChanges",
-            "status.unsavedChanges",
+            text("status.saveChanges"),
+            text("status.saveChanges"),
+            text("status.unsavedChanges"),
         ),
         SaveDotState::Clean => (
             "ph:check",
-            "status.saved",
-            "status.allSaved",
-            "status.allSaved",
+            text("status.saved"),
+            text("status.allSaved"),
+            text("status.allSaved"),
         ),
-        SaveDotState::Idle => {
-            return (
-                "ph:floppy-disk",
-                String::new(),
-                strings.text("toolbar.save").to_owned(),
-                String::new(),
-            );
-        }
-    };
-    (
-        icon_name,
-        strings.text(label_key).to_owned(),
-        strings.text(aria_key).to_owned(),
-        strings.text(tooltip_key).to_owned(),
-    )
+        SaveDotState::Idle => (
+            "ph:floppy-disk",
+            String::new(),
+            text("toolbar.save"),
+            String::new(),
+        ),
+    }
 }
 
 /// Resolves the status bar's left-side file label matching Stable's
@@ -189,13 +170,47 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::viewport) struct SaveStatus {
+    target: (gpui::EntityId, Option<u64>, Option<SaveFailure>),
+    failure: Option<SaveKind>,
+    dot: SaveDotState,
+    action: Action,
+    enabled: bool,
+    working: bool,
+}
+
 impl Viewer {
+    pub(in crate::viewport) fn status_save(
+        &self,
+        pane: gpui::EntityId,
+        focus: Focus,
+        visual_pending: bool,
+        cx: &gpui::App,
+    ) -> SaveStatus {
+        let target @ (_, document, failed) = self.status_save_target(pane, cx);
+        let failure = failed
+            .filter(|failed| document.is_some_and(|id| failed.owner == Some((pane, id))))
+            .map(|failed| failed.kind);
+        let action = status_save_action(failure);
+        let state = action.state(focus);
+        SaveStatus {
+            target,
+            failure,
+            action,
+            dot: resolve_save_dot_state(focus, visual_pending, self.shows_unsaved(cx)),
+            enabled: state.enabled,
+            working: state.working,
+        }
+    }
+
     fn status_save_target(
         &self,
-        cx: &Context<Self>,
+        pane: gpui::EntityId,
+        cx: &gpui::App,
     ) -> (gpui::EntityId, Option<u64>, Option<SaveFailure>) {
         (
-            cx.entity_id(),
+            pane,
             self.document.as_ref().map(|doc| doc.id),
             self.shared().and_then(|shared| shared.read(cx).failed_save),
         )
@@ -211,7 +226,7 @@ impl Viewer {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, SaveStatus) {
         let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -331,29 +346,14 @@ impl Viewer {
             );
         }
 
-        let save_state = resolve_save_dot_state(
-            focus.pdf,
-            visual_pending,
-            focus.saving,
-            focus.save_failed,
-            self.shows_unsaved(cx) || focus.recognizing,
-        );
         if has_metric {
             metrics = metrics.child(divider(theme, scale));
         }
-        let target @ (pane, document, failed) = self.status_save_target(cx);
-        let failure = failed
-            .filter(|failed| {
-                failed
-                    .owner
-                    .is_some_and(|(view, id)| view == pane && Some(id) == document)
-            })
-            .map(|failed| failed.kind);
-        let action = status_save_action(failure);
-        let state = action.state(focus);
-        let tint = save_dot_tint(save_state, theme);
+        let save = self.status_save(cx.entity_id(), focus, visual_pending, cx);
+        let target @ (_, document, failed) = save.target;
+        let tint = save_dot_tint(save.dot, theme);
         let (icon_name, label, aria_label, tooltip) =
-            status_save_copy(save_state, failure, &strings);
+            status_save_copy(save.dot, save.failure, &strings);
         let mut save_btn = div()
             .id("status-save-state")
             .debug_selector(|| "status-save-state".into())
@@ -383,7 +383,7 @@ impl Viewer {
                         ),
                 )
             });
-        if save_state != SaveDotState::Idle && (state.enabled || state.working) {
+        if save.dot != SaveDotState::Idle && (save.enabled || save.working) {
             // GPUI can redraw the bar between mouse down and mouse up. Keep the
             // pressed target across that redraw, including a switch of active pane.
             let press =
@@ -391,10 +391,7 @@ impl Viewer {
             let down = press.clone();
             save_btn = save_btn
                 .keyboard_control(theme)
-                .control_states(
-                    theme.bar,
-                    if state.working { Held::Open } else { Held::Off },
-                )
+                .control_states(theme.bar, if save.working { Held::Open } else { Held::Off })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     down.read(cx).set(Some(target));
                     window.prevent_default();
@@ -402,14 +399,14 @@ impl Viewer {
                 .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
                     let pressed = press.read(cx).take();
                     if (matches!(event, ClickEvent::Mouse(_)) && pressed != Some(target))
-                        || (failed.is_some() && failure.is_none())
-                        || viewer.status_save_target(cx) != target
+                        || (failed.is_some() && save.failure.is_none())
+                        || viewer.status_save_target(cx.entity_id(), cx) != target
                     {
                         viewer.editor.feedback_key("status.saveFailed");
                         cx.notify();
                         return;
                     }
-                    viewer.dispatch(action, Origin::StatusBar, document, window, cx);
+                    viewer.dispatch(save.action, Origin::StatusBar, document, window, cx);
                 }));
         } else {
             save_btn = save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
@@ -496,7 +493,7 @@ impl Viewer {
             metrics = metrics.child(slot);
         }
 
-        div()
+        let bar = div()
             .id("status-bar")
             .debug_selector(|| "status-bar".to_owned())
             .role(Role::Group)
@@ -515,8 +512,8 @@ impl Viewer {
             .text_size(px(tokens::STATUSBAR_FONT_SIZE * scale))
             .when(!compact, |bar| bar.child(left))
             .when(compact, |bar| bar.justify_end())
-            .child(metrics)
-            .into_any_element()
+            .child(metrics);
+        (bar.into_any_element(), save)
     }
 }
 
@@ -527,39 +524,52 @@ mod tests {
 
     #[test]
     fn save_dot_precedence_matches_stable_saving_failed_dirty_clean() {
-        // No PDF or visual pending -> Idle regardless of flags.
+        let mut focus = Focus {
+            saving: true,
+            save_failed: true,
+            dirty: true,
+            ..Focus::default()
+        };
+        let dot = |focus| resolve_save_dot_state(focus, false, false);
+        assert_eq!(dot(focus), SaveDotState::Idle);
+        focus.pdf = true;
         assert_eq!(
-            resolve_save_dot_state(false, false, true, true, true),
+            resolve_save_dot_state(focus, true, true),
             SaveDotState::Idle
         );
-        assert_eq!(
-            resolve_save_dot_state(true, true, true, true, true),
-            SaveDotState::Idle
-        );
-        // Saving outranks Failed and Dirty.
-        assert_eq!(
-            resolve_save_dot_state(true, false, true, true, true),
-            SaveDotState::Saving
-        );
-        // Failed outranks Dirty AND stays visible even when dirty is false (C5 second review).
-        assert_eq!(
-            resolve_save_dot_state(true, false, false, true, true),
-            SaveDotState::Failed
-        );
-        assert_eq!(
-            resolve_save_dot_state(true, false, false, true, false),
-            SaveDotState::Failed
-        );
-        // Dirty when not saving and not failed.
-        assert_eq!(
-            resolve_save_dot_state(true, false, false, false, true),
-            SaveDotState::Dirty
-        );
-        // Clean otherwise.
-        assert_eq!(
-            resolve_save_dot_state(true, false, false, false, false),
-            SaveDotState::Clean
-        );
+        assert_eq!(dot(focus), SaveDotState::Saving);
+        focus.saving = false;
+        assert_eq!(dot(focus), SaveDotState::Failed);
+        focus.dirty = false;
+        assert_eq!(dot(focus), SaveDotState::Failed);
+        focus.save_failed = false;
+        assert_eq!(dot(focus), SaveDotState::Clean);
+        focus.recognizing = true;
+        assert_eq!(dot(focus), SaveDotState::Unsaved);
+        focus.dirty = true;
+        assert_eq!(dot(focus), SaveDotState::Dirty);
+    }
+
+    impl Viewer {
+        pub(crate) fn assert_save_label(cx: &mut gpui::VisualTestContext, expected: &str) {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let strings = &cx.global::<Settings>().active.strings;
+                let nodes = crate::ui::a11y_nodes(window);
+                for key in [
+                    "status.saveChanges",
+                    "tabs.unsavedChanges",
+                    "status.allSaved",
+                ] {
+                    let shown = nodes.values().any(|node| {
+                        node["aria"]["role"] == "Button"
+                            && node["aria"]["label"] == strings.text(key)
+                    });
+                    assert_eq!(shown, key == expected, "{key}, expected {expected}");
+                }
+            });
+        }
     }
 
     /// The change can be on the disk or not: "Saved" would be a guess.
@@ -567,19 +577,9 @@ mod tests {
     fn a_change_the_disk_did_not_confirm_is_not_called_saved(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("status-uncertain", cx);
         cx.simulate_accessibility_activation();
-        let shown = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                view.update(cx, |_, cx| cx.notify());
-                window.draw(cx).clear(cx);
-                let strings = cx.global::<Settings>().active.strings.clone();
-                let nodes = crate::ui::a11y_nodes(window);
-                ["status.allSaved", "status.saveChanges"].map(|key| {
-                    let label = strings.text(key);
-                    nodes.values().any(|node| {
-                        node["aria"]["role"] == "Button" && node["aria"]["label"] == label
-                    })
-                })
-            })
+        let check = |cx: &mut gpui::VisualTestContext, key| {
+            view.update(cx, |_, cx| cx.notify());
+            Viewer::assert_save_label(cx, key);
         };
         let store = crate::store::Store::open(&dir.join("store")).unwrap();
         let path = dir.join("sample.pdf");
@@ -590,10 +590,10 @@ mod tests {
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, _| shared.edits = Some(edits.clone()));
         });
-        assert_eq!(shown(cx), [true, false]);
+        check(cx, "status.allSaved");
 
         let access = edits.lose_change_for_test(b"\n% changed\n%%EOF\n", &revision, true);
-        assert_eq!(shown(cx), [false, true]);
+        check(cx, "tabs.unsavedChanges");
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert!(viewer.shows_unsaved(cx));
@@ -626,7 +626,6 @@ mod tests {
 
     #[test]
     fn failed_save_dot_stays_clickable_for_retry() {
-        use crate::shell::commands::Focus;
         let save = Action::Reader(Command::Save);
         let clean = Focus {
             document: Some(1),
