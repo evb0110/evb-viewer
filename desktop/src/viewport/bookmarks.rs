@@ -4449,9 +4449,7 @@ impl Viewer {
                                         })
                                         .on_click(move |event, _, cx| {
                                             cx.stop_propagation();
-                                            if !crate::ui::icon_button::first_click(
-                                                event.click_count(),
-                                            ) {
+                                            if !crate::ui::press::first_click(event.click_count()) {
                                                 return;
                                             }
                                             remove.update(cx, |viewer, cx| {

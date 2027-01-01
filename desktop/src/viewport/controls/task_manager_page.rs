@@ -1037,7 +1037,7 @@ impl Viewer {
                         .press(Press::when(
                             enabled && !restarts,
                             cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count()) {
+                                if crate::ui::press::first_click(event.click_count()) {
                                     viewer.execute_end_action(end_action.clone(), cx);
                                 }
                             }),
