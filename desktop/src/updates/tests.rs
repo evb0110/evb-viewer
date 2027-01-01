@@ -345,11 +345,15 @@ impl Installer for Probe {
     fn running(&self) -> bool {
         false
     }
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+    fn read(&self, _: &ReleaseTag) -> Result<Settled, String> {
         let attempted = self.attempted.lock().unwrap();
         let attempted = attempted.and_then(ReleaseTag::parse_version);
         let previous = self.previous.lock().unwrap().take();
-        Ok(previous.map(|previous| (previous, attempted)))
+        Ok(Settled {
+            previous,
+            attempted,
+            told: false,
+        })
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
@@ -1706,7 +1710,7 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
     fs::write(&journal, b"{").unwrap();
     assert!(matches!(
         mac.recover(&running),
-        Ok(Some((PreviousHandoff::Unsettled(_), None)))
+        Ok(Some(PreviousHandoff::Unsettled(_)))
     ));
     assert!(mac.confirm(&running).is_err());
     assert!(!*mac.settled.lock().unwrap());
@@ -1745,7 +1749,7 @@ fn the_own_copy_says_that_it_is_usable_and_not_before() {
             access(0o000);
         }
         let recovered = mac.recover(&running);
-        assert_eq!(recovered, Ok(Some((PreviousHandoff::Finalizing, None))));
+        assert_eq!(recovered, Ok(Some(PreviousHandoff::Finalizing)));
         assert!(mark.exists());
         // It is not known who has to say it, so that is asked again.
         if !readable {

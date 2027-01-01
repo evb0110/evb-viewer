@@ -141,7 +141,7 @@ impl Source {
         });
         match published {
             Ok(paths) => Ok(Some(Saved { paths, failed })),
-            Err(Failure::Failed(_)) if stop.stopped() => Ok(None),
+            Err(failure) if failure.cancelled(stop) => Ok(None),
             Err(failure) => Err(failure.report(strings)),
         }
     }

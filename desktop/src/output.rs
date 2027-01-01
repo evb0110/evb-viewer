@@ -293,7 +293,7 @@ impl ConversionReport {
                 text_lost: self.text_lost,
                 dpi_clamped: self.dpi_clamped,
             },
-            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure) if failure.cancelled(stop) => Outcome::Cancelled,
             Err(failure @ publication::Failure::Kept(..)) => {
                 let mut notice = failure.report(strings);
                 append_conversion_notes(
@@ -647,13 +647,10 @@ fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Outpu
 }
 
 impl publication::Failure {
-    fn notice(self, strings: &Strings) -> String {
-        let report = self.report(strings);
-        if let Some(detail) = &report.detail {
-            crate::app_log::error(&format!("output publication failed: {detail}"));
-        }
-        report.line
+    fn cancelled(&self, stop: &Stop) -> bool {
+        matches!(self, Self::Failed(error) if error.kind() == io::ErrorKind::Interrupted && stop.stopped())
     }
+
     fn report(self, strings: &Strings) -> OutputNotice {
         use publication::Failure::*;
         let (reason, detail) = match self {

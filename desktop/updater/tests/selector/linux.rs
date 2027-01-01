@@ -485,7 +485,7 @@ fn the_waiter_says_so_when_it_cannot_write_to_the_cache() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
-    use evb_updater::linux::{read_line, take_result};
+    use evb_updater::linux::{read_line, read_result};
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     // Away from the app that Cargo builds beside it, which it would open.
@@ -522,7 +522,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
         drop(input);
         waiter.wait().unwrap();
         assert_eq!(
-            take_result(staging.path()).unwrap(),
+            read_result(staging.path()).unwrap(),
             committed.then(|| (Reply::Installed, tag.and_then(ReleaseTag::parse_tag)))
         );
     }
@@ -533,7 +533,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
-    use evb_updater::linux::{read_line, take_result, traces};
+    use evb_updater::linux::{read_line, read_result, traces};
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Command, Stdio};
@@ -618,7 +618,7 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
         }
         drop(input);
         assert!(traces(staging.path()).is_some());
-        take_result(staging.path()).unwrap().unwrap()
+        read_result(staging.path()).unwrap().unwrap()
     };
 
     let (reply, tag) = run("300", false);
