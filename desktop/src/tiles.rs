@@ -154,7 +154,7 @@ fn trim() {
 /// because `malloc_trim` leaves the free end of every other arena alone. Larger pictures still go
 /// back to the system at once. Call it before the first thread starts.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn return_freed_buffers() {
+pub fn reuse_tile_buffers() {
     // SAFETY: mallopt only changes allocator settings.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 1);
@@ -164,7 +164,7 @@ pub fn return_freed_buffers() {
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub fn return_freed_buffers() {}
+pub fn reuse_tile_buffers() {}
 
 const INLINE_READINESS_ROWS: usize = 16;
 
@@ -7184,7 +7184,7 @@ mod tests {
                 .unwrap()
                 / 1024
         };
-        return_freed_buffers();
+        reuse_tile_buffers();
         // A decoded page is freed first, as in a reading session, then tiles in another thread.
         drop(std::hint::black_box(vec![1u8; 24 << 20]));
         let before = resident_mib();
