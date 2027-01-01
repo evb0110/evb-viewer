@@ -146,14 +146,21 @@ impl SharedChrome {
         let halves = div().flex_1().min_w_0().h_full().child(halves);
         let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
         let (place, viewer) = (*place, viewer.clone());
+        // GPUI rebuilds accessibility nodes during prepaint only.
+        let sidebar = if window.is_a11y_active() {
+            self.sidebar.clone().into_any_element()
+        } else {
+            let size = gpui::StyleRefinement::default().size_full();
+            self.sidebar.clone().cached(size).into_any_element()
+        };
         let leaving = (self.sidebar.read(cx).leaving.as_ref()).and(place.zip(viewer.clone()));
         let Some(place) = place.filter(|_| leaving.is_none()) else {
-            let sidebar = self.sidebar.clone();
+            let shared = self.sidebar.clone();
             let leaving = gpui::canvas(
                 move |bounds, window, cx| {
                     let (place, viewer) = leaving?;
                     if !viewer.read(cx).holds_last_view() {
-                        sidebar.update(cx, |sidebar, _| sidebar.place = None);
+                        shared.update(cx, |sidebar, _| sidebar.place = None);
                         viewer.update(cx, |viewer, _| viewer.leave_sidebar());
                         return None;
                     }
@@ -170,13 +177,6 @@ impl SharedChrome {
                 },
             );
             return row.child(halves).child(leaving.absolute().inset_0());
-        };
-        // GPUI rebuilds accessibility nodes during prepaint only.
-        let sidebar = if window.is_a11y_active() {
-            self.sidebar.clone().into_any_element()
-        } else {
-            let size = gpui::StyleRefinement::default().size_full();
-            self.sidebar.clone().cached(size).into_any_element()
         };
         let column = div().flex_none().h_full().w(place.width).child(sidebar);
         if !place.overlay {
@@ -667,9 +667,14 @@ pub(crate) struct SharedSidebar {
 
 impl SharedSidebar {
     fn set_viewer(&mut self, next: Option<Entity<Viewer>>, cx: &mut Context<Self>) {
-        self._viewer_sub = next
-            .as_ref()
-            .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
+        self._viewer_sub = next.as_ref().map(|viewer| {
+            cx.observe(viewer, |sidebar, _, cx| {
+                // On its way out it is only the picture it was.
+                if sidebar.leaving.is_none() {
+                    cx.notify();
+                }
+            })
+        });
         if self.leaving.take().is_some() {
             self.place = None;
         }
