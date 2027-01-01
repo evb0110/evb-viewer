@@ -190,6 +190,20 @@ impl<'a> Image<'a> {
         self.header.component_infos[0].size_info.precision
     }
 
+    /// Decode only these rows of the picture, if its layout allows it. Returns
+    /// the rows that [`Self::decode`] will give, which are then all it gives.
+    pub fn want_rows(&mut self, rows: core::ops::Range<u32>) -> core::ops::Range<u32> {
+        let size = &self.header.size_data;
+        let plain = size.image_y_offset() == 0
+            && (size.component_sizes.iter())
+                .all(|c| (c.horizontal_resolution, c.vertical_resolution) == (1, 1));
+        if !plain {
+            return 0..self.height();
+        }
+        self.header.rows = rows.clone();
+        rows
+    }
+
     /// Decode the image and return its decoded components.
     pub fn decode<'b>(
         &'a self,
