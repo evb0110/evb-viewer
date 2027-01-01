@@ -87,6 +87,8 @@ pub(crate) enum Activation {
     Reopen,
     #[serde(skip)]
     Handoff(instance::handoff::Request),
+    #[serde(skip)]
+    Forwarded(Box<Activation>, std::sync::mpsc::Sender<bool>),
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -690,13 +692,9 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, None, Origin::Ordinary, cx);
 }
 
-fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, Origin::External, cx);
-}
-
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
 /// Explorer starts for a selected picture ends here, so the list grows with them.
-fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
+fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) -> bool {
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     if update::sealed(cx) {
@@ -704,14 +702,15 @@ fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
             "combine activation refused: update handoff already committed ({} file(s))",
             paths.len()
         ));
-        return;
+        return false;
     }
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
         report_limit(paths.len(), true, cx);
-        return;
+        return true;
     }
     session::combine(paths, cx);
+    true
 }
 
 /// Submits files to open inside a specific window and pane, preserving the destination even if
@@ -723,6 +722,8 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     submit_with(paths, Some(target), false, None, Origin::Ordinary, cx);
 }
 
+/// None when the app is leaving. An over-limit notice handles the activation
+/// but does not count as delivery for an import from another app.
 fn submit_with(
     paths: Vec<PathBuf>,
     target: Option<OpenTarget>,
@@ -730,10 +731,10 @@ fn submit_with(
     written: Option<String>,
     origin: Origin,
     cx: &mut App,
-) -> bool {
+) -> Option<bool> {
     if paths.is_empty() {
         session::reopen(cx);
-        return true;
+        return Some(true);
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
@@ -744,7 +745,7 @@ fn submit_with(
             "activation refused: update handoff already committed ({} file(s))",
             paths.len()
         ));
-        return false;
+        return None;
     }
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
@@ -755,7 +756,7 @@ fn submit_with(
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, origin == Origin::External, cx));
-            return false;
+            return Some(false);
         }
     };
     let deadline = cx.background_executor().timer(FIRST_BATCH_BUDGET);
@@ -771,7 +772,7 @@ fn submit_with(
     })
     .detach();
     pump(cx);
-    true
+    Some(true)
 }
 
 /// The document ending of a name, in lower case. Only this check ignores trailing quotes and
@@ -1191,12 +1192,27 @@ pub(crate) fn stay_awake_for_jobs(
 /// front window at once; file requests wait until they settle so an already-open file raises only
 /// its own window, and a failed open raises the window showing its error.
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
-    let paths = match event {
-        Activation::Open(paths) => paths,
-        Activation::Combine { combine } => {
-            submit_to_combine(combine, cx);
-            return true;
+    if let Activation::Open(files) | Activation::Combine { combine: files } = &event
+        && !files.is_empty()
+    {
+        if shutdown::leaving() == Some(true) || session::quit_ended(cx) {
+            return false;
         }
+        if session::is_quitting(cx) {
+            session::cancel_quit(cx);
+            session::call_off_close(None, cx);
+        }
+    }
+    let paths = match event {
+        Activation::Forwarded(request, reply) => {
+            // Another process can keep the request through restart. An OS URL has no sender
+            // to take it back, so it still interrupts a cancellable install in submit_with.
+            let accepted = update::accepting(cx) && handle_activation(*request, cx);
+            let _ = reply.send(accepted);
+            return accepted;
+        }
+        Activation::Open(paths) => paths,
+        Activation::Combine { combine } => return submit_to_combine(combine, cx),
         Activation::OverLimit { attempted } => {
             update::set_empty_start(false, cx);
             report_limit(attempted as usize, true, cx);
@@ -1206,8 +1222,7 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
         Activation::Handoff(request) => return request.admit(cx).is_ok(),
     };
     let requested = !paths.is_empty();
-    submit_external(paths, cx);
-    requested
+    submit_with(paths, None, false, None, Origin::External, cx).is_some() && requested
 }
 
 pub fn run(
@@ -1333,6 +1348,7 @@ pub fn run(
         field::install(cx);
         cx.set_global(settings);
         crate::ui::install(cx);
+        Settings::follow_text_size(cx);
         crate::ui::motion::follow_system(cx);
         crate::ui::contrast::follow_system(cx);
         if let Some(updates) = updates {

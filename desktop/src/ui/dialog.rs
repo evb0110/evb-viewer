@@ -169,7 +169,6 @@ pub struct Dialog {
     selected: Option<usize>,
     selected_managed: bool,
     keyboard: bool,
-    panel_layout: bool,
     header_border: bool,
     scrollbar_gutter: bool,
     body_vertical_padding: Option<(f32, f32)>,
@@ -202,7 +201,6 @@ impl Dialog {
             selected: None,
             selected_managed: false,
             keyboard: true,
-            panel_layout: false,
             header_border: true,
             scrollbar_gutter: true,
             body_vertical_padding: None,
@@ -252,14 +250,6 @@ impl Dialog {
     /// Whether the dialog handles Escape, Enter and the selection keys itself (default on).
     pub fn keyboard(mut self, keyboard: bool) -> Self {
         self.keyboard = keyboard;
-        self
-    }
-
-    /// Keep the tighter spacing and caller-owned focus cues of non-AppModal panels.
-    #[cfg(test)]
-    pub fn panel_layout(mut self) -> Self {
-        self.panel_layout = true;
-        self.close_ring = false;
         self
     }
 
@@ -576,15 +566,13 @@ impl Dialog {
         let whole_scroll = !self.fullscreen
             && !self.flush_body
             && viewport.height < px(WHOLE_SCROLL_HEIGHT * scale);
-        let short = !self.panel_layout && viewport.height <= px(320.);
+        let short = viewport.height <= px(320.);
         let padding = if wide {
             tokens::SPACE_16XL
         } else {
             tokens::SPACE_12XL
         };
-        let inline = if self.panel_layout {
-            tokens::SPACE_16XL
-        } else if !self.scrollbar_gutter {
+        let inline = if !self.scrollbar_gutter {
             padding
         } else {
             padding + tokens::SCROLLBAR_SIZE
@@ -594,11 +582,7 @@ impl Dialog {
         } else {
             tokens::SPACE_12XL
         };
-        let body_padding = if self.panel_layout || short {
-            chrome
-        } else {
-            padding
-        };
+        let body_padding = if short { chrome } else { padding };
         let (body_top, body_bottom) = self
             .body_vertical_padding
             .unwrap_or((body_padding, body_padding));
@@ -691,8 +675,6 @@ impl Dialog {
                     .justify_center()
                     .size(pad(if compact_header {
                         tokens::COMPACT_TOUCH_TARGET
-                    } else if self.panel_layout {
-                        tokens::SPACE_17XL
                     } else {
                         tokens::CONTROL_HEIGHT_SM
                     }))
@@ -708,11 +690,7 @@ impl Dialog {
                     .child(
                         svg()
                             .path(icon)
-                            .size(pad(if self.panel_layout {
-                                tokens::CONTROL_ICON_SM
-                            } else {
-                                tokens::CONTROL_ICON_MD
-                            }))
+                            .size(pad(tokens::CONTROL_ICON_MD))
                             .text_color(theme.text),
                     ),
             );
@@ -925,7 +903,6 @@ mod tests {
         selected: Option<usize>,
         extra: f32,
         confirmation: Option<&'static str>,
-        panel: bool,
         header_border: bool,
         leading_slot: bool,
         leading_button: bool,
@@ -952,7 +929,6 @@ mod tests {
                 DialogButton::ghost("Cancel", log("cancel"))
             };
             let mut dialog = Dialog::new(&self.focus, "Close window with unsaved changes?")
-                .when(self.panel, Dialog::panel_layout)
                 .header_border(self.header_border)
                 .description("There are unsaved changes.")
                 .child(div().debug_selector(|| "content".into()).child("Changes"))
@@ -998,7 +974,6 @@ mod tests {
             selected: None,
             extra: 0.,
             confirmation: None,
-            panel: false,
             header_border: true,
             leading_slot: false,
             leading_button: false,
@@ -1118,19 +1093,6 @@ mod tests {
                 "no {role} {label}: {nodes:#?}"
             );
         }
-    }
-
-    #[gpui::test]
-    fn custom_panels_keep_their_original_padding_and_close_target(cx: &mut TestAppContext) {
-        let (host, cx) = setup(cx);
-        host.update(cx, |host, _| host.panel = true);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let close = cx.debug_bounds("dialog-close").unwrap();
-        let body = cx.debug_bounds("dialog-body").unwrap();
-        let content = cx.debug_bounds("content").unwrap();
-        assert_eq!(close.size, gpui::size(px(28.), px(28.)));
-        assert_eq!(content.origin - body.origin, point(px(24.), px(16.)));
-        assert_eq!(content.right(), close.right());
     }
 
     #[gpui::test]

@@ -28,6 +28,7 @@ pub struct PdfCopy {
 pub struct Written {
     pub losses: Vec<crate::pilot_edit::combine::FileLoss>,
     pub signature_warning: bool,
+    pub lost_rights: bool,
     pub path: PathBuf,
     /// The `content-v2` fact of its bytes.
     pub content: String,
@@ -88,9 +89,8 @@ impl PdfCopy {
 
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
-    pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
-        let written = self.write_unless(&Stop::default(), output, strings)?;
-        Ok(written.path)
+    pub fn write(self, output: &Path, strings: &Strings) -> Result<Written, Error> {
+        self.write_unless(&Stop::default(), output, strings)
     }
 
     /// As `write`. A stop before the promotion leaves the destination as it was.
@@ -124,7 +124,7 @@ impl PdfCopy {
             path,
             store,
         } = self;
-        let content = destination.write(&store, &|| check(stop), |file| {
+        let (content, lost_rights) = destination.write(&store, &|| check(stop), |file| {
             let mut input = File::open(output)?;
             let length = input.metadata()?.len();
             super::publication::copy_blocks(
@@ -138,6 +138,7 @@ impl PdfCopy {
         Ok(Written {
             path,
             content,
+            lost_rights,
             signature_warning: false,
             losses: Vec::new(),
         })
@@ -407,7 +408,9 @@ mod tests {
             let copy = PdfCopy::select(target, &[], &dir.path().join("store"), &strings).unwrap();
             disturb_next_write(dir.path(), kept);
             let stop = Stop::default();
-            let result = copy.publish(&stop, &candidate).map(|file| vec![file.path]);
+            let result = copy
+                .publish(&stop, &candidate)
+                .map(|file| (vec![file.path], file.lost_rights));
             testing::clear();
             stop.stop();
             let super::super::Outcome::Warning(notice) =
@@ -495,7 +498,7 @@ mod tests {
             let retry = dir.path().join("retry.pdf");
             let retried =
                 PdfCopy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
-            assert_eq!(retried.write(&candidate, &strings).unwrap(), retry);
+            assert_eq!(retried.write(&candidate, &strings).unwrap().path, retry);
             assert_eq!(fs::read(&retry).unwrap(), b"optimized-bytes");
             assert_no_stage_files(dir.path());
         }
@@ -617,7 +620,7 @@ mod tests {
 
         let approved =
             PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(approved.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(approved.write(&candidate, &strings).unwrap().path, target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
@@ -688,7 +691,7 @@ mod tests {
         });
 
         let copy = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(copy.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(copy.write(&candidate, &strings).unwrap().path, target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_no_stage_files(dir.path());
 
