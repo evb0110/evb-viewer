@@ -2513,7 +2513,6 @@ impl Viewer {
         self.notes_import.forget();
         self.bookmarks_load.forget();
         self.export = Default::default();
-        self.close_optimize();
         self.reset_editor(cx);
         self.detach(discarded, cx);
         self.close_session(cx);

@@ -948,7 +948,7 @@ impl Viewer {
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.exporting()
+            || self.view_jobs().next().is_some()
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -2460,6 +2460,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.close_optimize();
         self.tab.cold = None;
         self.tab.blank_insert = None;
         self.controls.undo_notice = None;
