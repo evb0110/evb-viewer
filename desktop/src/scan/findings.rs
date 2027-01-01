@@ -324,10 +324,9 @@ mod tests {
 
     #[test]
     fn output_halves_match_the_cases_shared_with_the_engine_and_the_web() {
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/scan-output-halves.json"
-        ))
-        .unwrap();
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/scan-output-halves.json"))
+                .unwrap();
         for case in cases.as_array().unwrap() {
             let page = PageOverride {
                 layout_override: serde_json::from_value(case["layoutOverride"].clone()).unwrap(),
