@@ -2050,20 +2050,21 @@ impl Viewer {
             && self.options.cycles.is_none()
             && !self.options.pilot
         {
-            let doc_path = search_path.clone();
+            let preview = grant.clone();
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
-                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
-                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                    crate::preview_cache::open_document(
-                        &root,
-                        &doc_path,
-                        page_count,
-                        crate::preview_cache::now_ms(),
-                    )
-                })
-                .await;
+                let opened =
+                    files::run(preview.path.clone(), cx.background_executor(), move || {
+                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                        crate::preview_cache::open_document(
+                            &root,
+                            &preview,
+                            page_count,
+                            crate::preview_cache::now_ms(),
+                        )
+                    })
+                    .await;
                 let Ok(opened) = opened else {
                     return;
                 };

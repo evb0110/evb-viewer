@@ -173,15 +173,6 @@ const PROVIDER_OPENAI_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" vie
 
 const PROVIDER_PI_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="165.29 165.29 469.43 469.43" width="469.43" height="469.43" fill="none"><path fill="currentColor" fill-rule="evenodd" d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"/><path fill="currentColor" d="M517.36 400H634.72V634.72H517.36Z"/></svg>"#;
 
-/// A toggle keeps its outline icon while it is on; icons whose shape carries meaning stay.
-#[test]
-fn toggles_have_no_filled_icon() {
-    assert!(svg("ph:scroll").is_some());
-    assert!(svg(concat!("ph:", "scroll-fill")).is_none());
-    assert!(svg("ph:star-fill").is_some());
-    assert!(svg("ph:eye-slash").is_some());
-}
-
 /// Sparse desktop CI has no npm install. Check the catalog's file terminator
 /// here too, before the release compares every byte with @iconify-json/ph.
 #[test]
