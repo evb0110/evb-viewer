@@ -424,7 +424,7 @@ impl Viewer {
                     viewer.dismiss(window, cx);
                     viewer
                         .editor
-                        .feedback_unchanged("errors.pageOps.crop", None);
+                        .feedback_unchanged("errors.pageOps.crop", None, None);
                     return;
                 };
                 let margins_pt = geometry

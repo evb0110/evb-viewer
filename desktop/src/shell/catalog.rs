@@ -105,8 +105,9 @@ pub(crate) enum NoticeText {
     Limit(&'static str, usize),
     CopyPages(&'static str, crate::selection::copy::ProblemPages, usize),
     FileName(&'static str, String),
-    /// A page operation that failed, with the word that the document is as it was.
-    Unchanged(&'static str),
+    /// A page operation that failed, at this file if one is named, with the word that the document is as
+    /// it was.
+    Unchanged(&'static str, Option<String>),
     /// A Save that failed, with the word that the reader's edits are still open.
     EditsOpen(&'static str),
     Picture {
@@ -127,7 +128,7 @@ impl NoticeText {
             | Self::Page(key, _)
             | Self::Path(key, _)
             | Self::FileName(key, _)
-            | Self::Unchanged(key)
+            | Self::Unchanged(key, _)
             | Self::EditsOpen(key)
             | Self::Picture { key, .. } => key,
         }
@@ -166,9 +167,11 @@ impl NoticeText {
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
-            Self::Unchanged(key) => format!(
-                "{}. {}",
+            Self::Unchanged(key, file) => format!(
+                "{}{}. {}",
                 strings.text(key).trim_end_matches('.'),
+                file.as_ref()
+                    .map_or_else(String::new, |file| format!(": \u{2068}{file}\u{2069}")),
                 strings.text("errors.pageOps.unchanged")
             ),
             Self::EditsOpen(key) => {
@@ -869,7 +872,7 @@ mod tests {
                 NoticeText::Key("errors.file.renderMemoryTiles"),
                 NoticeText::Key("errors.file.renderUndrawnTiles"),
                 NoticeText::Key("errors.save.otherFailure"),
-                NoticeText::Unchanged("errors.pageOps.delete"),
+                NoticeText::Unchanged("errors.pageOps.delete", None),
                 NoticeText::EditsOpen("errors.save.otherFailure"),
                 NoticeText::Key("errors.save.tooLarge"),
                 NoticeText::Key("errors.save.fileChanged"),
