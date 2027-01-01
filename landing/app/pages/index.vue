@@ -274,14 +274,12 @@
                     >
                       {{ downloadAriaLabel(installer) }} · {{ formatFileSize(installer.size) }}
                     </a>
-                    <template v-if="installer.mirrorDownloadUrl">
-                      ·
-                      <a
-                        v-bind="downloadLink(installer, 'mirror', nightly.release.tag)"
-                        :aria-label="`Nightly: ${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}`"
-                        >{{ t('home.installers.mirror') }}</a
-                      >
-                    </template>
+                    <a
+                      v-if="installer.mirrorDownloadUrl"
+                      v-bind="downloadLink(installer, 'mirror', nightly.release.tag)"
+                      :aria-label="`Nightly: ${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}`"
+                      >{{ t('home.installers.mirror') }}</a
+                    >
                   </li>
                 </ul>
                 <a
@@ -959,6 +957,7 @@ async function refreshReleaseData() {
 
 .nightly-downloads a {
   display: inline-block;
+  margin-inline-end: 1rem;
   padding-block: 0.5rem;
   color: var(--landing-accent);
   text-decoration: underline;
