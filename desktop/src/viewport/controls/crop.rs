@@ -1732,7 +1732,7 @@ mod tests {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.page = 2;
-                    viewer.rail.selection.set(ticked.into_iter());
+                    viewer.rail.selection.set(ticked);
                     let target = viewer.document.as_ref().map(|doc| doc.id);
                     viewer.dispatch(
                         Action::Reader(Command::Crop),
