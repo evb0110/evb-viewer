@@ -926,9 +926,10 @@ pub(crate) fn write_print_layout_path(
 
 fn compose_load_policy(memory_mb: Option<usize>) -> PdfLoadPolicy {
     let mut policy = PRINT_LAYOUT_LOAD_POLICY;
-    if let Some(mb) = memory_mb.or_else(evb_native_support::batch::host_available_memory_mb) {
-        policy.max_encoded_bytes = mb.saturating_mul(1 << 20) / 4;
-    }
+    let effective = memory_mb.or_else(evb_native_support::batch::host_available_memory_mb);
+    policy.max_encoded_bytes =
+        usize::try_from(evb_native_support::batch::operation_bytes(effective))
+            .unwrap_or(usize::MAX);
     policy
 }
 

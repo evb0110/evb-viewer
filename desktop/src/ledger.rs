@@ -25,7 +25,11 @@ use crate::shell::settings::PerformanceMode;
 
 #[cfg(target_os = "linux")]
 mod linux_memory;
+#[path = "../../packages/contracts/memory_budget.rs"]
+mod memory_budget;
 pub(crate) mod resources;
+
+pub(crate) use memory_budget::operation_bytes;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
