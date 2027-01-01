@@ -20,7 +20,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{
     path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1664,10 +1664,9 @@ fn handle_event(
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
-                let mut used = cx.background_executor().now();
                 let wait = cx.spawn(async move |cx| {
                     loop {
-                        let asked = cx.update(|cx| restart_when_quiet(&mut used, cx));
+                        let asked = cx.update(restart_when_quiet);
                         // A restart that could not keep everything is not tried each second.
                         let pause = Duration::from_secs(if asked { 60 } else { 1 });
                         cx.background_executor().timer(pause).await;
@@ -2175,22 +2174,17 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
 }
 
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. `used`: when the reader last did something in this app. Returns
-/// whether it asked for the restart.
-fn restart_when_quiet(used: &mut Instant, cx: &mut App) -> bool {
-    const QUIET_SECONDS: f64 = 3.;
-    const BREAK: Duration = Duration::from_secs(600);
+/// then says what it waits for. Returns whether it asked for the restart.
+fn restart_when_quiet(cx: &mut App) -> bool {
+    const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
         return false;
     }
-    let quiet = owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS);
+    let idle = owner.idle_seconds().unwrap_or_default().max(0.);
+    let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
     let background = session::in_background(cx);
-    let now = cx.background_executor().now();
-    if !quiet && !background {
-        *used = now;
-    }
-    let waits_for = session::restart_waits_for(now - *used < BREAK, cx);
+    let waits_for = session::restart_waits_for(idle, cx);
     let owner = cx.global_mut::<Owner>();
     if owner.waits_for != waits_for {
         owner.waits_for = waits_for;
@@ -2199,7 +2193,7 @@ fn restart_when_quiet(used: &mut Instant, cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = waits_for.is_none() && quiet && workspace_settled(cx);
+    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
     if restart {
         perform(Command::Install, cx);
         let owner = cx.global_mut::<Owner>();

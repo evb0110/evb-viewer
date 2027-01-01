@@ -2603,7 +2603,7 @@ export default {
         waitsForDraft: 'Se reiniciará cuando envíes o borres el mensaje al Assistant.',
         waitsForFullscreen: 'Se reiniciará cuando salga de la pantalla completa.',
         waitsForCombine: 'Se reiniciará cuando la lista para combinar esté vacía.',
-        waitsForPause: 'Se reiniciará tras diez minutos de pausa.',
+        waitsForPause: 'Se reiniciará tras una breve pausa.',
         restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',

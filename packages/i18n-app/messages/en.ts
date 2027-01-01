@@ -2574,7 +2574,7 @@ export default {
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
         waitsForFullscreen: 'Restarts when you leave full screen.',
         waitsForCombine: 'Restarts when the Combine list is empty.',
-        waitsForPause: 'Restarts after you take a ten-minute break.',
+        waitsForPause: 'Restarts after a short pause.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',

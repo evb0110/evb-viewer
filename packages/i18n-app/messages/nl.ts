@@ -2611,7 +2611,7 @@ export default {
         waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
         waitsForFullscreen: 'Start opnieuw op zodra u het volledige scherm verlaat.',
         waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
-        waitsForPause: 'Start opnieuw op na tien minuten pauze.',
+        waitsForPause: 'Start opnieuw op na een korte pauze.',
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
