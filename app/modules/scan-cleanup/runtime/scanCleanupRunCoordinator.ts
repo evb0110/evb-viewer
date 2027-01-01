@@ -1,5 +1,4 @@
 import { getErrorMessage } from '@app/utils/error';
-import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type {
     IScanCleanupStartRequest,
     IScanCleanupScratchShortfall,
@@ -286,12 +285,8 @@ export function resolveScanCleanupActivePages(
 type IScanCleanupToast = IFailureToastTarget;
 
 export interface IScanCleanupCoordinatorDependencies {
-    /**
-     * Opens a run's output. A run finishing now (`foreground`) shows it; an
-     * output replayed from the completed journal is placed behind the tab the
-     * reader is in.
-     */
-    openGeneratedPdf: (path: string, signal: AbortSignal, foreground: boolean) => Promise<boolean>;
+    /** Opens a completed run's generated PDF in the workspace. */
+    openGeneratedPdf: (path: string, signal: AbortSignal) => Promise<boolean>;
     createCompletedOutputSaveAs: (outputPath: string) => () => Promise<unknown>;
     openScanCleanupForDocument?: (documentRef: string, ownerId?: string | null) => Promise<boolean> | boolean;
     /** Whether a live tab holds the owning cleanup view. */
@@ -328,7 +323,7 @@ type TGeneratedPdfHandoffReason = 'opened' | 'open-failed' | 'timed-out' | 'disp
  */
 interface IGeneratedPdfHandoff {
     controller: AbortController;
-    jobId: TJobId | null;
+    jobId: TJobId;
     outputPdfPath: string;
     reason: TGeneratedPdfHandoffReason | null;
     /** Settles when the record leaves the queue, admitting the one behind it. */
@@ -369,7 +364,7 @@ interface IGeneratedPdfHandoffResult {
 async function openGeneratedPdfWithHandoff(
     openGeneratedPdf: IScanCleanupCoordinatorDependencies['openGeneratedPdf'],
     outputPdfPath: string,
-    jobId: TJobId | null,
+    jobId: TJobId,
 ): Promise<IGeneratedPdfHandoffResult> {
     const handoff: IGeneratedPdfHandoff = {
         controller: new AbortController(),
@@ -391,9 +386,7 @@ async function openGeneratedPdfWithHandoff(
     let opened = false;
     let error: unknown = undefined;
     try {
-        // A handoff with a job is the run finishing now; without one it is
-        // the completed journal's replay.
-        const open = openGeneratedPdf(outputPdfPath, signal, jobId !== null);
+        const open = openGeneratedPdf(outputPdfPath, signal);
         opened = await new Promise<boolean>((resolve) => {
             let settled = false;
             const settle = (value: boolean) => {
@@ -462,7 +455,7 @@ async function openGeneratedPdfWithHandoff(
 function disposeGeneratedPdfHandoffs() {
     const handoffs = [...generatedPdfHandoffs];
     for (const handoff of handoffs) {
-        if (settleGeneratedPdfHandoff(handoff, 'disposed') === 'disposed' && handoff.jobId !== null) {
+        if (settleGeneratedPdfHandoff(handoff, 'disposed') === 'disposed') {
             terminalJobs.delete(handoff.jobId);
         }
     }
@@ -700,14 +693,6 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                 return;
             }
             const saveAs = terminalDependencies.createCompletedOutputSaveAs(state.outputPdfPath);
-            const completedOutputPath = parseDocumentRef(state.outputPdfPath);
-            if (completedOutputPath !== null) {
-                await getScanCleanupCapability()
-                    ?.acknowledgeCompletedOutputs?.([completedOutputPath])
-                    .catch(() => undefined);
-            }
-            // The acknowledgement finishes across disposal; its receipt does
-            // not present through a coordinator that is gone.
             if (unsubscribe !== subscription) {
                 return;
             }
@@ -978,42 +963,6 @@ async function startScanCleanupRequest(
     return result;
 }
 
-async function surfacePendingCompletedOutputs(capability: NonNullable<ReturnType<typeof getScanCleanupCapability>>) {
-    const terminalDependencies = dependencies;
-    const subscription = unsubscribe;
-    if (!terminalDependencies) {
-        return;
-    }
-    let paths: readonly TDocumentRef[];
-    try {
-        paths = (await capability.getPendingCompletedOutputs?.()) ?? [];
-    } catch (error) {
-        BrowserLogger.warn('scan-cleanup', 'Could not read completed output journal', { error: getErrorMessage(error) });
-        return;
-    }
-    for (const path of paths) {
-        if (unsubscribe !== subscription) {
-            return;
-        }
-        const { handoff, outcome } = await openGeneratedPdfWithHandoff(terminalDependencies.openGeneratedPdf, path, null);
-        try {
-            const reason = settleGeneratedPdfHandoff(handoff, outcome);
-            if (reason === 'disposed') {
-                return;
-            }
-            // Only an accepted open leaves the journal; a failed or timed-out
-            // entry stays for the next replay.
-            if (reason === 'opened') {
-                await capability.acknowledgeCompletedOutputs?.([path]).catch((error) => {
-                    BrowserLogger.warn('scan-cleanup', 'Could not acknowledge completed output journal', { error: getErrorMessage(error) });
-                });
-            }
-        } finally {
-            releaseGeneratedPdfHandoff(handoff);
-        }
-    }
-}
-
 /**
  * Retires the previous run's state as the click that starts a new attempt is
  * handled. Progress belongs to a job, and the attempt does not have one yet:
@@ -1193,7 +1142,6 @@ export function installScanCleanupRunCoordinator(nextDependencies: IScanCleanupC
             scanCleanupRun.activeJobId = null;
             clearRunGuard();
             persistActiveJob(null);
-            void surfacePendingCompletedOutputs(capability);
         } else {
             const owner = {
                 ownerId: scanCleanupRun.ownerId,
@@ -1201,9 +1149,8 @@ export function installScanCleanupRunCoordinator(nextDependencies: IScanCleanupC
             };
             scheduleScanCleanupRunLivenessCheck();
             void (async () => {
-                // The reconnect reply is the snapshot. A retired job leaves
-                // only the completed-output journal; a disconnected one is
-                // kept for the liveness check.
+                // The reconnect reply is the snapshot. A retired job is
+                // abandoned; a disconnected one is kept for the liveness check.
                 const state = await Promise.resolve()
                     .then(() => capability.reconnectJob(storedJobId, owner))
                     .catch(() => undefined);
@@ -1212,16 +1159,11 @@ export function installScanCleanupRunCoordinator(nextDependencies: IScanCleanupC
                 }
                 if (state) {
                     acceptScanCleanupJobState(state);
-                } else {
-                    if (await abandonUnobservedScanCleanupRun(capability, storedJobId, owner)) {
-                        reportUnobservedScanCleanupRun();
-                    }
-                    void surfacePendingCompletedOutputs(capability);
+                } else if (await abandonUnobservedScanCleanupRun(capability, storedJobId, owner)) {
+                    reportUnobservedScanCleanupRun();
                 }
             })();
         }
-    } else {
-        void surfacePendingCompletedOutputs(capability);
     }
     return dispose;
 }

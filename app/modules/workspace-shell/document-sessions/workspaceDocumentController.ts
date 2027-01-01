@@ -1,4 +1,3 @@
-import type { IPdfOpeningGeometry } from '@contracts/electronApiDocuments';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createDocumentInstanceId } from '@contracts/documentInstanceId';
 import type { ComputedRef, Ref, ShallowRef } from 'vue';
@@ -28,7 +27,6 @@ import { resolveDocumentRefBackend } from '@app/utils/documentRef';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { NO_DOCUMENT_JOB_RELEASE, type TEndDocumentJobRelease } from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
-import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {
     IWorkspaceDocumentFile,
     IWorkspaceDocumentIdentity,
@@ -111,8 +109,6 @@ export interface IWorkspaceOpenRequest {
     acceptDocumentWithoutVisual?: boolean | undefined;
     /** Continues the open this caller already claimed before mounting its workspace. */
     transactionId?: string | undefined;
-    /** The page-shape read the open's input started, if it started one. */
-    pageShape?: IPdfPageShapeRead | null | undefined;
     /** The file whose pages the open shows, when not the target's source (a recovered, decrypted or
      * generated working copy); null while there is none to read yet, as before a password. */
     pageShapeSource?: TDocumentRef | null | undefined;
@@ -142,7 +138,7 @@ export interface IWorkspaceDocumentController {
     /** `run` does the open's file work and returns what it admitted; the open finishes with its presentation. */
     runOpen(
         request: IWorkspaceOpenRequest,
-        run: (shape: IPdfOpeningGeometry | null, transactionId: string) => Promise<IWorkspaceOpenAdmission | null>,
+        run: (transactionId: string) => Promise<IWorkspaceOpenAdmission | null>,
     ): IWorkspaceOpenOperation;
     setOpeningLabel(label: string | null): void;
     commitFile(patch: Partial<IWorkspaceDocumentFile>, openTransactionId?: string | null): void;
@@ -511,7 +507,7 @@ export function createWorkspaceDocumentController(options: {
 
     function runOpen(
         request: IWorkspaceOpenRequest,
-        run: (shape: IPdfOpeningGeometry | null, transactionId: string) => Promise<IWorkspaceOpenAdmission | null>,
+        run: (transactionId: string) => Promise<IWorkspaceOpenAdmission | null>,
     ): IWorkspaceOpenOperation {
         const transactionId = request.transactionId ?? claimOpen(request);
         const transaction = snapshot.value.activeTransaction;
@@ -527,19 +523,18 @@ export function createWorkspaceDocumentController(options: {
             },
         });
         const isActive = () => snapshot.value.activeTransaction?.id === transactionId;
-        // The intent is busy while its shape is admitted. Publishing opening
-        // and claiming its surface happen together, so Start never uncovers
-        // an idle viewport between the two owners.
-        const begin = (shape: IPdfOpeningGeometry | null = null) => {
+        // Publishing opening and claiming its surface happen together, so Start
+        // never uncovers an idle viewport between the two owners.
+        const begin = () => {
             if (!isActive()) {
                 return null;
             }
             update({ phase: 'opening' });
-            return run(shape, transaction.id);
+            return run(transaction.id);
         };
         // The open ends with its document's presentation in the views, or
         // when no view has to show it, or a newer open or a close takes the tab.
-        Promise.resolve(request.pageShape ? request.pageShape.answer.then(begin) : begin())
+        Promise.resolve(begin())
             .then(async (admission) => {
                 if (!isActive()) {
                     return;

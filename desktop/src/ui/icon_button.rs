@@ -8,10 +8,7 @@
 //! without a label.
 
 use crate::{
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl, Theme},
-    },
+    shell::theme::KeyboardControl,
     ui::{
         ControlStates as _, Held, Press, StateColors,
         press::refuse,
@@ -19,6 +16,7 @@ use crate::{
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
+use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
@@ -274,9 +272,9 @@ pub(crate) fn first_click(count: usize) -> bool {
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.press.as_ref().is_some_and(Press::refused);
-        let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let look = Look::of(cx);
+        let theme = look.theme();
+        let scale = look.scale(window);
         let selected = self.selected.unwrap_or(false);
         let default_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let height = self.height.unwrap_or_else(|| px(default_h));
@@ -429,7 +427,7 @@ impl RenderOnce for IconButton {
                                 .border_color(theme_c.border)
                                 .bg(theme_c.overlay)
                                 .text_color(theme_c.text)
-                                .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
+                                .text_size(look.font_px(tokens::FONT_SIZE_XS))
                                 .shadow_md()
                                 .child(super::tooltip::tooltip_body(
                                     tip_label,
@@ -451,6 +449,8 @@ impl RenderOnce for IconButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
+    use crate::shell::theme::Theme;
     use gpui::{Context, TestAppContext, VisualTestContext};
 
     struct ToggleHost;

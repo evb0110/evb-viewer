@@ -1,7 +1,6 @@
 import type { Ref } from 'vue';
 import { isAbortError } from '@contracts/isAbortError';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IWorkspaceDocumentDriverExportTarget } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { uniq } from 'es-toolkit/array';
@@ -78,7 +77,6 @@ interface IWorkspaceExportDeps {
         imageTarget: Ref<IWorkspaceDocumentDriverExportTarget | null>;
         multiPageTiffTarget: Ref<IWorkspaceDocumentDriverExportTarget | null>;
     };
-    documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
     totalPages: Ref<number>;
     /** The document has edits a save-first export saves before it reads. */
     hasUnsavedChanges?: Readonly<Ref<boolean>>;
@@ -93,7 +91,6 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
     const {
         workingCopyPath,
         exportTargets,
-        documentRevisionToken,
         totalPages,
         hasUnsavedChanges,
         ensureWorkingCopyFreshForRead,
@@ -378,16 +375,6 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 };
             }
             const workingCopies = getDocumentWorkingCopyCapability();
-            const { pinDocumentRevision, releasePinnedDocumentRevision } = workingCopies;
-            const revision = documentRevisionToken?.value ?? null;
-            if (pinDocumentRevision && releasePinnedDocumentRevision && revision !== null) {
-                const pinnedRef = await pinDocumentRevision(identity.sourcePath, revision);
-                return {
-                    ref: pinnedRef,
-                    pageNumbers: boundPageNumbers,
-                    release: () => releasePinnedDocumentRevision(pinnedRef),
-                };
-            }
             const copyRef = await workingCopies.createWorkingCopyFromPath(identity.sourcePath);
             return {
                 ref: copyRef,
