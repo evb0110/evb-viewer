@@ -485,21 +485,12 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
 }
 
 impl Outcome {
-    pub fn empty_detail(&self, strings: &Strings) -> Option<String> {
-        let pages: Vec<_> = self.empty_pages().into_iter().collect();
-        (!pages.is_empty()).then(|| {
-            fill(
-                strings.text("ocr.emptyPages"),
-                &[(
-                    "pages",
-                    crate::page_range::listed(&pages, usize::MAX, strings).0,
-                )],
-            )
-        })
-    }
-
-    pub fn empty_pages(&self) -> BTreeSet<u32> {
-        self.pages_told("OCR_NO_TEXT_RECOGNIZED")
+    pub fn pages_to_review(&self) -> [BTreeSet<u32>; 2] {
+        let missing = match self {
+            Self::Applied { outline } | Self::Failed { outline, .. } => outline.no_text_page_set(),
+            _ => BTreeSet::new(),
+        };
+        [missing, self.doubtful_pages()]
     }
 
     /// Pages that were read, but not with certainty.
@@ -507,8 +498,8 @@ impl Outcome {
         self.pages_told("OCR_LOW_CONFIDENCE")
     }
 
-    pub fn doubtful_label(&self, strings: &Strings) -> String {
-        let count = strings.format_uint(self.doubtful_pages().len() as u64);
+    pub fn doubtful_label(pages: usize, strings: &Strings) -> String {
+        let count = strings.format_uint(pages as u64);
         fill(strings.text("ocr.doubtfulPages"), &[("count", count)])
     }
 
@@ -555,7 +546,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
-            let empty = outcome.empty_pages();
+            let empty = outcome.pages_told("OCR_NO_TEXT_RECOGNIZED");
             let mut no_text = outline.no_text_pages();
             no_text.retain(|page| !empty.contains(page));
             let mut lines: Vec<String> = outline
@@ -583,6 +574,16 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
                 no_text_line(&no_text, outline.no_text_total() - empty.len(), strings)
             {
                 lines.push(line);
+            }
+            if !empty.is_empty() {
+                let pages = Vec::from_iter(empty);
+                lines.push(fill(
+                    strings.text("ocr.emptyPages"),
+                    &[(
+                        "pages",
+                        crate::page_range::listed_of(&pages, pages.len(), strings),
+                    )],
+                ));
             }
             let kept = outline.kept_pages();
             if kept > 0 {
@@ -792,11 +793,10 @@ mod tests {
         let mixed = Outcome::Applied { outline: mixed };
         assert_eq!(
             outcome(&mixed, &strings, false).2,
-            ["No text found on page 12."]
-        );
-        assert_eq!(
-            mixed.empty_detail(&strings).unwrap(),
-            "Empty pages: \u{2068}5, 251\u{2069}"
+            [
+                "No text found on page 12.",
+                "Empty pages: \u{2068}5, 251\u{2069}"
+            ]
         );
         let capped = Outcome::Applied {
             outline: Outline {
@@ -811,11 +811,10 @@ mod tests {
         };
         assert_eq!(
             outcome(&capped, &strings, false).2,
-            ["Pages without recognized text: 10,002"]
-        );
-        assert_eq!(
-            capped.empty_detail(&strings).unwrap(),
-            "Empty pages: \u{2068}5\u{2069}"
+            [
+                "Pages without recognized text: 10,002",
+                "Empty pages: \u{2068}5\u{2069}"
+            ]
         );
 
         // Single page without recognized text: calm success tone (warn == false), names page 4,
