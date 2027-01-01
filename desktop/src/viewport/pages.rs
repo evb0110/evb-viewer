@@ -2,7 +2,7 @@
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
 use super::{Source, Viewer, agent::PageReceipt, controls::Choice};
-use crate::ui::ControlStates as _;
+use crate::ui::{ControlStates as _, Pick, Selection};
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -29,7 +29,7 @@ use gpui::{
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
+use std::sync::Arc;
 
 pub(super) enum RailKey {
     Move(isize),
@@ -57,120 +57,59 @@ pub(super) fn rail_key(key: &str, m: Modifiers) -> Option<RailKey> {
     }
 }
 
-/// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
-/// moving end. Its one writer
-/// after a change of the bytes is the view's reopen, which carries it through the change's page map
-/// (`follow`), whichever view or Undo made the change.
-#[derive(Default)]
-pub(super) struct Selection {
-    pub pages: BTreeSet<usize>,
-    anchor: Option<usize>,
-    end: Option<usize>,
+/// A click on `page` while the reader is on `here`. A plain one selects nothing: it goes there.
+pub(super) fn click(chosen: &mut Selection<usize>, page: usize, here: usize, keys: Modifiers) {
+    match Pick::of(keys) {
+        Pick::Range { add } => chosen.extend(here, page, add, span),
+        Pick::Toggle => chosen.toggle(page),
+        Pick::Plain => {
+            chosen.set([]);
+            chosen.move_to(Some(page));
+        }
+    }
 }
 
-impl Selection {
-    /// A click on `page` of `count` with `modifiers`: the platform's primary modifier toggles it, Shift
-    /// takes the range from the last page clicked, a plain click selects nothing (it goes to the page).
-    pub fn click(&mut self, page: usize, modifiers: Modifiers) {
-        let toggle = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
-        if modifiers.shift {
-            let from = self.anchor.unwrap_or(page);
-            self.pages = (from.min(page)..=from.max(page)).collect();
-        } else if toggle {
-            if !self.pages.remove(&page) {
-                self.pages.insert(page);
-            }
-            self.anchor = Some(page);
-        } else {
-            self.pages.clear();
-            self.anchor = Some(page);
-        }
-        self.end = Some(page);
-    }
+/// The pages between two, whichever comes first.
+pub(super) fn span<N: Copy + Ord>(a: &N, b: &N) -> Option<std::ops::RangeInclusive<N>> {
+    Some(*a.min(b)..=*a.max(b))
+}
 
-    /// Shift with an arrow: moves the end of the range by one page of `count` and returns it. Without
-    /// a selection the range starts from the page `current`.
-    pub fn extend(&mut self, current: usize, forward: bool, count: usize) -> usize {
-        let (anchor, end) = match (self.pages.first(), self.pages.last()) {
-            (Some(&first), Some(&last)) => (self.anchor.unwrap_or(first), self.end.unwrap_or(last)),
-            _ => (current, current),
-        };
-        let end = if forward {
-            end + 1
-        } else {
-            end.saturating_sub(1)
-        }
-        .clamp(1, count.max(1));
-        self.pages = (anchor.min(end)..=anchor.max(end)).collect();
-        self.anchor = Some(anchor);
-        self.end = Some(end);
-        end
+/// Shift with an arrow: moves the end of the range by one page of `count` and returns it. Without
+/// a selection the range starts from the page `here`.
+pub(super) fn extend(
+    chosen: &mut Selection<usize>,
+    here: usize,
+    forward: bool,
+    count: usize,
+) -> usize {
+    let (first, last) = (chosen.first().copied(), chosen.last().copied());
+    if first.is_none() {
+        chosen.move_to(Some(here));
     }
+    let end = chosen.cursor.or(last).unwrap_or(here);
+    let end = if forward {
+        end + 1
+    } else {
+        end.saturating_sub(1)
+    }
+    .clamp(1, count.max(1));
+    chosen.extend(first.unwrap_or(here), end, false, span);
+    end
+}
 
-    /// Plain navigation moves the origin of the next Shift range without unticking pages.
-    pub fn move_cursor(&mut self, page: usize) {
-        self.anchor = Some(page);
-        self.end = Some(page);
-    }
+/// Selects exactly `pages`, and the next range starts at the first.
+pub(super) fn select(chosen: &mut Selection<usize>, pages: impl IntoIterator<Item = usize>) {
+    chosen.set(pages);
+    (chosen.anchor, chosen.cursor) = (chosen.first().copied(), chosen.last().copied());
+}
 
-    /// Toggles one-based `page` via its checkbox without clearing other selected pages.
-    pub fn toggle(&mut self, page: usize) {
-        if !self.pages.remove(&page) {
-            self.pages.insert(page);
-        }
-        self.move_cursor(page);
-    }
-
-    /// Selects exactly the pages `first..=last`, or none.
-    pub fn set_range(&mut self, range: Option<(u32, u32)>) {
-        let pages: BTreeSet<usize> = range
-            .map(|(first, last)| (first as usize..=last as usize).collect())
-            .unwrap_or_default();
-        if pages != self.pages {
-            self.anchor = pages.first().copied();
-            self.end = pages.last().copied();
-            self.pages = pages;
-        }
-    }
-
-    /// Selects every page `1..=count` (SB-T9).
-    pub fn select_all(&mut self, count: usize) {
-        self.pages = (1..=count).collect();
-        self.anchor = (count > 0).then_some(1);
-        self.end = (count > 0).then_some(count);
-    }
-
-    /// Inverts the selection across `1..=count` (SB-T9).
-    pub fn invert(&mut self, count: usize) {
-        self.pages = (1..=count)
-            .filter(|page| !self.pages.contains(page))
-            .collect();
-        self.anchor = self.pages.first().copied();
-        self.end = self.pages.last().copied();
-    }
-
-    /// Clears the selection (SB-T9 / selection bar Deselect).
-    pub fn clear(&mut self) {
-        self.pages.clear();
-        self.anchor = None;
-        self.end = None;
-    }
-
-    /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
-    /// leaves the selection (Electron's `remapSelectedPages`).
-    pub fn follow(&mut self, map: &PageMap) {
-        let place = |page: usize| {
-            let page = u32::try_from(page.checked_sub(1)?).ok()?;
-            map.map(page).map(|page| page as usize + 1)
-        };
-        self.pages = self.pages.iter().filter_map(|&page| place(page)).collect();
-        self.anchor = self.anchor.and_then(place);
-        self.end = self.end.and_then(place);
-    }
+/// The same pages after a change of the bytes: each where `map` put it. A page the change removed
+/// leaves the selection (Electron's `remapSelectedPages`).
+pub(super) fn follow(chosen: &mut Selection<usize>, map: &PageMap) {
+    chosen.retarget(|page| {
+        let page = u32::try_from(page.checked_sub(1)?).ok()?;
+        map.map(page).map(|page| page as usize + 1)
+    });
 }
 
 /// The pages a page command acts on, zero-based, and the generation of the document's bytes this view
@@ -196,7 +135,6 @@ impl Viewer {
         let pages = self
             .rail
             .selection
-            .pages
             .iter()
             .filter(|page| (1..=count).contains(*page))
             .map(|page| *page as u32 - 1)
@@ -266,7 +204,7 @@ impl Viewer {
     /// What a page command started on one-based `page` acts on (a right-click or a drag there): the
     /// selection when it holds that page, else that page alone (`resolveThumbnailContextMenuSelection`).
     pub(super) fn page_targets_at(&self, page: usize) -> Targets {
-        if self.rail.selection.pages.contains(&page) || !(1..=self.pages().len()).contains(&page) {
+        if self.rail.selection.contains(&page) || !(1..=self.pages().len()).contains(&page) {
             return self.page_targets();
         }
         Targets {
@@ -677,6 +615,9 @@ impl Viewer {
                     _ => "errors.pageOps.extract",
                 }),
                 (error.code == "destination").then(|| error.message.clone()),
+                // A size that is over the limit follows the name on a second line.
+                (error.code == "input")
+                    .then(|| error.message.lines().next().unwrap_or_default().to_owned()),
             ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
@@ -829,7 +770,7 @@ impl Viewer {
     }
 
     /// Why no pages can go into this document now, as a catalog key.
-    fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
+    pub(super) fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
         let (Some(shared), Some(_)) = (self.shared(), self.pdf_pages()) else {
             return Some("errors.annotation.documentNotEditable");
         };
@@ -1003,7 +944,10 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
+        if self.exporting()
+            || self.editor.busy()
+            || agent.as_ref().is_some_and(|r| r.stale(self, cx))
+        {
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
@@ -1016,43 +960,30 @@ impl Viewer {
         let Targets { pages, generation } = targets;
         let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
-        let destination = cx.prompt_for_new_path(&directory, Some(&name));
-        self.controls.set_picker(true);
+        let owner = source.owner;
         let id = self.document.as_ref().map(|doc| doc.id);
-        let strings = cx.global::<Settings>().active.strings.clone();
-        cx.spawn(async move |this, cx| {
-            let choice = destination.await;
-            let closed = SystemTime::now();
-            let (choice, source) = match choice {
-                Ok(Ok(Some(path))) => {
-                    // The drive can take its time to tell what is there.
-                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        (source.choose_copy(closed, path, &strings), source)
-                    });
-                    let (copy, source) = chosen.await;
-                    (Ok(Some(copy)), source)
-                }
-                Ok(Ok(None)) => (Ok(None), source),
-                _ => (Err(()), source),
-            };
+        let choice = self.choose_destination(
+            &directory,
+            &name,
+            None,
+            pages.len() as u32,
+            move |path, closed, strings| (source.choose_copy(closed, path, strings), source),
+            cx,
+        );
+        self.export._task = Some(cx.spawn(async move |this, cx| {
+            let choice = choice.await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
+                if matches!(choice, Ok(None)) {
+                    viewer.record(json!({"event": "extract-cancelled"}));
+                }
+                let Some((_, (copy, source))) = viewer.finish_choice(owner, choice, cx) else {
+                    return;
+                };
                 if viewer.document.as_ref().map(|doc| doc.id) != id
                     || agent.as_ref().is_some_and(|r| r.stale(viewer, cx))
                 {
                     return;
                 }
-                let copy = match choice {
-                    Ok(Some(copy)) => copy,
-                    Ok(None) => {
-                        viewer.record(json!({"event": "extract-cancelled"}));
-                        return;
-                    }
-                    Err(()) => {
-                        viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
-                        return;
-                    }
-                };
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
                 let started = copy.and_then(|copy| {
@@ -1071,8 +1002,7 @@ impl Viewer {
                 viewer.follow_extraction(task, agent, cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -1138,6 +1068,7 @@ fn not_inserted(files: &[std::path::PathBuf], strings: &crate::shell::catalog::S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     /// Drops `names` on the page list with a real file drag. Returns what the window would open as
     /// tabs, and the notices.
@@ -1164,7 +1095,17 @@ mod tests {
         });
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.extend(names.iter().map(|name| dir.join(name)));
-        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        let lands = view.read_with(cx, |viewer, cx| viewer.insert_refusal(cx).is_none());
+        let line = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, _| viewer.rail.drop_line().is_some())
+        };
+        let enter = gpui::FileDropEvent::Entered { position, paths };
+        cx.simulate_event(enter.clone());
+        assert_eq!(line(cx), lands);
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+        assert!(!line(cx), "the files left the window");
+        cx.simulate_event(enter);
+        assert_eq!(line(cx), lands);
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         cx.run_until_parked();
         drop(watch);
@@ -1314,75 +1255,64 @@ mod tests {
 
     #[test]
     fn the_page_list_selects_by_toggle_and_range() {
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        // The first range starts where the reader is.
         let mut selection = Selection::default();
-        selection.click(2, platform());
-        selection.click(4, platform());
-        assert_eq!(selection.pages, BTreeSet::from([2, 4]));
-        selection.click(2, platform());
-        assert_eq!(selection.pages, BTreeSet::from([4]));
-        selection.click(
-            7,
-            Modifiers {
-                shift: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(selection.pages, (2..=7).collect());
-        selection.click(5, Modifiers::default());
-        assert!(selection.pages.is_empty());
+        click(&mut selection, 5, 3, shift);
+        assert_eq!(*selection, (3..=5).collect());
+        selection.clear();
+        click(&mut selection, 2, 1, platform());
+        click(&mut selection, 4, 1, platform());
+        assert_eq!(*selection, BTreeSet::from([2, 4]));
+        click(&mut selection, 2, 1, platform());
+        assert_eq!(*selection, BTreeSet::from([4]));
+        click(&mut selection, 7, 1, shift);
+        assert_eq!(*selection, (2..=7).collect());
+        click(&mut selection, 5, 1, Modifiers::default());
+        assert!(selection.is_empty());
     }
 
     #[test]
     fn shift_with_an_arrow_moves_the_end_of_the_range() {
         let mut selection = Selection::default();
         assert_eq!(
-            selection.extend(1, false, 9),
+            extend(&mut selection, 1, false, 9),
             1,
             "the first page is the end"
         );
-        assert_eq!(selection.pages, BTreeSet::from([1]));
+        assert_eq!(*selection, BTreeSet::from([1]));
         selection.clear();
         // A page visited since the last click is where a new range starts.
-        selection.click(8, Modifiers::default());
-        assert_eq!(selection.extend(3, true, 9), 4);
-        assert_eq!(selection.pages, BTreeSet::from([3, 4]));
-        selection.extend(4, false, 9);
-        selection.extend(3, false, 9);
-        assert_eq!(selection.pages, BTreeSet::from([2, 3]));
+        click(&mut selection, 8, 1, Modifiers::default());
+        assert_eq!(extend(&mut selection, 3, true, 9), 4);
+        assert_eq!(*selection, BTreeSet::from([3, 4]));
+        extend(&mut selection, 4, false, 9);
+        extend(&mut selection, 3, false, 9);
+        assert_eq!(*selection, BTreeSet::from([2, 3]));
         // Shift+Click and the arrows share the range.
-        selection.click(
+        click(
+            &mut selection,
             6,
+            1,
             Modifiers {
                 shift: true,
                 ..Default::default()
             },
         );
-        selection.extend(2, true, 9);
-        assert_eq!(selection.pages, (3..=7).collect());
+        extend(&mut selection, 2, true, 9);
+        assert_eq!(*selection, (3..=7).collect());
         // The range starts from the page clicked last, as with Shift+Click.
         selection.clear();
-        selection.click(2, platform());
-        selection.click(5, platform());
-        selection.extend(1, true, 9);
-        assert_eq!(selection.pages, BTreeSet::from([5, 6]));
-        selection.select_all(9);
-        assert_eq!(selection.extend(1, true, 9), 9);
-        assert_eq!(selection.pages.len(), 9);
-    }
-
-    /// SB-T9: Select All, Invert, Toggle and Clear operate across `1..=count`.
-    #[test]
-    fn select_all_invert_toggle_and_clear_page_selection() {
-        let mut selection = Selection::default();
-        selection.toggle(2);
-        selection.toggle(4);
-        assert_eq!(selection.pages, BTreeSet::from([2, 4]));
-        selection.invert(5);
-        assert_eq!(selection.pages, BTreeSet::from([1, 3, 5]));
-        selection.select_all(5);
-        assert_eq!(selection.pages, BTreeSet::from([1, 2, 3, 4, 5]));
-        selection.clear();
-        assert!(selection.pages.is_empty());
+        click(&mut selection, 2, 1, platform());
+        click(&mut selection, 5, 1, platform());
+        extend(&mut selection, 1, true, 9);
+        assert_eq!(*selection, BTreeSet::from([5, 6]));
+        select(&mut selection, 1..=9);
+        assert_eq!(extend(&mut selection, 1, true, 9), 9);
+        assert_eq!(selection.len(), 9);
     }
 
     /// T2: the selection names the same pages through a drag move, its Undo and Redo, an insertion
@@ -1390,35 +1320,37 @@ mod tests {
     #[test]
     fn the_selection_follows_its_pages_through_every_change() {
         let mut selection = Selection::default();
-        selection.click(2, platform());
-        selection.click(3, platform());
+        click(&mut selection, 2, 1, platform());
+        click(&mut selection, 3, 1, platform());
         // Pages 2 and 3 of 5 dragged to the end.
         let moved = PageMap::move_pages(5, &[1, 2], 5).unwrap();
-        selection.follow(&moved);
-        assert_eq!(selection.pages, BTreeSet::from([4, 5]));
-        selection.follow(&moved.invert());
-        assert_eq!(selection.pages, BTreeSet::from([2, 3]), "Undo");
-        selection.follow(&moved);
-        assert_eq!(selection.pages, BTreeSet::from([4, 5]), "Redo");
-        selection.follow(&PageMap::insert(5, 0, 2).unwrap());
-        assert_eq!(selection.pages, BTreeSet::from([6, 7]));
-        selection.follow(&PageMap::delete(7, &[5]).unwrap());
+        follow(&mut selection, &moved);
+        assert_eq!(*selection, BTreeSet::from([4, 5]));
+        follow(&mut selection, &moved.invert());
+        assert_eq!(*selection, BTreeSet::from([2, 3]), "Undo");
+        follow(&mut selection, &moved);
+        assert_eq!(*selection, BTreeSet::from([4, 5]), "Redo");
+        follow(&mut selection, &PageMap::insert(5, 0, 2).unwrap());
+        assert_eq!(*selection, BTreeSet::from([6, 7]));
+        follow(&mut selection, &PageMap::delete(7, &[5]).unwrap());
         assert_eq!(
-            selection.pages,
+            *selection,
             BTreeSet::from([6]),
             "page 6 is gone, page 7 is now 6"
         );
-        selection.follow(&PageMap::touch(6, &[5]).unwrap());
-        assert_eq!(selection.pages, BTreeSet::from([6]), "a rotated page stays");
-        selection.click(
+        follow(&mut selection, &PageMap::touch(6, &[5]).unwrap());
+        assert_eq!(*selection, BTreeSet::from([6]), "a rotated page stays");
+        click(
+            &mut selection,
             4,
+            1,
             Modifiers {
                 shift: true,
                 ..Default::default()
             },
         );
         assert_eq!(
-            selection.pages,
+            *selection,
             BTreeSet::from([4, 5, 6]),
             "the anchor followed too"
         );
@@ -1506,6 +1438,13 @@ mod tests {
                 "Could not delete the pages. The document is unchanged."
             );
             assert!(toast.details.is_none());
+            viewer.page_op_failed("insert", &Error::new("input", "scan.png"), cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let told = viewer.editor.feedback_state().unwrap().render(strings);
+            assert!(
+                told.contains("from the file: \u{2068}scan.png\u{2069}. The"),
+                "{told}"
+            );
         });
     }
 
@@ -2129,6 +2068,12 @@ mod tests {
                 .find(|t| t.title.as_ref() == "Rotated 1 page")
                 .and_then(|t| t.actions.into_iter().next())
         };
+        // A save keeps the button in its place, grey.
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        for saving in [true, false] {
+            shared.update(cx, |doc, _| doc.saving = saving);
+            assert_eq!(cx.read(|cx| action(cx).unwrap().enabled), !saving);
+        }
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.controls.start_page_shown = true;
@@ -2417,7 +2362,7 @@ mod tests {
             for &selected in counts {
                 cx.update(|window, cx| {
                     view.update(cx, |viewer, cx| {
-                        viewer.rail.selection.pages = (1..=selected).collect();
+                        viewer.rail.selection.set(1..=selected);
                         cx.notify();
                     });
                     window.draw(cx).clear(cx);
@@ -2442,21 +2387,7 @@ mod tests {
                         "{label} sel={selected} menu"
                     );
 
-                    // 2. More Tools.
-                    let more_disabled =
-                        view.read(cx)
-                            .more_tools_action_disabled(Action::DeletePages, window, cx);
-                    if kind == Kind::Djvu {
-                        assert_eq!(more_disabled, None, "{label} sel={selected} more-tools");
-                    } else {
-                        assert_eq!(
-                            more_disabled,
-                            Some(!expected_selected),
-                            "{label} sel={selected} more-tools"
-                        );
-                    }
-
-                    // 3. Right-click page menu on page 1.
+                    // 2. Right-click page menu on page 1.
                     let entries = view.read(cx).page_menu_entries(page_targets, focus, cx);
                     let page_menu_disabled = entries
                         .iter()

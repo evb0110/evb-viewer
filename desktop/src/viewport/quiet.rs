@@ -6,6 +6,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::{toast::popup_shadows, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, FontFeatures, FontWeight, Pixels, SharedString, Size,
     Window, div, point, prelude::*, px,
@@ -183,7 +184,7 @@ impl Strip {
         cx: &mut App,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let (dark, scale) = (active.dark, active.scale());
+        let (dark, scale) = (active.dark, Look::of(cx).scale(window));
         let theme = Theme::new(dark);
         // The card stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());
@@ -241,7 +242,7 @@ impl Strip {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, scrollbar, tab::tests::editable_tab, tests::deliver_tiles};
+    use super::super::{Drag, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
     use crate::tiles::TileKey;
@@ -300,6 +301,7 @@ mod tests {
             if dy != 0.0 {
                 wheel(viewer, dy, cx);
             }
+            viewer.glide(cx);
             next(viewer, cx)
         })
     }
@@ -593,7 +595,7 @@ mod tests {
                 delta: 0.1,
                 ..Default::default()
             };
-            viewer.on_pinch(&pinch, cx);
+            viewer.on_pinch(&pinch, None, cx);
             next(viewer, cx);
             assert!(viewer.zoom_settling(), "the fingers may go on");
         });
@@ -654,7 +656,7 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         view.update(cx, |viewer, cx| {
             book(viewer, 600, &mut 1000, cx);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
         });
         for n in 0..12 {
             cx.executor().advance_clock(TICK);
@@ -724,6 +726,7 @@ mod tests {
                         wheel(viewer, dy, cx);
                         cx.notify();
                     });
+                    window.simulate_next_frame(cx);
                     window.draw(cx).clear(cx);
                 });
                 let (shown, page, quiet) = cx.read(|cx| {
@@ -2079,7 +2082,7 @@ mod tests {
             doc.text.lost_in_flight();
             viewer.health = Default::default();
             viewer.zoom = super::super::Zoom::Manual(2.0);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             (opened, events_rx)
         });
 

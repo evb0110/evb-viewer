@@ -6,7 +6,6 @@ mod tests {
         binarize_normalized, rescue_component_scoped_faint_strokes, BinarizationInput,
     };
     use crate::protocol::manifest_v3::CanvasScope;
-    use crate::split::{FoldBand, FoldBandUnmeasuredReason};
     use jpeg_encoder::{ColorType, Encoder as JpegEncoder, SamplingFactor};
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
@@ -4515,14 +4514,15 @@ mod tests {
         let mut color = RgbImage::new(720, 260, [245; 3]);
         let mut gray = GrayImage::new(720, 260, 245);
         // A striped table with little luminance contrast between green and
-        // neutral rows. The text on the facing leaf has no independent color.
+        // neutral rows, printed into the fold so that no picture owns it. The
+        // text on the facing leaf has no independent color.
         for y in 16..240 {
             let (rgb, luma) = if (y / 10) % 2 == 0 {
                 ([127, 192, 94], 161)
             } else {
                 ([153; 3], 153)
             };
-            for x in 16..330 {
+            for x in 16..360 {
                 color.set(x, y, rgb);
                 gray.set(x, y, luma);
             }
@@ -8934,7 +8934,6 @@ mod tests {
             region,
             &fold_test_plan(region),
             None,
-            false,
             300.0,
         )
     }
@@ -8981,7 +8980,6 @@ mod tests {
             left_region,
             &left_plan,
             None,
-            false,
             300.0,
         );
         assert_eq!(
@@ -9009,7 +9007,6 @@ mod tests {
             right_region,
             &right_plan,
             None,
-            false,
             300.0,
         );
         assert_eq!(
@@ -9045,7 +9042,6 @@ mod tests {
             region,
             &plan,
             None,
-            false,
             300.0,
         );
         assert_eq!(filtered.count_black(), binary.count_black());
@@ -9086,7 +9082,6 @@ mod tests {
             region,
             &plan,
             Some(Rect::new(0.0, 0.0, region.width, region.height)),
-            false,
             300.0,
         );
         assert_eq!(
@@ -9109,37 +9104,6 @@ mod tests {
         }
         let filtered = filter_unmasked_fold(&binary, PageHalf::Right, &split, region);
         assert_eq!(filtered.count_black(), binary.count_black());
-    }
-
-    #[test]
-    fn a_measured_fold_can_drop_a_ragged_scanner_rail_but_not_a_solid_rule() {
-        let height = 180;
-        let mut split = fold_test_split(800, height);
-        split.cutter_x = Some(400.0);
-        split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
-        let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-
-        let mut ragged = BinaryImage::new(400, height);
-        for y in 25..145 {
-            ragged.set(0, y, true);
-            ragged.set(1, y, true);
-            if y % 4 != 0 {
-                for x in 2..6 {
-                    ragged.set(x, y, true);
-                }
-            }
-        }
-        let filtered = filter_unmasked_fold(&ragged, PageHalf::Right, &split, region);
-        assert_eq!(filtered.count_black(), 0, "ragged scanner rail survived");
-
-        let mut solid = BinaryImage::new(400, height);
-        for y in 25..145 {
-            for x in 0..3 {
-                solid.set(x, y, true);
-            }
-        }
-        let filtered = filter_unmasked_fold(&solid, PageHalf::Right, &split, region);
-        assert_eq!(filtered.count_black(), solid.count_black());
     }
 
     #[test]
@@ -9172,7 +9136,6 @@ mod tests {
             region,
             &plan,
             None,
-            false,
             300.0,
         );
 
@@ -9206,71 +9169,6 @@ mod tests {
     }
 
     #[test]
-    fn a_measured_fold_drops_a_blank_leaf_corner_rail_but_keeps_nonblank_edge_ink() {
-        let height = 240;
-        let mut split = fold_test_split(800, height);
-        split.cutter_x = Some(400.0);
-        split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
-        let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-        let plan = fold_test_plan(region);
-        let mut corner_rail = BinaryImage::new(400, height);
-        for y in 0..120 {
-            corner_rail.set(0, y, true);
-            corner_rail.set(1, y, true);
-            if y % 4 != 0 {
-                for x in 2..6 {
-                    corner_rail.set(x, y, true);
-                }
-            }
-        }
-
-        let blank_filtered = filter_fold_edge_fragments(
-            &corner_rail,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            true,
-            300.0,
-        );
-        assert_eq!(
-            blank_filtered.count_black(),
-            0,
-            "measured blank-leaf corner rail survived",
-        );
-
-        let nonblank_filtered = filter_unmasked_fold(&corner_rail, PageHalf::Right, &split, region);
-        assert_eq!(
-            nonblank_filtered.count_black(),
-            corner_rail.count_black(),
-            "top-edge ink on a nonblank leaf was removed",
-        );
-    }
-
-    #[test]
-    fn aligned_broken_scanner_rail_segments_are_filtered_as_one_chain() {
-        let height = 360;
-        let mut split = fold_test_split(800, height);
-        split.cutter_x = Some(400.0);
-        split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
-        let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-        let mut binary = BinaryImage::new(400, height);
-        for top in [25, 105, 185, 265] {
-            for y in top..top + 20 {
-                for x in 0..3 {
-                    binary.set(x, y, true);
-                }
-            }
-        }
-        let filtered = filter_unmasked_fold(&binary, PageHalf::Right, &split, region);
-        assert_eq!(filtered.count_black(), 0, "broken rail chain survived");
-    }
-
-    #[test]
     fn fold_margin_picture_ownership_is_pinned_on_a_nonblank_leaf() {
         let height = 120;
         let split = fold_test_split(800, height);
@@ -9294,7 +9192,6 @@ mod tests {
             region,
             &plan,
             None,
-            false,
             300.0,
         );
         assert_eq!(filtered.count_black(), binary.count_black());
@@ -9328,7 +9225,6 @@ mod tests {
             region,
             &plan,
             None,
-            true,
             300.0,
         );
         assert_eq!(
@@ -9368,7 +9264,6 @@ mod tests {
             region,
             &plan,
             None,
-            false,
             300.0,
         );
         assert_eq!(filtered.count_black(), 0);
@@ -9419,64 +9314,6 @@ mod tests {
             !leaf_interior_is_blank(&printed, 150.0),
             "a printed leaf was treated as blank",
         );
-    }
-
-    #[test]
-    fn collapsed_blank_fallback_whitens_only_the_proven_fold_margin() {
-        let mut split = fold_test_split(200, 120);
-        split.cutter_x = Some(100.0);
-        split.diagnostics.fold_band = FoldBand::measured(90.0, 110.0);
-        let mut removed = BinaryImage::new(100, 120);
-        removed.set(99, 12, true);
-
-        let left = whiten_collapsed_blank_fold_margin(
-            GrayImage::new(100, 120, 218),
-            Some(&removed),
-            PageHalf::Left,
-            &split,
-            true,
-        );
-        assert_eq!(left.get(97, 60), 218, "leaf interior was whitened");
-        assert_eq!(left.get(98, 60), 255, "left fold margin survived");
-        assert_eq!(left.get(99, 60), 255, "left fold edge survived");
-
-        let right = whiten_collapsed_blank_fold_margin(
-            GrayImage::new(100, 120, 218),
-            Some(&removed),
-            PageHalf::Right,
-            &split,
-            true,
-        );
-        assert_eq!(right.get(0, 60), 255, "right fold edge survived");
-        assert_eq!(right.get(1, 60), 255, "right fold margin survived");
-        assert_eq!(right.get(2, 60), 218, "right leaf interior was whitened");
-
-        let protected = whiten_collapsed_blank_fold_margin(
-            GrayImage::new(100, 120, 218),
-            Some(&removed),
-            PageHalf::Left,
-            &split,
-            false,
-        );
-        assert_eq!(protected.get(99, 60), 218, "owned content was whitened");
-    }
-
-    #[test]
-    fn either_collapsed_gutter_side_requests_raw_remeasurement() {
-        let mut split = fold_test_split(800, 120);
-        split.cutter_x = Some(400.0);
-        split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
-        assert!(!gutter_band_needs_raw_remeasurement(&split));
-
-        split.diagnostics.fold_band = FoldBand::measured(400.0, 410.0);
-        assert!(gutter_band_needs_raw_remeasurement(&split));
-
-        split.diagnostics.fold_band = FoldBand::measured(390.0, 400.0);
-        assert!(gutter_band_needs_raw_remeasurement(&split));
-
-        split.diagnostics.fold_band =
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::MeasurementUnavailable);
-        assert!(gutter_band_needs_raw_remeasurement(&split));
     }
 
     #[test]
@@ -10681,6 +10518,77 @@ mod tests {
             assert_eq!(
                 dark_bleed, 0,
                 "deskewed left leaf ({mode:?}) must not sample black spine pixels from outside its assigned region"
+            );
+        }
+    }
+
+    #[test]
+    fn scale_detail_metadata_resets_all_matched_canvas_and_pdf_placement_fields() {
+        let mut base = CleanupMetadata::intrinsic_defaults(100, 200);
+        base.uniform_canvas = true;
+        base.canvas_policy = MatchedCanvasPolicy::StrictMaximum;
+        base.canvas_overflow = true;
+        base.canvas_width = 300;
+        base.canvas_height = 400;
+        base.placement_offset_x = 12;
+        base.placement_offset_y = 18;
+        base.matched_canvas_target_width = Some(300);
+        base.matched_canvas_target_height = Some(400);
+        base.fold_clip_left = 5;
+        base.fold_clip_right = 6;
+        base.ink_landmark_intrinsic_x = Some(42.5);
+        base.pdf_image_placement = Some(PdfImagePlacement {
+            x_points: 10.0,
+            y_points: 20.0,
+            width_points: 100.0,
+            height_points: 200.0,
+        });
+        base.source_pdf_placement = Some(crate::engine::lossless_placement::LosslessPlacement {
+            crop_rect: crate::engine::lossless_placement::PdfRect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 200.0,
+            },
+            content_transform: None,
+            source_clip_rect: None,
+            content_scaled: false,
+            warning_events: Vec::new(),
+            preview: None,
+        });
+
+        let scaled = scale_detail_metadata(&base, 2.0);
+        assert_eq!((scaled.output_width, scaled.output_height), (200, 400));
+        assert_eq!((scaled.canvas_width, scaled.canvas_height), (200, 400));
+        assert_eq!((scaled.placement_offset_x, scaled.placement_offset_y), (0, 0));
+        assert!(!scaled.uniform_canvas);
+        assert_eq!(scaled.canvas_policy, MatchedCanvasPolicy::Intrinsic);
+        assert!(!scaled.canvas_overflow);
+        assert_eq!((scaled.fold_clip_left, scaled.fold_clip_right), (0, 0));
+        assert!(scaled.ink_landmark_intrinsic_x.is_none());
+        assert!(scaled.pdf_image_placement.is_none());
+        assert!(scaled.source_pdf_placement.is_none());
+    }
+
+    #[test]
+    fn excluded_rotated_page_analysis_swaps_dimensions_for_quarter_turns() {
+        let image = GrayImage::new(120, 80, 255);
+        for (rotation, expected) in [
+            (OrthogonalRotation::None, (120, 80)),
+            (OrthogonalRotation::Clockwise90, (80, 120)),
+            (OrthogonalRotation::Clockwise180, (120, 80)),
+            (OrthogonalRotation::Clockwise270, (80, 120)),
+        ] {
+            let options = CleanupOptions {
+                excluded: true,
+                rotation,
+                ..CleanupOptions::default()
+            };
+            let result = analyze_page(&image, &options).unwrap();
+            assert_eq!(
+                (result.rotated_width, result.rotated_height),
+                expected,
+                "rotation {rotation:?}"
             );
         }
     }

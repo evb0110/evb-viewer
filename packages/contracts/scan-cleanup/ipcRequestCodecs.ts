@@ -2,7 +2,7 @@ import * as v from 'valibot';
 
 import { isRecord } from '@contracts/runtimeGuards';
 import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
-import { parseJobId, parseRequestId } from '@contracts/shared';
+import { parseRequestId } from '@contracts/shared';
 import {
     SCAN_CLEANUP_ALIGNMENTS,
     SCAN_CLEANUP_AUTO_DEWARP_DEPTH_MAX,
@@ -91,7 +91,6 @@ export const SCAN_CLEANUP_OWNER_CONTEXT_SCHEMA = v.object({
     ownerId: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'owner id'),
     documentRevision: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'document revision'),
 });
-const ownerContextSchema = SCAN_CLEANUP_OWNER_CONTEXT_SCHEMA;
 const normalizedRectSchema = v.message(
     v.pipe(
         v.object({
@@ -718,19 +717,6 @@ const previewCancelRequestSchema = v.object({
     ),
 });
 export const SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA = previewCancelRequestSchema;
-const boundedJobIdSchema = v.message(
-    v.pipe(
-        ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'job id'),
-        v.check((value) => parseJobId(value) !== null),
-        v.transform((value) => parseJobId(value)!),
-    ),
-    'invalid scan-cleanup job id',
-);
-const ownedJobArgsSchema = v.strictTuple([boundedJobIdSchema, ownerContextSchema]);
-export const SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA = ownedJobArgsSchema;
-export const SCAN_CLEANUP_START_ARGS_SCHEMA = v.strictTuple([startRequestShapeSchema]);
-export const SCAN_CLEANUP_DETECTION_ARGS_SCHEMA = v.strictTuple([detectionRequestSchema]);
-export const SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA = v.strictTuple([placementAnchorCalibrationRequestSchema]);
 
 // Accumulate page, zone, and vertex budgets across the nested preference payload.
 export function decodeScanCleanupPageOverride(value: unknown, budget = createScanCleanupInputBudget()) {

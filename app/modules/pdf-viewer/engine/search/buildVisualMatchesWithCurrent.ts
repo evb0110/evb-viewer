@@ -1,7 +1,12 @@
 import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
 import { assembleSearchablePageText, mapAssembledSearchablePageTextRange } from '@pdf-core';
-import { SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT, type IAssembledSearchablePageText } from '@contracts/search';
-import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import {
+    SEARCH_REGEX_MAX_EXECUTION_MS,
+    SEARCH_RESULT_LIMIT,
+    type IAssembledSearchablePageText,
+    type IPdfSearchUtf16Range,
+    type ISearchMatchOptions,
+} from '@contracts/search';
 import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/public';
 import { withoutGeneratedSeparators, type IHighlightMatchRange } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
@@ -139,18 +144,6 @@ export async function reconcileVisualMatches(
         wholeWord: pageMatches.searchOptions?.wholeWord ?? false,
         useRegex: pageMatches.searchOptions?.useRegex ?? false,
     };
-    const matchLayer = (assembled: IAssembledSearchablePageText) =>
-        options.useRegex
-            ? matchBrowserSearchPageWindowInWorker(
-                  assembled.text,
-                  pageMatches.searchQuery,
-                  options,
-                  maxMatches,
-                  firstOrdinal,
-                  budget,
-                  signal,
-              )
-            : matchPdfSearchPageWindow(assembled.text, pageMatches.searchQuery, options, maxMatches, firstOrdinal);
     const backendRangeCounts = new Map<string, number>();
     for (const match of pageMatches.matches) {
         const key = `${match.start}:${match.end}`;
@@ -158,7 +151,15 @@ export async function reconcileVisualMatches(
     }
     const ordered = arePageMatchesInSearchOrder(pageMatches);
     const evaluate = async (assembled: IAssembledSearchablePageText) => {
-        const result = await matchLayer(assembled);
+        const result = await matchBrowserSearchPageWindowInWorker(
+            assembled.text,
+            pageMatches.searchQuery,
+            options,
+            maxMatches,
+            firstOrdinal,
+            budget,
+            signal,
+        );
         const matchedRanges = new Map(result.matches.map((match) => [`${match.startOffset}:${match.endOffset}`, match.pageMatchIndex]));
         const compatible = new Set(
             pageMatches.matches.flatMap((match, index) => {
@@ -208,4 +209,69 @@ export async function reconcileVisualMatches(
         });
     });
     return matches.sort((a, b) => a.pageMatchIndex - b.pageMatchIndex);
+}
+
+/**
+ * Reconcile a single search navigation target against a rendered text layer
+ * through the same interruptible worker-backed match owner used by highlights.
+ */
+export async function resolveSearchTargetRangeInAssembledLayer(
+    assembledLayerText: IAssembledSearchablePageText,
+    target: {
+        text: string;
+        pageMatchIndex?: number | undefined;
+        searchQuery?: string | undefined;
+        searchOptions?: ISearchMatchOptions | undefined;
+        expectedPageMatchCount?: number | undefined;
+    },
+    signal = new AbortController().signal,
+): Promise<{
+    assembled: IAssembledSearchablePageText;
+    range: IPdfSearchUtf16Range;
+} | null> {
+    const query = target.searchQuery ?? target.text;
+    if (!query) {
+        return null;
+    }
+    const expectedCount =
+        typeof target.expectedPageMatchCount === 'number' &&
+        Number.isSafeInteger(target.expectedPageMatchCount) &&
+        target.expectedPageMatchCount >= 0
+            ? target.expectedPageMatchCount
+            : null;
+    const hasExplicitIndex =
+        typeof target.pageMatchIndex === 'number' && Number.isSafeInteger(target.pageMatchIndex) && target.pageMatchIndex >= 0;
+    const targetOrdinal = hasExplicitIndex ? target.pageMatchIndex! : 0;
+    const firstOrdinal = expectedCount !== null ? 0 : targetOrdinal;
+    const maxMatches = expectedCount !== null ? Math.min(SEARCH_RESULT_LIMIT + 1, Math.max(expectedCount, targetOrdinal + 1) + 1) : 2;
+    const budget = { remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS };
+    const options = {
+        matchCase: target.searchOptions?.matchCase ?? false,
+        wholeWord: target.searchOptions?.wholeWord ?? false,
+        useRegex: target.searchOptions?.useRegex ?? false,
+    };
+    const contiguous = withoutGeneratedSeparators(assembledLayerText);
+    const candidates = contiguous.text === assembledLayerText.text ? [assembledLayerText] : [assembledLayerText, contiguous];
+
+    for (const candidate of candidates) {
+        const result = await matchBrowserSearchPageWindowInWorker(candidate.text, query, options, maxMatches, firstOrdinal, budget, signal);
+        if (expectedCount !== null) {
+            if (result.truncated || result.matches.length !== expectedCount) {
+                continue;
+            }
+        } else if (!hasExplicitIndex && (result.truncated || result.matches.length !== 1)) {
+            continue;
+        }
+        const occurrence = result.matches.find((match) => match.pageMatchIndex === targetOrdinal);
+        if (occurrence) {
+            return {
+                assembled: candidate,
+                range: {
+                    startOffset: occurrence.startOffset,
+                    endOffset: occurrence.endOffset,
+                },
+            };
+        }
+    }
+    return null;
 }

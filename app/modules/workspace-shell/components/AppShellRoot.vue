@@ -308,7 +308,7 @@ import { useEditorPanesManager } from '@app/modules/workspace-shell/composables/
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
-import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
+import { shouldExitZenModeOnEscape } from '@app/modules/workspace-shell/composables/usePageShortcuts';
 import { useAppShellResilience } from '@app/modules/workspace-shell/composables/useAppShellResilience';
 import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
 import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
@@ -326,7 +326,7 @@ import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { useDocumentVisibility } from '@vueuse/core';
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
-import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
+import { isTabSessionBusy } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
 traceRendererStartup('index.vue script setup start');
@@ -721,11 +721,18 @@ function setZenMode(active: boolean) {
     );
 }
 
+const { hasOpenModal } = useOpenModalState();
+
 useEventListener(
     computed(() => (isShellActive.value ? window : undefined)),
     'keydown',
     (event: KeyboardEvent) => {
-        if (event.key !== 'Escape' || event.isComposing || !hasNoShortcutModifiers(event) || !isFullscreen.value) {
+        if (
+            !shouldExitZenModeOnEscape(event, {
+                isFullscreen: isFullscreen.value,
+                hasOpenModal: hasOpenModal.value,
+            })
+        ) {
             return;
         }
 
@@ -870,7 +877,6 @@ function findEmptyTab(isReusable: (tab: ITab) => boolean) {
         ) ?? null
     );
 }
-const { hasOpenModal } = useOpenModalState();
 watch(
     isFullscreen,
     (zenMode) => {
@@ -944,7 +950,7 @@ const compactTabGroups = computed<ICompactTabGroup[]>(() =>
                     {
                         id,
                         ...describeTabDocument(session.snapshot.value),
-                        isBusy: hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []),
+                        isBusy: isTabSessionBusy(session, id, documentContexts.get(session)?.documentActivity.value),
                     },
                     pane.paneId === activePaneId.value ? pane.activeTabId : null,
                     t(startTabLabelKey(startPresentationByTabId.value[id]?.section)),
@@ -965,7 +971,7 @@ function activateTabById(tabId: string) {
 
 const { loadRecentFiles, clearRecentFiles } = useRecentFiles();
 
-const { persistCheckpointNow } = useAppShellResilience(
+useAppShellResilience(
     {
         editorPanesManager,
         documentSessionsByTabId,
@@ -979,7 +985,6 @@ useScanCleanupRunCoordinator(
     t,
     documentSessionsByTabId,
     activateTabById,
-    persistCheckpointNow,
     editorPanesManager.captureForeground,
 );
 

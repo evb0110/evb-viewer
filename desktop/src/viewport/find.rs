@@ -11,8 +11,11 @@
 //! Its cursor row is the focused list's active descendant, a match with its
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
-use super::{Source, Viewer, results::Row};
-use crate::ui::ControlStates as _;
+use super::{
+    Source, Viewer,
+    results::{Drawn, Row},
+};
+use crate::ui::{Button, ControlStates as _, IconButton, Press};
 use crate::{
     field::Field,
     search::{self, Event, Hit, Offset, Query, Request, Search},
@@ -23,10 +26,11 @@ use crate::{
     },
     ui::TooltipExt as _,
 };
+use evb_ui::Look;
 use futures::StreamExt;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
+    MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{cell::Cell, time::Instant};
@@ -2237,14 +2241,9 @@ pub(super) struct Found {
     pub(super) truncated: bool,
     /// What the index could not take, known once the index answers.
     pub(super) coverage: Option<search::Coverage>,
-    /// Measured line counts in the current result window. Zero means not yet drawn.
-    pub(super) excerpt_lines: Vec<u8>,
-    /// First visible row, its content position and the scroll offset at layout.
-    pub(super) top_row: Cell<Option<(Row, f32, f32)>>,
-    /// Offset requested by a match jump, until the destination has been measured.
-    pub(super) match_offset: Cell<Option<f32>>,
-    /// The texts that are painted cut short: hovering one shows it whole.
-    pub(super) cut: std::collections::HashSet<String>,
+    /// Lines of the text of each match. Zero means not yet drawn.
+    pub(super) lines: Vec<u8>,
+    pub(super) drawn: Drawn<Row>,
     /// Known once a non-provisional window reaches the end. Keep the count
     /// when navigating back to earlier windows of the same query.
     pub(super) total: Option<usize>,
@@ -2679,7 +2678,7 @@ impl Viewer {
     ) -> Entity<Field> {
         let field = cx.new(|cx| Field::inline_search(text, label, cx));
         cx.observe(&field, |viewer, field, cx| {
-            let text = field.read(cx).text().to_owned();
+            let text = field.read(cx).settled().to_owned();
             let Some(sidebar) = &mut viewer.tab.sidebar else {
                 return;
             };
@@ -2762,10 +2761,8 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
-            excerpt_lines: Vec::new(),
-            top_row: Cell::default(),
-            match_offset: Cell::default(),
-            cut: Default::default(),
+            lines: Vec::new(),
+            drawn: Drawn::default(),
             total: None,
             current: None,
             want: ordinal.map_or(Want::First, Want::Ordinal),
@@ -2863,9 +2860,8 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
-                found.excerpt_lines.clear();
-                found.top_row.set(None);
-                found.match_offset.set(None);
+                found.lines.clear();
+                found.drawn = Drawn::default();
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -2980,7 +2976,7 @@ impl Viewer {
         found.folded.set(hit_page, false);
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(|row, _| row == Row::Hit(index));
+        self.reveal_rows(true, |row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -3095,10 +3091,8 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
-            excerpt_lines: Vec::new(),
-            top_row: Cell::default(),
-            match_offset: Cell::default(),
-            cut: Default::default(),
+            lines: Vec::new(),
+            drawn: Drawn::default(),
             total: None,
             current: None,
             want: Want::First,
@@ -3228,7 +3222,7 @@ impl Viewer {
         // The list has document-wide ends. Unlike Next/Previous, arrows
         // stop there, but the engine's window boundary is not an end.
         let earlier = !found.cancelled && found.results[0].match_index > 0;
-        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.excerpt_lines);
+        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.lines);
         let at = rows.iter().position(|&(row, _)| match (found.header, row) {
             (Some(page), Row::Page { page: p, .. }) => p == page,
             (None, Row::Hit(i)) => i == index,
@@ -3294,7 +3288,10 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
+                self.reveal_rows(
+                    false,
+                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
+                );
                 cx.notify();
             }
         }
@@ -3314,6 +3311,7 @@ impl Viewer {
         let strings = active.strings.clone();
         let focuses = &sidebar.focuses;
         let has_matches = self.can_step_match(cx);
+        let scale = self.ui_scale(cx);
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, key, icon, handle) = if forward {
                 (
@@ -3333,37 +3331,28 @@ impl Viewer {
             let handle = handle.clone();
             let label = strings.text(key).to_owned();
             div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .when(has_matches, |el| el.track_focus(&handle))
-                .app_tooltip(label, "")
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS))
-                .rounded(px(crate::ui::tokens::SPACE_SM))
-                .child(svg().path(icon).size(px(14.)).text_color(theme.dimmed))
+                .child(
+                    IconButton::new(id, icon, label)
+                        .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS * scale))
+                        .icon_size(px(14. * scale))
+                        .radius(px(crate::ui::tokens::SPACE_SM * scale))
+                        .icon_color(theme.dimmed)
+                        .hover_fg(theme.dimmed)
+                        .focus_handle(handle.clone())
+                        .press(Press::when(
+                            has_matches,
+                            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                viewer.input("search-step", json!({"forward": forward}));
+                                viewer.submit_search(forward, cx)
+                            }),
+                        )),
+                )
+                // The field around it would take the press.
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    // Stop the parent FieldFrame from stealing mouse-down before
-                    // on_click finishes, while keeping disabled clicks inert.
                     cx.stop_propagation();
                     if has_matches {
                         window.focus(&handle, cx);
                     }
-                })
-                .when(!has_matches, |b| {
-                    b.opacity(0.45)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .when(has_matches, |b| {
-                    b.keyboard_control(theme)
-                        .control_states(theme.bar, false)
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.input("search-step", json!({"forward": forward}));
-                            viewer.submit_search(forward, cx)
-                        }))
                 })
         };
         let entity = cx.entity();
@@ -3372,7 +3361,7 @@ impl Viewer {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(crate::ui::tokens::SPACE_3XS))
+                .gap(px(crate::ui::tokens::SPACE_3XS * scale))
                 .child(step(false, cx))
                 .child(step(true, cx))
                 .on_children_prepainted(move |bounds, _, cx| {
@@ -3401,7 +3390,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let focuses = &sidebar.focuses;
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
@@ -3504,50 +3493,30 @@ impl Viewer {
         } else {
             strings.text("search.runSearchHint").to_owned()
         };
-        let run_button = div()
-            .id(action_id)
-            .role(Role::Button)
-            .aria_label(run_label.clone())
-            .app_tooltip(run_hint, "")
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(action_size)
-            .px(px(crate::ui::tokens::SPACE_8XL * scale))
-            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-            .bg(theme.primary)
-            .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.chrome)
-            .child(run_label)
-            .children(cancels.then_some(crate::ui::stop_place::StopPlace))
-            .when(!has_query && !cancels, |b| {
-                b.opacity(crate::ui::tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .when(has_query || cancels, |b| {
-                b.track_focus(&focuses.action)
-                    .keyboard_control(theme)
-                    .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        let Some(sidebar) = &viewer.tab.sidebar else {
-                            return;
-                        };
-                        let query = sidebar.query.clone();
-                        if cancels {
-                            viewer.cancel_search_run(cx);
-                        } else if cancelled {
-                            let text = sidebar.text.clone();
-                            viewer.run_search(&text, cx);
-                        } else {
-                            viewer.submit_search(true, cx);
-                        }
-                        if let Some(query) = query {
-                            window.focus(&query.focus_handle(cx), cx);
-                        }
-                    }))
-            });
+        let run_button = Button::primary(action_id, run_label, theme, scale)
+            .tooltip(run_hint)
+            .focus_handle(&focuses.action)
+            .stops(cancels)
+            .press(Press::when(
+                !(!has_query && !cancels),
+                cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    let Some(sidebar) = &viewer.tab.sidebar else {
+                        return;
+                    };
+                    let query = sidebar.query.clone();
+                    if cancels {
+                        viewer.cancel_search_run(cx);
+                    } else if cancelled {
+                        let text = sidebar.text.clone();
+                        viewer.run_search(&text, cx);
+                    } else {
+                        viewer.submit_search(true, cx);
+                    }
+                    if let Some(query) = query {
+                        window.focus(&query.focus_handle(cx), cx);
+                    }
+                }),
+            ));
         let entity = cx.entity();
         controls = controls
             .child(run_button)
@@ -3561,7 +3530,7 @@ impl Viewer {
             });
         let scope = self.search_scope_control(cx);
         let body = if in_all {
-            self.all_search_results(ring, column, cx)
+            self.all_search_results(ring, column, window, cx)
         } else {
             self.search_results(ring, column, window, cx)
         };

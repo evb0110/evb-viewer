@@ -36,6 +36,33 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// The catalogue key for an annotation's kind (shared by the comments list and context menu).
+pub(crate) fn annotation_kind_key(entity: &crate::history::annotations::Entity) -> &'static str {
+    use crate::history::annotations::Kind;
+    let field = |key: &str| entity.fields.get(key).and_then(serde_json::Value::as_str);
+    match entity.kind {
+        Kind::TextMarkup => match field("subtype") {
+            Some("Highlight") => "annotations.highlightLabel",
+            Some("Underline") => "annotations.underlineLabel",
+            Some("Squiggly") => "annotations.squiggleLabel",
+            Some("StrikeOut") => "annotations.strikeOutLabel",
+            _ => "annotations.annotationLabel",
+        },
+        Kind::Note => "annotations.popUpNoteLabel",
+        Kind::TextBox => "annotations.text",
+        Kind::PlacedImage => "annotations.imageLabel",
+        Kind::Shape => match field("tool") {
+            Some("draw") => "annotations.freehandLineLabel",
+            Some("line") => "annotations.line",
+            Some("arrow") => "annotations.arrow",
+            Some("rectangle") => "annotations.rectangleLabel",
+            Some("circle") => "annotations.circle",
+            Some("polygon") => "annotations.polygonLabel",
+            _ => "annotations.annotationLabel",
+        },
+    }
+}
+
 /// Only a known write location identifies the full volume. Combine may carry a file name
 /// instead of diagnostics, so never interpret that name as an OS error.
 pub(crate) fn file_code(error: &crate::engine::Error) -> &str {
@@ -78,8 +105,9 @@ pub(crate) enum NoticeText {
     Limit(&'static str, usize),
     CopyPages(&'static str, crate::selection::copy::ProblemPages, usize),
     FileName(&'static str, String),
-    /// A page operation that failed, with the word that the document is as it was.
-    Unchanged(&'static str),
+    /// A page operation that failed, at this file if one is named, with the word that the document is as
+    /// it was.
+    Unchanged(&'static str, Option<String>),
     /// A Save that failed, with the word that the reader's edits are still open.
     EditsOpen(&'static str),
     Picture {
@@ -100,7 +128,7 @@ impl NoticeText {
             | Self::Page(key, _)
             | Self::Path(key, _)
             | Self::FileName(key, _)
-            | Self::Unchanged(key)
+            | Self::Unchanged(key, _)
             | Self::EditsOpen(key)
             | Self::Picture { key, .. } => key,
         }
@@ -139,9 +167,11 @@ impl NoticeText {
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
-            Self::Unchanged(key) => format!(
-                "{}. {}",
+            Self::Unchanged(key, file) => format!(
+                "{}{}. {}",
                 strings.text(key).trim_end_matches('.'),
+                file.as_ref()
+                    .map_or_else(String::new, |file| format!(": \u{2068}{file}\u{2069}")),
                 strings.text("errors.pageOps.unchanged")
             ),
             Self::EditsOpen(key) => {
@@ -649,7 +679,6 @@ mod tests {
                     "nextImport.sharedDescription",
                     "nextImport.linkedDescription",
                     "nextImport.unfinishedDescription",
-                    "updates.successorReadyDescription",
                 ] {
                     let text = strings.text(key);
                     let others = text.replacen(NEXT, "", 1);
@@ -842,7 +871,7 @@ mod tests {
                 NoticeText::Key("errors.file.renderMemoryTiles"),
                 NoticeText::Key("errors.file.renderUndrawnTiles"),
                 NoticeText::Key("errors.save.otherFailure"),
-                NoticeText::Unchanged("errors.pageOps.delete"),
+                NoticeText::Unchanged("errors.pageOps.delete", None),
                 NoticeText::EditsOpen("errors.save.otherFailure"),
                 NoticeText::Key("errors.save.tooLarge"),
                 NoticeText::Key("errors.save.fileChanged"),

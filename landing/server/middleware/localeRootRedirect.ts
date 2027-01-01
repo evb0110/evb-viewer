@@ -19,5 +19,6 @@ export default defineEventHandler((event) => {
         sameSite: 'lax',
         secure: !import.meta.dev,
     });
+    setResponseHeader(event, 'cache-control', 'private, no-store');
     return sendRedirect(event, `${localizeLandingPath('/', locale)}${url.search}`, 302);
 });

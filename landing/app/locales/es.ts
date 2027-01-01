@@ -4,14 +4,6 @@ export default {
         description:
             'Herramientas sin conexión para limpiar escaneos sin procesar y archivos DjVu, hacer OCR, añadir anotaciones y exportar PDF en el navegador y en macOS, Windows, Linux y Android. Gratis y con licencia MIT.',
     },
-    header: {
-        nav: {
-            home: 'Inicio',
-            features: 'Funciones',
-            docs: 'Documentación',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Cambiar a modo oscuro',
         switchToLight: 'Cambiar a modo claro',
@@ -236,7 +228,7 @@ export default {
                 },
                 assistant: {
                     question: '¿Usa IA?',
-                    answer: 'EVB Assistant es opcional y está desactivado por defecto. Si lo activas, usa tu propia cuenta de Codex, Claude o Pi y puede exponer un servidor MCP local; la limpieza de escaneos, el OCR, la búsqueda y la exportación nunca lo usan.',
+                    answer: 'Solo si activas el asistente opcional de la aplicación de escritorio. Está desactivado por defecto. Necesita Codex, Claude o Pi en tu equipo y tu propia cuenta, y envía a ese proveedor las páginas necesarias para una respuesta. La limpieza de escaneos, el OCR, la búsqueda y la exportación nunca lo usan. Otro ajuste, también desactivado por defecto, permite que otras aplicaciones de IA de tu equipo usen EVB Viewer (MCP).',
                 },
             },
         },
@@ -253,7 +245,6 @@ export default {
                 point3: 'Limpia documentos escaneados, reconoce el texto y edita las páginas',
             },
             chromeExtension: {
-                title: 'Extensión de Chrome',
                 description: 'Ideal cuando abres enlaces PDF y DjVu en Chrome y quieres que EVB Viewer sustituya al visor integrado.',
                 point1: 'Sustituye el visor de PDF de Chrome y abre enlaces DjVu',
                 point2: 'Ejecuta búsqueda, anotaciones, edición de páginas, OCR y limpieza de escaneos localmente',
@@ -355,7 +346,6 @@ export default {
             unsupportedNote:
                 'La aplicación de escritorio no funciona en Windows 7, 8 u 8.1 ni en los Mac con Intel. En Windows 7, 8 y 8.1, usa la aplicación web en Firefox 115 ESR. En navegadores sin acceso al sistema de archivos, como Firefox y Safari, al guardar se descarga una copia.',
             chrome: 'Chrome',
-            chromeExtension: 'Extensión de Chrome',
             chromeArch: 'Chrome 128+ y navegadores Chromium',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -394,7 +384,6 @@ export default {
             li4: 'El OCR en el navegador lee los mismos idiomas que la app de escritorio. Puedes limpiar los escaneos en el navegador antes del OCR.',
         },
         chromeExtension: {
-            heading: 'Extensión de Chrome',
             intro: 'Instala EVB Viewer desde Chrome Web Store para sustituir el visor de PDF integrado de Chrome y abrir enlaces PDF y DjVu directamente en el espacio de trabajo de EVB Viewer.',
             li1: 'Abre enlaces web a archivos PDF y DjVu en EVB Viewer manteniendo la dirección del documento en la barra de URL de Chrome.',
             li2: 'Ejecuta búsqueda, anotaciones, edición de páginas, OCR, limpieza de escaneos y conversión de DjVu a PDF localmente en el almacenamiento de la extensión.',
@@ -407,7 +396,6 @@ export default {
         bookmarks: {
             title: 'En esta página',
             browserQuickstart: 'Inicio rápido en navegador',
-            chromeExtension: 'Extensión de Chrome',
             workspaceOverview: 'Vista general del espacio de trabajo',
             unsignedInstallation: 'Instalación',
             openAndCombine: 'Abrir y combinar archivos',
@@ -541,10 +529,10 @@ export default {
             menuScanOcr: 'Escaneo y OCR',
             menuScanOcrActions: 'Limpiar escaneo, Reconocer texto (OCR), Revisar texto',
             menuWindow: 'Ventana',
-            menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas',
+            menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas, y abrir el Administrador de tareas',
             menuHelp: 'Ayuda',
             menuHelpActions:
-                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (Administrador de tareas y registros), Agradecimientos y Buscar actualizaciones / Acerca de EVB Viewer (Windows/Linux)',
+                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (registros), Agradecimientos y Buscar actualizaciones / Acerca de EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Abrir archivo',
             shortcutSave: 'Guardar',
             shortcutSaveAs: 'Guardar como',

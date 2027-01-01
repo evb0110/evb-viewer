@@ -106,8 +106,7 @@
                 :data-recent-open-actionable="row.actionableAttr"
                 :data-recent-open-ready="row.readyAttr"
                 :data-recent-source="row.source"
-                @pointerdown="pressRecent(row.file, $event)"
-                @click="openRecentFromRow(row.file, $event)"
+                @click="openRecentFromRow(row.file)"
             >
                 <span
                     class="recent-col recent-col--name"
@@ -121,7 +120,7 @@
                             type="button"
                             class="recent-open"
                             :disabled="row.disabled"
-                            @click.stop="openRecent(row.file, $event)"
+                            @click.stop="openRecent(row.file)"
                         >
                             <span
                                 class="recent-file-icon"
@@ -300,9 +299,8 @@ const {
     isVisible?: boolean | undefined;
 }>();
 const emit = defineEmits<{
-    'press-recent': [file: IRecentFile];
     /** `follow` takes the open the host started, which ends the row's pending state. */
-    'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
+    'open-recent': [file: IRecentFile, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
     'clear-recent': [];
     'retry-recent': [];
@@ -436,18 +434,7 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
 
 let pendingRecentOpenPath: string | null = null;
 
-// A click opens on release; the press lets the host start work for that open
-// sooner. A keyboard activation has no press, and its click's detail is 0.
-// The row's other buttons reveal or remove the file, so their presses open
-// nothing.
-function pressRecent(file: IRecentFile, event: PointerEvent) {
-    const button = event.target instanceof Element ? event.target.closest('button') : null;
-    if (event.button === 0 && isRecentOpenReady(file) && (!button || button.classList.contains('recent-open'))) {
-        emit('press-recent', file);
-    }
-}
-
-function openRecent(file: IRecentFile, event: MouseEvent) {
+function openRecent(file: IRecentFile) {
     // Until the open of this row ends, a second click on it opens nothing and
     // the list keeps the order it had when clicked.
     if (pendingRecentOpenPath === file.originalPath) {
@@ -461,12 +448,12 @@ function openRecent(file: IRecentFile, event: MouseEvent) {
             pendingRecentOpenPath = null;
         }
     };
-    emit('open-recent', file, event.detail > 0, (opening) => void opening.then(release, release));
+    emit('open-recent', file, (opening) => void opening.then(release, release));
 }
 
-function openRecentFromRow(file: IRecentFile, event: MouseEvent) {
+function openRecentFromRow(file: IRecentFile) {
     if (isRecentOpenReady(file)) {
-        openRecent(file, event);
+        openRecent(file);
     }
 }
 

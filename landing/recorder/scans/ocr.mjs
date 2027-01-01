@@ -1,9 +1,9 @@
-import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
+import { launchChrome } from '../guides/browser.mjs';
 import { button, filmScale, fixture, hash, label, openScan, session } from './session.mjs';
 
 const folder = (slug) => '.devkit/scans-v2/' + slug + '/computer-en';
@@ -12,8 +12,8 @@ const dest = folder('review-to-docx');
 const result = dir + '/searchable.pdf';
 const mode = 'computer',
     locale = 'en';
-async function command(p, snap, name) {
-    const more = button(p, 'More tools');
+async function command(p, t, snap, name) {
+    const more = button(p, t('toolbar.moreTools'));
     await snap('reader', more);
     await more.click();
     await p.waitForTimeout(480);
@@ -24,32 +24,35 @@ async function command(p, snap, name) {
 }
 async function recognize(browser) {
     const inputHash = await hash(fixture);
-    const { p } = await openScan(browser, mode, locale);
+    const { p, t } = await openScan(browser, mode, locale);
     const snap = await session(p, dir);
     try {
-        await command(p, snap, 'OCR');
+        await command(p, t, snap, t('toolbar.recognizeText'));
         const dialog = p.getByRole('dialog').first();
-        const pages = label(dialog, 'All pages (4)');
+        const pages = label(dialog, t('ocr.allPages', { count: 4 }));
         await snap('pages', pages);
         await pages.click();
-        const search = dialog.getByPlaceholder('Search by name or code');
+        const search = dialog.getByPlaceholder(t('ocr.languagePicker.searchPlaceholder'));
         await snap('search', search);
         await search.fill('deu');
         await p.waitForTimeout(450);
-        for (const language of ['German', 'English']) {
-            if (language === 'English') {
+        for (const [key, code] of [
+            ['German', 'deu'],
+            ['English', 'eng'],
+        ]) {
+            if (code === 'eng') {
                 await snap('filter', search);
                 await search.clear();
                 await p.waitForTimeout(430);
             }
-            const row = label(dialog, language);
+            const row = label(dialog, t(`ocr.languagePicker.names.${code}`));
             const { y } = await row.boundingBox();
             assert(y > 220 && y < 620, 'Language out of view');
-            await snap(language, row);
+            await snap(key, row);
             await row.click();
             await p.waitForTimeout(360);
         }
-        const start = button(dialog, 'Download and start OCR');
+        const start = button(dialog, t('ocr.languagePicker.downloadAndStart'));
         await snap('start', start);
         await start.click();
         const activity = p.locator('.document-activity-row[data-activity-kind="ocr"]').first();
@@ -70,7 +73,7 @@ async function recognize(browser) {
             { timeout: 180000 },
         );
         await p.waitForTimeout(1080);
-        const save = button(p, 'Save');
+        const save = button(p, t('toolbar.save'));
         await save.hover();
         await p.waitForTimeout(1750);
         await snap('save', save);
@@ -88,12 +91,12 @@ async function recognize(browser) {
     }
 }
 async function find(browser) {
-    const { p, viewport } = await openScan(browser, mode, locale, result);
+    const { p, viewport, t } = await openScan(browser, mode, locale, result);
     const snap = await session(p, dir + '/reopened');
     try {
         await snap('pdf');
         await p.keyboard.press('Control+f');
-        const field = p.getByPlaceholder('Search…');
+        const field = p.getByPlaceholder(t('search.placeholder'));
         await field.waitFor();
         await p.waitForTimeout(550);
         await snap('find', field);
@@ -121,10 +124,10 @@ async function find(browser) {
     }
 }
 async function review(browser) {
-    const { p, viewport } = await openScan(browser, mode, locale, result);
+    const { p, viewport, t } = await openScan(browser, mode, locale, result);
     const snap = await session(p, dest);
     try {
-        await command(p, snap, 'Text Review');
+        await command(p, t, snap, t('textReview.title'));
         const line = p.locator('textarea').nth(3);
         await line.waitFor();
         const text = await line.inputValue();
@@ -148,15 +151,16 @@ async function review(browser) {
         assert.equal(await line.inputValue(), text.replace(') acobitische', 'jacobitische'));
         await p.waitForTimeout(650);
         await snap('fixed', line);
-        const exp = button(p, 'Export DOCX');
+        const exportLabel = t('toolbar.exportDocx');
+        const exp = button(p, exportLabel);
         await snap('export', exp);
         await exp.click();
         await p.waitForTimeout(540);
         const dialog = p.getByRole('dialog').first();
-        const page = label(dialog, 'Current page (1)');
+        const page = label(dialog, t('print.scopeCurrent', { page: 1 }));
         await snap('page', page);
         await page.click();
-        const confirm = button(dialog, 'Export DOCX');
+        const confirm = button(dialog, exportLabel);
         await snap('confirm', confirm);
         const dl = p.waitForEvent('download');
         await confirm.click();
@@ -208,7 +212,7 @@ async function preview(browser) {
         await p.close();
     }
 }
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await launchChrome();
 try {
     for (const task of process.argv.slice(2)) {
         await { recognize, find, review, preview }[task](browser);

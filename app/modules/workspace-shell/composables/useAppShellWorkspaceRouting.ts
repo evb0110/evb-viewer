@@ -4,7 +4,6 @@ import { isSameBrowserDocument } from '@app/platform/browserDocumentIdentity';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
-import { readPdfPageShape } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type { ICreateTabOptions, ITab, ITabPlacement } from '@app/types/tabs';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
@@ -85,9 +84,6 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
             return true;
         }
         const view = session.getView(tabId);
-        // The page's shape is asked for now, so the answer arrives while a new
-        // tab's workspace mounts instead of after its open is claimed.
-        const pageShape = typeof target === 'string' ? readPdfPageShape(target) : null;
         // This tab's own view opens the document once mounted. Until then the
         // open claims the tab, so no other open reuses it; a view that failed
         // or was removed answers null, and a claim another owner took is lost.
@@ -123,9 +119,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         }
         const preOpenInstanceId = session.snapshot.value.identity.documentInstanceId;
         const openPromise =
-            typeof target === 'string'
-                ? workspace.handleOpenFileDirectWithPersist(target, pageShape)
-                : workspace.handleOpenFileWithResult(target);
+            typeof target === 'string' ? workspace.handleOpenFileDirectWithPersist(target) : workspace.handleOpenFileWithResult(target);
         if (afterOpen === 'save-as') {
             // A menu readiness change belongs to whichever tab has focus. Only this open
             // may start its picker, while its workspace still owns the same stored file.

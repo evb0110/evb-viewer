@@ -1,6 +1,6 @@
 import type { IScanCleanupCapability } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type { IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type { TRequestId } from '@contracts/shared';
+import { getBrowserScanCleanupSupport } from '@app/platform/browser/browserCapabilityTier';
 import {
     createDefaultScanCleanupSettingsFile,
     isScanCleanupSourceSha256,
@@ -26,10 +26,6 @@ import {
     saveScanCleanupPreferencesPatch,
 } from '@app/utils/browserScanCleanupPreferences';
 
-export function getBrowserScanCleanupSupport(): IScanCleanupSupport {
-    const engine = typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined';
-    return { preview: engine, detection: engine, conversion: engine, calibration: engine };
-}
 const settingsListeners = new Set<Parameters<IScanCleanupCapability['onSettingsChanged']>[0]>();
 /** The finished conversions their host still keeps, by output, until the session publishes or releases them. */
 const holds = new WeakMap<Blob, { hold: IEngineHold; stored?: string }>();
@@ -117,12 +113,6 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
     ...session.api,
     pruneGeneratedOutputs() {
         return Promise.resolve(0);
-    },
-    getPendingCompletedOutputs() {
-        return Promise.resolve([]);
-    },
-    acknowledgeCompletedOutputs() {
-        return Promise.resolve();
     },
     getSettings: readSettings,
     async updateSettings(request) {

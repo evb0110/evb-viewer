@@ -3,6 +3,7 @@ import { stepBySpread } from '@app/utils/pdfViewMode';
 import {
     getPageIndicatorLayoutMetrics,
     getVisiblePageLabel,
+    isImplicitDefaultPageLabels,
     type TDocumentPageLabelLookup,
 } from '@app/modules/document-viewer/public/pageLabels';
 
@@ -79,7 +80,9 @@ export function resolveEffectivePdfPageLabels(pageLabels: TDocumentPageLabelLook
     if (Array.isArray(pageLabels)) {
         return pageLabels.length === totalPages ? pageLabels : null;
     }
-    return 'totalPages' in pageLabels && pageLabels.totalPages === totalPages ? pageLabels : null;
+    return 'totalPages' in pageLabels && pageLabels.totalPages === totalPages && !isImplicitDefaultPageLabels(pageLabels.ranges, totalPages)
+        ? pageLabels
+        : null;
 }
 
 export function getPdfPageDropdownDisplayState(options: IPdfPageDropdownIndicatorOptions) {

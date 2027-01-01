@@ -1020,7 +1020,6 @@ fn assemble_region_result(
         mixed_layers,
         effectively_blank,
         metadata: CleanupMetadata {
-            version: crate::protocol::manifest_v3::VERSION,
             source_page_index,
             half,
             detected_skew_degrees: deskew.angle_degrees,
@@ -1046,39 +1045,11 @@ fn assemble_region_result(
                 [0.0; 4]
             }
             .into(),
-            soft_margins_pixels: [0; 4],
-            uniform_canvas: false,
-            canvas_policy: MatchedCanvasPolicy::Intrinsic,
-            canvas_overflow: false,
-            matched_canvas_target_width: None,
-            matched_canvas_target_height: None,
-            matched_canvas_target_width_points: None,
-            matched_canvas_target_height_points: None,
-            matched_canvas_content_width: None,
-            matched_canvas_content_height: None,
-            matched_canvas_optical_placement: false,
-            matched_canvas_optical_content_left: None,
-            matched_canvas_optical_content_right: None,
-            matched_canvas_intrinsic_overflow_left: 0,
-            matched_canvas_intrinsic_overflow_right: 0,
-            matched_canvas_intrinsic_overflow_top: 0,
-            fold_clip_left: 0,
-            fold_clip_right: 0,
-            ink_landmark_intrinsic_x: None,
-            pdf_image_placement: None,
-            source_pdf_placement: None,
             output_mode: emitted_output_mode,
-            bilevel_written: false,
-            layered_written: false,
-            layered_foreground_kind: None,
-            layered_background_dpi: None,
-            layered_foreground_dpi: None,
             trusted_mrc_background_preserved,
             trusted_selection_applied,
             illumination_normalized: options.normalize_illumination,
             text_tone_diagnostics,
-            faint_stroke_masks: Default::default(),
-            source_cleanup_geometry: None,
             binarization_mode,
             binarization_diagnostics,
             ink_consistency_diagnostics,
@@ -1093,24 +1064,15 @@ fn assemble_region_result(
                 .map(|result| result.confidence),
             input_width: source.width(),
             input_height: source.height(),
-            output_width,
-            output_height,
-            intrinsic_raster_width: Some(output_width),
-            intrinsic_raster_height: Some(output_height),
             render_region,
-            canvas_width: output_width,
-            canvas_height: output_height,
-            placement_offset_x: 0,
-            placement_offset_y: 0,
             rotation: options.rotation,
-            canvas_scope: crate::protocol::manifest_v3::CanvasScope::Page,
-            resample_passes: 1,
             source_dpi,
             render_dpi: options.dpi,
             requested_render_dpi,
             raster_scale_limited,
             warnings,
             warning_events,
+            ..CleanupMetadata::intrinsic_defaults(output_width, output_height)
         },
     })
 }
@@ -1203,8 +1165,6 @@ struct OutputModeProcessingInput<'a> {
     source_content_box: Option<Rect>,
     deskew: DeskewResult,
     effective_dewarp: bool,
-    fold_edge_blank_leaf: bool,
-    unowned_fold_edge_blank_leaf: bool,
     suppress_bilevel_collapse: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
@@ -1264,8 +1224,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         source_content_box,
         deskew,
         effective_dewarp,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
@@ -1372,8 +1330,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     region,
                     render_plan,
                     source_content_box,
-                    fold_edge_blank_leaf,
-                    unowned_fold_edge_blank_leaf,
                     suppress_bilevel_collapse,
                     effectively_blank,
                     pale_tonal_structure,
@@ -1427,8 +1383,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     region,
                     render_plan,
                     source_content_box,
-                    fold_edge_blank_leaf,
-                    unowned_fold_edge_blank_leaf,
                     suppress_bilevel_collapse,
                     pale_tonal_structure,
                     preserve_confirmed_photo_tones,
@@ -1571,8 +1525,6 @@ fn process_region_output(
         ink_ownership_mask,
         pale_tonal_structure,
         effectively_blank,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         trusted_selection_applied,
         trusted_mrc_background_preserved,
@@ -1644,8 +1596,6 @@ fn process_region_output(
         source_content_box,
         deskew,
         effective_dewarp: effective_dewarp.is_some(),
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
@@ -4298,24 +4248,23 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
             })
             .filter(|mask| mask.count_black() > 0);
     let rendered_manual_protected_mask = {
-        let manual_content =
-            options.resolved_manual_content_for(half, normalized.width(), normalized.height());
+        let manual_content = document_analysis::manual_protection_rect(
+            options,
+            half,
+            region,
+            normalized.width(),
+            normalized.height(),
+        );
         match (rendered_manual_picture_mask.as_ref(), manual_content) {
             (None, None) => None,
             (Some(picture), None) => Some(picture.clone()),
             (picture, Some(manual)) => {
-                let source_manual = Rect::new(
-                    region.x + manual.x.clamp(0.0, region.width),
-                    region.y + manual.y.clamp(0.0, region.height),
-                    manual.width.clamp(0.0, region.width),
-                    manual.height.clamp(0.0, region.height),
-                );
-                let manual_box_mask = render_binary_mask_from_source_rect(
-                    render_plan,
-                    rendered_width,
-                    rendered_height,
-                    source_manual,
-                );
+                let manual_box_mask =
+                    BinaryImage::from_fn_parallel(rendered_width, rendered_height, |x, y| {
+                        render_plan
+                            .output_to_source(Point::new(x as f64 + 0.5, y as f64 + 0.5))
+                            .is_some_and(|point| manual.contains(point))
+                    });
                 let protected = match picture {
                     Some(pic) => pic.or(&manual_box_mask),
                     None => manual_box_mask,
@@ -4350,24 +4299,6 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
     }
 }
 
-fn render_binary_mask_from_source_rect(
-    render_plan: &ComposedRenderPlan,
-    rendered_width: usize,
-    rendered_height: usize,
-    source_rect: Rect,
-) -> BinaryImage {
-    BinaryImage::from_fn_parallel(rendered_width, rendered_height, |x, y| {
-        render_plan
-            .output_to_source(Point::new(x as f64 + 0.5, y as f64 + 0.5))
-            .is_some_and(|point| {
-                point.x >= source_rect.x
-                    && point.x <= source_rect.right()
-                    && point.y >= source_rect.y
-                    && point.y <= source_rect.bottom()
-            })
-    })
-}
-
 struct BilevelProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
@@ -4392,8 +4323,6 @@ struct BilevelProcessingInput<'a> {
     region: Rect,
     render_plan: &'a ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    fold_edge_blank_leaf: bool,
-    unowned_fold_edge_blank_leaf: bool,
     suppress_bilevel_collapse: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
@@ -4410,15 +4339,6 @@ struct BilevelProcessingOutput {
     conservation_warnings: Vec<String>,
 }
 
-struct CollapsedGrayscaleInput<'a> {
-    fallback: GrayImage,
-    removed_edge_bands: Option<&'a BinaryImage>,
-    acquisition_removed: Option<&'a BinaryImage>,
-    half: PageHalf,
-    split: &'a SplitResult,
-    unowned_fold_edge_blank_leaf: bool,
-}
-
 fn invert_gray_in_place(image: &mut GrayImage) {
     for y in 0..image.height() {
         for value in image.row_mut(y) {
@@ -4427,22 +4347,10 @@ fn invert_gray_in_place(image: &mut GrayImage) {
     }
 }
 
-fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> GrayImage {
-    let CollapsedGrayscaleInput {
-        fallback,
-        removed_edge_bands,
-        acquisition_removed,
-        half,
-        split,
-        unowned_fold_edge_blank_leaf,
-    } = input;
-    let mut image = whiten_collapsed_blank_fold_margin(
-        fallback,
-        removed_edge_bands,
-        half,
-        split,
-        unowned_fold_edge_blank_leaf,
-    );
+fn collapsed_grayscale_output(
+    mut image: GrayImage,
+    acquisition_removed: Option<&BinaryImage>,
+) -> GrayImage {
     if let Some(acquisition_mask) = acquisition_removed {
         let width = image.width().min(acquisition_mask.width());
         let height = image.height().min(acquisition_mask.height());
@@ -4477,8 +4385,6 @@ struct TrustedBilevelInput<'a> {
     region: Rect,
     render_plan: &'a ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    fold_edge_blank_leaf: bool,
-    unowned_fold_edge_blank_leaf: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
     normalized_width: usize,
@@ -4505,8 +4411,6 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         region,
         render_plan,
         source_content_box,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         effectively_blank,
         pale_tonal_structure,
         normalized_width,
@@ -4531,24 +4435,18 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             region,
             render_plan,
             source_content_box,
-            blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
             canonical_dpi: analysis_dpi,
         });
-        let fold_removed_edge_bands = fold_output.removed;
         conservation_warnings.push(format!(
             "Black-and-white rendering left source page {} ({}) empty although the leaf carries structure; the grayscale rendition was emitted instead",
             source_page_index + 1,
             page_half_label(half)
         ));
-        let grayscale_fallback = collapsed_grayscale_output(CollapsedGrayscaleInput {
-            fallback: rendered_source_gray,
-            removed_edge_bands: fold_removed_edge_bands.as_ref(),
-            acquisition_removed: fold_output.acquisition_removed.as_ref(),
-            half,
-            split,
-            unowned_fold_edge_blank_leaf,
-        });
+        let grayscale_fallback = collapsed_grayscale_output(
+            rendered_source_gray,
+            fold_output.acquisition_removed.as_ref(),
+        );
         (
             CleanupRaster::Gray(grayscale_fallback),
             OutputMode::Grayscale,
@@ -4583,7 +4481,6 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             region,
             render_plan,
             source_content_box,
-            blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
             canonical_dpi: analysis_dpi,
         })
@@ -4627,8 +4524,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         region,
         render_plan,
         source_content_box,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
@@ -4803,12 +4698,10 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         region,
         render_plan,
         source_content_box,
-        blank_leaf: fold_edge_blank_leaf,
         dpi: options.dpi,
         canonical_dpi: calibration.effective_dpi,
     });
     let binary = fold_output.kept;
-    let fold_removed_edge_bands = fold_output.removed;
     let image = if should_fallback_bilevel_collapse(
         &binary,
         suppress_bilevel_collapse,
@@ -4828,14 +4721,10 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         } else {
             rendered_gray
         };
-        let grayscale_fallback = collapsed_grayscale_output(CollapsedGrayscaleInput {
-            fallback: grayscale_fallback,
-            removed_edge_bands: fold_removed_edge_bands.as_ref(),
-            acquisition_removed: fold_output.acquisition_removed.as_ref(),
-            half,
-            split,
-            unowned_fold_edge_blank_leaf,
-        });
+        let grayscale_fallback = collapsed_grayscale_output(
+            grayscale_fallback,
+            fold_output.acquisition_removed.as_ref(),
+        );
         CleanupRaster::Gray(grayscale_fallback)
     } else {
         finalize_bilevel_or_clear_specks(
@@ -4927,8 +4816,6 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             region,
             render_plan,
             source_content_box,
-            fold_edge_blank_leaf,
-            unowned_fold_edge_blank_leaf,
             effectively_blank,
             pale_tonal_structure,
             ..
@@ -4957,8 +4844,6 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             region,
             render_plan,
             source_content_box,
-            fold_edge_blank_leaf,
-            unowned_fold_edge_blank_leaf,
             effectively_blank,
             pale_tonal_structure,
             normalized_width,
@@ -4993,8 +4878,6 @@ struct MixedProcessingInput<'a> {
     region: Rect,
     render_plan: &'a ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    fold_edge_blank_leaf: bool,
-    unowned_fold_edge_blank_leaf: bool,
     suppress_bilevel_collapse: bool,
     pale_tonal_structure: bool,
     preserve_confirmed_photo_tones: bool,
@@ -5041,8 +4924,6 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         region,
         render_plan,
         source_content_box,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         pale_tonal_structure,
         timings,
@@ -5140,7 +5021,6 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         region,
         render_plan,
         source_content_box,
-        blank_leaf: fold_edge_blank_leaf,
         dpi: options.dpi,
         canonical_dpi: calibration.effective_dpi,
     });
@@ -5148,7 +5028,6 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         Some(owned) => fold_output.kept.subtract(owned),
         None => fold_output.kept,
     };
-    let fold_removed_edge_bands = fold_output.removed;
     let (image, emitted_output_mode) = if should_fallback_bilevel_collapse(
         &binary,
         suppress_bilevel_collapse,
@@ -5164,14 +5043,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         } else {
             rendered_gray
         };
-        let image = collapsed_grayscale_output(CollapsedGrayscaleInput {
-            fallback,
-            removed_edge_bands: fold_removed_edge_bands.as_ref(),
-            acquisition_removed: fold_output.acquisition_removed.as_ref(),
-            half,
-            split,
-            unowned_fold_edge_blank_leaf,
-        });
+        let image = collapsed_grayscale_output(fallback, fold_output.acquisition_removed.as_ref());
         (CleanupRaster::Gray(image), OutputMode::Grayscale)
     } else {
         (CleanupRaster::Bilevel(binary), OutputMode::Mixed)
@@ -5220,7 +5092,6 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         region,
         render_plan,
         source_content_box,
-        fold_edge_blank_leaf,
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         create_mixed_layers,
@@ -5382,7 +5253,6 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             region,
             render_plan,
             source_content_box,
-            blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
             canonical_dpi: calibration.effective_dpi,
         });
@@ -6031,14 +5901,9 @@ fn render_leaf_output(
                 && options.render_crop.is_none()
         })
         .and_then(|anchor| {
-            let (sheet_width, sheet_height) = match options.rotation {
-                OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
-                    (source.width(), source.height())
-                }
-                OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
-                    (source.height(), source.width())
-                }
-            };
+            let (sheet_width, sheet_height) = options
+                .rotation
+                .rotated_dimensions(source.width(), source.height());
             render_plan.source_to_output(Point::new(
                 anchor.source.x_normalized * sheet_width as f64,
                 anchor.source.y_normalized * sheet_height as f64,

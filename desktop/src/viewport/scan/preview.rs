@@ -24,12 +24,13 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{IconButton, TooltipExt as _, tokens},
+    ui::{IconButton, Press, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent, SharedString, canvas, div, font,
-    point, prelude::*, px, relative, rgba, size,
+    point, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -290,6 +291,10 @@ impl Area {
 }
 
 type Picture = (Bounds<Pixels>, Arc<RenderImage>);
+pub(super) type HeldSheets = (
+    (u32, u16, Vec<Bounds<Pixels>>),
+    Vec<(crate::tiles::TileKey, Bounds<Pixels>)>,
+);
 
 fn paint_sheet(pictures: &[Picture], window: &mut gpui::Window) {
     for (rect, image) in pictures {
@@ -317,7 +322,7 @@ impl Viewer {
         let page = self.scan.page;
         if let Some(records) = &records {
             shared.update(cx, |doc, cx| {
-                doc.prepare_scan(records.clone(), self.pages(), cx)
+                doc.prepare_scan(records.clone(), self.pages(), page, cx)
             });
         }
         let owner = shared.read(cx);
@@ -335,11 +340,11 @@ impl Viewer {
                         p.matches(generation, e.content(), r, &owner.scan.options)
                     })
             })
-            .and_then(|p| Some((p.stop.run(), p.shown.as_ref()?)));
-        let result_id = proof.map(|(run, p)| !(run * 2 + u64::from(p.corrected.is_some())));
+            .and_then(|p| p.shown.as_ref());
+        let result_id = proof.map(|p| !p.run);
         let changed = self.scan.result.as_ref().map(|r| r.id) != result_id;
         if changed {
-            let data = proof.map(|(_, proof)| {
+            let data = proof.map(|proof| {
                 (
                     proof.opened.reader.clone(),
                     proof.opened.pages.clone(),
@@ -593,11 +598,26 @@ impl Viewer {
             return (vec![], false);
         };
         self.scan.demand = keys.iter().map(|(k, _)| k.clone()).collect();
+        let view = (self.scan.page, turn, sheets.to_vec());
+        let whole = doc.tiles.all_ready(&self.scan.demand);
+        // The finished book takes over from the page cleaned alone only when it can draw it.
+        if let Some((held, before)) = &self.scan.held
+            && !whole
+            && !halves.is_empty()
+            && *held == view
+            && doc.tiles.all_ready(before.iter().map(|(k, _)| k))
+        {
+            (self.scan.demand).extend(before.iter().map(|(k, _)| k.clone()));
+            keys = before.clone();
+        } else {
+            self.scan.held = (whole && !halves.is_empty()).then(|| (view, keys.clone()));
+        }
         // During the switch, keep a complete source page in place until
         // the same scan in the finished file has all its visible tiles.
         let mut original = false;
         if !halves.is_empty()
-            && !doc.tiles.all_ready(&self.scan.demand)
+            && !whole
+            && self.scan.held.is_none()
             && let Some(shown) = &self.scan.geometry
         {
             let (w, h) = shown.turned;
@@ -1011,14 +1031,13 @@ impl Viewer {
         &self,
         theme: &Theme,
         options: &Options,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
-        let palette = crate::ui::contrast::palette(dark);
-        let field_border: Hsla = rgba(palette.field_border).into();
+        let field_border: Hsla = theme.field_border;
         let entity = cx.entity();
         let control_h = (tokens::CONTROL_HEIGHT_SM * scale).round();
         let inner_h = (control_h - 4.0).max(20.0);
@@ -1065,12 +1084,15 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .states(theme.raised)
-                        .disabled(!can_zoom_out)
-                        .on_click(move |_, _, cx| {
-                            zoom_out_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            can_zoom_out,
+                            move |_, _, cx| {
+                                zoom_out_entity.update(cx, |viewer, cx| {
+                                    viewer
+                                        .scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
+                                });
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1116,12 +1138,15 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .states(theme.raised)
-                        .disabled(!can_zoom_in)
-                        .on_click(move |_, _, cx| {
-                            zoom_in_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            can_zoom_in,
+                            move |_, _, cx| {
+                                zoom_in_entity.update(cx, |viewer, cx| {
+                                    viewer
+                                        .scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
+                                });
+                            },
+                        )),
                     ),
             );
 
@@ -1227,10 +1252,9 @@ impl Viewer {
     ) -> AnyElement {
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
-        let palette = crate::ui::contrast::palette(active.dark);
-        let amber: Hsla = rgba(palette.warning_ink).into();
+        let amber: Hsla = theme.warning;
         let page = self.scan.page;
         let shown = self.scan_current_preview(cx);
         let options = self.scan_options(cx);
@@ -1277,7 +1301,7 @@ impl Viewer {
         };
         let theme_copy = *theme;
         let awaits_detection = self.scan_awaits_detection(cx);
-        let stage_controls = self.scan_stage_controls(theme, &options, cx);
+        let stage_controls = self.scan_stage_controls(theme, &options, window, cx);
         let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
 
         let mut shaded_crop = false;
@@ -1290,6 +1314,7 @@ impl Viewer {
                 None
             };
 
+            #[expect(clippy::disallowed_methods, reason = "to move: cursor, state")]
             let main_canvas: AnyElement = if let Some(msg) = empty_message {
                 div()
                     .id("scan-cleaned-empty")
@@ -1831,7 +1856,7 @@ impl Viewer {
             })
             .relative()
             .when(self.scan.settings_tab == super::SettingsTab::Page, |el| {
-                el.child(self.scan_fix_controls(theme, cx))
+                el.child(self.scan_fix_controls(theme, window, cx))
             })
             .child(stage)
             .into_any_element()

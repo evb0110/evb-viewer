@@ -48,7 +48,7 @@
                 color="primary"
                 :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :label="dialogActionLabel"
-                :disabled="totalPages <= 0"
+                :disabled="!canSubmit"
                 @click="handleSubmit"
             />
         </template>
@@ -58,7 +58,7 @@
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { whenever } from '@vueuse/core';
-import { type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public/pageLabels';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import { parsePrintPageRangeSelectionInput } from '@app/utils/pdfPrintShared';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
@@ -108,18 +108,22 @@ const dialogActionLabel = computed(() =>
 
 const rangeSelection = computed(() => parsePrintPageRangeSelectionInput(rangeInput.value, totalPages));
 
-const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } =
-    usePdfPageScopeSelection({
-        totalPages: () => totalPages,
-        currentPage: () => currentPage,
-        selectedPages: () => selectedPages,
-        selectedPageSelection: () => selectedPageSelection ?? null,
-        resolveRangeSelection: () => rangeSelection.value,
-    });
-
-const pageCaption = computed(() => {
-    const label = getVisiblePageLabel(currentPage, pageLabels);
-    return label && label !== String(currentPage) ? [label, t('common.pdfPage', { page: currentPage })].join(' · ') : currentPage;
+const {
+    scope,
+    rangeInput,
+    rangeTouched,
+    currentPageCaption,
+    normalizedSelectedPageSelection,
+    resetScopeForOpen,
+    resolveScopedPageSelection,
+} = usePdfPageScopeSelection({
+    totalPages: () => totalPages,
+    currentPage: () => currentPage,
+    pageLabels: () => pageLabels,
+    formatPdfPage: (page) => t('common.pdfPage', { page }),
+    selectedPages: () => selectedPages,
+    selectedPageSelection: () => selectedPageSelection ?? null,
+    resolveRangeSelection: () => rangeSelection.value,
 });
 
 const scopeOptions = computed(() => {
@@ -133,7 +137,7 @@ const scopeOptions = computed(() => {
         },
         {
             value: 'current',
-            label: t('print.scopeCurrent', { page: pageCaption.value }),
+            label: t('print.scopeCurrent', { page: currentPageCaption.value }),
         },
     ];
 
@@ -164,7 +168,7 @@ const exportSummary = computed(() => {
         return t('export.summaryAll', { count: totalPages });
     }
     if (scope.value === 'current') {
-        return t('export.summaryCurrent', { page: pageCaption.value });
+        return t('export.summaryCurrent', { page: currentPageCaption.value });
     }
     if (scope.value === 'selected') {
         return t('export.summarySelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) });
@@ -175,19 +179,11 @@ const exportSummary = computed(() => {
     return t('export.summaryRangeHint');
 });
 
+const canSubmit = computed(() => totalPages > 0 && resolveScopedPageSelection() !== null);
+
 function handleSubmit() {
-    if (totalPages <= 0) {
-        return;
-    }
-
-    if (scope.value === 'range' && !rangeSelection.value) {
-        rangeTouched.value = true;
-        return;
-    }
-
     const pageSelection = resolveScopedPageSelection();
     if (pageSelection === null) {
-        rangeTouched.value = true;
         return;
     }
 

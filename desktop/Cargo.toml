@@ -3,8 +3,8 @@
 # The two meet only at the evb-engine process protocol. Run cargo from this
 # directory so rustup and Cargo pick up the files next to this manifest.
 [workspace]
-members = ["test_choice", "test_choice/gpui", "updater", "vendor/evb_pointer"]
-default-members = [".", "updater", "vendor/evb_pointer"]
+members = ["crates/evb-ui", "test_choice", "test_choice/gpui", "updater", "vendor/evb_pointer"]
+default-members = [".", "crates/evb-ui", "updater", "vendor/evb_pointer"]
 exclude = ["vendor/accesskit_atspi_common", "vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
 resolver = "3"
 
@@ -34,6 +34,7 @@ path = "src/main.rs"
 
 [dependencies]
 evb-pointer = { path = "vendor/evb_pointer" }
+evb-ui = { path = "crates/evb-ui" }
 evb-updater = { path = "updater" }
 accesskit = "0.24"
 aho-corasick = "1"
@@ -72,6 +73,8 @@ reflink-copy = "0.1.34"
 # The usage count of released builds (M23); the updater links the same client.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
+# The JPEG decoder `image` links, for a large placed picture at the size of the screen.
+zune-jpeg = "0.5.17"
 
 [target.'cfg(unix)'.dependencies]
 # The exchange-in-place calls of the store's atomic replacement (renameat2, renamex_np).
@@ -93,6 +96,8 @@ gpui_platform_macos = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux = { version = "=0.3.0", default-features = false }
+# Held for zbus and the keyring: 1.7.0 keeps idle pool threads for good, each waking twice a second.
+blocking = "=1.6.2"
 # The versions GPUI's Linux platform already links, for the print portal and the keyring.
 raw-window-handle = "0.6"
 async-io = "2"
@@ -117,6 +122,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 anyhow = "1"
 evb-test-choice = { path = "test_choice" }
 evb-test-gpui = { path = "test_choice/gpui" }
+evb-ui = { path = "crates/evb-ui", features = ["test-support"] }
 evb-updater = { path = "updater", features = ["fixture"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

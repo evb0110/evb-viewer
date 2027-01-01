@@ -5,7 +5,12 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { createJobId } from '@contracts/shared';
 import { createEpochMs } from '@contracts/timestamps';
 import type { IScanCleanupOptions, TScanCleanupStartResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import { scanCleanupRun, startScanCleanup } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
+import {
+    getScanCleanupRunError,
+    scanCleanupRun,
+    setScanCleanupRunError,
+    startScanCleanup,
+} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
 import { useScanCleanupRunSession } from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
 import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 
@@ -187,5 +192,12 @@ describe('Scan Cleanup start ownership', () => {
             });
             app.unmount();
         }
+    });
+
+    it('drops a failed run’s error once its document has changed', () => {
+        setScanCleanupRunError('one', 'failed', 'internal', '/one.pdf', 'old');
+        expect(getScanCleanupRunError('one', '/one.pdf', 'old')).toBe('failed');
+        expect(getScanCleanupRunError('two', '/one.pdf', 'old')).toBe('failed');
+        expect(getScanCleanupRunError('one', '/one.pdf', 'new')).toBe('');
     });
 });

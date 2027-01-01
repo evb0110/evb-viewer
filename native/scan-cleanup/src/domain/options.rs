@@ -84,6 +84,13 @@ impl OrthogonalRotation {
             Self::Clockwise270 => 270,
         }
     }
+
+    pub fn rotated_dimensions(self, width: usize, height: usize) -> (usize, usize) {
+        match self {
+            Self::None | Self::Clockwise180 => (width, height),
+            Self::Clockwise90 | Self::Clockwise270 => (height, width),
+        }
+    }
 }
 
 impl Serialize for OrthogonalRotation {

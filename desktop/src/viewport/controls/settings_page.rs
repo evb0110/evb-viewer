@@ -13,7 +13,11 @@ mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::ControlStates as _;
+use crate::ui::{
+    Access, Button, ButtonLook, Press,
+    radio::{GroupFocus, Radios},
+};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -30,12 +34,11 @@ use crate::{
     },
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
@@ -179,6 +182,7 @@ pub(super) fn start_layout_with_rail(
 }
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn start_bg(dark: bool) -> Hsla {
     let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
@@ -186,6 +190,15 @@ pub(super) fn start_bg(dark: bool) -> Hsla {
 
 fn can_edit_settings(cx: &App) -> bool {
     cx.global::<Settings>().error.is_none() && update::accepting(cx)
+}
+
+/// Choosing a new value saves it as this preference.
+fn choose<V: Clone>(may: bool, edit: impl Fn(V) -> PreferenceEdit + 'static) -> Press<V> {
+    Press::when(may, move |value: &V, _, cx| {
+        if can_edit_settings(cx) {
+            Settings::set_preference(edit(value.clone()), cx);
+        }
+    })
 }
 
 fn scale_index(scale_id: &str) -> usize {
@@ -299,8 +312,6 @@ pub(super) struct SettingsPage {
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
     assistant: Entity<settings_providers::AssistantSettingsState>,
-    /// One focus handle per annotation colour, for the radio group's arrow keys.
-    swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     observed_scroll: Cell<Option<(u8, Option<u8>, bool)>>,
     pub(super) shortcuts_open: bool,
@@ -446,7 +457,6 @@ impl SettingsPage {
             tab_memory,
             performance_mode,
             assistant,
-            swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             observed_scroll: Cell::new(None),
             shortcuts_open: false,
@@ -555,7 +565,6 @@ fn shortcuts_content(
     matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
     mono_font: &'static str,
     theme: Theme,
-    palette: tokens::Palette,
     scale: f32,
 ) -> AnyElement {
     let list =
@@ -603,7 +612,7 @@ fn shortcuts_content(
                                         .min_w(px(tokens::KBD_MIN_WIDTH_SM * scale))
                                         .px(px(tokens::SPACE_SM * scale))
                                         .rounded(px(tokens::RADIUS_XS))
-                                        .bg(rgba(palette.bg))
+                                        .bg(theme.bg)
                                         .border_1()
                                         .border_color(theme.strong_border)
                                         .font_family(mono_font)
@@ -633,37 +642,60 @@ fn shortcuts_content(
         .into_any_element()
 }
 
-/// Secondary action button styled for the Settings page (32 px tall, `strong_border`).
-fn settings_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    // None: it cannot be pressed.
-    enabled: Option<Held>,
-    theme: Theme,
-    palette: &tokens::Palette,
+/// The colours of a new annotation, one group of choices.
+#[derive(IntoElement)]
+struct AnnotationColors {
+    label: SharedString,
     scale: f32,
-) -> gpui::Stateful<gpui::Div> {
-    let label: SharedString = label.into();
-    let btn = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .gap(px(tokens::SPACE_LG * scale))
-        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .px(px(tokens::SPACE_9XL * scale))
-        .py(px(tokens::SPACE_XS * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .bg(rgba(palette.bg))
-        .border_1()
-        .border_color(theme.strong_border)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text);
-    btn.keyboard_button(theme, theme.raised, enabled)
+}
+
+impl RenderOnce for AnnotationColors {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (scale, theme) = (self.scale, Look::of(cx).theme());
+        let current = &cx.global::<Settings>().active.default_annotation_color;
+        let chosen = (SWATCHES.iter()).position(|swatch| current.eq_ignore_ascii_case(swatch));
+        let id = gpui::ElementId::from("settings-colors");
+        let choose = Press::run(|color: &&str, _, cx| {
+            if can_edit_settings(cx) {
+                let color = PreferenceEdit::DefaultAnnotationColor((*color).to_owned());
+                Settings::set_preference(color, cx);
+            }
+        });
+        let options = SWATCHES.map(|color| (color, false));
+        let radios = Radios::new(
+            &id,
+            options,
+            chosen,
+            choose,
+            GroupFocus::Options,
+            window,
+            cx,
+        );
+        let swatches = SWATCHES.into_iter().enumerate().map(|(ix, color)| {
+            let name = super::super::editor::color_name(color)
+                .map_or_else(|| color.to_owned(), |key| text(cx, key));
+            let spoken = text(cx, "settings.annotationColorLabel").replace("{color}", &name);
+            let id = SharedString::from(format!("settings-color-{}", &color[1..]));
+            let rgb = crate::shell::settings::parse_hex_rrggbb(color).unwrap_or(0);
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+            let fill = Some(gpui::rgb(rgb).into());
+            let size = px(tokens::SPACE_16XL * scale);
+            let swatch = crate::ui::swatch::swatch(id, fill, chosen == Some(ix), size, theme);
+            radios.option(ix, spoken, swatch).app_tooltip(name, "")
+        });
+        div()
+            .id(id)
+            .role(Role::RadioGroup)
+            .aria_label(self.label)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+            .gap(px(tokens::SPACE_3XL * scale))
+            // Room for the focus ring, which the scroller would clip.
+            .p(px(4.))
+            .children(swatches.collect::<Vec<_>>())
+    }
 }
 
 impl Viewer {
@@ -836,13 +868,11 @@ impl Viewer {
             return;
         }
         let value = author.text().to_owned();
-        if value == page.last_author {
+        if value == page.last_author || !can_edit_settings(cx) {
             return;
         }
         page.last_author = value.clone();
-        if can_edit_settings(cx) {
-            Settings::set_preference(PreferenceEdit::AuthorName(value), cx);
-        }
+        Settings::set_preference(PreferenceEdit::AuthorName(value), cx);
     }
 
     /// Unified Start / Settings shell matching Stable's `PdfEmptyState.vue`: one left navigation
@@ -862,7 +892,7 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let dark = settings.dark;
         let theme = Theme::new(dark);
-        let scale = settings.scale();
+        let scale = Look::of(cx).scale(window);
         let viewport_width = self.effective_pane_width(window);
         let layout = self.start_layout(scale, window, cx);
         let page_scrolls = !layout.side_rail
@@ -1121,28 +1151,27 @@ impl Viewer {
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
-            // The bar sits beside the scroll area: as its child it would scroll away.
-            let area = div()
+            div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
                 .size_full()
                 .flex()
                 .items_start()
                 .justify_center()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .child(shell.h_auto().flex_none());
-            ui::vertical_scrollbar(div().relative().size_full().child(area), &scroll)
+                .child(shell.h_auto().flex_none())
+                .map(|body| ui::scroll_area(body, &scroll))
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
             // its auto margins and pin the page to the left edge.
             div()
+                .id("start-scroll")
                 .flex()
+                .items_start()
                 .justify_center()
-                .w_full()
-                .child(shell.h_auto())
-                .overflow_y_scrollbar()
+                .size_full()
+                .child(shell.h_auto().min_h_full().flex_none())
+                .map(crate::ui::scroll_y)
                 .into_any_element()
         } else {
             shell.into_any_element()
@@ -1232,7 +1261,7 @@ impl Viewer {
     /// Without the side rail the recent files scroll with the page when they are a plain stacked
     /// list or the pane is short. A table with columns scrolls on its own, under its headings.
     pub(super) fn recent_page_scrolls(&self, window: &Window, cx: &App) -> bool {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = start_layout(self.effective_pane_width(window), scale);
         !layout.side_rail
             && (super::view::recent_table_is_compact(layout.main_width, scale)
@@ -1284,7 +1313,6 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1334,23 +1362,15 @@ impl Viewer {
                                 .child(error_message),
                         )
                         .child(
-                            settings_button(
-                                "settings-page-retry",
-                                retry_label.clone(),
-                                Some(Held::Off),
-                                theme,
-                                &palette,
-                                scale,
-                            )
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                Settings::reload(cx);
-                                if let Some(page) = viewer.settings_page()
-                                    && cx.global::<Settings>().error.is_none()
-                                {
-                                    window.focus(&page.search.focus_handle(cx), cx);
-                                }
-                            }))
-                            .child(retry_label),
+                            Button::outline("settings-page-retry", retry_label, theme, scale)
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    Settings::reload(cx);
+                                    if let Some(page) = viewer.settings_page()
+                                        && cx.global::<Settings>().error.is_none()
+                                    {
+                                        window.focus(&page.search.focus_handle(cx), cx);
+                                    }
+                                })),
                         ),
                 )
                 .into_any_element();
@@ -1368,7 +1388,7 @@ impl Viewer {
             }
         };
 
-        let primary_hover: Hsla = rgba(palette.primary_hover).into();
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let link = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -1381,34 +1401,20 @@ impl Viewer {
                 .text_color(theme.primary)
                 .underline()
                 .map(crate::ui::navigation_cursor)
-                .hover(move |s| s.text_color(primary_hover))
+                .hover(move |s| s.text_color(theme.primary_hover))
                 .child(label)
         };
 
         let back = |name: String| {
             let label = t("about.backTo").replace("{name}", &name);
-            settings_button(
-                "settings-about-back",
-                label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .map(crate::ui::navigation_cursor)
-            .max_w_full()
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.leave_about(window, cx);
-            }))
-            .child(
-                svg()
-                    .path("ph:arrow-left")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            )
-            .child(div().min_w_0().truncate().child(label))
-            .into_any_element()
+            Button::outline("settings-about-back", label, theme, scale)
+                .icon("ph:arrow-left")
+                .truncated()
+                .navigates()
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.leave_about(window, cx);
+                }))
+                .into_any_element()
         };
         let legal_link = |id, label, title| {
             link(id, label).on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1456,18 +1462,10 @@ impl Viewer {
                             ),
                     )
                 });
-            let bleed = ui::focus_ring_bleed(scale);
-            let main = div()
-                .id("settings-about-page")
+            let main = ui::focus_ring_column("settings-about-page", scale)
                 .debug_selector(|| "settings-about-page".into())
-                .flex()
-                .flex_col()
                 .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .mx(-bleed)
-                .px(bleed)
-                .py(bleed)
+                .pt(ui::focus_ring_bleed(scale))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.leave_about(window, cx);
                     cx.stop_propagation();
@@ -1543,7 +1541,7 @@ impl Viewer {
                                 .child(back(self.about_back_name(from, cx))),
                         ),
                 )
-                .overflow_y_scrollbar()
+                .map(crate::ui::scroll_y)
                 .into_any_element();
             return self.start_shell(StartRailSection::Settings, main, window, cx);
         }
@@ -1730,17 +1728,12 @@ impl Viewer {
                 active.dark,
             )
             .equal_widths(true)
-            .disabled(!editable)
-            .on_change(move |dark, _, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::Dark(dark), cx);
-                }
-            })
+            .press(choose(editable, PreferenceEdit::Dark))
             .into_any_element();
             general_rows.push(form_row(theme_label, control, None));
 
             let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
-                .disabled(!editable)
+                .access(Access::when(editable))
                 .into_any_element();
             general_rows.push(form_row(lang_label, control, None));
 
@@ -1756,12 +1749,7 @@ impl Viewer {
                 options,
                 current_scale_idx,
             )
-            .disabled(!editable)
-            .on_change(move |idx, _, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::UiScale(idx), cx);
-                }
-            })
+            .press(choose(editable, PreferenceEdit::UiScale))
             .into_any_element();
             general_rows.push(form_row(scale_label, control, None));
 
@@ -1769,12 +1757,7 @@ impl Viewer {
                 ui::Switch::new("settings-system-title-bar", active.system_title_bar)
                     .size(SwitchSize::Sm)
                     .label(title_bar_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::SystemTitleBar(checked), cx);
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::SystemTitleBar)),
                 true,
             ));
 
@@ -1793,7 +1776,7 @@ impl Viewer {
                         cx,
                     )
                     .icon(Some("ph:user"))
-                    .disabled(!editable),
+                    .access(Access::when(editable)),
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
@@ -1818,18 +1801,11 @@ impl Viewer {
                 }
                 crate::default_app::Status::NotDefault => {
                     let busy = crate::default_app::is_setting(cx);
-                    let btn = settings_button(
-                        "settings-default-app-set",
-                        default_app_set.clone(),
-                        Some(if busy { Held::Open } else { Held::Off }),
-                        theme,
-                        &palette,
-                        scale,
-                    )
-                    .on_click(|_: &ClickEvent, _, cx| {
-                        crate::default_app::request_make_default(cx);
-                    })
-                    .child(default_app_set);
+                    let btn =
+                        Button::outline("settings-default-app-set", default_app_set, theme, scale)
+                            .press(Press::when(!busy, |_, _, cx| {
+                                crate::default_app::request_make_default(cx)
+                            }));
                     let button_control = div().flex().items_center().child(btn).into_any_element();
                     general_rows.push(form_row(
                         default_app_label,
@@ -1876,7 +1852,7 @@ impl Viewer {
             let mut viewer_rows: Vec<AnyElement> = Vec::new();
 
             let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
-                .disabled(!editable)
+                .access(Access::when(editable))
                 .into_any_element();
             viewer_rows.push(form_row(zoom_label, control, None));
 
@@ -1886,7 +1862,7 @@ impl Viewer {
                 view_mode_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             viewer_rows.push(form_row(view_mode_label, control, None));
 
@@ -1896,7 +1872,7 @@ impl Viewer {
                 scroll_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             viewer_rows.push(form_row(scroll_label, control, None));
 
@@ -1904,83 +1880,15 @@ impl Viewer {
                 ui::Switch::new("settings-remember-view", active.remember_view)
                     .size(SwitchSize::Sm)
                     .label(remember_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::RememberDocumentView(checked),
-                                cx,
-                            );
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::RememberDocumentView)),
                 true,
             ));
 
-            let selected_ix = SWATCHES
-                .iter()
-                .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
-            let mut row = div()
-                .id("settings-colors")
-                .role(Role::RadioGroup)
-                .aria_label(color_label.clone())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .gap(px(tokens::SPACE_3XL * scale))
-                // Room for the focus ring, which the scroller would clip.
-                .p(px(4.));
-            for (ix, swatch) in SWATCHES.into_iter().enumerate() {
-                let selected = selected_ix == Some(ix);
-                let handle = page.swatches[ix]
-                    .clone()
-                    .tab_stop(ix == selected_ix.unwrap_or(0));
-                let handles = page.swatches.clone();
-                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
-                let name =
-                    super::super::editor::color_name(swatch).map_or_else(|| swatch.to_owned(), t);
-                let aria = t("settings.annotationColorLabel").replace("{color}", &name);
-                let choose = move |ix: usize, cx: &mut App| {
-                    if can_edit_settings(cx) {
-                        Settings::set_preference(
-                            PreferenceEdit::DefaultAnnotationColor(SWATCHES[ix].to_owned()),
-                            cx,
-                        );
-                    }
-                };
-                let id = SharedString::from(format!("settings-color-{}", &swatch[1..]));
-                let fill = Some(gpui::rgb(hex_val).into());
-                let size = px(tokens::SPACE_16XL * scale);
-                let theme = crate::shell::theme::Theme::new(settings.active.dark);
-                row = row.child(
-                    crate::ui::swatch::swatch(id, fill, selected, size, theme)
-                        .role(Role::RadioButton)
-                        .aria_label(aria)
-                        .app_tooltip(name, "")
-                        .aria_selected(selected)
-                        .aria_toggled(if selected {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .track_focus(&handle)
-                        .on_click(move |_: &ClickEvent, _, cx| choose(ix, cx))
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            let len = SWATCHES.len();
-                            let next = match event.keystroke.key.as_str() {
-                                "right" | "down" => (ix + 1) % len,
-                                "left" | "up" => (ix + len - 1) % len,
-                                "home" => 0,
-                                "end" => len - 1,
-                                _ => return,
-                            };
-                            cx.stop_propagation();
-                            window.focus(&handles[next], cx);
-                            choose(next, cx);
-                        }),
-                );
-            }
-            viewer_rows.push(form_row(color_label, row.into_any_element(), None));
+            let colors = AnnotationColors {
+                label: color_label.clone().into(),
+                scale,
+            };
+            viewer_rows.push(form_row(color_label, colors.into_any_element(), None));
 
             sections.push(section_band(
                 "settings-section-viewer",
@@ -2009,15 +1917,7 @@ impl Viewer {
                 ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
                     .size(SwitchSize::Sm)
                     .label(opt_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::OptimizePdfOnSaveAs(checked),
-                                cx,
-                            );
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::OptimizePdfOnSaveAs)),
                 opt_desc,
             );
             let unencrypted = switch_with_help(
@@ -2027,15 +1927,9 @@ impl Viewer {
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
-                .disabled(!editable)
-                .on_change(move |checked, _, cx| {
-                    if can_edit_settings(cx) {
-                        Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
-                            cx,
-                        );
-                    }
-                }),
+                .press(choose(editable, |checked: bool| {
+                    PreferenceEdit::SuppressUnencryptedSaveNotice(!checked)
+                })),
                 unenc_desc,
             );
             sections.push(section_band(
@@ -2054,12 +1948,7 @@ impl Viewer {
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
                     .label(pen_mode_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::PenTabletMode(checked), cx);
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::PenTabletMode)),
                 pen_mode_desc,
             );
             sections.push(section_band(
@@ -2093,7 +1982,7 @@ impl Viewer {
                 mem_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             let needs_restart = cx.global::<Settings>().active.performance_mode
                 != crate::ledger::resources::start_mode();
@@ -2110,7 +1999,7 @@ impl Viewer {
                         perf_label.clone(),
                         cx,
                     )
-                    .disabled(!editable),
+                    .access(Access::when(editable)),
                 )
                 .child(
                     div()
@@ -2192,17 +2081,13 @@ impl Viewer {
                     )
                     .size(SwitchSize::Sm)
                     .label(reports_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            let consent = if checked {
-                                Consent::Granted
-                            } else {
-                                Consent::Denied
-                            };
-                            Settings::set_preference(PreferenceEdit::ErrorReports(consent), cx);
-                        }
-                    }),
+                    .press(choose(editable, |checked: bool| {
+                        PreferenceEdit::ErrorReports(if checked {
+                            Consent::Granted
+                        } else {
+                            Consent::Denied
+                        })
+                    })),
                     reports_desc,
                 ));
             }
@@ -2211,12 +2096,7 @@ impl Viewer {
                     ui::Switch::new("settings-usage-count", active.usage_count)
                         .size(SwitchSize::Sm)
                         .label(usage_label)
-                        .disabled(!editable)
-                        .on_change(move |checked, _, cx| {
-                            if can_edit_settings(cx) {
-                                Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
-                            }
-                        }),
+                        .press(choose(editable, PreferenceEdit::UsageCount)),
                     usage_desc,
                 ));
             }
@@ -2270,7 +2150,6 @@ impl Viewer {
                 matched_shortcuts,
                 ui::mono_font(cx),
                 theme,
-                palette,
                 scale,
             ));
             // Each section is one child of the scrolled column.
@@ -2325,8 +2204,9 @@ impl Viewer {
                         .size(SwitchSize::Sm)
                         .label(t("updates.getNightly"))
                         .description(t("updates.channelHelp"))
-                        .disabled(!update::can_choose(cx))
-                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
+                        .press(Press::when(update::can_choose(cx), |on, _, cx| {
+                            update::choose_nightly(*on, cx)
+                        })),
                     false,
                 ));
             }
@@ -2354,57 +2234,23 @@ impl Viewer {
                 status_detail = status.detail;
             }
             update_rows.push(status_row.into_any_element());
-            let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
                               enabled: bool,
                               command: update::Command| {
-                let mut btn = if primary {
-                    let b = div()
-                        .id(id)
-                        .debug_selector(move || id.to_owned())
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .flex()
-                        .items_center()
-                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_XS * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .bg(theme.primary)
-                        .border_1()
-                        .border_color(theme.primary)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg);
-                    if enabled {
-                        b.keyboard_control(theme)
-                            .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                    } else {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    }
+                let look = if primary {
+                    ButtonLook::Primary
                 } else {
-                    {
-                        let state = enabled.then_some(Held::Off);
-                        settings_button(id, label.clone(), state, theme, &palette, scale)
-                    }
-                }
-                .child(label);
-                if enabled {
-                    let shown = update::offer_frame(cx);
-                    btn = btn.on_click(move |_: &ClickEvent, _, cx| {
+                    ButtonLook::Outline
+                };
+                let shown = update::offer_frame(cx);
+                Button::new(look, id, label, theme, scale).press(Press::when(
+                    enabled,
+                    move |_, _, cx| {
                         update::perform_shown(command, &shown, cx);
-                    });
-                }
-                btn.into_any_element()
+                    },
+                ))
             };
 
             let mut actions = div()
@@ -2471,7 +2317,7 @@ impl Viewer {
             );
             if let Some(detail) = status_detail {
                 update_rows.push(
-                    super::view::update_details("settings-updates-details", detail, cx)
+                    super::view::update_details("settings-updates-details", detail, window, cx)
                         .into_any_element(),
                 );
             }
@@ -2551,25 +2397,12 @@ impl Viewer {
                             ),
                     )
                 });
-            let open_about_btn = settings_button(
-                "settings-open-about",
-                open_about_label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                viewer.show_acknowledgements(AboutFrom::Settings, cx);
-            }))
-            .child(open_about_label)
-            .child(
-                svg()
-                    .path("ph:arrow-right")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            );
+            let open_about_btn =
+                Button::outline("settings-open-about", open_about_label, theme, scale)
+                    .trailing("ph:arrow-right")
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.show_acknowledgements(AboutFrom::Settings, cx);
+                    }));
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -2655,9 +2488,7 @@ impl Viewer {
         let mut bands = if page_scrolls {
             div().id("settings-grid").flex().flex_col().flex_none()
         } else {
-            ui::focus_ring_scroll_y("settings-grid", scale)
-                .flex_1()
-                .track_scroll(&page.scroll)
+            ui::focus_ring_column("settings-grid", scale).flex_1()
         }
         .debug_selector(|| "settings-grid".into());
 
@@ -2707,14 +2538,7 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
-                    // The bar sits beside the scroll area: as its child it would scroll away. The
-                    // frame takes over the bleed, so the bar keeps the area's right edge.
-                    let bleed = ui::focus_ring_bleed(scale);
-                    let frame = div().relative().flex().flex_col().flex_1().min_h_0();
-                    main.child(ui::vertical_scrollbar(
-                        frame.mx(-bleed).child(bands.mx_0()),
-                        &page.scroll,
-                    ))
+                    main.child(ui::scroll_area(bands, &page.scroll))
                 }
             })
             .into_any_element();
@@ -3138,12 +2962,11 @@ mod tests {
             let bounds = cx.debug_bounds(area).unwrap();
             let end = scroll.max_offset().y;
             assert!(end > px(100.), "{area}: {end:?}");
-            let shown = f32::from(bounds.size.height);
-            // The library's thumb is never shorter than 48 px.
-            let free = shown - (shown * shown / (shown + f32::from(end))).max(48.0);
-            // Inside the thumb, whether or not the area bleeds out for a focus ring.
-            let x = bounds.right() - px(9.);
-            let at = |share: f32| gpui::point(x, bounds.top() + px(12.0 + free * share));
+            let thumb = ui::Scrollbar::vertical(bounds, end.into(), 0.)
+                .unwrap()
+                .thumb();
+            let travel = bounds.size.height - thumb.size.height;
+            let at = |share: f32| thumb.center() + gpui::point(px(0.), travel * share);
             cx.simulate_mouse_move(at(0.0), None::<gpui::MouseButton>, none);
             cx.simulate_mouse_down(at(0.0), gpui::MouseButton::Left, none);
             for share in [0.05, 0.25, 0.5, 0.75, 1.0, 0.6, 0.3, 0.0, 0.4] {
@@ -3156,6 +2979,16 @@ mod tests {
                 assert!((moved - share).abs() < 0.06, "{area}: {moved} at {share}");
             }
             cx.simulate_mouse_up(at(0.4), gpui::MouseButton::Left, none);
+
+            // A release in another window must not turn a later drag into scrolling.
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_down(at(0.4), gpui::MouseButton::Left, none);
+            let stopped = scroll.offset();
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, none);
+            assert_eq!(scroll.offset(), stopped);
+            cx.simulate_mouse_up(at(0.8), gpui::MouseButton::Left, none);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3250,7 +3083,7 @@ mod tests {
                 .size
                 .width;
             cx.update(|window, cx| {
-                let scale = cx.global::<Settings>().active.scale();
+                let scale = Look::of(cx).text_scale();
                 let style = gpui::TextStyle {
                     font_family: crate::ui::FONT.into(),
                     font_weight: FontWeight::SEMIBOLD,
@@ -3409,7 +3242,7 @@ mod tests {
             .size
             .width;
         cx.update(|window, cx| {
-            let scale = cx.global::<Settings>().active.scale();
+            let scale = Look::of(cx).text_scale();
             let style = gpui::TextStyle {
                 font_family: crate::ui::FONT.into(),
                 font_weight: FontWeight::SEMIBOLD,
@@ -3478,12 +3311,8 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("swatch-check-3b82f6").is_some());
-        let handles = cx.update(|_, cx| {
-            let page = view.read(cx).settings_page();
-            page.unwrap().swatches.clone()
-        });
-        cx.update(|window, cx| window.focus(&handles[6], cx));
-        cx.run_until_parked();
+        let chosen = cx.debug_bounds("swatch-check-3b82f6").unwrap();
+        cx.simulate_click(chosen.center(), gpui::Modifiers::none());
         let saved = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
                 cx.global::<Settings>()
@@ -3495,15 +3324,14 @@ mod tests {
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
         assert_eq!(saved(cx), "#8b5cf6");
-        assert!(cx.update(|window, _| handles[7].is_focused(window)));
         cx.simulate_keystrokes("end right");
         cx.run_until_parked();
         assert_eq!(saved(cx), "#111827");
         // Tab leaves the group instead of stepping through its colours.
-        cx.update(|window, cx| {
-            window.focus_next(cx);
-            assert!(!handles.iter().any(|handle| handle.is_focused(window)));
-        });
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(saved(cx), "#111827");
         let _ = std::fs::remove_dir_all(dir);
     }
 

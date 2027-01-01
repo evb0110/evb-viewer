@@ -28,7 +28,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 mod controls;
 mod fix;
@@ -46,85 +46,6 @@ mod deactivation_tests;
 use controls::NARROW_SETTINGS_HEIGHT;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
-
-/// Selected 1-based page set with a monotonic revision counter so the top toolbar can detect
-/// selection changes in O(1) without scanning the set on every frame.
-mod selection {
-    use std::{collections::BTreeSet, ops::Deref};
-
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub(super) struct SelectedPages {
-        pages: BTreeSet<u32>,
-        revision: u64,
-    }
-
-    impl SelectedPages {
-        pub(super) fn from_page(page: u32) -> Self {
-            Self {
-                pages: BTreeSet::from([page]),
-                revision: 1,
-            }
-        }
-
-        pub(super) fn revision(&self) -> u64 {
-            self.revision
-        }
-
-        pub(super) fn replace(&mut self, pages: BTreeSet<u32>) {
-            if self.pages != pages {
-                self.pages = pages;
-                self.revision = self.revision.wrapping_add(1);
-            }
-        }
-
-        pub(super) fn clear(&mut self) {
-            if !self.pages.is_empty() {
-                self.pages.clear();
-                self.revision = self.revision.wrapping_add(1);
-            }
-        }
-
-        pub(super) fn insert(&mut self, page: u32) -> bool {
-            let changed = self.pages.insert(page);
-            if changed {
-                self.revision = self.revision.wrapping_add(1);
-            }
-            changed
-        }
-
-        pub(super) fn remove(&mut self, page: &u32) -> bool {
-            let changed = self.pages.remove(page);
-            if changed {
-                self.revision = self.revision.wrapping_add(1);
-            }
-            changed
-        }
-
-        pub(super) fn retain(&mut self, f: impl FnMut(&u32) -> bool) {
-            let before = self.pages.len();
-            self.pages.retain(f);
-            if self.pages.len() != before {
-                self.revision = self.revision.wrapping_add(1);
-            }
-        }
-    }
-
-    impl Deref for SelectedPages {
-        type Target = BTreeSet<u32>;
-
-        fn deref(&self) -> &Self::Target {
-            &self.pages
-        }
-    }
-
-    impl PartialEq<BTreeSet<u32>> for SelectedPages {
-        fn eq(&self, other: &BTreeSet<u32>) -> bool {
-            self.pages == *other
-        }
-    }
-}
-
-use selection::SelectedPages;
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
 /// column, and the two keep its 16rem and 12rem heights.
@@ -329,12 +250,13 @@ pub(super) struct Workspace {
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
     controls_ui: Option<controls::ScanControlsUi>,
     /// Selected 1-based page numbers for cleanup and explicit copying.
-    selected: SelectedPages,
+    selected: ui::Selection<u32>,
     /// Anchor page for Shift+click range selection.
-    anchor: Option<u32>,
     geometry: Option<Arc<Rendered>>,
     pub(in crate::viewport) result: Option<preview::ResultReader>,
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
+    /// The cleaned page last drawn whole, and where: page, turn and sheets.
+    held: Option<preview::HeldSheets>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
@@ -387,11 +309,11 @@ impl Default for Workspace {
             technical_details_open: false,
             preview_ui: preview::PreviewUiState::default(),
             controls_ui: None,
-            selected: SelectedPages::default(),
-            anchor: None,
+            selected: ui::Selection::default(),
             geometry: None,
             result: None,
             demand: Vec::new(),
+            held: None,
             media: None,
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
@@ -494,8 +416,7 @@ impl Viewer {
             open: true,
             focus: Some(focus.clone()),
             page,
-            selected: SelectedPages::from_page(page),
-            anchor: Some(page),
+            selected: ui::Selection::single(Some(page)),
             ..Default::default()
         };
         self.scan_refresh_preview(cx);
@@ -567,8 +488,7 @@ impl Viewer {
             open: true,
             focus: Some(focus),
             page,
-            selected: SelectedPages::from_page(page),
-            anchor: Some(page),
+            selected: ui::Selection::single(Some(page)),
             ..Default::default()
         };
         self.scan_refresh_preview(cx);
@@ -714,7 +634,7 @@ impl Viewer {
     pub(super) fn scan_cancel_pointer(&mut self) {
         self.scan_clear_compare_original();
         self.scan_cancel_drag();
-        self.scan.rail.thumb_drag = None;
+        self.scan.rail.grip = None;
     }
 
     /// Escape during a drag on the preview ends only that drag: nothing is committed on
@@ -751,40 +671,32 @@ impl Viewer {
             Ok(Some(map)) => {
                 let next_page =
                     (map.locate(self.scan.page.saturating_sub(1)) + 1).clamp(1, max_page);
-                let mut next_selected: BTreeSet<u32> = self
-                    .scan
-                    .selected
-                    .iter()
-                    .filter_map(|&p| map.map(p.saturating_sub(1)).map(|i| i + 1))
-                    .filter(|&p| p >= 1 && p <= max_page)
-                    .collect();
-                if next_selected.is_empty() {
-                    next_selected.insert(next_page);
+                self.scan.selected.retarget(|&page| {
+                    let page = map.map(page.saturating_sub(1))? + 1;
+                    (1..=max_page).contains(&page).then_some(page)
+                });
+                if self.scan.selected.is_empty() {
+                    self.scan.selected.set([next_page]);
                 }
-                let next_anchor = self
-                    .scan
-                    .anchor
-                    .and_then(|a| map.map(a.saturating_sub(1)).map(|i| i + 1))
-                    .filter(|&p| p >= 1 && p <= max_page)
-                    .or(Some(next_page));
+                self.scan.selected.anchor.get_or_insert(next_page);
                 self.scan.page = next_page;
-                self.scan.selected.replace(next_selected);
-                self.scan.anchor = next_anchor;
             }
             Ok(None) => {
                 let next_page = self.scan.page.clamp(1, max_page);
                 self.scan.page = next_page;
-                self.scan.selected.retain(|&p| p >= 1 && p <= max_page);
+                self.scan
+                    .selected
+                    .retarget(|&page| (1..=max_page).contains(&page).then_some(page));
                 if self.scan.selected.is_empty() {
-                    self.scan.selected.insert(next_page);
+                    self.scan.selected.set([next_page]);
                 }
                 return;
             }
             Err(_) => {
                 let next_page = self.scan.page.clamp(1, max_page);
                 self.scan.page = next_page;
-                self.scan.selected.replace(BTreeSet::from([next_page]));
-                self.scan.anchor = Some(next_page);
+                self.scan.selected.set([next_page]);
+                self.scan.selected.move_to(Some(next_page));
             }
         }
         self.scan_release_result();
@@ -874,21 +786,6 @@ impl Viewer {
         }
         cx.notify();
         true
-    }
-
-    /// Single owner for the exact `(input_scans, output_pages)` count.
-    /// Returns `None` whenever any included page's layout is not yet known or
-    /// `skip_blank_pages` is on, so Scan Cleanup never displays a guessed number.
-    #[cfg(test)]
-    pub(super) fn scan_exact_output_counts(&self, cx: &App) -> Option<(u32, u32)> {
-        let shared = self.shared()?;
-        let document = shared.read(cx);
-        let records = document.scan.current(document.generation);
-        foot::exact_output_counts_for(
-            self.scan_page_count(),
-            &document.scan.options,
-            records.map(Arc::as_ref),
-        )
     }
 
     /// Whether the workspace has room for one column beside the page list only.
@@ -1088,8 +985,11 @@ impl Viewer {
         self.scan.page_list_width = page_list_w;
         self.scan.settings_width = settings_w;
 
-        let rail = self.scan.advanced_open.then(|| self.scan_rail(&theme, cx));
-        let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, cx));
+        let rail = self
+            .scan
+            .advanced_open
+            .then(|| self.scan_rail(&theme, window, cx));
+        let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, window, cx));
         self.scan_sync_handles(window, cx);
         let preview = self.scan_preview(&theme, window, cx);
 
@@ -1194,8 +1094,8 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .child(body);
+            .child(body)
+            .map(ui::scroll_y);
         Some(
             div()
                 .relative()
@@ -1206,7 +1106,7 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
-                .children(self.scan_menu_layer(cx))
+                .children(self.scan_menu_layer(window, cx))
                 .into_any_element(),
         )
     }
@@ -1263,26 +1163,7 @@ fn summary_text(
         let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
             continue;
         };
-        let listed = omission
-            .pages
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pages = if omission.count as usize > omission.pages.len() {
-            fill(
-                strings.text("scanCleanup.sourceTextOmittedMorePages"),
-                &[
-                    ("pages", listed),
-                    (
-                        "remaining",
-                        (omission.count as usize - omission.pages.len()).to_string(),
-                    ),
-                ],
-            )
-        } else {
-            listed
-        };
+        let pages = crate::page_range::listed_of(&omission.pages, omission.count as usize, strings);
         lines.push(fill(
             strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
@@ -1336,6 +1217,7 @@ mod tests {
         workspace::document::SharedDocument,
     };
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, size};
+    use std::collections::BTreeSet;
 
     const PAGE: Area = Area {
         x: 0.0,
@@ -1389,7 +1271,9 @@ mod tests {
             };
             let line = summary_text(&summary, false, &strings);
             assert!(
-                line.contains(&format!("Затронутые исходные страницы ({count}): 2")),
+                line.contains(&format!(
+                    "Затронутые исходные страницы ({count}): \u{2068}2"
+                )),
                 "{line}"
             );
         }
@@ -1436,7 +1320,7 @@ mod tests {
         }))
         .unwrap();
         let line = summary_text(&summary, false, &strings);
-        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert_eq!(line.matches(": \u{2068}2–5\u{2069}.").count(), 1, "{line}");
         assert!(line.contains("annotations"), "{line}");
         assert!(!summary.lost_source_content());
     }
@@ -1553,7 +1437,7 @@ mod tests {
                     tree.contains("Loading settings")
                 };
                 assert!(!says_so(cx), "{state:?}: a quick load shows no words");
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 cx.simulate_click(button.center(), gpui::Modifiers::none());
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
                 assert_eq!(pressed, !held, "{state:?}: the button waits from the start");
@@ -1568,7 +1452,7 @@ mod tests {
                 cx.refresh().unwrap();
                 cx.run_until_parked();
                 assert_eq!(says_so(cx), held, "{state:?}");
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 cx.simulate_click(button.center(), gpui::Modifiers::none());
                 // The sample cannot be cleaned, so a press that gets through is refused.
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
@@ -1676,7 +1560,7 @@ mod tests {
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
-                    "scan-cleanup",
+                    "scan-run-button",
                     "scan-status",
                 ] {
                     let Some(bounds) = cx.debug_bounds(id) else {
@@ -1705,7 +1589,7 @@ mod tests {
                 }
                 // The one button stays in sight in the single top row without scrolling.
                 let toolbar = cx.debug_bounds("scan-toolbar").unwrap();
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 assert!(
                     button.top() >= toolbar.top()
                         && button.bottom() <= toolbar.bottom()
@@ -1721,11 +1605,11 @@ mod tests {
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let clean_page = cx
-                    .debug_bounds("scan-cleanuppage")
-                    .expect("scan-cleanuppage on Page tab");
+                    .debug_bounds("scan-page-cleanup")
+                    .expect("scan-page-cleanup on Page tab");
                 assert!(
                     clean_page.left() >= px(0.) && clean_page.right() <= px(width),
-                    "{locale} {width}: scan-cleanuppage {clean_page:?}"
+                    "{locale} {width}: scan-page-cleanup {clean_page:?}"
                 );
             }
         }
@@ -1733,11 +1617,11 @@ mod tests {
         cx.simulate_resize(size(px(480.), px(320.)));
         cx.run_until_parked();
         let visible = |bounds: Bounds<Pixels>| bounds.top() < px(320.) && bounds.bottom() > px(0.);
-        let button = cx.debug_bounds("scan-cleanup").unwrap();
+        let button = cx.debug_bounds("scan-run-button").unwrap();
         assert!(button.top() >= px(0.) && button.bottom() <= px(320.));
         let mut seen_preview = false;
         for _ in 0..8 {
-            assert_eq!(cx.debug_bounds("scan-cleanup").unwrap(), button);
+            assert_eq!(cx.debug_bounds("scan-run-button").unwrap(), button);
             seen_preview |= visible(cx.debug_bounds("scan-preview").unwrap());
             cx.simulate_event(ScrollEvent {
                 position: point(px(300.), px(200.)),
@@ -1786,7 +1670,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             for id in [
                 "scan-back",
-                "scan-cleanup",
+                "scan-run-button",
                 "scan-zoomout",
                 "scan-zoomreset",
                 "scan-zoomin",
@@ -2203,7 +2087,7 @@ mod tests {
                     .copied()
                     .find(|&(p, _, _)| p == 12)
                     .unwrap();
-                viewer.scan.rail.scroll = page12_top as f32;
+                viewer.scan.rail.scroll = page12_top;
                 viewer.prepare_scan_rail(narrow, 1.0, cx);
                 assert_eq!(
                     viewer
@@ -2579,7 +2463,7 @@ mod tests {
             assert_eq!(v.scan_selected_pages(), vec![5, 6]);
         });
         cx.simulate_keystrokes("space");
-        cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([6])));
+        cx.read(|cx| assert_eq!(*view.read(cx).scan.selected, BTreeSet::from([6])));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2901,6 +2785,18 @@ mod tests {
                     .bounds()
                     .unwrap();
                 assert!((b0.0 - 0.2).abs() < 1e-6 && (b0.2 - 0.4).abs() < 1e-6);
+
+                // Where the pointer shows no resize, a press moves the zone.
+                let beside_corner = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(332.), px(332.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&beside_corner, cx));
+                let drag = viewer.scan.zone_drag.take().unwrap();
+                assert!(matches!(drag.mode, ZoneDragMode::Move { .. }));
 
                 // 2. Drag the bottom-right corner handle (0.6, 0.6 -> px 340, 340) inward to (300, 260)
                 //    i.e. (-0.1, -0.2), resizing the existing zone in place to w=0.3, h=0.2.

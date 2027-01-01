@@ -12,11 +12,12 @@ use crate::{
         settings::Settings,
         theme::Theme,
     },
-    ui::{Button, ButtonSize, ButtonVariants, Sizable, tokens},
+    ui::Button,
 };
+use evb_ui::Look;
 use gpui::{
-    Bounds, Context, Div, FontWeight, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, rgba, size,
+    Bounds, Context, Div, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, size,
     transparent_black,
 };
 use std::time::Duration;
@@ -233,7 +234,12 @@ impl Viewer {
         true
     }
 
-    pub(super) fn capture_controls(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn capture_controls(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let confirming = matches!(self.capture, Capture::Confirm(_));
         let hint = matches!(
             self.capture,
@@ -246,18 +252,11 @@ impl Viewer {
             return None;
         }
         let settings = &cx.global::<Settings>().active;
-        let scale = settings.scale();
-        let primary_fg = crate::ui::contrast::palette(settings.dark).primary_fg;
+        let scale = Look::of(cx).scale(window);
         let strings = &settings.strings;
         let cancel = strings.text("common.cancel").to_owned();
         let confirm = strings.text("toolbar.captureConfirm").to_owned();
         let label = strings.text("toolbar.captureHint").to_owned();
-        let height = px(if confirming {
-            tokens::CONTROL_HEIGHT_SM
-        } else {
-            tokens::CONTROL_HEIGHT_XS
-        } * scale);
-        let button_padding = px(tokens::SPACE_6XL * scale);
         let panel = div()
             .id("capture-controls")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -285,16 +284,8 @@ impl Viewer {
             })
             .when(confirming, |panel| {
                 panel.child(
-                    Button::new("capture-confirm")
-                        .primary()
-                        .small()
-                        .h(height)
-                        .px(button_padding)
-                        .bg(theme.primary)
-                        .text_color(rgba(primary_fg))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tab_stop(false)
-                        .label(confirm)
+                    Button::primary("capture-confirm", confirm, theme, scale)
+                        .hosted(false)
                         .on_click(cx.listener(|viewer, _, window, cx| {
                             if let Capture::Confirm(area) = viewer.capture {
                                 viewer.capture_area(area, window, cx);
@@ -303,22 +294,9 @@ impl Viewer {
                 )
             })
             .child(
-                Button::new("capture-cancel")
-                    .outline()
-                    .with_size(if confirming {
-                        ButtonSize::Small
-                    } else {
-                        ButtonSize::XSmall
-                    })
-                    .h(height)
-                    .px(button_padding)
-                    .text_color(if confirming {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                    .tab_stop(false)
-                    .label(cancel)
+                Button::outline("capture-cancel", cancel, theme, scale)
+                    .when(!confirming, Button::small)
+                    .hosted(false)
                     .on_click(cx.listener(|viewer, _, _, cx| viewer.cancel_capture(cx))),
             );
         Some(
@@ -347,6 +325,7 @@ impl Viewer {
         let mark = gpui::canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                #[expect(clippy::disallowed_methods, reason = "document: paint")]
                 window.paint_quad(
                     fill(area, theme.primary.opacity(0.16))
                         .border_widths(px(2.))
@@ -365,19 +344,20 @@ impl Viewer {
             return;
         };
         let area = area.intersect(&pane);
-        let palette = crate::ui::contrast::palette(dark);
-        let dim = rgba(palette.bg).opacity(if dark { 0.55 } else { 0.62 });
+        let dim = theme.bg.opacity(if dark { 0.55 } else { 0.62 });
         for (left, top, right, bottom) in [
             (pane.left(), pane.top(), pane.right(), area.top()),
             (pane.left(), area.bottom(), pane.right(), pane.bottom()),
             (pane.left(), area.top(), area.left(), area.bottom()),
             (area.right(), area.top(), pane.right(), area.bottom()),
         ] {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::from_corners(point(left, top), point(right, bottom)),
                 dim,
             ));
         }
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(
             fill(area, transparent_black())
                 .border_widths(px(1.5))

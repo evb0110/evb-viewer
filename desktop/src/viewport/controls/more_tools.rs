@@ -17,10 +17,11 @@ use crate::{
     },
     ui::{self, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point,
+    prelude::*, px, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
@@ -44,8 +45,6 @@ enum Kind {
 struct Tool {
     item: ui::MenuItem<Choice>,
     kind: Kind,
-    /// Plain words the search also finds this command by.
-    terms: String,
     /// Stable tints Save while there are changes to save.
     primary: bool,
 }
@@ -67,9 +66,10 @@ enum Node {
     },
 }
 
-struct SearchGroup {
-    heading: Option<String>,
-    tools: Vec<Tool>,
+/// A command the search can find, with the words that find it beside its label.
+struct Findable {
+    item: ui::MenuItem<Choice>,
+    terms: String,
 }
 
 struct SectionFrame {
@@ -91,6 +91,7 @@ enum DisplayRow {
     Action {
         id: String,
         label: String,
+        note: SharedString,
         icon: Option<&'static str>,
         checked: bool,
         kind: Kind,
@@ -102,7 +103,7 @@ enum DisplayRow {
 
 pub(in crate::viewport) struct MoreToolsDialog {
     entries: Vec<Node>,
-    groups: Vec<SearchGroup>,
+    findable: Vec<Findable>,
     search: Entity<ui::SearchField>,
     _search_sub: Subscription,
     query: String,
@@ -149,18 +150,50 @@ fn unicode_combining_mark(ch: char) -> bool {
     )
 }
 
-fn tokens_match(tokens: &[String], haystack: &str) -> bool {
-    if tokens.is_empty() {
-        return true;
-    }
-    let folded = fold_label(haystack);
-    tokens.iter().all(|tok| folded.contains(tok.as_str()))
+fn words(folded: &str) -> Vec<&str> {
+    (folded.split(|ch: char| !ch.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The commands `query` finds, best first: those with words that begin with it, else those that
+/// contain it, else those whose menu does.
+fn find(findable: &[Findable], query: &str) -> Vec<ui::MenuItem<Choice>> {
+    let query = fold_label(query);
+    let typed = words(&query);
+    let begins = |text: &str| {
+        let text = fold_label(text);
+        let words = words(&text);
+        (typed.iter()).all(|typed| words.iter().any(|word| word.starts_with(typed)))
+    };
+    let contains = |text: &str| {
+        let text = fold_label(text);
+        typed.iter().all(|typed| text.contains(typed))
+    };
+    let own = |row: &Findable| format!("{} {}", row.item.label, row.terms);
+    let ways: [&dyn Fn(&Findable) -> bool; 3] = [
+        &|row| begins(&own(row)),
+        &|row| contains(&own(row)),
+        &|row| contains(&format!("{} {}", row.item.note, own(row))),
+    ];
+    let mut found: Vec<&Findable> = (ways.iter())
+        .map(|hit| findable.iter().filter(|row| hit(row)).collect::<Vec<_>>())
+        .find(|found| !found.is_empty())
+        .unwrap_or_default();
+    // A grey row cannot be the marked one, so it comes last.
+    found.sort_by_cached_key(|row| {
+        let label = &row.item.label;
+        let first = fold_label(label).starts_with(query.trim());
+        (row.item.disabled, !first, !begins(label))
+    });
+    found.into_iter().map(|row| row.item.clone()).collect()
 }
 
 fn action_row(tool: &Tool) -> DisplayRow {
     DisplayRow::Action {
         id: format!("cmd:{}", tool.item.value.name()),
         label: tool.item.label.to_string(),
+        note: tool.item.note.clone(),
         icon: tool.item.icon,
         checked: tool.item.checked == Some(true),
         kind: tool.kind,
@@ -192,81 +225,17 @@ impl MoreToolsDialog {
             .unwrap_or_else(|| text(cx, "toolbar.moreTools"))
     }
 
-    fn filter_groups(groups: &[SearchGroup], query: &str) -> Vec<DisplayRow> {
-        let tokens: Vec<String> = fold_label(query)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        let mut out = Vec::new();
-        for group in groups {
-            // A command that matches by itself comes before one that only its group does.
-            let mut direct = Vec::new();
-            let mut related = Vec::new();
-            for tool in &group.tools {
-                let own = format!("{} {}", tool.item.label, tool.terms);
-                if tokens_match(&tokens, &own) {
-                    direct.push(tool);
-                } else if let Some(heading) = &group.heading
-                    && tokens_match(&tokens, &format!("{heading} {own}"))
-                {
-                    related.push(tool);
-                }
-            }
-            if direct.is_empty() && related.is_empty() {
-                continue;
-            }
-            if !out.is_empty() {
-                out.push(DisplayRow::Separator);
-            }
-            if let Some(heading) = &group.heading {
-                out.push(DisplayRow::Heading(heading.clone()));
-            }
-            out.extend(direct.into_iter().chain(related).map(action_row));
-        }
-        out
-    }
-
-    fn filter_menu_entries(groups: &[SearchGroup], query: &str) -> Vec<ui::MenuEntry<Choice>> {
-        let tokens: Vec<String> = fold_label(query)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        let mut out = Vec::new();
-        for group in groups {
-            let mut direct = Vec::new();
-            let mut related = Vec::new();
-            for tool in &group.tools {
-                let own = format!("{} {}", tool.item.label, tool.terms);
-                if tokens_match(&tokens, &own) {
-                    direct.push(tool);
-                } else if let Some(heading) = &group.heading
-                    && tokens_match(&tokens, &format!("{heading} {own}"))
-                {
-                    related.push(tool);
-                }
-            }
-            if direct.is_empty() && related.is_empty() {
-                continue;
-            }
-            if !out.is_empty() {
-                out.push(ui::MenuEntry::Separator);
-            }
-            if let Some(heading) = &group.heading {
-                out.push(ui::MenuEntry::Label(heading.clone().into()));
-            }
-            out.extend(
-                direct
-                    .into_iter()
-                    .chain(related)
-                    .map(|tool| ui::MenuEntry::Item(tool.item.clone())),
-            );
-        }
-        out
-    }
-
     fn rows(&self) -> Vec<DisplayRow> {
         if self.filtering() {
-            return Self::filter_groups(&self.groups, &self.query);
+            return (find(&self.findable, &self.query).into_iter())
+                .map(|item| {
+                    action_row(&Tool {
+                        kind: item.checked.map_or(Kind::Plain, |_| Kind::Check),
+                        item,
+                        primary: false,
+                    })
+                })
+                .collect();
         }
 
         self.current_entries()
@@ -279,6 +248,7 @@ impl MoreToolsDialog {
                 Node::Annotate { label, disabled } => DisplayRow::Action {
                     id: "annotate".into(),
                     label: label.clone(),
+                    note: SharedString::default(),
                     icon: Some("ph:pen-nib"),
                     checked: false,
                     kind: Kind::Plain,
@@ -289,6 +259,7 @@ impl MoreToolsDialog {
                 Node::Section { label, icon, .. } => DisplayRow::Action {
                     id: format!("section:{index}"),
                     label: label.clone(),
+                    note: SharedString::default(),
                     icon: Some(icon),
                     checked: false,
                     kind: Kind::Plain,
@@ -366,17 +337,19 @@ impl Viewer {
                 return;
             }
             self.close_menu(window, cx);
-            let (entries, groups) = self.more_tools_wide_menu(window, cx);
-            let groups = std::rc::Rc::new(groups);
+            let (entries, findable) = self.more_tools_wide_menu(window, cx);
+            let width = ui::menu::search_width(findable.iter().map(|row| &row.item), window)
+                .max(WIDE_MENU_MIN_WIDTH);
             let search = ui::MenuSearch {
                 placeholder: text(cx, "mobile.searchTools").into(),
                 clear_label: text(cx, "search.clearSearchLabel").into(),
                 empty_label: text(cx, "searchResults.noResults").into(),
                 filter: std::rc::Rc::new(move |query| {
-                    MoreToolsDialog::filter_menu_entries(&groups, query)
+                    (find(&findable, query).into_iter())
+                        .map(ui::MenuEntry::Item)
+                        .collect()
                 }),
             };
-            let min_width = tokens::TOOLBAR_APP_MENU_MIN_WIDTH.max(WIDE_MENU_MIN_WIDTH);
             let anchor = if !crate::shell::fullscreen(window)
                 && !self.scan_open()
                 && let Some((_, bounds)) = self.buttons.iter().find(|(id, _)| *id == "menu")
@@ -384,9 +357,9 @@ impl Viewer {
             {
                 ui::MenuAnchor::BelowEnd(*bounds)
             } else {
-                let scale = cx.global::<Settings>().active.scale();
+                let scale = Look::of(cx).scale(window);
                 let viewport_w = f32::from(window.viewport_size().width);
-                let x = ((viewport_w - min_width * scale) / 2.0).max(ui::menu::MENU_MARGIN);
+                let x = ((viewport_w - width * scale) / 2.0).max(ui::menu::MENU_MARGIN);
                 let y = if crate::shell::fullscreen(window) {
                     ui::menu::MENU_MARGIN
                 } else {
@@ -399,7 +372,7 @@ impl Viewer {
                 entries,
                 search,
                 anchor,
-                min_width,
+                width,
                 "menu",
                 window,
                 cx,
@@ -407,7 +380,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        let (entries, groups) = self.more_tools_contents(true, window, cx);
+        let (entries, findable) = self.more_tools_contents(window, cx);
         let search_label = text(cx, "mobile.searchTools");
         let search = ui::SearchField::new("", search_label, cx);
         let search_focus = search.read(cx).field().focus_handle(cx);
@@ -426,7 +399,7 @@ impl Viewer {
         let (document_title, document_details) = self.more_tools_document_summary(cx);
         let sheet = MoreToolsDialog {
             entries,
-            groups,
+            findable,
             search,
             _search_sub: search_sub,
             query: String::new(),
@@ -457,7 +430,6 @@ impl Viewer {
                 Tool {
                     item,
                     kind,
-                    terms: String::new(),
                     primary: false,
                 }
             })
@@ -474,12 +446,6 @@ impl Viewer {
         let icon = |tool: Option<Tool>, name| {
             tool.map(|mut tool| {
                 tool.item = tool.item.icon(name);
-                tool
-            })
-        };
-        let found_by = |tool: Option<Tool>, words: String| {
-            tool.map(|mut tool| {
-                tool.terms = words;
                 tool
             })
         };
@@ -504,7 +470,6 @@ impl Viewer {
             workspace.push(Tool {
                 item,
                 kind: Kind::Check,
-                terms: String::new(),
                 primary: false,
             });
         }
@@ -551,18 +516,9 @@ impl Viewer {
             },
         )]);
         let scan = set(vec![
-            found_by(
-                check(reader(Command::ScanCleanup), "toolbar.cleanUpScan"),
-                text(cx, "scanCleanup.button"),
-            ),
-            found_by(
-                plain(reader(Command::Ocr), "toolbar.recognizeText"),
-                text(cx, "toolbar.recognitionSearchTerms"),
-            ),
-            found_by(
-                check(reader(Command::ToggleTextReview), "toolbar.reviewText"),
-                text(cx, "textReview.title"),
-            ),
+            check(reader(Command::ScanCleanup), "toolbar.cleanUpScan"),
+            plain(reader(Command::Ocr), "toolbar.recognizeText"),
+            check(reader(Command::ToggleTextReview), "toolbar.reviewText"),
         ]);
         let images = set(vec![
             plain(Action::Image, "menu.insertImageFromFile"),
@@ -583,7 +539,7 @@ impl Viewer {
                 plain(reader(Command::PrintCurrentPage), "menu.printCurrentPage"),
                 "evb:print-current-page",
             ),
-            found_by(docx, "Word DOCX".to_owned()),
+            docx,
             icon(plain(Action::ExportImages, "menu.exportImages"), "ph:image"),
             plain(Action::ExportTiff, "menu.exportMultiPageTiff"),
         ]);
@@ -626,8 +582,6 @@ impl Viewer {
             Vec::new()
         };
         let view = vec![
-            // Put page jumps ahead of layout names such as “Facing (First Page Single)”
-            // so Enter on “First Page” navigates in both search surfaces.
             set(vec![
                 plain(Action::FirstPage, "pageDropdown.firstPage"),
                 plain(Action::LastPage, "pageDropdown.lastPage"),
@@ -703,50 +657,78 @@ impl Viewer {
         }
     }
 
-    fn search_groups_from_catalog(catalog: &MoreToolsCatalog, cx: &App) -> Vec<SearchGroup> {
-        if !catalog.has_document {
-            return vec![SearchGroup {
-                heading: None,
-                tools: catalog.workspace.clone(),
-            }];
+    /// What the search looks through: the commands of the application menu, each with the name of
+    /// its menu, then what only the `…` menu offers.
+    fn findable(&self, catalog: &MoreToolsCatalog, window: &Window, cx: &App) -> Vec<Findable> {
+        fn add(
+            found: &mut Vec<Findable>,
+            menu: &SharedString,
+            entries: Vec<ui::MenuEntry<Choice>>,
+            strings: &crate::shell::catalog::Strings,
+        ) {
+            for entry in entries {
+                let mut item = match entry {
+                    ui::MenuEntry::Item(item) => item,
+                    ui::MenuEntry::Submenu { entries, .. } => {
+                        add(found, menu, entries, strings);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let action = item.value.action();
+                // The application menu inserts pages at the end, the `…` menu after this page.
+                let listed = found.iter().any(|row| match action {
+                    Some(Action::InsertPagesAfter) | None => row.item.value == item.value,
+                    action => row.item.value.action() == action,
+                });
+                if !listed && action != Some(Action::SearchCommands) {
+                    item.note = menu.clone();
+                    let terms = action.map(|action| action.search_terms(strings));
+                    found.push(Findable {
+                        item,
+                        terms: terms.unwrap_or_default(),
+                    });
+                }
+            }
         }
-        let group = |label: &'static str, tools: Vec<Tool>| SearchGroup {
-            heading: Some(text(cx, label)),
-            tools,
-        };
-        let mut file = catalog.save.clone();
-        file.extend(catalog.pdf_export.iter().cloned());
-        file.extend(catalog.file.iter().cloned());
-        vec![
-            SearchGroup {
-                heading: None,
-                tools: catalog.sidebar.clone(),
-            },
-            group("toolbar.scanAndOcr", catalog.scan.clone()),
-            group("menu.file", file),
-            group("menu.edit", catalog.edit.clone()),
-            group("sidebar.pages", catalog.page.clone()),
-            group(
-                "menu.view",
-                catalog.view.iter().flatten().cloned().collect(),
-            ),
-            group("mobile.annotate", catalog.annotate.clone()),
-            group("mobile.workspace", catalog.workspace.clone()),
-        ]
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut found = Vec::new();
+        for entry in self.app_menu_commands(false, window, cx) {
+            if let ui::MenuEntry::Submenu { label, entries, .. } = entry {
+                add(&mut found, &label, entries, strings);
+            }
+        }
+        let view: Vec<Tool> = catalog.view.iter().flatten().cloned().collect();
+        for (menu, tools) in [
+            ("menu.file", &catalog.save),
+            ("menu.file", &catalog.pdf_export),
+            ("menu.file", &catalog.file),
+            ("menu.edit", &catalog.edit),
+            ("sidebar.pages", &catalog.page),
+            ("menu.view", &catalog.sidebar),
+            ("menu.view", &view),
+            ("mobile.annotate", &catalog.annotate),
+            ("toolbar.scanAndOcr", &catalog.scan),
+            ("menu.window", &catalog.workspace),
+        ] {
+            let tools = tools.iter().map(|tool| tool.item.clone().into()).collect();
+            add(&mut found, &text(cx, menu).into(), tools, strings);
+        }
+        found
     }
 
     /// Wide-window ordinary `…` menu: only commands not currently offered in the
-    /// toolbar (determined by [`Viewer::toolbar_state`]), paired with the full
-    /// search catalog so "Search tools" still finds every command.
+    /// toolbar (determined by [`Viewer::toolbar_state`]), paired with what
+    /// "Search tools" looks through.
     fn more_tools_wide_menu(
         &self,
         window: &Window,
         cx: &App,
-    ) -> (Vec<ui::MenuEntry<Choice>>, Vec<SearchGroup>) {
+    ) -> (Vec<ui::MenuEntry<Choice>>, Vec<Findable>) {
         let focus = self.focus_state(window, cx);
         let toolbar = self.toolbar_state(ui::content_size(window).width, focus, window, cx);
         let catalog = self.more_tools_catalog(false, window, cx);
-        let groups = Self::search_groups_from_catalog(&catalog, cx);
+        let findable = self.findable(&catalog, window, cx);
         let keep = |tools: Vec<Tool>| -> Vec<Tool> {
             tools
                 .into_iter()
@@ -759,7 +741,7 @@ impl Viewer {
                 .into_iter()
                 .map(|tool| ui::MenuEntry::Item(tool.item))
                 .collect();
-            return (entries, groups);
+            return (entries, findable);
         }
 
         let (workspace_top, workspace_edge): (Vec<Tool>, Vec<Tool>) = catalog
@@ -851,24 +833,18 @@ impl Viewer {
                 .collect(),
         );
 
-        (entries, groups)
+        (entries, findable)
     }
 
-    /// The compact sheet's sections and what its search looks through, as Stable's
-    /// `CompactTaskMenu` builds them for the reader in front.
-    fn more_tools_contents(
-        &self,
-        compact: bool,
-        window: &Window,
-        cx: &App,
-    ) -> (Vec<Node>, Vec<SearchGroup>) {
-        let catalog = self.more_tools_catalog(compact, window, cx);
-        let groups = Self::search_groups_from_catalog(&catalog, cx);
-        let workspace_label = text(cx, "mobile.workspace");
+    /// The compact sheet's sections, as Stable's `CompactTaskMenu` builds them for the reader in
+    /// front, and what its search looks through.
+    fn more_tools_contents(&self, window: &Window, cx: &App) -> (Vec<Node>, Vec<Findable>) {
+        let catalog = self.more_tools_catalog(true, window, cx);
+        let findable = self.findable(&catalog, window, cx);
         if !catalog.has_document {
             return (
                 catalog.workspace.into_iter().map(Node::Tool).collect(),
-                groups,
+                findable,
             );
         }
 
@@ -881,11 +857,6 @@ impl Viewer {
                 rows,
             })
         };
-        let annotate_section = section(
-            "mobile.annotate",
-            "ph:pen-nib",
-            nodes(vec![catalog.annotate.clone()]),
-        );
         let sections = [
             section("menu.file", "ph:file", nodes(vec![catalog.file])),
             section(
@@ -897,46 +868,28 @@ impl Viewer {
             section("menu.view", "ph:eye", nodes(catalog.view)),
         ];
 
-        let mut primary: Vec<Node> = catalog.sidebar.into_iter().map(Node::Tool).collect();
-        let workspace_tools = catalog.workspace;
-        let workspace_rows = if compact {
-            primary.extend(
-                workspace_tools
-                    .into_iter()
-                    .filter(|tool| matches!(tool.item.value, Choice::SplitView))
-                    .map(Node::Tool),
-            );
-            None
-        } else {
-            let mut rows: Vec<Node> = workspace_tools.into_iter().map(Node::Tool).collect();
-            rows.insert(0, Node::Heading(workspace_label));
-            Some(rows)
-        };
-        primary.extend(annotate_section.map(|section| {
-            if !compact {
-                return section;
-            }
-            Node::Annotate {
+        let split = (catalog.workspace.into_iter())
+            .filter(|tool| matches!(tool.item.value, Choice::SplitView));
+        let mut primary: Vec<Node> = (catalog.sidebar.into_iter().chain(split))
+            .map(Node::Tool)
+            .collect();
+        if !catalog.annotate.is_empty() {
+            primary.push(Node::Annotate {
                 label: text(cx, "mobile.annotate"),
                 disabled: catalog.annotate.iter().all(|tool| tool.item.disabled),
-            }
-        }));
+            });
+        }
         let mut scan_rows: Vec<Node> = catalog.scan.into_iter().map(Node::Tool).collect();
         if !scan_rows.is_empty() {
             scan_rows.insert(0, Node::Heading(text(cx, "toolbar.scanAndOcr")));
         }
         let mut root = Vec::new();
-        let mut groups_of_rows = vec![
+        for rows in [
             save.into_iter().map(Node::Tool).collect(),
             primary,
             scan_rows,
             sections.into_iter().flatten().collect(),
-        ];
-        if let Some(rows) = workspace_rows {
-            groups_of_rows.push(rows);
-        }
-        for rows in groups_of_rows {
-            let rows: Vec<Node> = rows;
+        ] {
             if rows.is_empty() {
                 continue;
             }
@@ -946,7 +899,7 @@ impl Viewer {
             root.extend(rows);
         }
 
-        (root, groups)
+        (root, findable)
     }
 
     fn more_tools_document_summary(&self, cx: &App) -> (Option<String>, Option<String>) {
@@ -984,8 +937,30 @@ impl Viewer {
         (Some(title), details)
     }
 
+    /// Runs the highlighted (or first enabled) list row directly from search,
+    /// matching the wide searchable `…` menu.
+    fn more_tools_commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let Some(dialog) = &self.controls.dialog else {
+                return;
+            };
+            let Panel::MoreTools(sheet) = &dialog.panel else {
+                return;
+            };
+            let rows = sheet.rows();
+            let enabled = MoreToolsDialog::enabled_indices(&rows);
+            enabled
+                .contains(&dialog.selected)
+                .then_some(dialog.selected)
+                .or_else(|| enabled.first().copied())
+        };
+        if let Some(target) = target {
+            self.more_tools_activate_row(target, window, cx);
+        }
+    }
+
     /// Moves focus from the search input into the first or last enabled list
-    /// row without executing any command (`CompactTaskMenu.vue::handleSearchKeydown`).
+    /// row without executing any command.
     fn more_tools_focus_list(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let dialog_focus = {
             let Some(dialog) = &mut self.controls.dialog else {
@@ -999,7 +974,8 @@ impl Viewer {
             let Some(&target) = (if last {
                 enabled.last()
             } else {
-                enabled.first()
+                // The first result has the mark while the reader types.
+                (enabled.get(usize::from(sheet.filtering()))).or(enabled.first())
             }) else {
                 return;
             };
@@ -1159,8 +1135,12 @@ impl Viewer {
                 self.more_tools_cancel_search(window, cx);
                 return true;
             }
-            if matches!(key, "down" | "enter" | "end") && plain && !event.is_held {
+            if matches!(key, "down" | "end") && plain && !event.is_held {
                 self.more_tools_focus_list(key == "end", window, cx);
+                return true;
+            }
+            if key == "enter" && plain && !event.is_held {
+                self.more_tools_commit_search(window, cx);
                 return true;
             }
             if key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -1270,7 +1250,7 @@ impl Viewer {
         };
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = &active.strings;
         let in_section = !sheet.path.is_empty();
         let filtering = sheet.filtering();
@@ -1288,19 +1268,6 @@ impl Viewer {
 
         let dismiss_viewer = cx.entity().downgrade();
         let viewport = window.viewport_size();
-        let overlay = |modal| {
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .relative()
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .child(modal),
-                ),
-            )
-            .with_priority(100)
-            .into_any_element()
-        };
         let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
         let modal = ui::Dialog::new(&dialog.focus, title.clone())
             .width(SHEET_WIDTH)
@@ -1372,7 +1339,7 @@ impl Viewer {
                     }))
                     .on_action(cx.listener(|viewer, _: &CommitSearch, window, cx| {
                         cx.stop_propagation();
-                        viewer.more_tools_focus_list(false, window, cx);
+                        viewer.more_tools_commit_search(window, cx);
                     }))
                     .on_action(cx.listener(|viewer, _: &CancelSearch, window, cx| {
                         cx.stop_propagation();
@@ -1397,13 +1364,16 @@ impl Viewer {
                 div()
                     .id("more-tools-empty")
                     .message(Voice::Status, empty_text.clone())
+                    .flex()
+                    .items_center()
+                    .mt(ui::focus_ring_bleed(scale))
+                    .min_h(px(row_height * scale))
                     .px(inset)
-                    .py(px(tokens::SPACE_9XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .text_size(px(text_size * scale))
                     .text_color(theme.muted)
                     .child(empty_text),
             );
-            return overlay(modal.child(body));
+            return modal.child(body).into_any_element();
         }
 
         // Read out, not drawn: a drawn count would push the list down as the reader types.
@@ -1485,8 +1455,6 @@ impl Viewer {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&sheet.list_scroll)
             .pt(if in_section && !compact {
                 px(tokens::SPACE_3XL * scale).max(ui::focus_ring_bleed(scale))
             } else {
@@ -1529,6 +1497,7 @@ impl Viewer {
                 DisplayRow::Action {
                     id,
                     label,
+                    note,
                     icon,
                     checked,
                     kind,
@@ -1537,7 +1506,8 @@ impl Viewer {
                     target,
                 } => {
                     let is_submenu = matches!(target, RowTarget::Submenu(_));
-                    let selected = list_focused && !disabled && dialog.selected == index;
+                    let selected =
+                        (list_focused || filtering) && !disabled && dialog.selected == index;
                     let text_color = if primary { theme.primary } else { theme.text };
                     let icon_color = theme.muted;
                     let mut el = div()
@@ -1548,6 +1518,7 @@ impl Viewer {
                             Kind::Radio => Role::MenuItemRadio,
                         })
                         .aria_label(label.clone())
+                        .when(!note.is_empty(), |s| s.aria_description(note.clone()))
                         .when(kind != Kind::Plain, |s| {
                             s.aria_toggled(if checked {
                                 Toggled::True
@@ -1566,9 +1537,8 @@ impl Viewer {
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .text_size(px(text_size * scale))
                         .text_color(text_color)
-                        .when(selected, |s| {
-                            s.bg(theme.raised.hover).aria_active_descendant()
-                        })
+                        .when(selected, |s| s.bg(theme.raised.hover))
+                        .when(selected && list_focused, |s| s.aria_active_descendant())
                         .when(disabled, |s| {
                             s.opacity(tokens::OPACITY_DISABLED)
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1597,7 +1567,17 @@ impl Viewer {
                     } else if has_icons {
                         el = el.child(div().size(px(icon_size * scale)).flex_none());
                     }
-                    el = el.child(div().flex_1().min_w_0().whitespace_normal().child(label));
+                    el = el.child(
+                        ui::menu::label_with_note(
+                            label.into(),
+                            note,
+                            text_size,
+                            scale,
+                            theme.muted,
+                            window,
+                        )
+                        .whitespace_normal(),
+                    );
                     if checked {
                         el = el.child(
                             svg()
@@ -1621,39 +1601,10 @@ impl Viewer {
         }
 
         // The summary sits above the scrolling rows, which keep their own indices.
-        let list = ui::vertical_scrollbar(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(list),
-            &sheet.list_scroll,
-        );
-        overlay(modal.child(body.children(summary).child(list)))
-    }
-}
-
-#[cfg(test)]
-impl Viewer {
-    pub(in crate::viewport) fn more_tools_action_disabled(
-        &self,
-        action: Action,
-        window: &Window,
-        cx: &App,
-    ) -> Option<bool> {
-        let (_, groups) = self.more_tools_contents(false, window, cx);
-        groups
-            .iter()
-            .flat_map(|g| &g.tools)
-            .find(|t| {
-                matches!(
-                    t.item.value,
-                    Choice::Command { action: a, .. } if a == action
-                )
-            })
-            .map(|t| t.item.disabled)
+        let list = ui::scroll_area(list, &sheet.list_scroll);
+        modal
+            .child(body.children(summary).child(list))
+            .into_any_element()
     }
 }
 
@@ -1666,14 +1617,6 @@ mod tests {
     fn fold_label_is_case_and_diacritic_insensitive() {
         assert_eq!(fold_label("Plus d’outils"), "plus d’outils");
         assert_eq!(fold_label("Más herramientas"), "mas herramientas");
-        assert!(tokens_match(
-            &["mas".into(), "herr".into()],
-            "Más herramientas"
-        ));
-        assert!(!tokens_match(
-            &["ocr".into(), "print".into()],
-            "Recognize Text"
-        ));
     }
 
     fn open_compact(
@@ -2205,8 +2148,8 @@ mod tests {
                     (1, [false, false, false, false]),
                     (count, [false, false, false, true]),
                 ] {
-                    viewer.rail.selection.pages = (1..=selected).collect();
-                    let (_, groups) = viewer.more_tools_contents(false, window, cx);
+                    viewer.rail.selection.set(1..=selected);
+                    let tools = viewer.more_tools_catalog(false, window, cx).page;
                     let disabled = [
                         Action::RotatePagesClockwise,
                         Action::RotatePagesCounterclockwise,
@@ -2214,14 +2157,16 @@ mod tests {
                         Action::DeletePages,
                     ]
                     .map(|action| {
-                        groups.iter().flat_map(|group| &group.tools).find(|tool| {
-                            matches!(tool.item.value, Choice::Command { action: row, .. } if row == action)
-                        }).expect("page command is present").item.disabled
+                        (tools
+                            .iter()
+                            .find(|tool| tool.item.value.action() == Some(action)))
+                        .expect("page command is present")
+                        .item
+                        .disabled
                     });
                     assert_eq!(disabled, expected, "{selected} selected pages");
-                    let crop_pages = groups
+                    let crop_pages = tools
                         .iter()
-                        .flat_map(|group| &group.tools)
                         .find_map(|tool| match &tool.item.value {
                             Choice::Command {
                                 action: Action::Reader(Command::Crop),
@@ -2259,7 +2204,12 @@ mod tests {
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
-        for (words, first) in [("recognize", "cmd:ocr"), ("scan", "cmd:scan-cleanup")] {
+        for (words, first) in [
+            ("recognize", "cmd:ocr"),
+            ("ocr", "cmd:ocr"),
+            ("docx", "cmd:export-docx"),
+            ("scan", "cmd:scan-cleanup"),
+        ] {
             cx.update(|window, cx| {
                 let search = sheet(view.read(cx)).search.clone();
                 search.update(cx, |search, cx| search.clear(window, cx));
@@ -2317,22 +2267,8 @@ mod tests {
             });
         });
 
-        // Pressing Enter in the search input dispatches CommitSearch, which moves
-        // focus to the first list row without executing the command.
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.read_with(cx, |viewer, _| {
-                assert_eq!(
-                    viewer.controls.dialog_kind(),
-                    Some("more-tools"),
-                    "Enter in search input must move to results, never run a command directly"
-                );
-                assert_eq!(viewer.continuous, before_continuous);
-            });
-        });
-
-        // Second Enter (now focused on the list) runs Continuous Scroll and closes the sheet.
+        // Pressing Enter in the search input runs the top match immediately,
+        // matching the wide searchable `…` menu.
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -2340,8 +2276,29 @@ mod tests {
                 assert_eq!(viewer.controls.dialog_kind(), None);
                 assert_ne!(
                     viewer.continuous, before_continuous,
-                    "activating the More tools row must execute the exact same command as the menu"
+                    "Enter in narrow More tools search must run the top match directly"
                 );
+            });
+        });
+
+        // Reopen, filter again, and verify Down still moves focus to the list without executing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let after_first = cx.read(|cx| view.read(cx).continuous);
+        cx.simulate_input("Continuous Scroll");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.read_with(cx, |viewer, _| {
+                assert_eq!(viewer.controls.dialog_kind(), Some("more-tools"));
+                assert_eq!(viewer.continuous, after_first);
             });
         });
 
@@ -2466,34 +2423,88 @@ mod tests {
     }
 
     #[gpui::test]
-    fn more_tools_search_ranks_direct_item_before_section_only_matches(
+    fn every_enabled_menu_command_is_found_by_its_label_and_words_come_first(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-rank", cx);
-        cx.simulate_resize(gpui::size(px(600.), px(900.)));
+        fn items(entries: Vec<ui::MenuEntry<Choice>>) -> Vec<ui::MenuItem<Choice>> {
+            (entries.into_iter())
+                .flat_map(|entry| match entry {
+                    ui::MenuEntry::Item(item) => vec![item],
+                    ui::MenuEntry::Submenu { entries, .. } => items(entries),
+                    _ => Vec::new(),
+                })
+                .collect()
+        }
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-find", cx);
         cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let (_, findable) = viewer.more_tools_wide_menu(window, cx);
+            let search = Some(Action::SearchCommands);
+            let menu: Vec<_> = items(viewer.app_menu_entries(window, cx))
+                .into_iter()
+                .filter(|item| !item.disabled && item.value.action() != search)
+                .collect();
+            assert!(menu.len() > 40);
+            for item in menu {
+                let found = find(&findable, &item.label);
+                assert!(
+                    found.iter().any(|row| row.label == item.label),
+                    "{}",
+                    item.label
+                );
+            }
+            let labels = |query| -> Vec<String> {
+                (find(&findable, query).iter())
+                    .map(|row| row.label.to_string())
+                    .collect()
+            };
+            assert_eq!(labels("tas"), ["Task Manager"]);
+            let found = labels("ta");
+            assert_eq!(found[0], "Task Manager");
+            assert!(found.iter().any(|label| label == "New Tab"), "{found:?}");
+            for query in ["t", "ta"] {
+                let found = labels(query);
+                assert!(!found.iter().any(|row| row.contains("Rotate")), "{found:?}");
+            }
+            assert!(labels("otate").iter().all(|row| row.contains("Rotate")));
+            assert!(labels("annotate").iter().any(|row| row == "Highlight"));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn nothing_moves_while_the_reader_types_in_search_tools(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-still", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
             view.update(cx, |viewer, cx| {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
             });
         });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        // "File" names Open File and Combine Files themselves, and the File group: its other
-        // commands follow as related matches.
-        cx.simulate_input("File");
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            let rows = sheet(view.read(cx)).row_ids();
-            let at = |id: &str| rows.iter().position(|row| row == id);
-            assert!(
-                at("cmd:save").is_some() && at("cmd:print").is_some(),
-                "{rows:?}"
-            );
-            assert!(at("cmd:save") < at("cmd:open-file"), "{rows:?}");
-        });
-
+        let places = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let first = (cx.debug_bounds("menu-rich-row-0"))
+                .or_else(|| cx.debug_bounds("menu-search-empty"));
+            ["menu-rich-panel", "menu-search-header"]
+                .map(|id| cx.debug_bounds(id).unwrap())
+                .into_iter()
+                .chain(first)
+                .collect::<Vec<_>>()
+        };
+        let opened = places(cx);
+        assert_eq!(opened.len(), 3);
+        for letter in ["t", "a", "s", "k"] {
+            cx.simulate_input(letter);
+            assert_eq!(places(cx), opened, "after {letter}");
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(places(cx), opened, "cleared");
+        cx.simulate_input("qqqq");
+        assert_eq!(places(cx), opened, "nothing found");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -2,6 +2,8 @@
 //! plus sorting and merging physical pages or inclusive spans into runs.
 //! Parsing policies for comma lists belong to the callers.
 
+use crate::shell::catalog::Strings;
+
 /// The two ends in the order typed, each within `1..=total`.
 pub fn ends(text: &str, total: u32) -> Option<(u32, u32)> {
     let page = |text: &str| {
@@ -66,6 +68,30 @@ pub fn format_runs(
         }
     }
     out
+}
+
+/// What a notice says of `pages`: at most `limit` runs (`2, 4–6`), and how many pages they name.
+pub fn listed(pages: &[u32], limit: usize, strings: &Strings) -> (String, usize) {
+    let mut runs = runs(pages.iter().copied());
+    runs.truncate(limit);
+    let named = runs
+        .iter()
+        .map(|&(first, last)| (last - first) as usize + 1);
+    let named = named.sum();
+    let text = format_runs(runs, "–", ", ", |n| strings.format_uint(u64::from(n)));
+    (format!("\u{2068}{text}\u{2069}"), named)
+}
+
+/// As `listed`, with the number of the other pages when there are `total`.
+pub fn listed_of(pages: &[u32], total: usize, strings: &Strings) -> String {
+    let (listed, named) = listed(pages, 20, strings);
+    if named >= total {
+        return listed;
+    }
+    strings
+        .text("scanCleanup.sourceTextOmittedMorePages")
+        .replace("{pages}", &listed)
+        .replace("{remaining}", &strings.format_uint((total - named) as u64))
 }
 
 #[cfg(test)]

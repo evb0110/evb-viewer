@@ -380,7 +380,14 @@
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('errors.runtime.details') }}</summary>
+                        <summary>
+                            <span>{{ t('errors.runtime.details') }}</span>
+                            <AppIcon
+                                name="i-ph-caret-right"
+                                class="preview-error-disclosure-caret"
+                                aria-hidden="true"
+                            />
+                        </summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -482,7 +489,14 @@
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('errors.runtime.details') }}</summary>
+                        <summary>
+                            <span>{{ t('errors.runtime.details') }}</span>
+                            <AppIcon
+                                name="i-ph-caret-right"
+                                class="preview-error-disclosure-caret"
+                                aria-hidden="true"
+                            />
+                        </summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -2738,6 +2752,58 @@ watch(
 @media (hover: none) {
     :deep(.content-handle::after) {
         opacity: 1;
+    }
+}
+
+.preview-error-disclosure {
+    font-size: var(--app-text-size-body-sm);
+    text-align: center;
+}
+
+.preview-error-detail {
+    text-align: start;
+}
+
+.preview-error-disclosure > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    border-radius: var(--app-radius-md);
+    color: var(--app-text-toned);
+    cursor: pointer;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-semibold);
+    list-style: none;
+}
+
+.preview-error-disclosure > summary::-webkit-details-marker {
+    display: none;
+}
+
+.preview-error-disclosure > summary:hover {
+    color: var(--app-text);
+}
+
+.preview-error-disclosure > summary:focus-visible {
+    outline: var(--app-hairline-height) solid var(--app-primary);
+    outline-offset: var(--app-space-xs);
+}
+
+.preview-error-disclosure-caret {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    flex: none;
+    color: var(--app-text-dimmed);
+    transition: transform var(--app-transition-standard);
+}
+
+.preview-error-disclosure[open] .preview-error-disclosure-caret {
+    transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .preview-error-disclosure-caret {
+        transition: none;
     }
 }
 

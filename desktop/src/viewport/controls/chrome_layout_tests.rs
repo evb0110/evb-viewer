@@ -539,7 +539,7 @@ fn settled_chrome_controls_fit() {
                             "scan-title",
                             "scan-status",
                             "scan-advanced",
-                            "scan-cleanup",
+                            "scan-run-button",
                         ],
                         &case,
                         &mut failures,
@@ -621,11 +621,13 @@ fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures
                 [(480., 1.25, 200.), (640., 0.9, 240.), (1920., 1.1, 490.)]
             {
                 cx.simulate_window_resize(handle, size(px(width), px(800.)));
-                let sidebar = cx.update(|window, cx| {
+                cx.update(|_, cx| {
                     let active = &mut cx.global_mut::<Settings>().active;
                     active.strings = strings.clone();
                     active.set_scale_override_for_test(Some(scale));
                     active.sidebar_width = sidebar_width;
+                });
+                let sidebar = cx.update(|window, cx| {
                     window.draw(cx).clear(cx);
                     view.read(cx).sidebar_bounds.clone()
                 });

@@ -6,7 +6,8 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{bidi_text, mono_font, tokens, tooltip::tooltip_body};
+use crate::ui::{Heading as _, bidi_text, tokens, tooltip::tooltip_view};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
@@ -15,9 +16,8 @@ use gpui::{
 };
 use gpui_component::{
     highlighter::HighlightTheme,
-    scroll::{ScrollableElement as _, ScrollableMask},
+    scroll::ScrollableMask,
     text::{MarkdownExtensions, MarkdownNode, TextView, TextViewStyle, markdown_ast},
-    tooltip::Tooltip,
 };
 use std::{
     borrow::Cow,
@@ -822,6 +822,7 @@ struct ParsedTable {
 
 #[derive(Clone, Debug)]
 struct ParsedHeading {
+    heading_key: usize,
     depth: u8,
     inline: ParsedInline,
 }
@@ -925,14 +926,52 @@ fn parse_inline(nodes: &[markdown_ast::Node], max_page: usize) -> ParsedInline {
     }
 }
 
+/// What a link says under the pointer: the page it goes to, or its address.
+fn link_label(url: &SharedString, page_links: Option<&PageLinks>, cx: &App) -> SharedString {
+    let Some(page) = parse_page_link(url) else {
+        return url.clone();
+    };
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return format!("Go to page {page}").into();
+    };
+    let strings = &settings.active.strings;
+    let ordinal = strings.format_uint(page as u64);
+    let shown = match page_links.and_then(|links| links.target.labels.label(page)) {
+        Some(printed) if printed != page.to_string() => format!("{printed} ({ordinal})"),
+        _ => ordinal,
+    };
+    strings
+        .text("documentSourceSidebar.goToPage")
+        .replace("{page}", &shown)
+        .into()
+}
+
+fn open_link(
+    url: &SharedString,
+    page_links: Option<&PageLinks>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(page) = parse_page_link(url) {
+        if let Some(links) = page_links
+            && page <= links.target.page_count
+        {
+            (links.on_click)(page, window, cx);
+        }
+    } else if let Some(valid) = approved_url(url) {
+        cx.open_url(valid.as_str());
+    }
+}
+
+/// Text with links, or from right to left. The element that holds it needs an id.
 fn styled_inline(
     inline: &ParsedInline,
     theme: Theme,
-    dark: bool,
     base_bold: bool,
     page_links: Option<PageLinks>,
+    cx: &App,
 ) -> AnyElement {
-    let palette = crate::ui::contrast::palette(dark);
+    let palette = crate::ui::contrast::palette(Look::of(cx).dark);
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
     let highlights: Vec<(Range<usize>, HighlightStyle)> = inline
         .runs
@@ -957,24 +996,24 @@ fn styled_inline(
             (range.clone(), highlight)
         })
         .collect();
-    if bidi_text::has_rtl(&inline.text) {
-        let mut el = bidi_text::BidiText::new(inline.text.clone()).with_highlights(highlights);
-        if !inline.links.is_empty() {
-            el = el.with_links(inline.links.clone(), move |url, window, cx| {
-                if let Some(page) = parse_page_link(url.as_str()) {
-                    if let Some(links) = &page_links
-                        && page <= links.target.page_count
-                    {
-                        (links.on_click)(page, window, cx);
-                    }
-                    return;
-                }
-                if let Some(valid) = approved_url(url.as_str()) {
-                    cx.open_url(valid.as_str());
-                }
+    let rtl = bidi_text::has_rtl(&inline.text);
+    if rtl || !inline.links.is_empty() {
+        let links = inline
+            .links
+            .iter()
+            .map(|(range, url)| bidi_text::TextLink {
+                range: range.clone(),
+                url: url.clone(),
+                tooltip: link_label(url, page_links.as_ref(), cx),
+            })
+            .collect();
+        let el = bidi_text::BidiText::new(inline.text.clone())
+            .with_highlights(highlights)
+            .with_links(links, move |url, window, cx| {
+                open_link(url, page_links.as_ref(), window, cx)
             });
-        }
-        return el.selectable().into_any_element();
+        // The block around other text is selected as a whole.
+        return if rtl { el.selectable() } else { el }.into_any_element();
     }
     StyledText::new(inline.text.clone())
         .with_highlights(highlights)
@@ -1081,6 +1120,11 @@ fn parse_custom_block(
                 .map_or_else(|| inline.text.to_string(), str::to_owned);
             let text = inline.text.clone();
             let parsed = ParsedHeading {
+                heading_key: heading
+                    .position
+                    .as_ref()
+                    .map_or(0, |pos| pos.start.offset)
+                    .saturating_add(cx.offset()),
                 depth: heading.depth,
                 inline,
             };
@@ -1103,12 +1147,11 @@ fn render_code_block(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);
-    let mono = mono_font(cx);
+    let mono = look.mono;
 
     let block_key = data.block_key;
     let is_copied = copied_block == Some(block_key);
@@ -1138,14 +1181,14 @@ fn render_code_block(
         .items_center()
         .justify_between()
         .w_full()
-        .min_h(super::font_px(cx, tokens::CONTROL_HEIGHT_XS))
+        .min_h(look.font_px(tokens::CONTROL_HEIGHT_XS))
         .px(px(tokens::SPACE_3XL))
         .pt(px(tokens::SPACE_XS))
         .child(
             div()
                 .debug_selector(|| "markdown-code-lang".to_owned())
                 .pl(px(tokens::SPACE_SM))
-                .text_size(super::font_px(cx, tokens::TEXT_SIZE_MICRO))
+                .text_size(look.font_px(tokens::TEXT_SIZE_MICRO))
                 .text_color(theme.muted)
                 .child(data.lang.clone().unwrap_or_default()),
         )
@@ -1176,6 +1219,7 @@ fn render_code_block(
         );
 
     let body_scroll = div()
+        .id(("md-code-body", view_key ^ block_key as u64))
         .debug_selector(|| "markdown-code-body".to_owned())
         .relative()
         .w_full()
@@ -1197,7 +1241,7 @@ fn render_code_block(
                         .pt(px(tokens::SPACE_SM))
                         .pb(px(tokens::SPACE_12XL))
                         .font_family(mono)
-                        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
                         .line_height(relative(tokens::LINE_HEIGHT_BODY))
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1209,7 +1253,7 @@ fn render_code_block(
                 "markdown-code-mask-{view_key}-{block_key}"
             ))),
         )
-        .horizontal_scrollbar(&scroll_handle);
+        .child(super::scrollbar::overlay(&scroll_handle, Axis::Horizontal));
 
     div()
         .debug_selector(|| "markdown-code-block".to_owned())
@@ -1232,9 +1276,8 @@ fn render_table_block(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let header_rule = theme.dimmed.opacity(0.55);
     let col_count = data
@@ -1260,6 +1303,7 @@ fn render_table_block(
             tokens::SPACE_9XL
         };
         let mut box_el = div()
+            .id(("cell", col_ix))
             .flex()
             .flex_1()
             .min_w(px(64.0))
@@ -1274,7 +1318,7 @@ fn render_table_block(
                 div()
                     .min_w_0()
                     .whitespace_normal()
-                    .child(styled_inline(inline, theme, dark, is_header, None)),
+                    .child(styled_inline(inline, theme, is_header, None, cx)),
             );
         }
         box_el
@@ -1285,12 +1329,13 @@ fn render_table_block(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text);
 
     if !data.header.is_empty() {
         let mut head_row = div()
+            .id("header")
             .debug_selector(|| "markdown-table-header".to_owned())
             .flex()
             .flex_row()
@@ -1324,6 +1369,7 @@ fn render_table_block(
     }
 
     div()
+        .id(("md-table-body", view_key ^ data.table_key as u64))
         .debug_selector(|| "markdown-table".to_owned())
         .relative()
         .w_full()
@@ -1346,30 +1392,31 @@ fn render_table_block(
                 data.table_key
             ))),
         )
-        .horizontal_scrollbar(&scroll_handle)
+        .child(super::scrollbar::overlay(&scroll_handle, Axis::Horizontal))
 }
 
-fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
-    let theme = Theme::new(dark);
+fn render_heading_block(data: &ParsedHeading, view_key: u64, cx: &App) -> impl IntoElement {
+    let look = Look::of(cx);
+    let theme = Theme::new(look.dark);
     let size = match data.depth {
         1 => tokens::TEXT_SIZE_TITLE_LG,
         2 => tokens::TEXT_SIZE_TITLE_MD,
         _ => tokens::TEXT_SIZE_BODY,
     };
     div()
+        .id(("markdown-heading", view_key ^ data.heading_key as u64))
+        .heading(usize::from(data.depth))
+        .aria_label(data.inline.text.clone())
         .debug_selector(|| format!("markdown-heading-h{}", data.depth))
         .w_full()
         .min_w_0()
         .pt(px(tokens::SPACE_15XL))
-        .text_size(super::font_px(cx, size))
+        .text_size(look.font_px(size))
         .line_height(relative(tokens::LINE_HEIGHT_SNUG))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .whitespace_normal()
-        .child(styled_inline(&data.inline, theme, dark, true, None))
+        .child(styled_inline(&data.inline, theme, true, None, cx))
 }
 
 fn text_view_style(cx: &App, dark: bool, mono: &'static str) -> TextViewStyle {
@@ -1381,10 +1428,10 @@ fn text_view_style(cx: &App, dark: bool, mono: &'static str) -> TextViewStyle {
         .border_color(theme.border)
         .bg(rgba(palette.bg_muted))
         .font_family(mono)
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM));
+        .text_size(Look::of(cx).font_px(tokens::TEXT_SIZE_BODY_SM));
     TextViewStyle {
         paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
-        heading_base_font_size: super::font_px(cx, tokens::TEXT_SIZE_BODY),
+        heading_base_font_size: Look::of(cx).font_px(tokens::TEXT_SIZE_BODY),
         highlight_theme: if super::contrast::is_dark(dark) {
             HighlightTheme::default_dark()
         } else {
@@ -1413,16 +1460,15 @@ pub fn markdown(
     page_links: Option<PageLinks>,
     cx: &App,
 ) -> impl IntoElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let look = Look::of(cx);
+    let dark = look.dark;
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);
-    let mono = mono_font(cx);
+    let mono = look.mono;
 
     let inline_code = StyleRefinement::default()
         .font_family(mono)
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY_SM))
         .bg(rgba(palette.bg_accented))
         .rounded(px(tokens::RADIUS_XS))
         .px(px(tokens::SPACE_SM));
@@ -1436,11 +1482,6 @@ pub fn markdown(
     let view_key = hasher.finish();
 
     let max_page = page_links.as_ref().map_or(0, |pl| pl.target.page_count);
-    let tooltip_labels = page_links
-        .as_ref()
-        .map(|pl| pl.target.labels.clone())
-        .unwrap_or_default();
-    let click_page_links = page_links;
 
     let extensions = MarkdownExtensions::default()
         .raw_html(false)
@@ -1470,20 +1511,19 @@ pub fn markdown(
             let Some(data) = node.data::<ParsedHeading>() else {
                 return div().into_any_element();
             };
-            render_heading_block(data, cx).into_any_element()
+            render_heading_block(data, view_key, cx).into_any_element()
         })
         .parser_revision(2);
 
     let native = |id: ElementId, text: SharedString| {
-        let tooltip_labels = tooltip_labels.clone();
-        let click_page_links = click_page_links.clone();
+        let (label_links, click_links) = (page_links.clone(), page_links.clone());
         TextView::markdown(id, text)
             .selectable(true)
             .markdown_extensions(extensions.clone())
             .style(text_view_style(cx, dark, mono))
             .inline_code_style(inline_code.clone())
             .blockquote_style(blockquote.clone())
-            .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
+            .text_size(look.font_px(tokens::TEXT_SIZE_BODY))
             .line_height(relative(tokens::LINE_HEIGHT_BODY))
             .text_color(theme.text)
             .link(move |link, _| {
@@ -1492,42 +1532,12 @@ pub fn markdown(
                 }
                 approved_url(link.url.as_str()).map(|_| link.clone())
             })
-            .link_tooltip(move |url, window, cx| {
-                let label: SharedString = if let Some(page) = parse_page_link(url.as_str()) {
-                    cx.try_global::<Settings>()
-                        .map(|settings| {
-                            let strings = &settings.active.strings;
-                            let ordinal = strings.format_uint(page as u64);
-                            let shown = match tooltip_labels.label(page) {
-                                Some(printed) if printed != page.to_string() => {
-                                    format!("{printed} ({ordinal})")
-                                }
-                                _ => ordinal,
-                            };
-                            strings
-                                .text("documentSourceSidebar.goToPage")
-                                .replace("{page}", &shown)
-                        })
-                        .unwrap_or_else(|| format!("Go to page {page}"))
-                        .into()
-                } else {
-                    url.clone()
-                };
-                Tooltip::element(move |_, cx| tooltip_body(label.clone(), "".into(), "".into(), cx))
-                    .build(window, cx)
+            .link_tooltip(move |url, _, cx| {
+                let label = link_label(url, label_links.as_ref(), cx);
+                tooltip_view(label, "", "", cx)
             })
             .on_link_click(move |url, _, window, cx| {
-                if let Some(page) = parse_page_link(url.as_str()) {
-                    if let Some(links) = &click_page_links
-                        && page <= links.target.page_count
-                    {
-                        (links.on_click)(page, window, cx);
-                    }
-                    return;
-                }
-                if let Some(valid) = approved_url(url.as_str()) {
-                    cx.open_url(valid.as_str());
-                }
+                open_link(url, click_links.as_ref(), window, cx)
             })
             .into_any_element()
     };
@@ -1545,7 +1555,7 @@ pub fn markdown(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
+        .text_size(look.font_px(tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
         .gap(px(tokens::SPACE_SM));
@@ -1561,13 +1571,7 @@ pub fn markdown(
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
-                .child(styled_inline(
-                    &inline,
-                    theme,
-                    dark,
-                    false,
-                    click_page_links.clone(),
-                )),
+                .child(styled_inline(&inline, theme, false, page_links.clone(), cx)),
         );
         start = range.end;
     }
@@ -2286,6 +2290,70 @@ mod tests {
         visual.simulate_event(gpui::KeyUpEvent { keystroke });
         visual.run_until_parked();
         assert_eq!(*jumped.lock().unwrap(), vec![5, 3, 5]);
+    }
+
+    #[gpui::test]
+    fn links_in_headings_tables_and_rtl_text_open_by_click_and_by_key(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+        });
+        let (_, visual) = cx.add_window_view(move |_, _| Host {
+            source: "## See [one](https://example.org/1)\n\n\
+                     | [two](https://example.org/2) | [three](https://example.org/3) |\n\
+                     | --- | --- |\n\
+                     | plain | text |\n\n\
+                     שלום [four](https://example.org/4)"
+                .into(),
+            copied_block: None,
+            on_copy: None,
+            page_links: None,
+        });
+        visual.simulate_accessibility_activation();
+        let mut lines: Vec<gpui::Bounds<gpui::Pixels>> = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            let role = |role: &str| {
+                let mut labels: Vec<_> = nodes
+                    .values()
+                    .filter(|node| node["aria"]["role"] == role)
+                    .map(|node| node["aria"]["label"].as_str().unwrap().to_owned())
+                    .collect();
+                labels.sort();
+                labels
+            };
+            assert_eq!(role("Heading"), ["See one"]);
+            assert_eq!(role("Link"), ["four", "one", "three", "two"]);
+            let scale = window.scale_factor();
+            let lines = window.painted_underlines().into_iter();
+            lines
+                .map(|line| line.bounds.map(|value| px(value.0 / scale)))
+                .collect()
+        });
+        lines.sort_by(|a, b| {
+            let key = |line: &gpui::Bounds<gpui::Pixels>| {
+                (f32::from(line.top()).round(), f32::from(line.left()))
+            };
+            key(a).partial_cmp(&key(b)).unwrap()
+        });
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        for (line, page) in lines.iter().zip(1..) {
+            let at = gpui::point(line.center().x, line.top() - px(4.));
+            visual.simulate_click(at, gpui::Modifiers::none());
+            let opened = visual.opened_url();
+            assert_eq!(opened, Some(format!("https://example.org/{page}")));
+        }
+        visual.update(|window, cx| window.blur(cx));
+        for page in 1..=4 {
+            visual.update(|window, cx| {
+                window.focus_next(cx);
+                window.draw(cx).clear(cx);
+            });
+            crate::ui::press::activate_key(visual, "enter");
+            let opened = visual.opened_url();
+            assert_eq!(opened, Some(format!("https://example.org/{page}")));
+        }
     }
 
     #[test]

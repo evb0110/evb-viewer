@@ -60,43 +60,7 @@ fn auto_scale(display: f32) -> f32 {
 
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
-/// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
-pub enum ViewMode {
-    #[default]
-    Single,
-    Facing,
-    FacingFirstSingle,
-}
-
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
-impl ViewMode {
-    pub const ALL: [Self; 3] = [Self::Single, Self::Facing, Self::FacingFirstSingle];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Single => "single",
-            Self::Facing => "facing",
-            Self::FacingFirstSingle => "facing-first-single",
-        }
-    }
-
-    pub fn from_json_str(value: &str) -> Option<Self> {
-        match value {
-            "single" => Some(Self::Single),
-            "facing" => Some(Self::Facing),
-            "facing-first-single" => Some(Self::FacingFirstSingle),
-            _ => None,
-        }
-    }
-}
+pub use crate::layout::ViewMode;
 
 /// `tabMemoryPolicy` (`packages/contracts/settings.ts`, handoff 4 for B2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -660,9 +624,6 @@ pub struct Preferences {
     /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
     /// Tests lay out the same on every platform.
     follows_display: bool,
-    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
-    /// Windows draw one at a time, so each gets the size for its own display.
-    display_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -788,20 +749,20 @@ impl Preferences {
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
             follows_display: cfg!(all(windows, not(test))),
-            display_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
     }
 
-    pub fn scale(&self) -> f32 {
+    pub fn size(&self) -> evb_ui::look::Size {
+        use evb_ui::look::Size;
         #[cfg(test)]
         if let Some(scale) = self.scale_override {
-            return scale;
+            return Size::Fixed(scale);
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
-            (_, _, scale) => scale,
+            ("auto", ..) if self.follows_display => Size::PerDisplay(auto_scale),
+            (_, _, scale) => Size::Fixed(scale),
         }
     }
 
@@ -1245,7 +1206,6 @@ impl Settings {
         let shown = &store.active;
         let prev_language = shown.strings.language;
         reloaded.active.follows_display = shown.follows_display;
-        reloaded.active.display_scale = shown.display_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
@@ -1303,13 +1263,6 @@ impl Settings {
             consent::record(&mut self.data, false);
         }
         self.pending = true;
-    }
-
-    /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
-    /// own display scale changes is redrawn by GPUI.
-    pub fn follow_display(window: &gpui::Window, cx: &App) {
-        let active = &cx.global::<Self>().active;
-        active.display_scale.set(window.scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]

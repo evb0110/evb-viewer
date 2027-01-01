@@ -1,0 +1,14 @@
+[
+    { "name": "single sheet", "layoutMode": "auto", "layoutOverride": "auto", "cut": null, "classification": "single-uncut-page", "halves": ["full"] },
+    { "name": "two-page sheet", "layoutMode": "auto", "layoutOverride": "auto", "cut": null, "classification": "two-page-spread", "halves": ["left", "right"] },
+    { "name": "sheet with an offcut on the right", "layoutMode": "auto", "layoutOverride": "auto", "cut": null, "classification": "page-with-offcut", "halves": ["left"] },
+    { "name": "sheet not measured yet", "layoutMode": "auto", "layoutOverride": "auto", "cut": null, "classification": null, "halves": null },
+    { "name": "single sheet cut by hand", "layoutMode": "auto", "layoutOverride": "auto", "cut": 0.5, "classification": "single-uncut-page", "halves": ["left", "right"] },
+    { "name": "cut by hand, not measured yet", "layoutMode": "auto", "layoutOverride": "auto", "cut": 0.5, "classification": null, "halves": ["left", "right"] },
+    { "name": "cut by hand, then set to single", "layoutMode": "auto", "layoutOverride": "single", "cut": 0.5, "classification": "two-page-spread", "halves": ["full"] },
+    { "name": "left half kept", "layoutMode": "auto", "layoutOverride": "keep-left", "cut": 0.5, "classification": "two-page-spread", "halves": ["left"] },
+    { "name": "right half kept in a book of two-page sheets", "layoutMode": "force-two-page", "layoutOverride": "keep-right", "cut": null, "classification": "two-page-spread", "halves": ["right"] },
+    { "name": "cut by hand in a book of single sheets", "layoutMode": "force-single", "layoutOverride": "auto", "cut": 0.5, "classification": "two-page-spread", "halves": ["full"] },
+    { "name": "two-page sheet in a book of single sheets", "layoutMode": "force-single", "layoutOverride": "spread", "cut": null, "classification": "two-page-spread", "halves": ["left", "right"] },
+    { "name": "single sheet in a book of two-page sheets", "layoutMode": "force-two-page", "layoutOverride": "auto", "cut": null, "classification": "single-uncut-page", "halves": ["left", "right"] }
+]

@@ -1,10 +1,10 @@
 //! The Attachments tab of the sidebar: the files attached to the document, each to be saved alone or all
 //! into a folder. Nothing here opens one.
 use super::*;
-use crate::output::attachments::{Attachments, Place, Saved};
-use crate::ui::Button;
-use gpui::uniform_list;
-use gpui_component::{Disableable as _, Sizable as _};
+use crate::output::attachments::{Attachments, Place, Saved, save_label};
+use crate::ui::{Button, Press};
+use evb_ui::Look;
+use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
 const ROW_HEIGHT: f32 = 48.0;
@@ -15,19 +15,30 @@ const MAX_ENDING: usize = 16;
 pub(in crate::viewport) type Listed = ui::kept::Kept<(u64, Arc<str>), Attachments>;
 
 impl Viewer {
-    pub(in crate::viewport) fn has_attachments(&self) -> bool {
+    /// The catalog names them, or a page has a paper clip.
+    pub(in crate::viewport) fn has_attachments(&self, cx: &gpui::App) -> bool {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         extras.is_some_and(|(files, _)| files)
+            || self.shared().is_some_and(|doc| {
+                let read = doc.read(cx).inventory();
+                read.is_some_and(|read| read.paper_clips)
+            })
     }
 
-    fn attachments(&self) -> Option<&Listed> {
-        Some(&self.tab.sidebar.as_ref()?.attachments)
+    fn savable_attachments(&self) -> Option<&Attachments> {
+        self.tab
+            .sidebar
+            .as_ref()?
+            .attachments
+            .current()
+            .filter(|_| !self.exporting())
     }
 
     fn read_attachments(&mut self, cx: &mut Context<Self>) {
-        let (Some(doc), Some(listed)) = (&self.document, self.attachments()) else {
+        let (Some(doc), Some(sidebar)) = (&self.document, &self.tab.sidebar) else {
             return;
         };
+        let listed = &sidebar.attachments;
         let key = (doc.id, doc.revision.clone());
         if listed.wanted_key().or(listed.shown_key()) == Some(&key) {
             return;
@@ -59,17 +70,49 @@ impl Viewer {
         );
     }
 
+    /// Makes paper clips, and links to and names of attached files, save them once the list is here.
+    pub(in crate::viewport) fn link_attachments(&mut self, cx: &mut Context<Self>) {
+        if !self.has_attachments(cx) {
+            return;
+        }
+        self.sidebar_mut(cx);
+        self.read_attachments(cx);
+        if let Some(list) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .unwrap()
+            .attachments
+            .current_entry()
+            && let Some(doc) = &mut self.document
+            && *list.0 == (doc.id, doc.revision.clone())
+        {
+            doc.text.link_files(&list.1.files);
+        }
+    }
+
     pub(in crate::viewport) fn attachments_element(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.read_attachments(cx);
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let strings = active.strings.clone();
-        let Some(list) = self.attachments().and_then(|listed| listed.shown()) else {
-            return div().into_any_element();
+        let sidebar = self.tab.sidebar.as_ref().unwrap();
+        let Some(list) = sidebar.attachments.shown() else {
+            return div()
+                .id("attachments-loading")
+                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                .text_color(theme.muted)
+                .when(sidebar.attachments.waiting_shown(), |d| {
+                    let text = strings.text("common.loading").to_owned();
+                    d.message(Voice::Status, text.clone()).child(text)
+                })
+                .into_any_element();
         };
+        let disabled = self.exporting() || sidebar.attachments.controls_dimmed();
         let count = list.files.len();
         let note = list.damaged.then(|| {
             div()
@@ -81,23 +124,31 @@ impl Viewer {
                 .child(strings.text("sidebar.attachmentsDamaged").to_owned())
         });
         let all = (count > 1).then(|| {
-            Button::new("attachments-save-all")
-                .outline()
-                .small()
-                .flex_none()
+            div()
+                .flex()
                 .mx(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .mt_2()
-                .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .label(strings.text("sidebar.saveAttachments").to_owned())
-                .disabled(self.exporting())
-                .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)))
+                .child(
+                    Button::outline(
+                        "attachments-save-all",
+                        strings.text("sidebar.saveAttachments").to_owned(),
+                        theme,
+                        scale,
+                    )
+                    .wide()
+                    .press(Press::when(
+                        !disabled,
+                        cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)),
+                    )),
+                )
         });
+        let scroll = sidebar.attachments_scroll.clone();
         let rows = uniform_list(
             "attachments-list",
             count,
-            cx.processor(|viewer, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |viewer, range: std::ops::Range<usize>, window, cx| {
                 range
-                    .filter_map(|at| viewer.attachment_row(at, cx))
+                    .filter_map(|at| viewer.attachment_row(at, disabled, window, cx))
                     .collect()
             }),
         );
@@ -107,19 +158,26 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .children(note)
-            .child(rows.flex_1())
+            .child(rows.flex_1().track_scroll(&scroll))
+            .child(ui::list_bar(&scroll))
             .children(all)
             .into_any_element()
     }
 
-    fn attachment_row(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn attachment_row(
+        &self,
+        at: usize,
+        disabled: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
-        let file = self.attachments()?.shown()?.files.get(at)?;
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
+        let list = self.tab.sidebar.as_ref()?.attachments.shown()?;
+        let file = list.files.get(at)?;
         let name = file.name.clone();
         let size = file.size.map(|size| active.strings.format_bytes(size));
-        let save = active.strings.text("toolbar.saveAs");
-        let save = format!("{} {name}", save.trim_end_matches(['…', '.']));
+        let save = save_label(&name, &active.strings);
         // The ending says what a file is. It stays in view however long the name is.
         let ending = name.rfind('.').filter(|dot| name.len() - dot <= MAX_ENDING);
         let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
@@ -138,13 +196,16 @@ impl Viewer {
             .gap_2()
             .h(px(ROW_HEIGHT * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .pr(px(
+                (tokens::SIDEBAR_ROW_PADDING_INLINE * scale).max(ui::Scrollbar::width())
+            ))
             .child(
                 div()
                     .id(("attachment-name", at))
                     .flex_1()
                     .min_w_0()
                     .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
-                    .text_color(theme.text)
+                    .text_color(if disabled { theme.muted } else { theme.text })
                     .app_tooltip(name.clone(), "")
                     .child(shown)
                     .children(size.map(|size| {
@@ -157,17 +218,21 @@ impl Viewer {
             .child(
                 ui::IconButton::new(("attachment-save", at), "ph:download-simple", save)
                     .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-                    .disabled(self.exporting())
-                    .on_click(cx.listener(move |viewer, _, _, cx| {
-                        viewer.save_attachments(Some(at), cx);
-                    })),
+                    .press(Press::when(
+                        !disabled,
+                        cx.listener(move |viewer, _, _, cx| viewer.save_attachments(Some(at), cx)),
+                    )),
             );
         Some(row.into_any_element())
     }
 
     /// Asks where, then saves the attached file at `one` of the list, or all of them.
-    fn save_attachments(&mut self, one: Option<usize>, cx: &mut Context<Self>) {
-        let Some(list) = self.attachments().and_then(|listed| listed.current()) else {
+    pub(in crate::viewport) fn save_attachments(
+        &mut self,
+        one: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self.savable_attachments() else {
             return;
         };
         let wanted: Vec<_> = (1..)
@@ -175,7 +240,7 @@ impl Viewer {
             .filter(|(place, _)| one.is_none_or(|one| one + 1 == *place as usize))
             .map(|(place, file)| (place, file.name.clone()))
             .collect();
-        if self.exporting() || wanted.is_empty() {
+        if wanted.is_empty() {
             return;
         }
         let Some(source) = self.text_source(cx) else {
@@ -257,16 +322,7 @@ impl Viewer {
         result: Result<Option<Saved>, output::OutputNotice>,
         strings: &Strings,
     ) {
-        let seq = next_export_outcome_seq();
-        let mut outcome = ExportOutcome {
-            seq,
-            line: String::new(),
-            description: None,
-            detail: None,
-            warn: false,
-            retry: None,
-            reveal: None,
-        };
+        let mut outcome = ExportOutcome::plain(String::new(), false);
         let event = match result {
             Ok(Some(Saved { mut paths, failed })) => {
                 let count = paths.len().to_string();
@@ -301,7 +357,7 @@ impl Viewer {
                 "failed"
             }
         };
-        self.export.attached = Some(seq);
+        self.export.attached = Some(outcome.seq);
         self.export.outcome = Some(outcome);
         self.record(serde_json::json!({"event": "attachments-saved", "outcome": event}));
     }

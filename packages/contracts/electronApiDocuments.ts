@@ -2,7 +2,7 @@ import type { IPdfNativeTextBoxSourceDescriptor } from '@contracts/nativePdfText
 import type { TPageIndex } from '@contracts/pageNumbers';
 
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import type { IPlatformUnsupportedResult, TPlatformUnsupportedReason } from '@contracts/platformUnsupported';
+import type { TPlatformUnsupportedReason } from '@contracts/platformUnsupported';
 import type { IDocumentRevisionChangedEvent, IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
 import { parseDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfBox, IMarkerRect, IPoint2D } from '@contracts/geometry';
@@ -17,7 +17,7 @@ import type {
 } from '@contracts/annotations';
 import type { IRecentReadingView } from '@contracts/recentReadingView';
 import type { IRecentFile, TLeaseId, TRequestId } from '@contracts/shared';
-import { parseLeaseId, parseRequestId } from '@contracts/shared';
+import { parseLeaseId } from '@contracts/shared';
 import { parseEpochMs, type TEpochMs } from '@contracts/timestamps';
 import type { TPdfDateString } from '@contracts/pdfDateString';
 import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
@@ -42,7 +42,6 @@ import type {
 import type {
     IPdfNativePageGeometry as TPlatformPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions as TPlatformPdfNativePageSizesExactOptions,
-    IPdfOpeningGeometry as TPlatformPdfOpeningGeometry,
     IPdfPageDisplayListOptions as TPlatformPdfPageDisplayListOptions,
     IPdfPageDisplayListResult as TPlatformPdfPageDisplayListResult,
     IPdfPageImageOptions as TPlatformPdfPageImageOptions,
@@ -50,7 +49,7 @@ import type {
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import type { TPdfPageImageResult } from '@contracts/pdfPageImage';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
-import type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+import type { IPdfDataPrintOptions, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 import type { IPdfPathValidationOptions as TPlatformPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 export type { IPdfNativeTextBoxSourceDescriptor };
 export type {
@@ -83,7 +82,6 @@ export type {
     IPdfNativePageGeometry,
     IPdfNativePageGeometryPage,
     IPdfNativePageSizesExactOptions,
-    IPdfOpeningGeometry,
     IPdfPageDisplayListOptions,
     IPdfPageDisplayListOptionsWire,
     IPdfPageDisplayListResult,
@@ -93,7 +91,7 @@ export type {
     IPdfViewerDataOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 export type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
-export type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+export type { IPdfDataPrintOptions, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 export type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 
 export interface IPdfSerializedSaveOptions {
@@ -169,53 +167,31 @@ export function assertDocumentAllocationSize(value: unknown, maxBytes = MAX_DOCU
     return parsed.output.size;
 }
 
-export type TDocumentChunkSource = Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
-
-const PDF_OPTIMIZE_PROGRESS_PHASES = [
-    'preparing',
-    'rendering',
-    'assembling',
-    'compressingImages',
-    'optimizing',
-    'validating',
-    'complete',
-] as const;
 /** `custom` starts from `highQuality`, or from `lossless` when its settings ask for lossless. */
 export const PDF_OPTIMIZE_PRESETS = ['lossless', 'highQuality', 'balancedScanned', 'smallScanned', 'blackAndWhite', 'custom'] as const;
-const OPEN_BATCH_PROGRESS_OPERATIONS = ['document-open', 'page-insert'] as const;
-const requestIdSchema = v.pipe(
-    v.string(),
-    v.check((value) => parseRequestId(value) !== null),
-    v.transform((value) => parseRequestId(value) as TRequestId),
-);
-const finiteNumber = v.pipe(v.number(), v.finite());
-const progressCountersSchema = v.object({
-    processed: v.pipe(finiteNumber, v.minValue(0)),
-    total: v.pipe(finiteNumber, v.minValue(0)),
-    percent: finiteNumber,
-});
-const optimizeProgressSchema = v.pipe(
-    v.object({
-        requestId: requestIdSchema,
-        preset: v.picklist(PDF_OPTIMIZE_PRESETS),
-        phase: v.picklist(PDF_OPTIMIZE_PROGRESS_PHASES),
-        ...progressCountersSchema.entries,
-    }),
-    v.readonly(),
-);
-const openBatchProgressSchema = v.pipe(
-    v.object({
-        operation: v.picklist(OPEN_BATCH_PROGRESS_OPERATIONS),
-        requestId: requestIdSchema,
-        ...progressCountersSchema.entries,
-        elapsedMs: v.pipe(finiteNumber, v.minValue(0)),
-        estimatedRemainingMs: v.nullable(finiteNumber),
-    }),
-    v.readonly(),
-);
 
-export type IPdfOptimizeProgress = v.InferOutput<typeof optimizeProgressSchema>;
-export type IOpenPdfDirectBatchProgress = v.InferOutput<typeof openBatchProgressSchema>;
+export type TPdfOptimizeProgressPhase =
+    'preparing' | 'rendering' | 'assembling' | 'compressingImages' | 'optimizing' | 'validating' | 'complete';
+
+export interface IPdfOptimizeProgress {
+    readonly requestId: TRequestId;
+    readonly preset: TPdfOptimizePreset;
+    readonly phase: TPdfOptimizeProgressPhase;
+    readonly processed: number;
+    readonly total: number;
+    readonly percent: number;
+}
+
+export interface IOpenPdfDirectBatchProgress {
+    readonly operation: TOpenBatchProgressOperation;
+    readonly requestId: TRequestId;
+    readonly processed: number;
+    readonly total: number;
+    readonly percent: number;
+    readonly elapsedMs: number;
+    readonly estimatedRemainingMs: number | null;
+}
+
 export type TOpenDocumentDirectBatchProgress = IOpenPdfDirectBatchProgress;
 
 export interface IDocumentBaselineCheckWaitEvent {
@@ -236,8 +212,6 @@ export interface ICreateCombinedPdfFromFilesOptions {
     signal?: AbortSignal;
     matchImagePageWidths?: boolean;
 }
-
-export type TShowItemInFolderResult = { readonly ok: true } | IPlatformUnsupportedResult;
 
 export const PDF_OPTIMIZE_PRESET_SCHEMA = v.picklist(PDF_OPTIMIZE_PRESETS);
 export type TPdfOptimizePreset = v.InferOutput<typeof PDF_OPTIMIZE_PRESET_SCHEMA>;
@@ -293,22 +267,13 @@ export const PDF_OPTIMIZE_DRAFT_MAX_DIMENSION = 768;
 /** Both PNGs of a preview pair together. */
 export const PDF_OPTIMIZE_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 
-export function isPdfOptimizePreset(value: unknown): value is TPdfOptimizePreset {
-    return v.is(PDF_OPTIMIZE_PRESET_SCHEMA, value);
-}
-
-export type TPdfOptimizeProgressPhase = v.InferOutput<typeof optimizeProgressSchema>['phase'];
-
 export type IDocumentMutationRevisionOptions = Pick<IPdfSerializedSaveOptions, 'expectedDocumentRevisionToken'>;
 
-export const PDF_SERIALIZED_COMMIT_CALLBACKS_SCHEMA = v.object({
-    verifyBytesBeforeCommit: v.exactOptional(v.custom<(bytes: Uint8Array) => Promise<void>>((value) => typeof value === 'function')),
-    verifyPathBeforeCommit: v.exactOptional(
-        v.custom<(path: TDocumentRef, knownSize: number) => Promise<void>>((value) => typeof value === 'function'),
-    ),
-    assertBeforeCommit: v.exactOptional(v.custom<() => Promise<void> | void>((value) => typeof value === 'function')),
-});
-export type IPdfSerializedCommitCallbacks = v.InferOutput<typeof PDF_SERIALIZED_COMMIT_CALLBACKS_SCHEMA>;
+export interface IPdfSerializedCommitCallbacks {
+    verifyBytesBeforeCommit?: (bytes: Uint8Array) => Promise<void>;
+    verifyPathBeforeCommit?: (path: TDocumentRef, knownSize: number) => Promise<void>;
+    assertBeforeCommit?: () => Promise<void> | void;
+}
 
 export interface IPdfNativeAnnotationIdentityBinding {
     /** Canonical application annotation identity from the save frontier. */
@@ -316,8 +281,6 @@ export interface IPdfNativeAnnotationIdentityBinding {
     /** Canonical indirect PDF object reference, formatted as `N G R`. */
     readonly pdfRef: string;
 }
-
-export { optimizeProgressSchema as PDF_OPTIMIZE_PROGRESS_SCHEMA, openBatchProgressSchema as OPEN_BATCH_PROGRESS_SCHEMA };
 
 export type IPdfNativePageSizesCapability = (
     path: TDocumentRef,
@@ -577,15 +540,6 @@ export type IPdfNativeNoteTextSaveResult = TPlatformPdfNativeNoteTextSaveResult;
 
 export type IPdfNativeSaveResult = IPdfNativeNoteTextSaveResult;
 
-export interface IPdfSaveAsResult {
-    readonly path: TDocumentRef | null;
-    readonly validation: IPdfValidationResult | null;
-}
-
-export interface IPdfCommittedSaveAsResult extends IPdfSaveAsResult {
-    readonly validation: IPdfValidationResult;
-}
-
 export interface IDocumentsMenuCapability {
     setMenuDocumentState: (state: boolean | TPlatformApplicationMenuDocumentState) => Promise<void>;
     setMenuTabCount: (tabCount: number) => Promise<void>;
@@ -659,9 +613,6 @@ export interface IDocumentsFileCapability {
         requestId?: TRequestId,
         options?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => Promise<TOpenFileResult | null>;
-    cancelOpenDocumentDirectBatch?: (requestId: TRequestId) => Promise<boolean>;
-    /** Dismisses the notice that a file was kept beside this PDF, so later opens stop showing it. */
-    forgetKeptOriginal?: (originalPath: TDocumentRef) => Promise<void>;
     savePdfAs: (
         workingCopyPath: TDocumentRef,
         options: IPdfSaveAsOptions | undefined,
@@ -677,10 +628,8 @@ export interface IDocumentsFileCapability {
         modifiedAt?: TEpochMs;
     }>;
     readFileRange: (path: TDocumentRef, offset: number, length: number) => Promise<Uint8Array>;
-    createManagedTempFileHandle?: (path: TDocumentRef) => Promise<IManagedTempFileHandle>;
     releaseManagedTempFileHandle?: (leaseId: TLeaseId) => Promise<boolean>;
     parsePdfAnnotations: PdfAnnotationParse.TPdfAnnotationParse;
-    getPdfOpeningGeometry?: (path: TDocumentRef) => Promise<TPlatformPdfOpeningGeometry | null>;
     getPdfNativePageSizes?: IPdfNativePageSizesCapability;
     getPdfPageDisplayList: IPdfPageDisplayListCapability;
     getPdfPageImage: IPdfPageImageCapability;
@@ -709,7 +658,6 @@ export interface IDocumentsFileCapability {
         unsupportedReason?: TPlatformUnsupportedReason;
         layoutReport?: TPlatformPdfPrintLayoutReport;
     }>;
-    onNativePrintDialogOpened?: (callback: (event: IPdfNativePrintDialogOpenedEvent) => void) => TMenuEventUnsubscribe;
     onPrintLayoutReport?: (callback: (event: TPlatformPdfPrintLayoutReportEvent) => void) => TMenuEventUnsubscribe;
     writeFile: (path: TDocumentRef, data: Uint8Array, options?: IDocumentMutationRevisionOptions) => Promise<boolean>;
     replaceWorkingCopyFromPath: (
@@ -834,14 +782,6 @@ export interface IDocumentsFileCapability {
     /** The revisions the undo history names; the document keeps those and lets the others go. */
     retainDocumentRevisions: (path: TDocumentRef, revisions: TDocumentRevisionToken[]) => Promise<void>;
     cleanupFile: (path: TDocumentRef) => Promise<void>;
-    /**
-     * Pins `revision`, which must be the document's current one, as an immutable ref a later native read can name,
-     * without copying it now: the bytes are copied only before a change to the document could alter them. Desktop
-     * only; elsewhere a caller copies the document with `createWorkingCopyFromPath`.
-     */
-    pinDocumentRevision?: (path: TDocumentRef, revision: TDocumentRevisionToken) => Promise<TDocumentRef>;
-    /** Ends a pin `pinDocumentRevision` returned, removing any copy it made. */
-    releasePinnedDocumentRevision?: (pinnedRef: TDocumentRef) => Promise<void>;
     setWindowTitle: (title: string) => Promise<void>;
     openExport: (path: TDocumentRef) => Promise<boolean>;
     showItemInFolder: (path: TDocumentRef) => Promise<boolean>;
@@ -899,10 +839,7 @@ export interface IDocumentsPickerCapability extends Pick<
     | 'createCombinedPdfWorkingCopyFromFiles'
 > {}
 
-export interface IDocumentsOpenCapability extends Pick<
-    IDocumentsFileCapability,
-    'openDocumentDirect' | 'openDocumentDirectBatch' | 'cancelOpenDocumentDirectBatch' | 'forgetKeptOriginal'
-> {
+export interface IDocumentsOpenCapability extends Pick<IDocumentsFileCapability, 'openDocumentDirect' | 'openDocumentDirectBatch'> {
     onOpenDocumentDirectBatchProgress: (callback: (progress: TOpenDocumentDirectBatchProgress) => void) => TMenuEventUnsubscribe;
 }
 
@@ -914,8 +851,6 @@ export interface IDocumentsWorkingCopyCapability extends Pick<
     | 'restoreDocumentRevision'
     | 'retainDocumentRevisions'
     | 'cleanupFile'
-    | 'pinDocumentRevision'
-    | 'releasePinnedDocumentRevision'
 > {}
 
 export interface IDocumentsReadCapability extends Pick<
@@ -925,9 +860,7 @@ export interface IDocumentsReadCapability extends Pick<
     | 'readPdfOpeningPage'
     | 'statFile'
     | 'readFileRange'
-    | 'createManagedTempFileHandle'
     | 'releaseManagedTempFileHandle'
-    | 'getPdfOpeningGeometry'
     | 'getPdfNativePageSizes'
     | 'getPdfPageDisplayList'
     | 'getPdfPageImage'
@@ -958,7 +891,7 @@ export type TPreparedPdfOptimizeCandidateSave = (
 
 export interface IDocumentsPdfExternalCapability extends Pick<
     IDocumentsFileCapability,
-    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onNativePrintDialogOpened' | 'onPrintLayoutReport'
+    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onPrintLayoutReport'
 > {}
 export interface IDocumentsPdfPersistenceCapability extends Pick<
     IDocumentsFileCapability,

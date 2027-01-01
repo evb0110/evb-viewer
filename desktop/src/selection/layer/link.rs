@@ -1,12 +1,16 @@
 //! Resolve the catalog name and indirect page reference before a link
 //! becomes actionable. Keep the PDF coordinates until the user follows it.
-use super::PageData;
+use super::{PageData, bounds_of};
 use crate::{
     layout::{PageBox, page_transform},
+    output::attachments::{Attachment, safe_char, save_label},
     page_labels::PageLabels,
+    selection::Inventory,
     shell::catalog::Strings,
 };
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LinkTarget {
@@ -16,6 +20,8 @@ pub(crate) enum LinkTarget {
     NextPage,
     PrevPage,
     External(url::Url),
+    /// The attached file at this place of the list, and its name there.
+    Attachment(usize, String),
 }
 
 impl LinkTarget {
@@ -28,6 +34,7 @@ impl LinkTarget {
                     .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
             }
             Self::External(url) => return address(url),
+            Self::Attachment(_, name) => return save_label(name, strings),
             Self::FirstPage => "pageDropdown.firstPage",
             Self::LastPage => "pageDropdown.lastPage",
             Self::NextPage => "pageDropdown.nextPage",
@@ -35,6 +42,80 @@ impl LinkTarget {
         };
         strings.text(key).to_owned()
     }
+}
+
+/// `text` as names are compared: in the letters of the list, with ligatures and accents taken
+/// apart. Each byte has the place of its letter in `text`.
+fn plain(text: &str) -> (String, Vec<usize>) {
+    let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
+    let (mut plain, mut from) = (String::new(), Vec::new());
+    for (at, c) in text.char_indices() {
+        let listed = safe_char(c).or(c.is_whitespace().then_some(c));
+        plain.extend(nfkd.normalize_iter(listed.into_iter()));
+        from.resize(plain.len(), at);
+    }
+    (plain, from)
+}
+
+/// What opens the attached files on a page.
+pub(super) struct Files {
+    /// The names a page can print, in the form to compare, the longest first.
+    names: Vec<(String, LinkTarget)>,
+    /// Paper clips and links, by the id of the annotation.
+    pub(super) links: HashMap<String, LinkTarget>,
+}
+
+impl Files {
+    /// A word without an ending is no file name, and two files of one name cannot be told apart.
+    pub(super) fn new(files: &[Attachment]) -> Self {
+        let target = |at, file: &Attachment| LinkTarget::Attachment(at, file.name.clone());
+        let mut names: Vec<_> = (files.iter().enumerate())
+            .filter(|(_, file)| std::path::Path::new(&file.name).extension().is_some())
+            .map(|(at, file)| (plain(&file.name).0, target(at, file)))
+            .collect();
+        names.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        let alone = names
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|same| same.len() == 1);
+        let names = alone.flatten().cloned().collect();
+        let links = files.iter().enumerate().flat_map(|(at, file)| {
+            let ids = file.links.iter().cloned();
+            ids.map(move |id| (id, target(at, file)))
+        });
+        Self {
+            names,
+            links: links.collect(),
+        }
+    }
+}
+
+/// Where `page` has the whole name of a file, not a part of a longer name or an address.
+pub(super) fn named_files(page: &Inventory, files: &Files) -> Vec<([f64; 4], LinkTarget)> {
+    let joins = |c: char| c.is_alphanumeric() || "_-+.~/\\@=&%#$".contains(c);
+    let text = page.text();
+    let (letters, from) = plain(text);
+    let mut places = Vec::new();
+    for (wanted, file) in &files.names {
+        for (at, _) in letters.match_indices(wanted) {
+            let (start, last) = (from[at], from[at + wanted.len() - 1]);
+            let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+            let mut after = text[end..].chars();
+            let goes_on = match after.next() {
+                // The end of a sentence, or one more ending.
+                Some('.') => after.next().is_some_and(char::is_alphanumeric),
+                next => next.is_some_and(joins),
+            };
+            if goes_on || text[..start].chars().next_back().is_some_and(joins) {
+                continue;
+            }
+            let units = page.utf16_at_byte(start).zip(page.utf16_at_byte(end));
+            let quads = units.and_then(|(start, end)| page.match_quads(start, end, false));
+            if let Some(r) = quads.and_then(|q| bounds_of(&q, [1., 0., 0., 1., 0., 0.], 1.)) {
+                places.push(([r.x0, r.y0, r.x1, r.y1], file.clone()));
+            }
+        }
+    }
+    places
 }
 
 /// Three lines of a tooltip hold about this many characters.
@@ -172,6 +253,7 @@ impl Target {
                 Self::Named(name) => name.capacity(),
                 Self::Reference(value, _) => value.to_string().len(),
                 Self::Ready(LinkTarget::External(url)) => url.as_str().len(),
+                Self::Ready(LinkTarget::Attachment(_, name)) => name.capacity(),
                 Self::Ready(_) | Self::None => 0,
             }
     }

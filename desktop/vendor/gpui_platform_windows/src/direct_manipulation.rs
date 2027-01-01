@@ -269,7 +269,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
 
     fn OnContentUpdated(
         &self,
-        _viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
+        viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
         content: windows_core::Ref<'_, IDirectManipulationContent>,
     ) -> windows_core::Result<()> {
         let content = content.as_ref().ok_or(E_POINTER)?;
@@ -331,6 +331,11 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
                 let dy = y_offset - last_y;
                 let touch_phase = self.scroll_phase.get();
                 self.scroll_phase.set(TouchPhase::Moved);
+                // As on macOS, Touch tells the coasting from the fingers.
+                let source = match viewport.as_ref().map(|v| unsafe { v.GetStatus() }) {
+                    Some(Ok(DIRECTMANIPULATION_INERTIA)) => ScrollSource::Touch,
+                    _ => ScrollSource::Pointer,
+                };
                 self.pending_events
                     .borrow_mut()
                     .push(PlatformInput::Scroll(ScrollEvent {
@@ -338,7 +343,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
                         delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
                         modifiers,
                         touch_phase,
-                        source: ScrollSource::Pointer,
+                        source,
                     }));
             }
             GestureKind::Pinch => {

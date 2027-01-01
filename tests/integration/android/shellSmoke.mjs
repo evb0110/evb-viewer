@@ -60,6 +60,26 @@ export async function waitForMountedShellPage(webview, initialPage, selector = S
     }
 }
 
+export async function attachAndroidWebViewPage(webview, serial, timeoutMs = 60_000) {
+    // webView() bounds discovery only. Playwright's page() can keep polling
+    // the old DevTools socket after the renderer has gone away.
+    const target = `${serial} ${webview.pkg()} (pid ${webview.pid()})`;
+    console.log(`Connecting to Android WebView: ${target}`);
+    const failure = Promise.withResolvers();
+    const closed = () => failure.reject(new Error(`Android WebView closed during attachment: ${target}`));
+    const timer = setTimeout(
+        () => failure.reject(new Error(`Android WebView attachment timed out after ${Math.round(timeoutMs / 1_000)}s: ${target}`)),
+        timeoutMs,
+    );
+    webview.once('close', closed);
+    const pagePromise = webview.page();
+    pagePromise.catch(() => {});
+    return Promise.race([pagePromise, failure.promise]).finally(() => {
+        clearTimeout(timer);
+        webview.off('close', closed);
+    });
+}
+
 async function runShellSmoke() {
     const packageName = 'com.evbviewer.app';
     const serial = process.env.EVB_ANDROID_SERIAL;
@@ -72,20 +92,7 @@ async function runShellSmoke() {
     }
     try {
         const webview = await device.webView({ pkg: packageName }, { timeout: 90_000 });
-        // webView() bounds discovery only. Playwright's page() can keep polling
-        // the old DevTools socket after the renderer has gone away.
-        const target = `${serial} ${webview.pkg()} (pid ${webview.pid()})`;
-        console.log(`Connecting to Android WebView: ${target}`);
-        const failure = Promise.withResolvers();
-        const closed = () => failure.reject(new Error(`Android WebView closed during attachment: ${target}`));
-        const timer = setTimeout(() => failure.reject(new Error(`Android WebView attachment timed out after 60s: ${target}`)), 60_000);
-        webview.once('close', closed);
-        const pagePromise = webview.page();
-        pagePromise.catch(() => {});
-        const initialPage = await Promise.race([pagePromise, failure.promise]).finally(() => {
-            clearTimeout(timer);
-            webview.off('close', closed);
-        });
+        const initialPage = await attachAndroidWebViewPage(webview, serial, 60_000);
         console.log('Android WebView connected; waiting for the browser shell.');
         const page = await waitForMountedShellPage(webview, initialPage, SHELL_SELECTOR, 60_000);
         assert.equal(

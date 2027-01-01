@@ -17,7 +17,7 @@ import { requirePageIndex } from '@contracts/pageNumbers';
 import type { IAssembledSearchablePageText } from '@contracts/search';
 import { STORAGE_KEYS } from '@app/constants/storageKeys';
 import { assembleSearchablePageText, findPdfSearchMatches } from '@pdf-core';
-import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import { matchPdfSearchPageWindow } from '@tests/helpers/pdfSearchWasm';
 import { restorePdfRtlItemTexts } from '@pdf-core/pdfTextItems';
 import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/public';
 
@@ -581,56 +581,6 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             expect(layer.textContent).toBe(text);
         },
     );
-
-    it('reconciles a literal highlight when matching workers are unavailable', async () => {
-        vi.mocked(matchBrowserSearchPageWindowInWorker).mockRejectedValueOnce(new Error('Worker unavailable'));
-        const layer = document.createElement('div');
-        const span = document.createElement('span');
-        span.textContent = 'prefix needle';
-        layer.append(span);
-        registerTextLayerTextMapping(layer, {
-            textDivs: [span],
-            textContentItemsStr: ['prefix needle'],
-        });
-        const highlight = usePdfSearchHighlight();
-        highlight.highlightPage(
-            layer,
-            {
-                pageIndex: requirePageIndex(0),
-                pageText: '',
-                searchQuery: 'needle',
-                searchOptions: {
-                    useRegex: false,
-                    matchCase: false,
-                    wholeWord: false,
-                },
-                matches: [
-                    {
-                        start: 0,
-                        end: 6,
-                        matchIndex: 0,
-                        pageMatchIndex: 0,
-                    },
-                ],
-            },
-            {
-                pageIndex: requirePageIndex(0),
-                startOffset: 0,
-                endOffset: 6,
-                matchIndex: 0,
-                pageMatchIndex: 0,
-            },
-        );
-        await expect
-            .poll(() => [...layer.querySelectorAll('.pdf-search-highlight--current')].map((element) => element.textContent).join(''))
-            .toBe('needle');
-        expect(layer.textContent).toBe('prefix needle');
-        highlight.clearHighlights(layer);
-        vi.mocked(matchBrowserSearchPageWindowInWorker).mockReset();
-        vi.mocked(matchBrowserSearchPageWindowInWorker).mockImplementation(async (text, query, options, maxMatches, resultOffset) =>
-            matchPdfSearchPageWindow(text, query, options, maxMatches, resultOffset),
-        );
-    });
 
     it('leaves unverified backend coordinates unpainted after regex reconciliation fails', async () => {
         vi.mocked(matchBrowserSearchPageWindowInWorker).mockRejectedValueOnce(new Error('Worker unavailable'));

@@ -163,7 +163,7 @@ fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
-    if matches!(id, "scan-cleanup" | "scan-stoprun") {
+    if matches!(id, "scan-run-button" | "scan-stoprun") {
         cx.executor()
             .advance_clock(crate::ui::stop_place::START_SETTLES);
     }
@@ -181,8 +181,8 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-scope", PAGES, cx);
     let scope = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_scope(cx));
     let select = |cx: &mut VisualTestContext, pages: &[u32]| {
-        let pages = pages.iter().copied().collect();
-        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.replace(pages)));
+        let pages = pages.to_vec();
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.set(pages)));
         draw(cx);
     };
     let whole = foot::Scope {
@@ -236,7 +236,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     // A press with a choice of pages cleans those pages.
     check(&view, cx, 2);
     editable(&view, cx);
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert!(review(&view, cx, Review::has_queued_run));
     let pages = review(&view, cx, |review| {
         review.queued_run.as_ref().unwrap().pages.clone()
@@ -251,7 +251,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
         });
     });
     assert!(shown(cx, "scan-start-empty"));
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert!(!review(&view, cx, Review::has_queued_run));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -266,10 +266,7 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
     view.update(cx, |viewer, cx| {
-        let toggle = Modifiers {
-            control: true,
-            ..Modifiers::default()
-        };
+        let toggle = Modifiers::secondary_key(cx);
         viewer.scan_select_page(2, toggle, cx);
         viewer.scan_select_page(2, toggle, cx);
         assert_eq!(viewer.scan.page, 1);
@@ -282,14 +279,14 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     check(&view, cx, 2);
     editable(&view, cx);
     let click_page = |cx: &mut VisualTestContext| {
-        let button = cx.debug_bounds("scan-cleanuppage").unwrap();
+        let button = cx.debug_bounds("scan-page-cleanup").unwrap();
         if let Some(section) = cx.debug_bounds("unfolding") {
             assert!(
                 section.contains(&button.center()),
                 "{button:?} clipped by {section:?}"
             );
         }
-        click(cx, "scan-cleanuppage");
+        click(cx, "scan-page-cleanup");
         assert_eq!(cx.read(|cx| view.read(cx).scan.refused), None);
     };
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
@@ -336,14 +333,18 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     // Before the press checking shows progress in the middle and on the bar's lower edge,
     // with the primary cleanup button still in place and nothing to stop.
     assert!(shown(cx, "scan-checking") && shown(cx, "scan-check-progress"));
-    assert!(shown(cx, "scan-cleanup") && !shown(cx, "scan-progress") && !shown(cx, "scan-stoprun"));
+    assert!(
+        shown(cx, "scan-run-button") && !shown(cx, "scan-progress") && !shown(cx, "scan-stoprun")
+    );
 
     // Cancel while pages are still checked: the button is back and checking goes on.
     let serial = review(&view, cx, |review| {
         review.detecting.as_ref().unwrap().serial
     });
-    click(cx, "scan-cleanup");
-    assert!(shown(cx, "scan-progress") && !shown(cx, "scan-cleanup") && shown(cx, "scan-stoprun"));
+    click(cx, "scan-run-button");
+    assert!(
+        shown(cx, "scan-progress") && !shown(cx, "scan-run-button") && shown(cx, "scan-stoprun")
+    );
     assert_eq!(review(&view, cx, Review::run_filled), 0.0);
     scan(&view, cx, |review, _| {
         review.progress(serial, 4, PAGES as u32);
@@ -362,7 +363,7 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     });
     let serial = again;
     click(cx, "scan-stoprun");
-    assert!(shown(cx, "scan-cleanup") && shown(cx, "scan-checking"));
+    assert!(shown(cx, "scan-run-button") && shown(cx, "scan-checking"));
     assert!(!shown(cx, "scan-progress") && !shown(cx, "scan-run-failed"));
     let same = review(&view, cx, |review| {
         let detecting = review.detecting.as_ref().unwrap();
@@ -392,7 +393,7 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     scan(&view, cx, |review, _| {
         assert!(review.end_run(run, RunEnd::Stopped));
     });
-    assert!(shown(cx, "scan-status") && shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-status") && shown(cx, "scan-run-button"));
     assert!(!shown(cx, "scan-progress") && !shown(cx, "scan-stoprun"));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -419,7 +420,7 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
         let serial = review.detecting.as_ref().unwrap().serial;
         assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
     });
-    assert!(shown(cx, "scan-check-failed") && shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-check-failed") && shown(cx, "scan-run-button"));
     // The document has no edit state, so the retry forgets the failure and starts no engine.
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
@@ -434,10 +435,10 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     assert!(!shown(cx, "scan-run-failed"));
 
     // Without edit state the press is refused, and the reason stands in the top bar.
-    click(cx, "scan-cleanup");
-    assert!(shown(cx, "scan-run-failed") && shown(cx, "scan-cleanup"));
+    click(cx, "scan-run-button");
+    assert!(shown(cx, "scan-run-failed") && shown(cx, "scan-run-button"));
     click(cx, "icon-button:scan-dismiss-error");
-    assert!(!shown(cx, "scan-run-failed") && shown(cx, "scan-cleanup"));
+    assert!(!shown(cx, "scan-run-failed") && shown(cx, "scan-run-button"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -456,7 +457,7 @@ fn leaving_without_a_press_stops_checking_and_a_queued_cleanup_goes_on(cx: &mut 
     draw(cx);
     check(&view, cx, 2);
     editable(&view, cx);
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     click(cx, "scan-back");
     let kept = review(&view, cx, |review| {
         review.has_queued_run() && !review.detecting.as_ref().unwrap().stop.stopped()
@@ -504,7 +505,7 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                     bad.push(format!("{case}: bar moved from {first:?} to {bar:?}"));
                 }
                 let action = cx
-                    .debug_bounds("scan-cleanup")
+                    .debug_bounds("scan-run-button")
                     .or_else(|| cx.debug_bounds("scan-stoprun"))
                     .unwrap_or_else(|| panic!("{case}: missing primary action"));
                 let first_slot = *primary_slot.get_or_insert(action);
@@ -523,7 +524,7 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                 }
                 for id in [
                     "scan-back",
-                    "scan-cleanup",
+                    "scan-run-button",
                     "scan-stoprun",
                     "scan-findings",
                     "scan-checking",
@@ -587,10 +588,12 @@ pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                 options: document.scan.options.clone(),
                 stop: Default::default(),
                 book: None,
+                page: Some((1, None)),
                 shown: Some(Proof {
+                    run: 7,
                     opened,
                     pages: [(1, mapping)].into(),
-                    corrected: None,
+                    alone: None,
                     size_review: None,
                 }),
             });
@@ -631,7 +634,7 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
 
     for state in ["queued", "running"] {
         if state == "queued" {
-            click(cx, "scan-cleanup");
+            click(cx, "scan-run-button");
             assert!(review(&view, cx, Review::has_queued_run));
         } else {
             scan(&view, cx, |review, _| {
@@ -669,7 +672,7 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext) {
+fn the_panel_keeps_its_rows_in_place_while_pages_are_measured(cx: &mut TestAppContext) {
     use crate::scan::{
         job::{MatchedSizeReview, matched_size_signature},
         settings::Rect,
@@ -691,8 +694,15 @@ fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext
             );
         });
     };
-    measure(400.0, cx);
+    draw(cx);
     let before = cx.debug_bounds("scan-size-summary").unwrap();
+    let order = cx.debug_bounds("scan-doc-reading-order-2");
+    assert!(order.is_some());
+    checked(&view, &dir, cx, &[]);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("scan-doc-reading-order-2"), order);
+    measure(400.0, cx);
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
     scan(&view, cx, |review, _| {
         review.edit(|options| {
             options.edit_page(1, |page| {
@@ -852,7 +862,7 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
     assert!(shown(cx, "scan-title"));
     assert!(shown(cx, "scan-checking"));
     assert!(shown(cx, "scan-advanced"));
-    assert!(shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-run-button"));
     assert!(!shown(cx, "scan-preview-header"));
     assert!(!shown(cx, "scan-foot"));
 
@@ -871,8 +881,8 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
             draw(cx);
             let bar = cx.debug_bounds("scan-toolbar").unwrap();
             let btn = cx
-                .debug_bounds("scan-cleanup")
-                .unwrap_or_else(|| panic!("{locale} {width}: scan-cleanup missing"));
+                .debug_bounds("scan-run-button")
+                .unwrap_or_else(|| panic!("{locale} {width}: scan-run-button missing"));
             let back = cx.debug_bounds("scan-back").unwrap();
             let switch = cx
                 .debug_bounds("scan-advanced")
@@ -1259,7 +1269,7 @@ fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
             window.refresh();
         });
         draw(cx);
-        assert!(shown(cx, "scan-toolbar") && shown(cx, "scan-cleanup"));
+        assert!(shown(cx, "scan-toolbar") && shown(cx, "scan-run-button"));
     }
     cx.update(|window, cx| {
         crate::ui::contrast::set(None, cx);
@@ -1931,7 +1941,7 @@ fn scan_one_row_screenshots() {
         // 12. selected-scope: 2 spreads selected -> primary says "Clean up 2 selected pages",
         //     middle says "2 scans become 4 pages" (never the whole book's count).
         viewer.update(&mut cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([2, 4]));
+            v.scan.selected.set([2, 4]);
             v.scan.page = 2;
             v.scan.settings_tab = SettingsTab::Document;
             cx.notify();
@@ -2035,7 +2045,7 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
 
     // Changing to a multi-page selection shapes ONLY the new primary button label (+1).
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        v.scan.selected.set([2, 3, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2141,7 +2151,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     let (_, scope_walks_after_settle, _) = counts(cx);
     assert_eq!(scope_walks_after_settle, 0);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         Some((500, 750))
     );
 
@@ -2201,7 +2211,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
 
     // Multi-selecting a subset walks ONLY the selected pages once and leaves doc_summary intact.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
+        v.scan.selected.set([3, 4, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2228,7 +2238,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     assert_eq!(scope_after_edit, 2);
     assert_eq!(plan_after_edit, plan_rebuilds_after_settle + 1);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         Some((499, 748))
     );
     for _ in 0..5 {
@@ -2246,7 +2256,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     draw(cx);
     assert_eq!(counts(cx).0, walks_after_edit + 1);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         None
     );
 
@@ -2300,7 +2310,7 @@ fn narrow_toolbar_keeps_errors_announced_and_actions_reachable(cx: &mut TestAppC
     assert!(!shown(cx, "scan-error-trigger"));
 
     // Refused cleanup at narrow width: assertive live alert + popover with Dismiss.
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert!(shown(cx, "scan-run-failed"));
     assert!(shown(cx, "scan-error-trigger"));
     let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
@@ -2325,7 +2335,7 @@ fn stop_and_clean_up_answer_a_run_of_clicks_in_one_place(cx: &mut TestAppContext
     let (dir, view, cx) = open("foot-run-of-clicks", PAGES, cx);
     check(&view, cx, 2);
     editable(&view, cx);
-    let position = cx.debug_bounds("scan-cleanup").unwrap().center();
+    let position = cx.debug_bounds("scan-run-button").unwrap().center();
     let hammering = [
         350, 300, 550, 400, 500, 300, 450, 550, 350, 550, 300, 500, 550,
     ];
@@ -2360,7 +2370,7 @@ fn stop_and_clean_up_answer_a_run_of_clicks_in_one_place(cx: &mut TestAppContext
     }
 
     // A start while a cleanup runs already is silent: no refusal and no error.
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_run(None, cx)));
     draw(cx);
     assert!(review(&view, cx, Review::has_queued_run));
@@ -2409,7 +2419,7 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
 
     // Selecting 2 spreads must show "Scans: 2 → pages: 4", never the whole book's count.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 4]));
+        v.scan.selected.set([2, 4]);
         cx.notify();
     });
     draw(cx);
@@ -2606,11 +2616,11 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     // 1. Old whole-book button after a 2-page selection before redraw refreshes instead of
     //    starting the whole book. Capture the earlier frame's DisplayedRunScope directly because
     //    `simulate_click` redraws between MouseDown and MouseUp.
-    assert!(shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-run-button"));
     let old_whole =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     view.update(cx, |v, _| {
-        v.scan.selected.replace(BTreeSet::from([2, 4]));
+        v.scan.selected.set([2, 4]);
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_whole, cx)));
@@ -2620,7 +2630,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
         "stale whole-book button must refresh rather than run after selection changed"
     );
     // Clicking the refreshed selected-pages button admits the exact agreed subset.
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert!(review(&view, cx, Review::has_queued_run));
     assert_eq!(
         review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
@@ -2630,11 +2640,11 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     // 2. Old selected-pages button after collapsing selection to 1 page before redraw refreshes
     //    instead of running a 1-page partial cleanup.
     click(cx, "scan-stoprun");
-    assert!(shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-run-button"));
     let old_selected =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     view.update(cx, |v, _| {
-        v.scan.selected.replace(BTreeSet::from([2]));
+        v.scan.selected.set([2]);
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_selected, cx)));
@@ -2648,7 +2658,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     //    refreshes instead of admitting a stale count, and the next click freezes only the
     //    included pages.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        v.scan.selected.set([2, 3, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2667,7 +2677,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
         !started && !review(&view, cx, Review::has_queued_run),
         "stale button must refresh after included pages changed"
     );
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert!(review(&view, cx, Review::has_queued_run));
     assert_eq!(
         review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
@@ -2680,7 +2690,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     click(cx, "scan-stoprun");
     click(cx, "scan-advanced");
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([1]));
+        v.scan.selected.set([1]);
         cx.notify();
     });
     draw(cx);
@@ -2699,7 +2709,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
                 .update(cx, |f, cx| f.sync_text("14", false, Some(window), cx));
         });
     });
-    click(cx, "scan-cleanup");
+    click(cx, "scan-run-button");
     assert_eq!(
         cx.read(|cx| view.read(cx).scan_options(cx).margins_mm),
         Margins::all(14.0),
@@ -2726,7 +2736,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     // 5. Background detection raising review revision between frame and click still starts on
     //    one click when the set of pages promised by the button did not change.
     click(cx, "scan-stoprun");
-    assert!(shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-run-button"));
     let before_detect =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     cx.update(|_, cx| {
@@ -2763,13 +2773,13 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
     cx.simulate_accessibility_activation();
 
     // Select 1,250 pages and raise an active failure at the minimum window width and Large UI scale.
-    let selected: BTreeSet<u32> = (1..=1250u32).collect();
+    let selected = 1..=1250;
     cx.update(|window, cx| {
         cx.global_mut::<Settings>()
             .active
             .set_scale_override_for_test(Some(1.25));
         view.update(cx, |v, cx| {
-            v.scan.selected.replace(selected);
+            v.scan.selected.set(selected);
             v.scan_set_refused(Some("scanCleanup.errors.io"));
             cx.notify();
         });
@@ -2791,7 +2801,7 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
         let back = cx.debug_bounds("scan-back").unwrap();
         let err = cx.debug_bounds("scan-error-trigger").unwrap();
         let cmp = cx.debug_bounds("scan-advanced").unwrap();
-        let btn = cx.debug_bounds("scan-cleanup").unwrap();
+        let btn = cx.debug_bounds("scan-run-button").unwrap();
         assert!(
             btn.size.width < px(160.),
             "{locale}: compact icon+count primary button expected at min width Large scale, got {btn:?}"
@@ -2800,7 +2810,7 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
             ("scan-back", back),
             ("scan-error-trigger", err),
             ("scan-advanced", cmp),
-            ("scan-cleanup", btn),
+            ("scan-run-button", btn),
         ] {
             assert!(
                 b.left() >= bar.left() - tol
@@ -3096,6 +3106,64 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         crate::scan::settings::detection_signature_calls() - before_stale,
         0,
         "redraws while loading with stale records must not build detection_signature"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The top bar counts the pages the cleanup makes, and Reading Order answers to the same rule.
+#[gpui::test]
+fn the_count_and_reading_order_follow_a_hand_cut_a_kept_half_and_a_left_out_page(
+    cx: &mut TestAppContext,
+) {
+    use crate::scan::settings::{Options, PageLayout, ReadingOrder};
+    let (dir, view, cx) = open("foot-output-halves", 3, cx);
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    view.update(cx, |viewer, _| viewer.scan.advanced_open = true);
+    // A changed cut makes the page check stale, so every change comes with its new results.
+    let change = |cx: &mut VisualTestContext, edit: fn(&mut Options)| {
+        scan(&view, cx, |review, generation| {
+            review.edit(edit);
+            let serial = review.begin(basis(generation), 3).serial;
+            let mut spread = record(3, false);
+            spread.layout = Layout::Spread;
+            let records = Records::for_test(
+                &dir,
+                basis(generation),
+                review.options.detection_signature(),
+                vec![record(1, false), record(2, false), spread],
+            );
+            assert!(review.settle(serial, Ok(records)));
+        });
+    };
+    change(cx, |o| {
+        o.edit_page(1, |p| {
+            p.manual_split = Some(Split {
+                x_normalized: 0.48,
+                rotation_degrees: 0,
+            })
+        });
+        o.edit_page(2, |p| p.layout_override = PageLayout::KeepLeft);
+        o.edit_page(3, |p| p.excluded = true);
+    });
+    let counts =
+        |cx: &mut VisualTestContext| view.update(cx, |v, cx| v.scan_exact_output_counts(cx));
+    let order =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_options(cx).reading_order);
+    assert_eq!(counts(cx), Some((2, 3)));
+    let place = cx.debug_bounds("scan-doc-reading-order-2");
+    click(cx, "scan-doc-reading-order-2");
+    assert_eq!(order(cx), ReadingOrder::Rtl);
+
+    // With the cut gone, only the page that is left out has two halves.
+    change(cx, |o| o.edit_page(1, |p| p.manual_split = None));
+    assert_eq!(counts(cx), Some((2, 2)));
+    assert_eq!(cx.debug_bounds("scan-doc-reading-order-2"), place);
+    click(cx, "scan-doc-reading-order-1");
+    assert_eq!(
+        order(cx),
+        ReadingOrder::Rtl,
+        "nothing to order, so it is grey"
     );
 
     let _ = std::fs::remove_dir_all(dir);

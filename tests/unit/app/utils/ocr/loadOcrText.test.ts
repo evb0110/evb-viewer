@@ -1,17 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createExplicitPageSelection } from '@pdf-core/pdfPageSelection';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const resolveDocumentTextCatalogMock = vi.hoisted(() => vi.fn());
 const resolveDocumentTextCatalogWindowMock = vi.hoisted(() => vi.fn());
 const cancelOcrMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true })));
 
-const platformApi = createElectronPlatformApiFixture({
-    ocr: {
-        cancel: cancelOcrMock,
-        resolveDocumentTextCatalog: resolveDocumentTextCatalogMock,
-        resolveDocumentTextCatalogWindow: resolveDocumentTextCatalogWindowMock,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        ocr: {
+            cancel: cancelOcrMock,
+            resolveDocumentTextCatalog: resolveDocumentTextCatalogMock,
+            resolveDocumentTextCatalogWindow: resolveDocumentTextCatalogWindowMock,
+        },
     },
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
@@ -177,5 +179,40 @@ describe('loadOcrText', () => {
             contentDigest: 'window-1',
         });
         await windowPromise;
+    });
+
+    it('preserves selection, reviewPage, pageNumber, directions, and languages when pageCount is unknown', async () => {
+        resolveDocumentTextCatalogMock.mockResolvedValueOnce({
+            documentRevision: TEST_DOCUMENT_REVISION,
+            pageCount: 3,
+            pages: [
+                { pageNumber: 1, text: 'Page 1', source: 'evb-ocr', contentDigest: 'd1', languages: ['eng'] },
+                { pageNumber: 2, text: '   ', textUnavailable: true, source: 'evb-ocr', contentDigest: 'd2' },
+                { pageNumber: 3, text: 'Shalom', source: 'evb-ocr', contentDigest: 'd3', languages: ['heb'] },
+            ],
+            contentDigest: 'snap',
+        });
+        const missing: number[] = [];
+        const langs: string[] = [];
+        const directions = new Map<readonly string[], ReadonlyMap<number, boolean>>([[['Shalom'], new Map([[0, true]])]]);
+        const pages = await prepareDocumentTextCatalogTextPages(
+            requireDocumentRef('/tmp/work.pdf'),
+            TEST_DOCUMENT_REVISION,
+            undefined,
+            undefined,
+            (pageNumber) => missing.push(pageNumber),
+            {
+                selection: createExplicitPageSelection(3, [2, 3]),
+                reviewPage: (page) => (page.pageNumber === 3 ? { text: 'reviewed-3', directions } : page),
+                onLanguages: (codes) => langs.push(...codes),
+            },
+        );
+        const collected = [];
+        for await (const page of pages!) {
+            collected.push(page);
+        }
+        expect(collected).toEqual([{ text: 'reviewed-3', pageNumber: 3, directions }]);
+        expect(missing).toEqual([2]);
+        expect(langs).toEqual(['heb']);
     });
 });

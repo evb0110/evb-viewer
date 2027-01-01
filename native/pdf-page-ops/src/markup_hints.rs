@@ -62,42 +62,11 @@ pub(crate) fn canonical_markup_subtype(dict: &Dictionary) -> Option<String> {
     }
 }
 
-pub(crate) fn object_to_markup_color_channel(
-    value: f64,
-    all_channels_are_unit_range: bool,
-) -> Option<u8> {
-    if !value.is_finite() {
-        return None;
-    }
-    let scaled = if all_channels_are_unit_range {
-        value * 255.0
-    } else {
-        value
-    };
-    Some(scaled.round().clamp(0.0, 255.0) as u8)
-}
-
 pub(crate) fn read_markup_color(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
 ) -> Option<RgbColor> {
-    let object = dict.get(b"C").ok()?;
-    let resolved = document.resolved(object).ok()?;
-    let values = resolved.as_array().ok()?;
-    if values.len() < 3 {
-        return None;
-    }
-    let channels = [
-        object_to_f64(&values[0]).ok()?,
-        object_to_f64(&values[1]).ok()?,
-        object_to_f64(&values[2]).ok()?,
-    ];
-    let all_channels_are_unit_range = channels.iter().all(|channel| (0.0..=1.0).contains(channel));
-    Some(RgbColor {
-        r: object_to_markup_color_channel(channels[0], all_channels_are_unit_range)?,
-        g: object_to_markup_color_channel(channels[1], all_channels_are_unit_range)?,
-        b: object_to_markup_color_channel(channels[2], all_channels_are_unit_range)?,
-    })
+    parse_css_rgb_color(read_annotation_color(document, dict).as_deref())
 }
 
 pub(crate) fn read_pdf_rect_from_dict(
@@ -250,66 +219,9 @@ pub(crate) fn marker_rect_iou(left: Option<MarkerRect>, right: Option<MarkerRect
     intersection_area / union_area
 }
 
-pub(crate) fn parse_rgb_channel_token(token: &str) -> Option<u8> {
-    let trimmed = token.trim();
-    if let Some(percent) = trimmed.strip_suffix('%') {
-        let parsed = percent.trim().parse::<f64>().ok()?;
-        if !parsed.is_finite() {
-            return None;
-        }
-        return Some(((parsed / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8);
-    }
-    let parsed = trimmed.parse::<f64>().ok()?;
-    if !parsed.is_finite() {
-        return None;
-    }
-    Some(parsed.round().clamp(0.0, 255.0) as u8)
-}
-
 pub(crate) fn parse_css_rgb_color(value: Option<&str>) -> Option<RgbColor> {
-    let trimmed = value?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() == 3 {
-            let mut expanded = String::with_capacity(6);
-            for character in hex.chars() {
-                expanded.push(character);
-                expanded.push(character);
-            }
-            return parse_css_rgb_color(Some(&format!("#{expanded}")));
-        }
-        if hex.len() == 6 {
-            return Some(RgbColor {
-                r: u8::from_str_radix(&hex[0..2], 16).ok()?,
-                g: u8::from_str_radix(&hex[2..4], 16).ok()?,
-                b: u8::from_str_radix(&hex[4..6], 16).ok()?,
-            });
-        }
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let args = lower
-        .strip_prefix("rgb(")
-        .and_then(|value| value.strip_suffix(')'))
-        .or_else(|| {
-            lower
-                .strip_prefix("rgba(")
-                .and_then(|value| value.strip_suffix(')'))
-        })?;
-    let channels: Vec<&str> = if args.contains(',') {
-        args.split(',').collect()
-    } else {
-        args.split_whitespace().collect()
-    };
-    if channels.len() < 3 {
-        return None;
-    }
-    Some(RgbColor {
-        r: parse_rgb_channel_token(channels[0])?,
-        g: parse_rgb_channel_token(channels[1])?,
-        b: parse_rgb_channel_token(channels[2])?,
-    })
+    let [r, g, b] = parse_pdf_color(value)?.map(|channel| (channel * 255.0).round() as u8);
+    Some(RgbColor { r, g, b })
 }
 
 pub(crate) fn resolve_hint_target_color(

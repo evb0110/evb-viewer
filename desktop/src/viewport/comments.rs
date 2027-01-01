@@ -13,6 +13,7 @@ use super::{
     tab::Panel,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     history::annotations::{Entity, Kind},
@@ -26,6 +27,7 @@ use crate::{
     },
     ui::{self, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, MouseDownEvent, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement,
@@ -53,11 +55,11 @@ struct ShapeStyle {
 impl ShapeStyle {
     fn label(&self, strings: &Strings) -> String {
         if let Some(tenths) = self.stroke_width_tenths {
-            let formatted = if tenths.is_multiple_of(10) {
-                format!("{}", tenths / 10)
-            } else {
-                format!("{}.{}", tenths / 10, tenths % 10)
-            };
+            let formatted = crate::ui::format_localized_number(
+                f64::from(tenths) / 10.,
+                1,
+                strings.decimal_separator(),
+            );
             format!("{} {formatted} pt", strings.text("annotations.stroke"))
         } else if self.fill_color.is_some() {
             strings.text("annotationProperties.fill").to_owned()
@@ -117,6 +119,7 @@ impl Row {
     }
 
     fn decorate_preview(&self, style: &mut TextStyleRefinement, text_color: gpui::Hsla) {
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let color = self
             .color
             .map(|[r, g, b]| gpui::Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))));
@@ -317,32 +320,6 @@ fn highlighted_wrapped_text(
     bidi.into_any_element()
 }
 
-/// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
-fn kind_label(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.text",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.line",
-            Some("arrow") => "annotations.arrow",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circle",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     if entity.kind != Kind::Shape || !text.is_empty() {
         return None;
@@ -447,7 +424,7 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
     Row {
         id: entity.identity.id.clone(),
         page: entity.page_index + 1,
-        kind: kind_label(entity),
+        kind: crate::shell::catalog::annotation_kind_key(entity),
         color: kinds::rgb(entity.fields.get(if entity.kind == Kind::Shape {
             "strokeColor"
         } else {
@@ -506,9 +483,8 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
             .any(|(author, text)| has(author) || has(text))
         || has(&row.author)
         || has(kind)
-        || [format!("p{page}"), format!("page {page}")]
-            .iter()
-            .any(|token| token.contains(query))
+        || format!("p{page}").contains(query)
+        || has(&format!("{} {page}", strings.text("annotations.page")))
 }
 
 impl super::Document {
@@ -530,12 +506,9 @@ impl super::Document {
                 if entity.kind == Kind::TextMarkup {
                     let lines: Vec<Rect> =
                         serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
-                    let lines: Vec<_> = lines
-                        .into_iter()
-                        .filter_map(|line| line.pdf(page).ok())
-                        .collect();
-                    let words = self.text.words_in(number, &lines);
-                    if !words.is_empty() {
+                    let words = self.text.resident(number);
+                    let words = words.map(|text| text.words_under(page, &lines));
+                    if let Some(words) = words.filter(|words| !words.is_empty()) {
                         heading = format!("{heading} · {words}");
                     }
                 }
@@ -915,7 +888,7 @@ impl Viewer {
             return false;
         };
         let page = entity.page_index as usize + 1;
-        let place = crate::pilot_edit::Place {
+        let place = super::place::Place {
             page: entity.page_index,
             bounds: kinds::bounds(entity),
         };
@@ -1013,11 +986,12 @@ impl Viewer {
     pub(super) fn notes_element(
         &mut self,
         column: ui::panel::Column,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let theme = Theme::new(dark);
         let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
@@ -1260,7 +1234,6 @@ impl Viewer {
                         .debug_selector(|| "notes-empty-scroll".into())
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .child(
                             div()
                                 .id("notes-empty")
@@ -1299,28 +1272,23 @@ impl Viewer {
                                 })
                                 .when(filtered, |d| {
                                     d.child(
-                                        div()
-                                            .id("notes-clear-search")
-                                            .role(Role::Button)
-                                            .aria_label(
-                                                strings.text("search.clearSearchLabel").to_owned(),
-                                            )
-                                            .keyboard_control(theme)
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .px_2()
-                                            .py_1()
-                                            .child(
-                                                strings.text("search.clearSearchLabel").to_owned(),
-                                            )
-                                            .on_click(move |_, window, cx| {
+                                        Button::outline(
+                                            "notes-clear-search",
+                                            strings.text("search.clearSearchLabel").to_owned(),
+                                            theme,
+                                            scale,
+                                        )
+                                        .small()
+                                        .on_click(
+                                            move |_, window, cx| {
                                                 field
                                                     .update(cx, |field, cx| field.clear(window, cx))
-                                            }),
+                                            },
+                                        ),
                                     )
                                 }),
-                        ),
+                        )
+                        .map(ui::scroll_y),
                 )
                 .into_any_element();
         }
@@ -1329,7 +1297,7 @@ impl Viewer {
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
         let query_for_rows = normalized_query;
-        let listed = list(state, move |ix, window, cx| {
+        let listed = list(state.clone(), move |ix, window, cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
@@ -1359,6 +1327,7 @@ impl Viewer {
             let delete_entity = entity.clone();
             let key_delete_entity = entity.clone();
             let bounds_entity = entity.clone();
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let delete = row.deletable.then(|| {
                 let btn = crate::ui::IconButton::new(
                     (gpui::ElementId::from("note-delete"), id.clone()),
@@ -1379,6 +1348,8 @@ impl Viewer {
                 div()
                     .id((gpui::ElementId::from("note-delete-slot"), id.clone()))
                     .flex_none()
+                    // Beside the scrollbar. The card keeps its padding, so its text wraps as before.
+                    .mr(px(ui::Scrollbar::width()) - window.rem_size() * 0.5)
                     .size(px(tokens::SIDEBAR_ACTION_SIZE))
                     .when(!reveal_delete, |slot| {
                         slot.opacity(0.0)
@@ -1386,6 +1357,7 @@ impl Viewer {
                     })
                     .child(btn)
             });
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let chip = row.color.map(|[r, g, b]| {
                 div()
                     .flex_none()
@@ -1459,6 +1431,7 @@ impl Viewer {
                 let style_label = style.label(&strings);
                 heading.push_str(" · ");
                 heading.push_str(&style_label);
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let stroke_bar = div()
                     .flex_none()
                     .w(px(32.))
@@ -1468,6 +1441,7 @@ impl Viewer {
                     .bg(stroke_rgb.map_or(theme.text, |[r, g, b]| {
                         gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
                     }));
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let fill_swatch = style.fill_color.map(|[r, g, b]| {
                     div()
                         .flex_none()
@@ -1648,7 +1622,14 @@ impl Viewer {
         .flex_1()
         .size_full();
         panel
-            .child(div().id("notes-list").flex_1().min_h_0().child(listed))
+            .child(
+                div()
+                    .id("notes-list")
+                    .flex_1()
+                    .min_h_0()
+                    .child(listed)
+                    .child(ui::list_bar(&state)),
+            )
             .into_any_element()
     }
 
@@ -1766,7 +1747,7 @@ impl Viewer {
                 "sidebar.search",
                 "ph:magnifying-glass",
             ))
-            .children(self.has_attachments().then(|| {
+            .children(self.has_attachments(cx).then(|| {
                 tab(
                     "sidebar-attachments",
                     Panel::Attachments,
@@ -1786,6 +1767,7 @@ impl Viewer {
         summary: Option<String>,
         theme: Theme,
         strings: &Strings,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title_key = match panel {
@@ -1795,7 +1777,7 @@ impl Viewer {
             Panel::Search => "sidebar.search",
             Panel::Attachments => "sidebar.attachments",
         };
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let annotations_more = (panel == Panel::Annotations).then(|| {
             let more_bounds = Rc::new(Cell::new(Bounds::default()));
             let measured = more_bounds.clone();
@@ -2070,10 +2052,11 @@ mod tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let nodes = crate::ui::a11y_nodes(window);
-                let page = nodes
+                let document = nodes
                     .values()
                     .find(|node| node["aria"]["role"] == "Document")
                     .unwrap();
+                let page = &nodes[document["children"][0].as_str().unwrap()];
                 page["children"]
                     .as_array()
                     .unwrap()
@@ -2600,6 +2583,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                 });
                 for action in ["annotation.list", "annotation.list_notes"] {
@@ -2633,6 +2617,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                     cx.notify();
                 });
@@ -2907,6 +2892,11 @@ mod tests {
         assert_eq!(style.stroke_width_tenths, Some(25));
         assert_eq!(style.fill_color, Some([0xfd, 0xe0, 0x47]));
         assert!(style.label(&strings).contains("2.5 pt"));
+        let german = Strings::new(crate::shell::catalog::language("de"));
+        assert!(style.label(&german).contains("2,5 pt"));
+        for query in ["p3", "seite 3", "2,5"] {
+            assert!(matches(&found, query, "", &german), "{query}");
+        }
     }
 
     #[test]

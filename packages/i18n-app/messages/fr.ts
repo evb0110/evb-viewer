@@ -1510,6 +1510,7 @@ export default {
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
         emptyPages: 'Pages vides : {pages}',
+        doubtfulPages: 'Le texte de ces pages peut contenir des erreurs ({count}) :',
         noTextPagesOne: 'Aucun texte trouvé sur la page {page}.',
         noTextPagesMany: 'Aucun texte trouvé sur {count} pages : {pages}.',
         noTextPagesMore: 'Aucun texte trouvé sur {count} pages : {pages} et {more} autres.',
@@ -2617,10 +2618,6 @@ export default {
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
-        successorDescription:
-            'Téléchargez EVB Viewer. Il reprend vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres.',
-        successorReadyDescription: 'EVB Viewer s’ouvre avec tout votre travail et remplace EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
         noNewerVersionDescription: 'Aucune version plus récente n’est disponible.',
@@ -2696,8 +2693,6 @@ export default {
             'Une autre version a été publiée ou installée entre-temps, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installDidNotStart:
             'La nouvelle version n’a pas démarré, mais votre version actuelle continue de fonctionner : redémarrez votre ordinateur, puis recherchez à nouveau les mises à jour.',
-        copyKept:
-            'Un passage précédent à EVB Viewer a laissé une copie de l’application : {path}. Votre version actuelle continue de fonctionner : déplacez cette copie dans un autre dossier ou supprimez-la, puis recherchez à nouveau les mises à jour.',
         installInterrupted:
             'Une mise à jour précédente n’est pas terminée, mais votre version actuelle continue de fonctionner : quittez l’application, rouvrez-la et recherchez les mises à jour.',
         installRestartComputer:

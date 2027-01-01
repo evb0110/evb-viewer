@@ -633,32 +633,27 @@ struct ParsedOcSource {
     configs: Vec<ParsedAltConfig>,
 }
 
-fn collect_source_resource_ocgs(
-    document: &Document,
-    catalog_id: ObjectId,
-) -> Result<Vec<ObjectId>> {
+fn collect_source_resource_ocgs(document: &Document) -> Result<Vec<ObjectId>> {
     let mut seen_objects = HashSet::new();
-    let mut seen_ocgs = HashSet::new();
     let mut ocgs = Vec::new();
     let mut visited_nodes = 0usize;
     let pages =
         crate::pdf_source::collect_document_pages_bounded(document, Some(MAX_OC_GRAPH_NODES))
             .unwrap_or_default();
-    let mut stack: Vec<(&Object, usize)> = Vec::new();
+    let mut stack: Vec<(&Object, usize, &[u8])> = Vec::new();
     for page_id in pages.values() {
         if let Ok(Some(resources)) =
             crate::page_geometry::resolve_inherited_object(document, *page_id, b"Resources")
         {
-            stack.push((resources, 0));
+            stack.push((resources, 0, b"Resources"));
         }
         if let Ok(page) = document.get_dictionary(*page_id) {
             if let Ok(annots) = page.get(b"Annots") {
-                stack.push((annots, 0));
+                stack.push((annots, 0, b"Annots"));
             }
         }
     }
-    let _ = catalog_id;
-    while let Some((object, depth)) = stack.pop() {
+    while let Some((object, depth, via)) = stack.pop() {
         if visited_nodes >= MAX_OC_GRAPH_NODES {
             break;
         }
@@ -666,57 +661,40 @@ fn collect_source_resource_ocgs(
         if depth > MAX_OC_GRAPH_DEPTH {
             continue;
         }
-        match object {
-            Object::Reference(id) => {
-                if !seen_objects.insert(*id) {
+        let object = if let Object::Reference(id) = object {
+            if !seen_objects.insert(*id) {
+                continue;
+            }
+            let Some(referenced) = document.objects.get(id) else {
+                continue;
+            };
+            if let Object::Dictionary(dict) = referenced {
+                if is_ocg_dictionary(document, dict)? {
+                    ocgs.push(*id);
                     continue;
                 }
-                let Some(referenced) = document.objects.get(id) else {
+                if matches!(
+                    dict.get(b"Type").and_then(Object::as_name),
+                    Ok(b"Page" | b"Pages" | b"Catalog")
+                ) {
                     continue;
-                };
-                if let Object::Dictionary(dict) = referenced {
-                    if is_ocg_dictionary(document, dict)? {
-                        if seen_ocgs.insert(*id) {
-                            ocgs.push(*id);
-                        }
-                        continue;
-                    }
-                    if matches!(
-                        dict.get(b"Type").and_then(Object::as_name),
-                        Ok(b"Page" | b"Pages" | b"Catalog")
-                    ) {
-                        continue;
-                    }
-                    for (key, value) in dict.iter() {
-                        if matches!(
-                            key.as_slice(),
-                            b"Properties"
-                                | b"XObject"
-                                | b"Resources"
-                                | b"OC"
-                                | b"OCGs"
-                                | b"VE"
-                                | b"AP"
-                                | b"N"
-                                | b"R"
-                                | b"D"
-                        ) {
-                            stack.push((value, depth + 1));
-                        }
-                    }
-                } else if let Object::Stream(stream) = referenced {
-                    for (key, value) in stream.dict.iter() {
-                        if matches!(key.as_slice(), b"Resources" | b"OC") {
-                            stack.push((value, depth + 1));
-                        }
-                    }
-                } else if let Object::Array(items) = referenced {
-                    for item in items {
-                        stack.push((item, depth + 1));
+                }
+            }
+            referenced
+        } else {
+            object
+        };
+        match object {
+            Object::Stream(stream) => {
+                for (key, value) in stream.dict.iter() {
+                    if matches!(key.as_slice(), b"Resources" | b"OC") {
+                        stack.push((value, depth + 1, key));
                     }
                 }
             }
             Object::Dictionary(dict) => {
+                // Only resource and appearance maps have arbitrary keys.
+                // A layer can itself be named /A, /P or /Font.
                 for (key, value) in dict.iter() {
                     if matches!(
                         key.as_slice(),
@@ -730,15 +708,15 @@ fn collect_source_resource_ocgs(
                             | b"N"
                             | b"R"
                             | b"D"
-                    ) || depth > 0
+                    ) || matches!(via, b"Properties" | b"XObject" | b"N" | b"R" | b"D")
                     {
-                        stack.push((value, depth + 1));
+                        stack.push((value, depth + 1, key));
                     }
                 }
             }
             Object::Array(items) => {
                 for item in items {
-                    stack.push((item, depth + 1));
+                    stack.push((item, depth + 1, via));
                 }
             }
             _ => {}
@@ -1092,7 +1070,7 @@ pub(crate) fn merge_optional_content(
     if !absent_indices.is_empty() {
         for pos in absent_indices {
             let source = &sources[pos];
-            let resource_ocgs = collect_source_resource_ocgs(source.document, source.catalog_id)?;
+            let resource_ocgs = collect_source_resource_ocgs(source.document)?;
             if !resource_ocgs.is_empty() {
                 parsed.push(ParsedOcSource {
                     source_index: source.index,

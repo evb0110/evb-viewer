@@ -8,7 +8,7 @@
 //! system says about a process: the source line, the kind of engine work and
 //! how the process ended. A panic's message can quote a document or a path,
 //! so it stays in the local log. A report is checked again when it is read.
-use crate::{engine::Error, shell::settings::Settings, store::fsio, ui};
+use crate::{shell::settings::Settings, store::fsio, ui};
 use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
@@ -516,9 +516,9 @@ fn crash(status: ExitStatus) -> Option<String> {
 
 /// The engine failed at `work`. `status` is how its process ended, if it did.
 /// Each different crash is reported once in a session.
-pub fn record_engine(work: &str, error: &Error, status: Option<ExitStatus>) {
+pub fn record_engine(work: &str, error_code: &str, status: Option<ExitStatus>) {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let (code, exit) = match (error.code.as_str(), status.and_then(crash)) {
+    let (code, exit) = match (error_code, status.and_then(crash)) {
         ("panic", _) => (ENGINE_PANIC, None),
         (_, Some(exit)) => (ENGINE_CRASH, Some(exit)),
         _ => return,

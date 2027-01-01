@@ -741,6 +741,10 @@ fn rejects_crc_valid_malformed_chunks_and_single_invalid_ihdr_fields() {
         .unwrap_err()
         .to_string()
         .contains("after IDAT"));
+    assert!(decode_png(&post_idat_trns[..], DECODE)
+        .unwrap_err()
+        .to_string()
+        .contains("after IDAT"));
 
     // Ordinary RGB8 PNG with a CRC-valid malformed optional PLTE: metadata/passthrough skip it,
     // while decode validates and rejects it.
@@ -1187,7 +1191,7 @@ fn enforces_palette_trns_and_writer_stride_boundaries() {
     assert!(decode_png(&dup_gray_trns[..], DECODE)
         .unwrap_err()
         .to_string()
-        .contains("Invalid PNG transparency table"));
+        .contains("Duplicate PNG tRNS chunk"));
     assert!(read_png_metadata(&dup_gray_trns[..], PASSTHROUGH)
         .unwrap_err()
         .to_string()

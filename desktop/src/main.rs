@@ -1,5 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#![cfg_attr(test, allow(clippy::print_stderr))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::print_stderr,
+        clippy::disallowed_methods,
+        clippy::disallowed_types
+    )
+)]
 #![cfg_attr(all(test, some_tests), allow(unused))]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
@@ -40,6 +47,8 @@ extern crate evb_test_choice;
 #[cfg(test)]
 extern crate evb_test_gpui as gpui;
 
+use evb_ui::text_layout;
+
 mod app_log;
 mod application;
 mod assistant;
@@ -48,6 +57,11 @@ mod crash_report;
 mod default_app;
 mod djvu;
 mod engine;
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "an owner in clippy.toml"
+)]
 pub mod field;
 mod history;
 mod job_check;
@@ -81,8 +95,12 @@ mod svg;
 mod task_manager;
 #[cfg(all(test, unix))]
 mod test_exec;
-mod text_layout;
 mod tiles;
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "an owner in clippy.toml"
+)]
 mod ui;
 mod viewport;
 mod viewport_djvu;
@@ -335,7 +353,7 @@ fn main() {
         std::process::exit(2);
     }
     install_panic_hook();
-    tiles::return_freed_buffers();
+    tiles::reuse_tile_buffers();
     let log = options.log.clone();
     if let Err(failure) = application::run(
         options,

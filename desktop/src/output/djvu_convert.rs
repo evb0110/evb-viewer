@@ -6,11 +6,9 @@ use crate::{djvu, engine::Error, jobs::Stop};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
-    time::{Duration, Instant},
+    sync::{Mutex, PoisonError},
 };
 
 /// Effective-pixel cap for DjVu direct-raster PDF conversion, matching Stable
@@ -20,8 +18,6 @@ const FALLBACK_PAGE_AREA_SQ_IN: f64 = 8.5 * 11.0;
 pub const DEFAULT_SOURCE_DPI: u32 = 300;
 /// Maximum sample-page pixels per estimator probe (`DJVU_ESTIMATE_MAX_SAMPLE_PIXELS`).
 const ESTIMATE_MAX_SAMPLE_PIXELS: f64 = 12_000_000.0;
-const ESTIMATE_CACHE_MAX_ENTRIES: usize = 64;
-const ESTIMATE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 pub const PRESET_SUBSAMPLES: [u32; 3] = [1, 2, 4];
 
@@ -326,8 +322,8 @@ pub fn load_info(source: &Source, stop: &Stop) -> Result<DjvuConvertInfo, Error>
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct EstimateKey {
+#[derive(Debug, PartialEq, Eq)]
+struct EstimateKey {
     path: PathBuf,
     revision: String,
     page_count: u32,
@@ -357,281 +353,8 @@ impl EstimateKey {
     }
 }
 
-#[derive(Clone)]
-struct CacheEntry {
-    estimates: Vec<SizeEstimate>,
-    cached_at: Instant,
-    accessed_at: Instant,
-}
-
-struct InFlightState {
-    result: Option<Result<Vec<SizeEstimate>, Error>>,
-    waiters: usize,
-    stopping: bool,
-    stop: Stop,
-}
-
-struct InFlightEntry {
-    state: Mutex<InFlightState>,
-    ready: Condvar,
-    #[cfg(test)]
-    waiters_changed: Condvar,
-}
-
-#[derive(Default)]
-struct EstimateStore {
-    cache: HashMap<EstimateKey, CacheEntry>,
-    in_flight: HashMap<EstimateKey, Arc<InFlightEntry>>,
-}
-
-impl EstimateStore {
-    fn prune(&mut self, now: Instant) {
-        self.cache.retain(|_, entry| {
-            now.saturating_duration_since(entry.cached_at) <= ESTIMATE_CACHE_TTL
-        });
-        while self.cache.len() > ESTIMATE_CACHE_MAX_ENTRIES {
-            let Some(oldest_key) = self
-                .cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.accessed_at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            self.cache.remove(&oldest_key);
-        }
-    }
-
-    fn leave_in_flight(store_mutex: &Mutex<Self>, key: &EstimateKey, entry: &Arc<InFlightEntry>) {
-        let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.waiters = state.waiters.saturating_sub(1);
-        #[cfg(test)]
-        entry.waiters_changed.notify_all();
-        if state.waiters == 0 && state.result.is_none() {
-            state.stopping = true;
-            state.stop.stop();
-            if guard
-                .in_flight
-                .get(key)
-                .is_some_and(|current| Arc::ptr_eq(current, entry))
-            {
-                guard.in_flight.remove(key);
-            }
-        }
-    }
-
-    fn get_or_compute<F>(
-        store_mutex: &Arc<Mutex<Self>>,
-        key: EstimateKey,
-        stop: &Stop,
-        now: Instant,
-        compute: F,
-    ) -> Result<Vec<SizeEstimate>, Error>
-    where
-        F: FnOnce(&Stop) -> Result<Vec<SizeEstimate>, Error>,
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        if stop.stopped() {
-            return Err(Error::new("cancelled", "DjVu estimate cancelled"));
-        }
-        enum Admission {
-            Hit(Vec<SizeEstimate>),
-            Join(Arc<InFlightEntry>),
-            Lead(Arc<InFlightEntry>),
-        }
-        let admission = {
-            let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.prune(now);
-            if let Some(entry) = guard.cache.get_mut(&key) {
-                entry.accessed_at = now;
-                Admission::Hit(entry.estimates.clone())
-            } else {
-                let joinable = guard.in_flight.get(&key).cloned().and_then(|in_flight| {
-                    let mut state = in_flight
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if !state.stopping && state.result.is_none() {
-                        state.waiters += 1;
-                        #[cfg(test)]
-                        in_flight.waiters_changed.notify_all();
-                        Some(in_flight.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(in_flight) = joinable {
-                    Admission::Join(in_flight)
-                } else {
-                    let entry = Arc::new(InFlightEntry {
-                        state: Mutex::new(InFlightState {
-                            result: None,
-                            waiters: 1,
-                            stopping: false,
-                            stop: Stop::default(),
-                        }),
-                        ready: Condvar::new(),
-                        #[cfg(test)]
-                        waiters_changed: Condvar::new(),
-                    });
-                    guard.in_flight.insert(key.clone(), entry.clone());
-                    Admission::Lead(entry)
-                }
-            }
-        };
-
-        let entry = match admission {
-            Admission::Hit(estimates) => return Ok(estimates),
-            Admission::Join(in_flight) => {
-                return Self::wait_in_flight(store_mutex, &key, in_flight, stop);
-            }
-            Admission::Lead(entry) => entry,
-        };
-        let shared_stop = {
-            let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.stop.clone()
-        };
-
-        // Link this caller's stop to the shared stop only when no other waiter remains,
-        // and detach the stopping entry under the store lock so fresh callers never join it.
-        let caller_stop = stop.clone();
-        let watcher_store = store_mutex.clone();
-        let watcher_key = key.clone();
-        let watcher_entry = entry.clone();
-        let leader_left = Arc::new(AtomicBool::new(false));
-        let watcher_left = leader_left.clone();
-        let watcher_done = Arc::new((Mutex::new(false), Condvar::new()));
-        let watcher_done_bg = watcher_done.clone();
-        let watcher = std::thread::Builder::new()
-            .name("djvu-estimate-cancel".into())
-            .spawn(move || {
-                let (done_lock, done_cv) = &*watcher_done_bg;
-                let mut done = done_lock.lock().unwrap_or_else(PoisonError::into_inner);
-                while !*done {
-                    if caller_stop.stopped() {
-                        drop(done);
-                        if watcher_left
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            Self::leave_in_flight(&watcher_store, &watcher_key, &watcher_entry);
-                        }
-                        return;
-                    }
-                    let (next, _) = done_cv
-                        .wait_timeout(done, Duration::from_millis(25))
-                        .unwrap_or_else(PoisonError::into_inner);
-                    done = next;
-                }
-            });
-
-        let result = compute(&shared_stop);
-        {
-            let (done_lock, done_cv) = &*watcher_done;
-            *done_lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-            done_cv.notify_all();
-        }
-        if let Ok(handle) = watcher {
-            let _ = handle.join();
-        }
-
-        {
-            let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let is_current = guard
-                .in_flight
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &entry));
-            if is_current && !state.stopping {
-                if let Ok(ref estimates) = result {
-                    let finished_at = Instant::now().max(now);
-                    guard.cache.insert(
-                        key.clone(),
-                        CacheEntry {
-                            estimates: estimates.clone(),
-                            cached_at: finished_at,
-                            accessed_at: finished_at,
-                        },
-                    );
-                    guard.prune(finished_at);
-                }
-                guard.in_flight.remove(&key);
-            }
-            state.result = Some(result.clone());
-            if !leader_left.swap(true, Ordering::SeqCst) {
-                state.waiters = state.waiters.saturating_sub(1);
-            }
-            entry.ready.notify_all();
-        }
-        if stop.stopped() {
-            return Err(Error::new("cancelled", "DjVu estimate cancelled"));
-        }
-        result
-    }
-
-    #[cfg(test)]
-    fn wait_for_waiters(
-        store_mutex: &Mutex<Self>,
-        key: &EstimateKey,
-        target: usize,
-        timeout: Duration,
-    ) -> bool {
-        let entry = store_mutex
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .in_flight
-            .get(key)
-            .cloned();
-        let Some(entry) = entry else {
-            return target == 0;
-        };
-        let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let (state, _) = entry
-            .waiters_changed
-            .wait_timeout_while(state, timeout, |s| s.waiters != target)
-            .unwrap_or_else(PoisonError::into_inner);
-        state.waiters == target
-    }
-
-    fn wait_in_flight(
-        store_mutex: &Mutex<Self>,
-        key: &EstimateKey,
-        entry: Arc<InFlightEntry>,
-        stop: &Stop,
-    ) -> Result<Vec<SizeEstimate>, Error> {
-        let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if let Some(result) = state.result.clone() {
-                state.waiters = state.waiters.saturating_sub(1);
-                return if stop.stopped() {
-                    Err(Error::new("cancelled", "DjVu estimate cancelled"))
-                } else {
-                    result
-                };
-            }
-            if stop.stopped() {
-                drop(state);
-                Self::leave_in_flight(store_mutex, key, &entry);
-                return Err(Error::new("cancelled", "DjVu estimate cancelled"));
-            }
-            let (next_state, _) = entry
-                .ready
-                .wait_timeout(state, Duration::from_millis(25))
-                .unwrap_or_else(PoisonError::into_inner);
-            state = next_state;
-        }
-    }
-}
-
-fn global_store() -> &'static Arc<Mutex<EstimateStore>> {
-    static STORE: OnceLock<Arc<Mutex<EstimateStore>>> = OnceLock::new();
-    STORE.get_or_init(|| Arc::new(Mutex::new(EstimateStore::default())))
-}
-
-/// Lazily estimates direct-raster PDF sizes for subsamples `[1, 2, 4]`,
-/// sharing a TTL/LRU cache and in-flight deduplication across dialogs.
+/// Lazily estimates direct-raster PDF sizes for subsamples `[1, 2, 4]`. The last answer is kept for a
+/// dialog that opens again on the same file.
 pub fn estimate_sizes(
     source: &Source,
     info: &DjvuConvertInfo,
@@ -641,10 +364,15 @@ pub fn estimate_sizes(
         return Err(Error::new("djvu", "Not a DjVu document"));
     }
     let page_count = info.page_count.max(1);
+    static LAST: Mutex<Option<(EstimateKey, Vec<SizeEstimate>)>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let key = EstimateKey::from_source(source, page_count);
-    EstimateStore::get_or_compute(global_store(), key, stop, Instant::now(), |shared_stop| {
-        compute_estimates(source, info, shared_stop)
-    })
+    if let Some((_, estimates)) = last().as_ref().filter(|(of, _)| *of == key) {
+        return Ok(estimates.clone());
+    }
+    let estimates = compute_estimates(source, info, stop)?;
+    *last() = Some((key, estimates.clone()));
+    Ok(estimates)
 }
 
 fn compute_estimates(
@@ -684,15 +412,13 @@ fn compute_estimates(
                 .unwrap_or((0, 0))
         });
 
-    let mut estimates = Vec::with_capacity(PRESET_SUBSAMPLES.len());
-    for preset_subsample in PRESET_SUBSAMPLES {
+    estimate_presets(page_count, (sample_w, sample_h), |subsample| {
         snapshot::check(stop)?;
-        let sample_subsample = bounded_sample_subsample(preset_subsample, sample_w, sample_h);
         let mut job = json!({
             "kind": "djvu-to-pdf",
             "options": {
                 "pdfStrategy": "direct",
-                "subsample": sample_subsample,
+                "subsample": subsample,
                 "pageNumbers": [sample_page],
                 "preserveBookmarks": false,
                 "reportSourceText": false,
@@ -703,24 +429,36 @@ fn compute_estimates(
         if !snap.components.is_empty() {
             job["options"]["components"] = json!(snap.components);
         }
+        match run_job(source.owner, snap.inputs.clone(), job, stop, &mut |_, _| {}) {
+            Ok((output, _)) => Ok(fs::metadata(&output.path).map_or(0, |meta| meta.len())),
+            Err(error) if stop.stopped() || error.code == "cancelled" => {
+                Err(Error::new("cancelled", "DjVu estimate cancelled"))
+            }
+            Err(_) => Ok(0),
+        }
+    })
+}
+
+/// The estimate for each preset. Presets that the pixel cap brings to one subsample share its `sample`,
+/// which answers the bytes of the sample page.
+fn estimate_presets(
+    page_count: u32,
+    (width, height): (u32, u32),
+    mut sample: impl FnMut(u32) -> Result<u64, Error>,
+) -> Result<Vec<SizeEstimate>, Error> {
+    let mut made = None;
+    let mut estimates = Vec::with_capacity(PRESET_SUBSAMPLES.len());
+    for subsample in PRESET_SUBSAMPLES {
+        let bounded = bounded_sample_subsample(subsample, width, height);
+        let bytes = match made {
+            Some((of, bytes)) if of == bounded => bytes,
+            _ => sample(bounded)?,
+        };
+        made = Some((bounded, bytes));
         let (estimated_bytes, bytes_per_page) =
-            match run_job(source.owner, snap.inputs.clone(), job, stop, &mut |_, _| {}) {
-                Ok((output, _)) => match fs::metadata(&output.path) {
-                    Ok(meta) => scale_sample_estimate(
-                        meta.len(),
-                        page_count,
-                        sample_subsample,
-                        preset_subsample,
-                    ),
-                    Err(_) => (0, 0.0),
-                },
-                Err(error) if stop.stopped() || error.code == "cancelled" => {
-                    return Err(Error::new("cancelled", "DjVu estimate cancelled"));
-                }
-                Err(_) => (0, 0.0),
-            };
+            scale_sample_estimate(bytes, page_count, bounded, subsample);
         estimates.push(SizeEstimate {
-            subsample: preset_subsample,
+            subsample,
             estimated_bytes,
             bytes_per_page,
         });
@@ -731,7 +469,7 @@ fn compute_estimates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     #[test]
     fn policy_matches_stable_8b_pixel_cap_and_page_count_recommendations() {
@@ -846,385 +584,22 @@ mod tests {
     }
 
     #[test]
-    fn estimate_cache_deduplicates_in_flight_expires_by_ttl_and_evicts_lru() {
-        let store = Arc::new(Mutex::new(EstimateStore::default()));
-        let key = EstimateKey {
-            path: PathBuf::from("/tmp/book.djvu"),
-            revision: "rev-1".into(),
-            page_count: 10,
-            components: Vec::new(),
-        };
-        let calls = Arc::new(AtomicUsize::new(0));
-        let sample = vec![SizeEstimate {
-            subsample: 1,
-            estimated_bytes: 1_234_567,
-            bytes_per_page: 123_456.7,
-        }];
-
-        // Concurrent callers share one compute invocation.
-        let entered = Arc::new(std::sync::Barrier::new(2));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let s1 = store.clone();
-        let k1 = key.clone();
-        let c1 = calls.clone();
-        let out1 = sample.clone();
-        let entered1 = entered.clone();
-        let release1 = release.clone();
-        let t1 = std::thread::spawn(move || {
-            EstimateStore::get_or_compute(&s1, k1, &Stop::default(), Instant::now(), |_| {
-                c1.fetch_add(1, Ordering::SeqCst);
-                entered1.wait();
-                let (lock, cv) = &*release1;
-                let guard = lock.lock().unwrap();
-                let _ = cv
-                    .wait_timeout_while(guard, Duration::from_secs(30), |ready| !*ready)
-                    .unwrap();
-                Ok(out1)
-            })
-        });
-        entered.wait();
-        let s2 = store.clone();
-        let k2 = key.clone();
-        let c2 = calls.clone();
-        let out2 = sample.clone();
-        let t2 = std::thread::spawn(move || {
-            EstimateStore::get_or_compute(&s2, k2, &Stop::default(), Instant::now(), |_| {
-                c2.fetch_add(1, Ordering::SeqCst);
-                Ok(out2)
-            })
-        });
-        assert!(
-            EstimateStore::wait_for_waiters(&store, &key, 2, Duration::from_secs(30)),
-            "second caller must join in-flight estimate"
-        );
-        {
-            let (lock, cv) = &*release;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert_eq!(t1.join().unwrap().unwrap(), sample);
-        assert_eq!(t2.join().unwrap().unwrap(), sample);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        // Cache hit avoids recompute.
-        let hit = EstimateStore::get_or_compute(
-            &store,
-            key.clone(),
-            &Stop::default(),
-            Instant::now(),
-            |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![])
-            },
-        )
+    fn presets_of_one_subsample_share_one_sample() {
+        // A page of a book scanned at 600 dpi.
+        let mut made = Vec::new();
+        let estimates = estimate_presets(10, (4960, 7016), |subsample| {
+            made.push(subsample);
+            Ok(400_000 / u64::from(subsample * subsample))
+        })
         .unwrap();
-        assert_eq!(hit, sample);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        // TTL expiry recomputes.
-        let future = Instant::now() + ESTIMATE_CACHE_TTL + Duration::from_secs(1);
-        let refreshed =
-            EstimateStore::get_or_compute(&store, key, &Stop::default(), future, |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(sample.clone())
-            })
-            .unwrap();
-        assert_eq!(refreshed, sample);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        // LRU eviction keeps at most ESTIMATE_CACHE_MAX_ENTRIES.
-        let base = Instant::now();
-        for i in 0..(ESTIMATE_CACHE_MAX_ENTRIES + 5) {
-            let k = EstimateKey {
-                path: PathBuf::from(format!("/tmp/doc-{i}.djvu")),
-                revision: "r".into(),
-                page_count: 5,
-                components: Vec::new(),
-            };
-            EstimateStore::get_or_compute(
-                &store,
-                k,
-                &Stop::default(),
-                base + Duration::from_millis(i as u64),
-                |_| Ok(sample.clone()),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            store.lock().unwrap().cache.len(),
-            ESTIMATE_CACHE_MAX_ENTRIES
-        );
+        assert_eq!(made, [2, 4]);
+        let bytes = estimates.iter().map(|estimate| estimate.estimated_bytes);
+        assert_eq!(bytes.collect::<Vec<_>>(), [4_000_000, 1_000_000, 250_000]);
     }
 
     #[test]
-    fn reopening_before_old_exit_never_joins_stopping_estimate_and_preserves_siblings() {
-        use std::sync::{Arc, Condvar, Mutex, atomic::AtomicBool, mpsc};
-
-        let store = Arc::new(Mutex::new(EstimateStore::default()));
-        let key = EstimateKey {
-            path: PathBuf::from("/tmp/reopen.djvu"),
-            revision: "rev-1".into(),
-            page_count: 10,
-            components: Vec::new(),
-        };
-        let fresh_sample = vec![SizeEstimate {
-            subsample: 1,
-            estimated_bytes: 2_222_222,
-            bytes_per_page: 222_222.2,
-        }];
-        let stale_sample = vec![SizeEstimate {
-            subsample: 1,
-            estimated_bytes: 1_111_111,
-            bytes_per_page: 111_111.1,
-        }];
-
-        // 1. Reopen before old exit: old attempt observes stop but stays blocked until released.
-        let (entered1_tx, entered1_rx) = mpsc::channel();
-        let observed_stop1 = Arc::new((Mutex::new(false), Condvar::new()));
-        let release1 = Arc::new((Mutex::new(false), Condvar::new()));
-        let permit1_held = Arc::new(AtomicBool::new(false));
-        let stop1 = Stop::default();
-
-        let t1 = {
-            let store = store.clone();
-            let key = key.clone();
-            let stop1 = stop1.clone();
-            let observed_stop1 = observed_stop1.clone();
-            let release1 = release1.clone();
-            let permit1_held = permit1_held.clone();
-            let stale_sample = stale_sample.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, key, &stop1, Instant::now(), |shared| {
-                    permit1_held.store(true, Ordering::SeqCst);
-                    let _ = entered1_tx.send(());
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    while !shared.stopped() && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    {
-                        let (lock, cv) = &*observed_stop1;
-                        *lock.lock().unwrap() = shared.stopped();
-                        cv.notify_all();
-                    }
-                    let (lock, cv) = &*release1;
-                    let guard = lock.lock().unwrap();
-                    let (guard, wait_result) = cv
-                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
-                        .unwrap();
-                    assert!(
-                        *guard && !wait_result.timed_out(),
-                        "old compute release gate expired before the test released it"
-                    );
-                    permit1_held.store(false, Ordering::SeqCst);
-                    // Even if the old worker produces a late result, it must not poison cache
-                    // or remove the replacement in-flight entry.
-                    Ok(stale_sample)
-                })
-            })
-        };
-
-        entered1_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("initial compute did not enter within 30 s");
-        stop1.stop();
-        {
-            let (lock, cv) = &*observed_stop1;
-            let guard = lock.lock().unwrap();
-            let (guard, _) = cv
-                .wait_timeout_while(guard, Duration::from_secs(30), |seen| !*seen)
-                .unwrap();
-            assert!(*guard, "last-waiter cancel must stop the old attempt");
-        }
-        // Old worker still holds its permit while blocked.
-        assert!(permit1_held.load(Ordering::SeqCst));
-
-        // Reopen while old worker has NOT exited yet: must start a fresh attempt (caller 2),
-        // and a concurrent caller 3 must still coalesce with caller 2 even after old exits.
-        let (entered2_tx, entered2_rx) = mpsc::channel();
-        let release2 = Arc::new((Mutex::new(false), Condvar::new()));
-        let compute2_calls = Arc::new(AtomicUsize::new(0));
-
-        let t2 = {
-            let store = store.clone();
-            let key = key.clone();
-            let release2 = release2.clone();
-            let compute2_calls = compute2_calls.clone();
-            let fresh_sample = fresh_sample.clone();
-            let permit1_held = permit1_held.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(
-                    &store,
-                    key,
-                    &Stop::default(),
-                    Instant::now(),
-                    |shared| {
-                        compute2_calls.fetch_add(1, Ordering::SeqCst);
-                        assert!(
-                            !shared.stopped(),
-                            "fresh attempt must not inherit the old stop"
-                        );
-                        assert!(
-                            permit1_held.load(Ordering::SeqCst),
-                            "replacement compute must enter while the old cancelled compute still holds its permit"
-                        );
-                        let _ = entered2_tx.send(());
-                        let (lock, cv) = &*release2;
-                        let guard = lock.lock().unwrap();
-                        let (guard, wait_result) = cv
-                            .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
-                            .unwrap();
-                        assert!(
-                            *guard && !wait_result.timed_out(),
-                            "replacement compute release gate expired before the test released it"
-                        );
-                        Ok(fresh_sample)
-                    },
-                )
-            })
-        };
-
-        // Wait until caller 2 has definitely entered its own compute (not joined old).
-        assert!(
-            entered2_rx.recv_timeout(Duration::from_secs(30)).is_ok(),
-            "fresh caller must start a new compute rather than joining a stopping attempt"
-        );
-        assert!(
-            permit1_held.load(Ordering::SeqCst),
-            "old permit must still be held when replacement compute enters"
-        );
-
-        // Now let old attempt exit while caller 2 is still running.
-        {
-            let (lock, cv) = &*release1;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert!(
-            t1.join().unwrap().is_err(),
-            "cancelled caller 1 must observe cancellation"
-        );
-        assert!(
-            !permit1_held.load(Ordering::SeqCst),
-            "old permit is released only once old compute exits"
-        );
-
-        // Caller 3 arriving after old exit must coalesce with running caller 2, not start #3.
-        let t3 = {
-            let store = store.clone();
-            let key = key.clone();
-            let compute2_calls = compute2_calls.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
-                    compute2_calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(vec![])
-                })
-            })
-        };
-        assert!(
-            EstimateStore::wait_for_waiters(&store, &key, 2, Duration::from_secs(30)),
-            "caller 3 must coalesce with caller 2"
-        );
-        {
-            let (lock, cv) = &*release2;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert_eq!(t2.join().unwrap().unwrap(), fresh_sample);
-        assert_eq!(t3.join().unwrap().unwrap(), fresh_sample);
-        assert_eq!(
-            compute2_calls.load(Ordering::SeqCst),
-            1,
-            "old exit must not evict replacement in-flight entry"
-        );
-
-        // Cache must hold caller 2's fresh sample, not caller 1's stale sample.
-        let cached = EstimateStore::get_or_compute(
-            &store,
-            key.clone(),
-            &Stop::default(),
-            Instant::now(),
-            |_| panic!("cache should already hold caller 2's fresh estimate"),
-        )
-        .unwrap();
-        assert_eq!(cached, fresh_sample);
-
-        // 2. Surviving sibling: cancelling the leader does not disturb a waiting sibling,
-        // and cancelling the sibling afterward stops the shared work.
-        let key_sib = EstimateKey {
-            path: PathBuf::from("/tmp/sibling.djvu"),
-            revision: "rev-2".into(),
-            page_count: 5,
-            components: Vec::new(),
-        };
-        let (entered_sib_tx, entered_sib_rx) = mpsc::channel();
-        let release_sib = Arc::new((Mutex::new(false), Condvar::new()));
-        let stop_leader = Stop::default();
-        let saw_stop = Arc::new(AtomicBool::new(false));
-
-        let t_lead = {
-            let store = store.clone();
-            let key = key_sib.clone();
-            let stop_leader = stop_leader.clone();
-            let release_sib = release_sib.clone();
-            let saw_stop = saw_stop.clone();
-            let fresh_sample = fresh_sample.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, key, &stop_leader, Instant::now(), |shared| {
-                    let _ = entered_sib_tx.send(());
-                    let (lock, cv) = &*release_sib;
-                    let guard = lock.lock().unwrap();
-                    let (guard, wait_result) = cv
-                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
-                        .unwrap();
-                    assert!(
-                        *guard && !wait_result.timed_out(),
-                        "sibling compute release gate expired before the test released it"
-                    );
-                    saw_stop.store(shared.stopped(), Ordering::SeqCst);
-                    Ok(fresh_sample)
-                })
-            })
-        };
-        entered_sib_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("sibling leader compute did not enter within 30 s");
-        let t_follow = {
-            let store = store.clone();
-            let key = key_sib.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
-                    panic!("sibling must join leader")
-                })
-            })
-        };
-        // Wait until follower has joined the in-flight entry.
-        assert!(
-            EstimateStore::wait_for_waiters(&store, &key_sib, 2, Duration::from_secs(30)),
-            "follower must join leader in-flight entry"
-        );
-        // Cancel leader while follower survives, and wait for the cancel watcher to leave.
-        stop_leader.stop();
-        assert!(
-            EstimateStore::wait_for_waiters(&store, &key_sib, 1, Duration::from_secs(30)),
-            "leader cancel watcher must leave in-flight entry"
-        );
-        {
-            let (lock, cv) = &*release_sib;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert!(t_lead.join().unwrap().is_err());
-        assert_eq!(t_follow.join().unwrap().unwrap(), fresh_sample);
-        assert!(
-            !saw_stop.load(Ordering::SeqCst),
-            "surviving sibling must not be disturbed when leader cancels"
-        );
-    }
-
-    #[test]
-    fn estimate_key_tracks_indirect_djvu_components_and_separates_cache_and_in_flight() {
+    fn estimate_key_tracks_indirect_djvu_components() {
         use crate::engine::ComponentGrant;
-        use std::sync::{Arc, Barrier, Mutex};
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -1274,85 +649,6 @@ mod tests {
             key_v1, key_v2,
             "changed sidecar component fact must produce a distinct estimate key"
         );
-
-        let store = Arc::new(Mutex::new(EstimateStore::default()));
-        let est_v1 = vec![SizeEstimate {
-            subsample: 1,
-            estimated_bytes: 100_000,
-            bytes_per_page: 50_000.0,
-        }];
-        let est_v2 = vec![SizeEstimate {
-            subsample: 1,
-            estimated_bytes: 900_000,
-            bytes_per_page: 450_000.0,
-        }];
-        let calls = Arc::new(AtomicUsize::new(0));
-
-        // Same primary and component facts hit cache; changed sidecar fact misses and recomputes.
-        let got_v1 = EstimateStore::get_or_compute(
-            &store,
-            key_v1.clone(),
-            &Stop::default(),
-            Instant::now(),
-            |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(est_v1.clone())
-            },
-        )
-        .unwrap();
-        assert_eq!(got_v1, est_v1);
-        let hit_v1 = EstimateStore::get_or_compute(
-            &store,
-            key_v1_same,
-            &Stop::default(),
-            Instant::now(),
-            |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![])
-            },
-        )
-        .unwrap();
-        assert_eq!(hit_v1, est_v1);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        let got_v2 =
-            EstimateStore::get_or_compute(&store, key_v2, &Stop::default(), Instant::now(), |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(est_v2.clone())
-            })
-            .unwrap();
-        assert_eq!(got_v2, est_v2);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        // Concurrent distinct component facts must not coalesce in flight.
-        let concurrent_store = Arc::new(Mutex::new(EstimateStore::default()));
-        let both_running = Arc::new(Barrier::new(2));
-        let k_a = EstimateKey::from_source(&make_source("fact-concurrent-a"), 2);
-        let k_b = EstimateKey::from_source(&make_source("fact-concurrent-b"), 2);
-        let t_a = {
-            let store = concurrent_store.clone();
-            let barrier = both_running.clone();
-            let est = est_v1.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, k_a, &Stop::default(), Instant::now(), |_| {
-                    barrier.wait();
-                    Ok(est)
-                })
-            })
-        };
-        let t_b = {
-            let store = concurrent_store.clone();
-            let barrier = both_running.clone();
-            let est = est_v2.clone();
-            std::thread::spawn(move || {
-                EstimateStore::get_or_compute(&store, k_b, &Stop::default(), Instant::now(), |_| {
-                    barrier.wait();
-                    Ok(est)
-                })
-            })
-        };
-        assert_eq!(t_a.join().unwrap().unwrap(), est_v1);
-        assert_eq!(t_b.join().unwrap().unwrap(), est_v2);
     }
 
     #[test]

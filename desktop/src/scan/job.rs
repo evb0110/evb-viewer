@@ -12,7 +12,7 @@ use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingO
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
-    store::witness,
+    store::{fsio, witness},
 };
 use serde_json::{Value, json};
 use std::{
@@ -30,7 +30,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    fn parse(id: &str) -> Option<Self> {
+    pub(super) fn parse(id: &str) -> Option<Self> {
         Some(match id {
             "single-uncut-page" => Self::Single,
             "page-with-offcut" => Self::Offcut,
@@ -377,6 +377,13 @@ impl Basis {
         };
         let scratch = engine::Scratch::create()?;
         let path = scratch.path().join("scan.pdf");
+        if passes == 1 && fsio::clone_new_working(&self.input, &path).is_ok() {
+            // The clone took what the name led to: that must still be the file we checked.
+            if witness::approval_of_file(&File::open(&self.input)?)? != before {
+                return Err(stale());
+            }
+            return Ok((Some(scratch), path));
+        }
         let mut copy = File::create_new(&path)?;
         let mut buffer = vec![0; stat.size.min(1 << 20) as usize];
         let mut copied = Vec::new();
@@ -842,13 +849,17 @@ pub fn convert(
         Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
         None => (None, input),
     };
-    let (output, report) = supervisor.run_with_progress(
+    // The reader looks at this one page and waits for it.
+    let short = pages.is_some() && matches!(storage, jobs::Storage::Browsing(..));
+    let (output, report) = supervisor.run_with_progress_named(
         Spec {
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
             storage,
         },
+        None,
+        short,
         stop,
         &mut |event, _| progress(event),
     )?;
@@ -872,7 +883,7 @@ pub fn convert(
             continue;
         };
         // A skipped scan has an empty entry. An absent entry means a
-        // different scan was converted (the one-page correction).
+        // different scan was converted (the page cleaned alone).
         let leaves = pages.entry(source as u32).or_default();
         if let (Some(ordinal), Some(half)) = (
             row["outputOrdinal"]
@@ -915,6 +926,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cleanup_clones_the_book_where_the_disk_shares_bytes() {
+        // Beside the folder that takes the copy, so on the same disk.
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        if fsio::clone_new_working(&basis.input, &dir.path().join("clone")).is_err() {
+            return;
+        }
+        let (_scratch, copy) = basis
+            .conversion_input(&Stop::default(), &mut |_| panic!("copied byte by byte"))
+            .unwrap();
+        assert!(std::fs::read(copy).unwrap() == std::fs::read(&basis.input).unwrap());
+    }
+
     fn book(root: &Path) -> Basis {
         let input = root.join("scan.pdf");
         File::create_new(&input).unwrap().set_len(3 << 20).unwrap();
@@ -930,6 +955,7 @@ mod tests {
     fn cleanup_refuses_a_changed_handle_time_even_with_the_same_revision() {
         let dir = tempfile::tempdir().unwrap();
         let basis = book(dir.path());
+        fsio::NO_CLONE.set(true);
         // Only the time of the last change moves, not the size or modification time.
         let mut first = true;
         testing::on("change-time", move || {
@@ -986,6 +1012,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let basis = book(dir.path());
+        fsio::NO_CLONE.set(true);
         let options = Options::default();
         let records = Records::for_test(
             dir.path(),

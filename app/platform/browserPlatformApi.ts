@@ -3,8 +3,9 @@ import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
 import type { IPlatformApi } from '@contracts/platformApi';
 import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
 import type { IShellCapability } from '@contracts/shellPlatformFeature';
-import type { IScanCleanupCapability, IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { IScanCleanupCapability } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type { ISearchCapability } from '@contracts/searchPlatformFeature';
+import { getBrowserScanCleanupSupport } from '@app/platform/browser/browserCapabilityTier';
 import { browserWindowTabsCapability } from '@app/platform/browserWindowTabs';
 import { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
 import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
@@ -74,21 +75,6 @@ function createLazyCapabilityLoader<TCapability>(load: () => Promise<TCapability
     };
 }
 
-function getBrowserScanCleanupSupportSync(): IScanCleanupSupport {
-    const engine =
-        typeof WebAssembly !== 'undefined' &&
-        typeof window !== 'undefined' &&
-        typeof Worker !== 'undefined' &&
-        typeof OffscreenCanvas !== 'undefined' &&
-        typeof createImageBitmap === 'function';
-    return {
-        preview: engine,
-        detection: engine,
-        calibration: engine,
-        conversion: engine,
-    };
-}
-
 const ocrLoader = createLazyCapabilityLoader<IOcrCapability>(async () => {
     const module = await import('@app/platform/browser-api/browserOcrCapability');
     return module.browserOcrCapability;
@@ -113,7 +99,7 @@ const scanCleanupLoader = createLazyCapabilityLoader<IScanCleanupCapability>(asy
 });
 
 const lazyBrowserScanCleanupCapability: IScanCleanupCapability = {
-    getSupport: getBrowserScanCleanupSupportSync,
+    getSupport: getBrowserScanCleanupSupport,
     preview: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.preview(request)),
     resolvePlacementAnchorCalibration: (request) =>
         scanCleanupLoader.ensureLoaded().then((capability) => capability.resolvePlacementAnchorCalibration!(request)),
@@ -130,8 +116,6 @@ const lazyBrowserScanCleanupCapability: IScanCleanupCapability = {
     subscribeJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.subscribeJob(jobId, owner)),
     reconnectJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.reconnectJob(jobId, owner)),
     pruneGeneratedOutputs: () => Promise.resolve(0),
-    getPendingCompletedOutputs: () => Promise.resolve([]),
-    acknowledgeCompletedOutputs: () => Promise.resolve(undefined),
     getSettings: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.getSettings!(request)),
     updateSettings: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.updateSettings!(request)),
     onPreviewRaw: (listener) => scanCleanupLoader.subscribe((capability) => capability.onPreviewRaw(listener)),

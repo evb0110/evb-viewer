@@ -14,9 +14,10 @@ use crate::{
     ui::{self, DialogButton, Kept, RadioCard, RadioCardGroup, RadioCardVariant, tokens},
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Context, Hsla, KeyDownEvent, SharedString, Window, div, prelude::*, px,
-    relative, rgba, svg,
+    relative, svg,
 };
 
 pub(super) struct SaveLogDialog {
@@ -63,11 +64,10 @@ fn format_timestamp(ts: jiff::Timestamp, language: usize) -> String {
 /// (never red `theme.error`) and solid 1.0-opacity surfaces/borders in High Contrast.
 pub(super) fn limit_note_colors(dark: bool, high_contrast: bool) -> (Hsla, Hsla, Hsla, Hsla) {
     let theme = Theme::new(dark);
-    let palette = crate::ui::contrast::palette(dark);
     if high_contrast {
         (theme.overlay, theme.border, theme.text, theme.text)
     } else {
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber = theme.warning;
         (amber.opacity(0.10), amber.opacity(0.35), amber, theme.text)
     }
 }
@@ -311,12 +311,12 @@ impl Viewer {
         &self,
         dialog: &Dialog,
         state: &SaveLogDialog,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let s = |v: f32| px(v * scale);
         let strings = active.strings.clone();
         let overview = state.overview();
@@ -345,7 +345,10 @@ impl Viewer {
             Some(state.period),
         )
         .variant(RadioCardVariant::Table)
-        .controlled_focus(dialog.focus.clone(), state.footer_selected.is_none())
+        .focus(ui::radio::GroupFocus::Surface(
+            dialog.focus.clone(),
+            state.footer_selected.is_none(),
+        ))
         .reveal_selected(
             state
                 .reveal_period
@@ -486,16 +489,16 @@ impl Viewer {
 mod tests {
     use super::limit_note_colors;
     use crate::shell::theme::Theme;
-    use gpui::{Hsla, rgba};
 
     #[test]
     fn limit_note_uses_amber_in_standard_themes_and_solid_colors_in_high_contrast() {
         for dark in [false, true] {
             let theme = Theme::new(dark);
-            let palette = crate::ui::contrast::palette(dark);
-            let amber: Hsla = rgba(palette.warning).into();
             let (bg, border, icon, text) = limit_note_colors(dark, false);
-            assert_eq!(icon, amber, "dark={dark}: icon must use amber warning");
+            assert_eq!(
+                icon, theme.warning,
+                "dark={dark}: icon must use amber warning"
+            );
             assert_ne!(
                 icon, theme.error,
                 "dark={dark}: warning note must not use error red"

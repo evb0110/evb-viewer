@@ -13,7 +13,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
-    shell::{settings::Settings, theme::Theme as Colors},
+    shell::theme::Theme as Colors,
     ui::tokens::{
         self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_RADIUS,
         FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
@@ -21,17 +21,15 @@ use crate::{
         SPACE_4XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
     },
 };
+use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, WindowId,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, relative, rgba, svg,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px, relative, rgba, svg,
 };
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 /// Paint order of an open menu, above the other layers.
 const MENU_PRIORITY: usize = 100;
@@ -80,6 +78,8 @@ pub(crate) const MENU_MARGIN: f32 = 8.;
 
 /// A command menu's widest: a longer row ends in an ellipsis.
 const MAX_WIDTH: f32 = 500.;
+/// Results a searchable menu has room for, however few rows it opened with.
+const SEARCH_MIN_ROWS: f32 = 6.;
 
 /// Stable's padding beside the rows of a toolbar menu: 4 px each for its panel and group, and the
 /// gutter its scrollbar lies in.
@@ -210,6 +210,8 @@ pub struct MenuItem<T> {
     pub label: SharedString,
     /// Optional quiet note shown beneath the label (and read as its accessible description).
     pub description: SharedString,
+    /// Small and quiet behind the label: the menu a found command belongs to.
+    pub note: SharedString,
     /// The shortcut as Stable shows it (`Ctrl+O`, `⌘O`), shown even when the row is disabled.
     pub shortcut: SharedString,
     /// A `ph:` icon name.
@@ -227,6 +229,7 @@ impl<T> MenuItem<T> {
             value,
             label: label.into(),
             description: SharedString::default(),
+            note: SharedString::default(),
             shortcut: SharedString::default(),
             icon: None,
             disabled: false,
@@ -304,7 +307,15 @@ impl From<f32> for MenuLayout {
     }
 }
 
+/// Menu anchor point helper for [`evb_ui::WindowOverlays`] chain checks.
 impl MenuAnchor {
+    fn origin(self) -> Point<Pixels> {
+        match self {
+            Self::Point(position) => position,
+            Self::Below(bounds) | Self::BelowEnd(bounds) => bounds.center(),
+        }
+    }
+
     fn placement(self, scale: f32) -> (Point<Pixels>, Anchor) {
         let gap = px(SIDE_OFFSET * scale);
         match self {
@@ -339,114 +350,35 @@ pub struct MenuChosen<T>(pub T);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuClosed;
 
-/// Menus open in one GPUI `App`: a tooltip does not show over an open menu.
-#[derive(Default)]
-struct OpenMenus(Rc<RefCell<Vec<Rc<OpenMenu>>>>);
+/// Lets a press on `trigger` close the window's open popup and run `open` in the same update.
+pub use evb_ui::overlay::switch_on_press;
 
-impl Global for OpenMenus {}
-
-type Close = Box<dyn Fn(&mut Window, &mut App)>;
-
-struct OpenMenu {
-    window: WindowId,
-    /// A menu hides tooltips behind it; a popover has tooltips of its own.
-    hides_tooltips: bool,
-    close: Close,
-}
-
-/// Lists one open menu or toolbar popover while it lives.
-pub(crate) struct Shown {
-    all: Rc<RefCell<Vec<Rc<OpenMenu>>>>,
-    this: Rc<OpenMenu>,
-}
-
-impl Shown {
-    fn menu<T: Clone + 'static>(window: &Window, cx: &mut Context<Menu<T>>) -> Self {
-        let menu = cx.entity().downgrade();
-        Self::new(true, window, cx, move |window, cx| {
+fn open_menu_handle<T: Clone + 'static>(
+    focus: FocusHandle,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
+    anchor: MenuAnchor,
+    window: &mut Window,
+    cx: &mut Context<Menu<T>>,
+) -> evb_ui::OverlayHandle {
+    let menu = cx.entity().downgrade();
+    evb_ui::WindowOverlays::open_popup(
+        evb_ui::OverlayKind::Menu,
+        evb_ui::PopupScope {
+            focus: Some(focus),
+            surface_bounds: Some(surface_bounds),
+        },
+        Some(anchor.origin()),
+        window,
+        cx,
+        move |window, cx| {
             let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
-        })
-    }
-
-    pub(crate) fn popover(
-        window: &Window,
-        cx: &mut App,
-        close: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self::new(false, window, cx, close)
-    }
-
-    fn new(
-        hides_tooltips: bool,
-        window: &Window,
-        cx: &mut App,
-        close: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        let all = cx.default_global::<OpenMenus>().0.clone();
-        let this = Rc::new(OpenMenu {
-            window: window.window_handle().window_id(),
-            hides_tooltips,
-            close: Box::new(close),
-        });
-        all.borrow_mut().push(this.clone());
-        Self { all, this }
-    }
-}
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        self.all
-            .borrow_mut()
-            .retain(|open| !Rc::ptr_eq(open, &self.this));
-    }
-}
-
-/// Lets a press on `trigger` close the window's open menu and run `open` in the same update,
-/// so no frame is without a menu. A press on the trigger whose menu is open (`own`) only
-/// closes it. With no menu open the press does nothing here: the trigger's `on_click` opens,
-/// as Stable's does. The press goes no further, so its release is not a click as well.
-pub fn switch_on_press<E: InteractiveElement>(
-    trigger: E,
-    own: impl Fn(&App) -> bool + 'static,
-    open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> E {
-    trigger.capture_any_mouse_down(move |event, window, cx| {
-        if event.button != MouseButton::Left {
-            return;
-        }
-        let here = window.window_handle().window_id();
-        let shown: Vec<_> = cx
-            .default_global::<OpenMenus>()
-            .0
-            .borrow()
-            .iter()
-            .filter(|menu| menu.window == here)
-            .cloned()
-            .collect();
-        if shown.is_empty() {
-            return;
-        }
-        cx.stop_propagation();
-        window.prevent_default();
-        let own = own(cx);
-        for menu in shown {
-            (menu.close)(window, cx);
-        }
-        super::tooltip::dismiss_active_tooltips(cx);
-        if !own {
-            open(event, window, cx);
-        }
-    })
-}
-
-/// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
-pub fn any_open(cx: &App) -> bool {
-    cx.try_global::<OpenMenus>()
-        .is_some_and(|open| open.0.borrow().iter().any(|menu| menu.hides_tooltips))
+        },
+    )
 }
 
 struct Open<T: 'static> {
-    _shown: Shown,
+    _shown: evb_ui::OverlayHandle,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
     panel: Entity<RichMenuPanel<T>>,
     focus: FocusHandle,
     anchor: MenuAnchor,
@@ -493,6 +425,8 @@ struct MenuSearchState<T: 'static> {
     _sub: Subscription,
     query: String,
     filtered: Vec<MenuEntry<T>>,
+    /// The height of the rows when the first letter came. The results keep it, and so do the rows after.
+    height: Option<Pixels>,
     placeholder: SharedString,
     clear_label: SharedString,
     empty_label: SharedString,
@@ -925,9 +859,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         if focus_submenu {
             window.focus(&focus, cx);
         }
-        let scale = cx
-            .try_global::<Settings>()
-            .map_or(1.0, |settings| settings.active.scale());
+        let scale = Look::of(cx).scale(window);
         let viewport_w = window.viewport_size().width;
         let (anchor, corner) = match self.submenu_bounds.borrow().get(&ix) {
             Some(b) => {
@@ -989,11 +921,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
 impl<T: Clone + 'static> Render for RichMenuPanel<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keyboard_focus = window.last_input_was_keyboard();
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let colors = Colors::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -1084,8 +1013,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .max_h(max_height)
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .when_some(self.search.as_ref(), |body, search| {
+                let rows = (ROW_HEIGHT * scale).round() * SEARCH_MIN_ROWS;
+                let least = (px(rows) + s(4. * SPACE_SM)).min(max_height);
+                body.min_h(least)
+                    .when_some(search.height, |body, height| body.h(height))
+            })
             .when(toolbar, |body| {
                 body.py(s(2. * SPACE_SM))
                     .px(s(if cfg!(target_os = "macos") {
@@ -1448,6 +1381,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .when(!item.description.is_empty(), |el| {
                             el.aria_description(item.description.clone())
                         })
+                        .when(!item.note.is_empty(), |el| {
+                            el.aria_description(item.note.clone())
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(set_size)
                         .when(has_keys && highlighted && !disabled, |el| {
@@ -1499,11 +1435,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     let label_col = if item.description.is_empty() {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(item.label.clone())
+                        label_with_note(
+                            item.label.clone(),
+                            item.note.clone(),
+                            FONT_SIZE_SM,
+                            scale,
+                            colors.muted,
+                            window,
+                        )
+                        .truncate()
                     } else {
                         div()
                             .flex_1()
@@ -1728,14 +1668,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .flex_col()
                             .gap(px(1.))
                             .max_h(max_h)
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
                             .pr(s(SPACE_4XL))
                             .children(rows);
                         body = body.child(super::nested_vertical_wheel(
                             ("menu-scroll-list-wheel", ix),
                             &scroll,
-                            super::vertical_scrollbar(div().relative().child(list), &scroll),
+                            super::scroll_area(list, &scroll),
                         ));
                     } else {
                         body = body.child(div().flex().flex_col().gap(px(1.)).children(rows));
@@ -1751,10 +1689,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             body = body.child(
                 div()
                     .id("menu-search-empty")
+                    .debug_selector(|| "menu-search-empty".into())
                     .message(Voice::Status, search.empty_label.clone())
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px((ROW_HEIGHT * scale).round()))
                     .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
-                    .py(s(SPACE_3XL))
                     .text_size(s(FONT_SIZE_SM))
                     .text_color(colors.muted)
                     .child(search.empty_label.clone()),
@@ -1863,6 +1804,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .min_w(px(self.min_width * scale).min(viewport_max_w))
+            .when(self.search.is_some(), |panel| panel.w(s(self.min_width)))
             .when_else(
                 !toolbar && !pdf_context,
                 |panel| {
@@ -1987,10 +1929,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             }))
             .children(search_header)
             // A menu longer than its window shows that more rows follow.
-            .child(super::vertical_scrollbar(
-                div().relative().child(body),
-                &self.scroll,
-            ))
+            .child(super::scroll_area(body, &self.scroll))
             .children(submenu_layer)
     }
 }
@@ -2040,7 +1979,7 @@ impl<T: Clone + 'static> Menu<T> {
     }
 
     /// Open a toolbar menu with a pinned search box at its top that filters a
-    /// caller-supplied command catalog in place.
+    /// caller-supplied command catalog in place. It keeps its `width` ([`search_width`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_searchable(
         &mut self,
@@ -2048,7 +1987,7 @@ impl<T: Clone + 'static> Menu<T> {
         entries: Vec<MenuEntry<T>>,
         search: MenuSearch<T>,
         anchor: MenuAnchor,
-        min_width: f32,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2072,6 +2011,8 @@ impl<T: Clone + 'static> Menu<T> {
                         return;
                     };
                     state.query = event.0.clone();
+                    let opened = panel.scroll.bounds().size.height;
+                    state.height.get_or_insert(opened);
                     state.filtered = if state.query.trim().is_empty() {
                         Vec::new()
                     } else {
@@ -2093,6 +2034,7 @@ impl<T: Clone + 'static> Menu<T> {
                     _sub: sub,
                     query: String::new(),
                     filtered: Vec::new(),
+                    height: None,
                     placeholder: search.placeholder,
                     clear_label: search.clear_label,
                     empty_label: search.empty_label,
@@ -2101,15 +2043,18 @@ impl<T: Clone + 'static> Menu<T> {
                 ..RichMenuPanel::new(
                     label,
                     entries,
-                    MenuLayout::Toolbar(min_width),
+                    MenuLayout::Toolbar(width),
                     panel_focus,
                     this,
                 )
             }
         });
+        let surface_bounds = Rc::new(Cell::new(Bounds::default()));
+        let shown = open_menu_handle(focus.clone(), surface_bounds.clone(), anchor, window, cx);
         window.focus(&search_focus, cx);
         self.open = Some(Open {
-            _shown: Shown::menu(window, cx),
+            _shown: shown,
+            surface_bounds,
             panel,
             focus,
             anchor,
@@ -2176,6 +2121,8 @@ impl<T: Clone + 'static> Menu<T> {
         let label = label.into();
         let layout = layout.into();
         let focus = cx.focus_handle();
+        let surface_bounds = Rc::new(Cell::new(Bounds::default()));
+        let shown = open_menu_handle(focus.clone(), surface_bounds.clone(), anchor, window, cx);
         focus.focus(window, cx);
         let panel_focus = focus.clone();
         let panel = cx.new(|cx| {
@@ -2186,7 +2133,8 @@ impl<T: Clone + 'static> Menu<T> {
             panel
         });
         self.open = Some(Open {
-            _shown: Shown::menu(window, cx),
+            _shown: shown,
+            surface_bounds,
             panel,
             focus,
             anchor,
@@ -2342,6 +2290,68 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
     })
 }
 
+/// A row's label of `size` with its quiet `note` behind it, on one baseline.
+pub(crate) fn label_with_note(
+    label: SharedString,
+    note: SharedString,
+    size: f32,
+    scale: f32,
+    muted: gpui::Hsla,
+    window: &Window,
+) -> gpui::Div {
+    let row = div().flex_1().min_w_0();
+    if note.is_empty() {
+        return row.child(label);
+    }
+    // Flex layout knows no baseline of a text, and each text is drawn on a whole pixel. So both get
+    // one line height, and the note the rest. GPUI's descent is negative.
+    let line = window.pixel_snap(px(size * LINE_HEIGHT_TEXT * scale));
+    let text = window.text_system();
+    let font = text.resolve_font(&window.text_style().font());
+    let baseline = |size: f32| {
+        let size = px(size * scale);
+        window.pixel_snap((line + text.ascent(font, size) + text.descent(font, size)) / 2.)
+    };
+    row.flex()
+        .items_end()
+        .line_height(line)
+        .gap(px(SPACE_3XL * scale))
+        .child(div().min_w_0().overflow_hidden().child(label))
+        .child(
+            div()
+                .flex_none()
+                .relative()
+                .top(baseline(size) - baseline(FONT_SIZE_XS))
+                .text_size(px(FONT_SIZE_XS * scale))
+                .text_color(muted)
+                .child(note),
+        )
+}
+
+/// The width, before scaling, at which a searchable menu shows every one of `items` in full.
+pub(crate) fn search_width<'a, T: 'a>(
+    items: impl Iterator<Item = &'a MenuItem<T>>,
+    window: &Window,
+) -> f32 {
+    let style = window.text_style();
+    let text = |text: &SharedString, size: f32| {
+        let run = style.to_run(text.len());
+        let line = (window.text_system()).shape_line(text.clone(), px(size), &[run], None);
+        f32::from(line.width)
+    };
+    let icon = tokens::TOOLBAR_ICON_SIZE + SPACE_9XL;
+    let widest = items.map(|item| {
+        text(&item.label, FONT_SIZE_SM)
+            + SPACE_3XL
+            + text(&item.note, FONT_SIZE_XS)
+            + SPACE_9XL
+            + text(&item.shortcut, FONT_SIZE_XS)
+            + if item.checked == Some(true) { icon } else { 0. }
+    });
+    // The icon before the label, the padding of the row and of the list, and the panel's border.
+    (widest.fold(0., f32::max) + icon + 2. * (SPACE_9XL + 1. + GUTTER + 1.)).ceil()
+}
+
 /// The height of a submenu's rows and separators with the padding around them, before it is laid out.
 fn rows_height<T>(entries: &[MenuEntry<T>], scale: f32) -> Pixels {
     let rows = entries.iter().map(|entry| match entry {
@@ -2364,14 +2374,27 @@ fn menu_max_height(window: &Window) -> gpui::Pixels {
 
 /// The open menu's layer, or nothing. Render it in the window whose
 /// coordinates its anchor uses; it paints above the window's content.
-pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
+pub fn menu_layer<T: Clone + 'static>(
+    menu: &Entity<Menu<T>>,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
     let open = menu.read(cx).open.as_ref()?;
-    let scale = cx
-        .try_global::<Settings>()
-        .map_or(1.0, |settings| settings.active.scale());
+    let scale = Look::of(cx).scale(window);
     let (position, corner) = open.anchor.placement(scale);
     let owner = menu.downgrade();
-    let (child, opening) = (div().child(open.panel.clone()), open.panel.entity_id());
+    let surface_probe = open.surface_bounds.clone();
+    let (child, opening) = (
+        div().relative().child(open.panel.clone()).child(
+            canvas(
+                move |bounds, _, _| surface_probe.set(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        ),
+        open.panel.entity_id(),
+    );
     // Tab leaves the menu: it closes, and the key moves on from where the focus was. A menu that walks
     // its own fields with Tab keeps the key.
     let child = child.on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -2398,6 +2421,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
 
@@ -2407,11 +2431,11 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .track_focus(&self.focus)
-                .children(menu_layer(&self.menu, cx))
+                .children(menu_layer(&self.menu, window, cx))
         }
     }
 
@@ -2882,11 +2906,11 @@ mod tests {
         open(&host, cx);
         let menu = cx.read(|cx| host.read(cx).menu.clone());
         assert!(
-            cx.read(any_open),
+            cx.update(|window, cx| evb_ui::WindowOverlays::menu_open(window, cx)),
             "a tooltip stays hidden while the menu is open"
         );
         cx.update(|window, cx| menu.update(cx, |menu, cx| menu.close(window, cx)));
-        assert!(!cx.read(any_open));
+        assert!(!cx.update(|window, cx| evb_ui::WindowOverlays::menu_open(window, cx)));
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["closed"]);
         press(cx, "enter");

@@ -9,6 +9,7 @@ import type {
 import {
     type IPdfPageLayoutMetrics,
     getLayoutPageHeight,
+    getLayoutPageLeft,
     getLayoutPageTop as getResolvedLayoutPageTop,
     getLayoutPageWidth,
     getLayoutRowHeight,
@@ -61,26 +62,6 @@ function getLayoutRowBottom(metrics: IPdfPageLayoutMetrics, rowIndex: number) {
     return getLayoutRowTop(metrics, rowIndex) + getLayoutRowHeight(metrics, rowIndex);
 }
 
-function getLayoutRowWidth(metrics: IPdfPageLayoutMetrics, rowIndex: number) {
-    const rowStartPage = metrics.base.rowStartPages[rowIndex] ?? 1;
-    const rowEndPage = metrics.base.rowEndPages[rowIndex] ?? rowStartPage;
-    let width = 0;
-    for (let pageNumber = rowStartPage; pageNumber <= rowEndPage; pageNumber += 1) {
-        width += getLayoutPageWidth(metrics, requirePageIndex(pageNumber - 1));
-    }
-    return width;
-}
-
-function getLayoutPageLeft(metrics: IPdfPageLayoutMetrics, index: number, containerWidth: number) {
-    const rowIndex = metrics.base.pageRowIndices[index] ?? 0;
-    const rowStartPage = metrics.base.rowStartPages[rowIndex] ?? index + 1;
-    let pageLeft = Math.max(0, (containerWidth - getLayoutRowWidth(metrics, rowIndex)) / 2);
-    for (let pageNumber = rowStartPage; pageNumber < index + 1; pageNumber += 1) {
-        pageLeft += getLayoutPageWidth(metrics, requirePageIndex(pageNumber - 1));
-    }
-    return pageLeft;
-}
-
 function findFirstVisibleLayoutRowIndex(metrics: IPdfPageLayoutMetrics, viewportTop: number) {
     let low = 0;
     let high = metrics.base.rowHeights.length - 1;
@@ -123,8 +104,10 @@ export function getViewportVisibilityFromLayout(
     if (!metrics || metrics.base.totalPages !== totalPages) {
         return null;
     }
-    const viewportTop = Math.max(0, container.scrollTop + Math.max(0, physicalScrollOrigin) - metrics.paddingTop);
-    const viewportBottom = viewportTop + container.clientHeight;
+    const topInset = readDocumentNavigationTopInset(container);
+    const effectiveScrollOrigin = Math.max(0, physicalScrollOrigin);
+    const viewportTop = Math.max(0, container.scrollTop + topInset + effectiveScrollOrigin - metrics.paddingTop);
+    const viewportBottom = Math.max(viewportTop, container.scrollTop + effectiveScrollOrigin + container.clientHeight - metrics.paddingTop);
     const layoutPageCount = Math.min(totalPages, metrics.base.pageRowIndices.length, metrics.base.pageHeights.length);
     if (layoutPageCount <= 0) {
         return null;
@@ -166,8 +149,9 @@ export function getViewportVisibilityFromLayout(
             maxVerticalIntersection = verticalIntersection;
             mostVerticalPage = pageNumber;
         }
-        const pageLeft = getLayoutPageLeft(metrics, index, trackWidth);
-        const pageWidth = getLayoutPageWidth(metrics, requirePageIndex(index));
+        const pageIndex = requirePageIndex(index, totalPages);
+        const pageLeft = getLayoutPageLeft(metrics, pageIndex, trackWidth);
+        const pageWidth = getLayoutPageWidth(metrics, pageIndex);
         const visibleArea =
             verticalIntersection * getViewportIntersectionLength(pageLeft, pageLeft + pageWidth, viewportLeft, viewportRight);
         if (visibleArea <= 0) {
@@ -175,7 +159,7 @@ export function getViewportVisibilityFromLayout(
         }
         firstVisiblePage ??= pageNumber;
         lastVisiblePage = pageNumber;
-        const score = pageVisibilityScore(visibleArea, pageWidth * pageHeight, clientWidth * container.clientHeight);
+        const score = pageVisibilityScore(visibleArea, pageWidth * pageHeight, clientWidth * Math.max(1, viewportBottom - viewportTop));
         if (score > bestScore) {
             bestScore = score;
             mostVisiblePage = pageNumber;

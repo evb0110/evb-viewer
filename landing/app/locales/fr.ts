@@ -4,14 +4,6 @@ export default {
         description:
             "Outils hors ligne pour nettoyer des scans bruts et des fichiers DjVu, effectuer l'OCR, ajouter des annotations et exporter des PDF dans le navigateur et sur macOS, Windows, Linux et Android. Gratuit et sous licence MIT.",
     },
-    header: {
-        nav: {
-            home: 'Accueil',
-            features: 'Fonctionnalités',
-            docs: 'Documentation',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Passer en mode sombre',
         switchToLight: 'Passer en mode clair',
@@ -237,7 +229,7 @@ export default {
                 },
                 assistant: {
                     question: "Utilise-t-il l'IA ?",
-                    answer: "EVB Assistant est optionnel et désactivé par défaut. Si vous l'activez, il utilise votre propre compte Codex, Claude ou Pi et peut exposer un serveur MCP local ; le nettoyage des scans, l'OCR, la recherche et l'export ne l'utilisent jamais.",
+                    answer: "Seulement si vous activez l'assistant facultatif de l'application de bureau. Il est désactivé par défaut. Il nécessite Codex, Claude ou Pi sur votre ordinateur et votre propre compte, et envoie à ce fournisseur les pages nécessaires à une réponse. Le nettoyage des scans, l'OCR, la recherche et l'export ne l'utilisent jamais. Un autre réglage, lui aussi désactivé par défaut, permet à d'autres applications d'IA de votre ordinateur d'utiliser EVB Viewer (MCP).",
                 },
             },
         },
@@ -254,7 +246,6 @@ export default {
                 point3: 'Nettoyage des scans, reconnaissance de texte et modification des pages',
             },
             chromeExtension: {
-                title: 'Extension Chrome',
                 description:
                     'Idéale lorsque vous ouvrez des liens PDF et DjVu dans Chrome et souhaitez remplacer la visionneuse intégrée par EVB Viewer.',
                 point1: 'Remplace la visionneuse PDF de Chrome et ouvre les liens DjVu',
@@ -358,7 +349,6 @@ export default {
             unsupportedNote:
                 'L’application de bureau ne fonctionne pas sous Windows 7, 8 ou 8.1 ni sur les Mac Intel. Sous Windows 7, 8 et 8.1, utilisez l’application web dans Firefox 115 ESR. Dans les navigateurs sans accès au système de fichiers, comme Firefox et Safari, l’enregistrement télécharge une copie.',
             chrome: 'Chrome',
-            chromeExtension: 'Extension Chrome',
             chromeArch: 'Chrome 128+ et navigateurs Chromium',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -397,7 +387,6 @@ export default {
             li4: 'L’OCR dans le navigateur lit les mêmes langues que l’application de bureau. Vous pouvez nettoyer les scans dans le navigateur avant de lancer l’OCR.',
         },
         chromeExtension: {
-            heading: 'Extension Chrome',
             intro: 'Installez EVB Viewer depuis le Chrome Web Store pour remplacer la visionneuse PDF intégrée de Chrome et ouvrir directement les liens PDF et DjVu dans l’espace de travail d’EVB Viewer.',
             li1: 'Ouvre les liens web vers des fichiers PDF et DjVu dans EVB Viewer tout en conservant l’adresse du document dans la barre d’URL de Chrome.',
             li2: 'Exécute localement la recherche, les annotations, l’édition de pages, l’OCR, le nettoyage des scans et la conversion DjVu vers PDF dans le stockage de l’extension.',
@@ -410,7 +399,6 @@ export default {
         bookmarks: {
             title: 'Sur cette page',
             browserQuickstart: 'Démarrage rapide navigateur',
-            chromeExtension: 'Extension Chrome',
             workspaceOverview: 'Aperçu de l’espace de travail',
             unsignedInstallation: 'Installation',
             openAndCombine: 'Ouvrir et combiner des fichiers',
@@ -545,10 +533,11 @@ export default {
             menuScanOcr: 'Scan et OCR',
             menuScanOcrActions: 'Nettoyer le scan, Reconnaître le texte (OCR), Réviser le texte',
             menuWindow: 'Fenêtre',
-            menuWindowActions: 'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres',
+            menuWindowActions:
+                'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres, et ouvrir le Gestionnaire de tâches',
             menuHelp: 'Aide',
             menuHelpActions:
-                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (Gestionnaire de tâches et journaux), Remerciements, ainsi que Rechercher des mises à jour et À propos d’EVB Viewer (Windows/Linux)',
+                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (journaux), Remerciements, ainsi que Rechercher des mises à jour et À propos d’EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Ouvrir un fichier',
             shortcutSave: 'Enregistrer',
             shortcutSaveAs: 'Enregistrer sous',

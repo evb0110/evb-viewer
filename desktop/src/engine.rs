@@ -22,7 +22,7 @@ use std::{
 /// A reply line longer than this is a protocol fault, not a document.
 const MAX_REPLY_BYTES: u64 = 64 << 20;
 /// How long a `run` engine may take to exit after its result.
-pub const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an engine that closed its pipe may take to leave its exit status.
 const CRASH_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -144,7 +144,7 @@ impl From<io::Error> for Error {
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
-    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let report = run_typed::<PageSizesReport>(&engine_path()?, &[pdf], &scratch, job)?.report;
     validate_page_sizes(report.data)
 }
 
@@ -154,7 +154,7 @@ pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation",
         "options": { "operation": "readPageSizes", "afterPage": 1 } });
-    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let report = run_typed::<PageSizesReport>(&engine_path()?, &[pdf], &scratch, job)?.report;
     let sizes = validate_page_sizes(report.data)?;
     Ok(sizes.pages.into_iter().map(|page| page.mark).collect())
 }
@@ -237,7 +237,9 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     }
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningCatalog" } });
-    Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
+    Ok(run_typed::<Report>(&engine_path()?, &[pdf], &scratch, job)?
+        .report
+        .data)
 }
 
 /// The same length/mtime pair the view engine uses to fence its open handle.
@@ -257,28 +259,23 @@ pub fn witness_revision(witness: &str) -> Option<String> {
 }
 
 fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
-    let modified = metadata
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| Error::new("revision", error))?
-        .as_nanos();
+    let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    };
     Ok(format!("{}-{modified}", metadata.len()))
 }
 
 /// A finished durable job: its report, and its output file, which lives in
 /// the caller's scratch until the caller drops it.
-pub struct Outcome {
+pub struct Outcome<R = Value> {
     pub output: Option<PathBuf>,
-    pub report: Value,
+    pub report: R,
 }
 
 /// Runs one durable job through `evb-engine run` and waits for it.
 pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
-    let outcome = run_typed::<Value>(inputs, scratch, job)?;
-    Ok(Outcome {
-        output: outcome.output,
-        report: outcome.report,
-    })
+    run_typed(&engine_path()?, inputs, scratch, job)
 }
 
 /// Runs one durable job through `evb-engine run`, reporting progress and killing
@@ -303,18 +300,7 @@ pub fn run_reporting(
     stopped: &dyn Fn() -> bool,
     on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
-    let outcome = run_cancellable_typed::<Value>(
-        &engine_path()?,
-        inputs,
-        scratch,
-        job,
-        stopped,
-        on_progress,
-    )?;
-    Ok(Outcome {
-        output: outcome.output,
-        report: outcome.report,
-    })
+    run_cancellable_typed(&engine_path()?, inputs, scratch, job, stopped, on_progress)
 }
 
 /// The same cancellable process, with a typed report decoded directly from its pipe.
@@ -325,15 +311,15 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     job: Value,
     stopped: &dyn Fn() -> bool,
     mut on_progress: impl FnMut(Progress),
-) -> Result<TypedOutcome<R>, Error> {
+) -> Result<Outcome<R>, Error> {
     if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let mut process = RunProcess::spawn_typed_with_budget::<R>(
+    let process = RunProcess::spawn_with_budget::<R>(
         engine,
         inputs,
-        &scratch.0,
+        scratch,
         &job,
         run_budget(1),
         None,
@@ -343,11 +329,9 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     )?;
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
-    // An engine whose exit is not proven may still write to its scratch.
-    let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
         if stopped() {
-            let _ = gone(process.kill());
+            let _ = process.kill();
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
@@ -361,26 +345,7 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             }
         }
     };
-    // A `run` engine exits after its result. Letting it, rather than closing
-    // the job under it, also lets the Windows launcher exit cleanly.
-    match &result {
-        Ok(_) => {
-            let exit = process.engine.finish(RUN_EXIT_TIMEOUT, stopped);
-            gone(exit.map_err(Into::into))?;
-        }
-        Err(error) => {
-            log_failed_job(&job, error);
-            process.report_failure(&job_name(&job), error);
-            gone(process.kill())?;
-        }
-    }
-    let result = result?;
-    #[cfg(test)]
-    watch::tell(|| watch::Seen::Answered);
-    Ok(TypedOutcome {
-        output: result.output.map(|name| scratch.0.join(name)),
-        report: result.report,
-    })
+    process.outcome(&job, result, stopped)
 }
 
 /// Lets a test see each job of its thread start and answer.
@@ -416,14 +381,15 @@ pub mod watch {
     }
 }
 
-/// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
+/// A search diagnostic can quote the query. Only report a lost engine or a panic, by code.
 pub(crate) fn log_failed_job(job: &Value, error: &Error) {
-    log::warn!(
-        "Engine job {} failed: {}: {}",
-        job_name(job),
-        error.code,
-        error.message
-    );
+    if job["kind"] == "search" {
+        if matches!(error.code.as_str(), "exited" | "panic") {
+            log::warn!("Engine job search failed: {}", error.code);
+        }
+    } else {
+        log::warn!("Engine job {} failed: {error}", job_name(job));
+    }
 }
 
 /// The kind of a job and its operation, both names of ours.
@@ -437,49 +403,33 @@ pub(crate) fn job_name(job: &Value) -> String {
     )
 }
 
-pub(crate) struct TypedOutcome<R> {
-    output: Option<PathBuf>,
-    pub(crate) report: R,
-}
-
 /// Runs one durable job through `evb-engine run`, streaming its reply directly
 /// into `R` without an intermediate `serde_json::Value` tree.
 fn run_typed<R: DeserializeOwned + Send>(
+    engine: &Path,
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-) -> Result<TypedOutcome<R>, Error> {
+) -> Result<Outcome<R>, Error> {
     let budget = run_budget(1);
     let request = build_run_request(inputs, &scratch.0, &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
-    let mut engine =
-        Engine::spawn_with_options(&engine_path()?, "run", launch_options_for_job(&job))?;
+    let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(&job))?;
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
     let stdout = engine.child.stdout.take().expect("piped stdout");
-    stdin.write_all(&line)?;
-    drop(stdin);
-    let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-    let result = parse_job_reply::<R>(reader, &mut |_| (), catalog_job(&job));
-    if let Err(error) = &result {
-        log_failed_job(&job, error);
-        engine.report_failure(&job_name(&job), error);
-    }
-    // A `run` engine exits after its result. Letting it, rather than closing
-    // the job under it, also lets the Windows launcher exit cleanly.
-    match &result {
-        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT, &|| false)?,
-        Err(_) => engine.kill()?,
-    }
-    let result = result?;
-    #[cfg(test)]
-    watch::tell(|| watch::Seen::Answered);
-    Ok(TypedOutcome {
-        output: result.output.map(|name| scratch.0.join(name)),
-        report: result.report,
-    })
+    let process = RunProcess {
+        engine,
+        scratch: Some(scratch),
+    };
+    let result = stdin.write_all(&line).map_err(Error::from).and_then(|()| {
+        drop(stdin);
+        let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
+        parse_job_reply(reader, &mut |_| (), catalog_job(&job))
+    });
+    process.outcome(&job, result, &|| false)
 }
 
 /// What a `run` engine reports, checked at the pipe.
@@ -622,117 +572,134 @@ pub(crate) fn build_run_request(
     }))
 }
 
-/// One `evb-engine run` process for one durable job. A thread forwards its
-/// checked events until the result. Dropping it kills the engine.
-pub struct RunProcess {
-    engine: Engine,
+/// A short call borrows its scratch. A supervised job hands over the whole workspace.
+pub(crate) trait RunScratch: Sized {
+    fn path(&self) -> &Path;
+    fn retain(self);
+    fn unused(self) {}
 }
 
-impl RunProcess {
-    /// Starts `engine` on one job whose scratch is `scratch`. `events`
-    /// receives every progress event and then exactly one `Finished`.
-    pub fn spawn(
-        engine: &Path,
-        inputs: &[&Path],
-        scratch: &Path,
-        job: &Value,
-        events: impl FnMut(RunEvent) + Send + 'static,
-    ) -> Result<Self, Error> {
-        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), None, events)
-    }
+/// The run owns its scratch until it can give it back with proof of exit.
+pub(crate) struct RunProcess<S: RunScratch> {
+    engine: Engine,
+    scratch: Option<S>,
+}
 
-    /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
-    pub fn spawn_with_budget(
-        engine: &Path,
-        inputs: &[&Path],
-        scratch: &Path,
-        job: &Value,
-        budget: JobBudget,
-        scratch_limit: Option<u64>,
-        events: impl FnMut(RunEvent) + Send + 'static,
-    ) -> Result<Self, Error> {
-        Self::spawn_typed_with_budget::<Value>(
-            engine,
-            inputs,
-            scratch,
-            job,
-            budget,
-            scratch_limit,
-            events,
-        )
+impl<S: RunScratch> Drop for RunProcess<S> {
+    fn drop(&mut self) {
+        if let Some(scratch) = self.scratch.take() {
+            scratch.retain();
+        }
     }
+}
 
-    fn spawn_typed_with_budget<R: DeserializeOwned + Send + 'static>(
+impl<S: RunScratch> RunProcess<S> {
+    pub(crate) fn spawn_with_budget<R: DeserializeOwned + Send + 'static>(
         engine: &Path,
         inputs: &[&Path],
-        scratch: &Path,
+        scratch: S,
         job: &Value,
         budget: JobBudget,
         scratch_limit: Option<u64>,
         mut events: impl FnMut(RunEvent<R>) + Send + 'static,
     ) -> Result<Self, Error> {
-        let mut request = build_run_request(inputs, scratch, job, budget)?;
-        let mut launch = launch_options_for_job(job);
-        if let Some(limit) = scratch_limit {
-            let cpus = crate::ledger::resources::Resources::current().cpus;
-            if cpus < 2 {
-                return Err(Error::new("deferred", "No background CPU share"));
+        let start = || -> Result<Engine, Error> {
+            let mut request = build_run_request(inputs, scratch.path(), job, budget)?;
+            let mut launch = launch_options_for_job(job);
+            if let Some(limit) = scratch_limit {
+                let cpus = crate::ledger::resources::Resources::current().cpus;
+                if cpus < 2 {
+                    return Err(Error::new("deferred", "No background CPU share"));
+                }
+                launch.below_normal_priority = true;
+                request["cores"] = budget.cores.min(cpus / 2).into();
+                request["scratchLimit"] = limit.into();
             }
-            launch.below_normal_priority = true;
-            request["cores"] = budget.cores.min(cpus / 2).into();
-            request["scratchLimit"] = limit.into();
+            let mut line =
+                serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
+            line.push(b'\n');
+            let mut engine = Engine::spawn_with_options(engine, "run", launch)?;
+            engine.probe = matches!(
+                job["kind"].as_str(),
+                Some("ocr-language" | "ocr-scan-language")
+            );
+            let mut stdin = engine.child.stdin.take().expect("piped stdin");
+            let stdout = engine.child.stdout.take().expect("piped stdout");
+            let catalog = catalog_job(job);
+            #[cfg(test)]
+            if watch::FAIL_READER.take() {
+                return Err(io::Error::other("event thread unavailable").into());
+            }
+            thread::Builder::new()
+                .name("evb-run-events".into())
+                .spawn(move || {
+                    // Only here, where the caller already holds the engine: one that does not read holds
+                    // this write until it is killed. What went wrong is in the reply or its absence.
+                    let _ = stdin.write_all(&line);
+                    drop(stdin);
+                    let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
+                    let result = parse_job_reply::<R>(
+                        reader,
+                        &mut |progress| events(RunEvent::Progress(progress)),
+                        catalog,
+                    );
+                    events(RunEvent::Finished(result));
+                })?;
+            Ok(engine)
+        };
+        match start() {
+            Ok(engine) => Ok(Self {
+                engine,
+                scratch: Some(scratch),
+            }),
+            Err(error) => {
+                scratch.unused();
+                Err(error)
+            }
         }
-        let mut line =
-            serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
-        line.push(b'\n');
-        let mut engine = Engine::spawn_with_options(engine, "run", launch)?;
-        engine.probe = matches!(
-            job["kind"].as_str(),
-            Some("ocr-language" | "ocr-scan-language")
-        );
-        let mut stdin = engine.child.stdin.take().expect("piped stdin");
-        let stdout = engine.child.stdout.take().expect("piped stdout");
-        let catalog = catalog_job(job);
-        #[cfg(test)]
-        if watch::FAIL_READER.take() {
-            return Err(io::Error::other("event thread unavailable").into());
-        }
-        thread::Builder::new()
-            .name("evb-run-events".into())
-            .spawn(move || {
-                // Only here, where the caller already holds the engine: one that does not read holds
-                // this write until it is killed. What went wrong is in the reply or its absence.
-                let _ = stdin.write_all(&line);
-                drop(stdin);
-                let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-                let result = parse_job_reply::<R>(
-                    reader,
-                    &mut |progress| events(RunEvent::Progress(progress)),
-                    catalog,
-                );
-                events(RunEvent::Finished(result));
-            })?;
-        Ok(Self { engine })
     }
 
     pub fn id(&self) -> u32 {
         self.engine.child.id()
     }
 
-    /// See [`Engine::report_failure`].
-    pub fn report_failure(&mut self, work: &str, error: &Error) {
-        self.engine.report_failure(work, error);
+    pub(crate) fn kill(mut self) -> Result<S, Error> {
+        self.engine.kill()?;
+        Ok(self.scratch.take().unwrap())
     }
 
-    /// Kills the engine and returns once it is gone, with its whole job on
-    /// Windows. An error means its exit is not proven.
-    pub fn kill(mut self) -> Result<(), Error> {
-        Ok(self.engine.kill()?)
+    /// A clean exit lets the Windows launcher finish too. Stop still interrupts that wait.
+    pub(crate) fn finish<R>(
+        mut self,
+        job: &Value,
+        result: &Result<JobResult<R>, Error>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<S, Error> {
+        if let Err(error) = result {
+            self.engine.report_failure(&job_name(job), &error.code);
+            return self.kill();
+        }
+        self.engine.finish(RUN_EXIT_TIMEOUT, stopped)?;
+        Ok(self.scratch.take().unwrap())
     }
 
-    /// Gives the engine `timeout` to exit after its result, then kills it.
-    pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout, &|| false)?)
+    fn outcome<R>(
+        self,
+        job: &Value,
+        result: Result<JobResult<R>, Error>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Outcome<R>, Error> {
+        if let Err(error) = &result {
+            log_failed_job(job, error);
+        }
+        let scratch = self.finish(job, &result, stopped)?;
+        let result = result?;
+        #[cfg(test)]
+        watch::tell(|| watch::Seen::Answered);
+        Ok(Outcome {
+            output: result.output.map(|name| scratch.path().join(name)),
+            report: result.report,
+        })
     }
 }
 
@@ -1065,18 +1032,18 @@ impl Engine {
         })
     }
 
-    /// Reports a crash if `error`, before anything ends the engine, comes from one.
+    /// Reports a crash if the failure came from one, before anything ends the engine.
     /// An engine that closed its pipe is given a moment to be gone.
-    fn report_failure(&mut self, work: &str, error: &Error) {
+    fn report_failure(&mut self, work: &str, code: &str) {
         let mut status = None;
-        if error.code == "exited" {
+        if code == "exited" {
             let deadline = Instant::now() + CRASH_TIMEOUT;
             while status.is_none() && Instant::now() < deadline {
                 status = self.child.try_wait().ok().flatten();
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        crate::crash_report::record_engine(work, error, status);
+        crate::crash_report::record_engine(work, code, status);
     }
 
     /// Ends the engine and returns once it is gone. On Windows the launcher
@@ -1189,6 +1156,7 @@ pub enum Request {
         opaque: bool,
         preview: bool,
         exact_placement: bool,
+        exact_scans: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         view: Option<[i32; 4]>,
         slice: Value,
@@ -1586,13 +1554,13 @@ impl ViewProcess {
     }
 
     fn fail_inner(self, error: &Error, #[cfg(test)] before_end: impl FnOnce() + Send + 'static) {
-        let error = error.clone();
-        let exited = error.code == "exited";
+        let code = error.code.clone();
+        let exited = code == "exited";
         let end = move || {
             #[cfg(test)]
             before_end();
             let mut engine = self.engine;
-            engine.report_failure("view", &error);
+            engine.report_failure("view", &code);
             let _ = engine.kill();
         };
         if exited {
@@ -1616,7 +1584,7 @@ impl ViewProcess {
     }
 }
 
-/// Private scratch for one job and its output, removed when dropped.
+/// Private scratch. A job without a confirmed exit leaves it to the startup sweep.
 pub struct Scratch(
     PathBuf,
     // Held for its lock.
@@ -1673,9 +1641,14 @@ impl Scratch {
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
 
-    /// Dropping it leaves the files, locked while this process runs.
-    pub(crate) fn keep(&self) {
+impl RunScratch for &Scratch {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn retain(self) {
         self.2.store(true, Ordering::Relaxed);
     }
 }
@@ -1787,20 +1760,83 @@ mod tests {
 
         let path = Path::new(OsStr::from_bytes(b"bad\xff.png"));
         let scratch = Scratch::create().unwrap();
-        let error = run_typed::<Value>(&[path], &scratch, json!({"kind": "combine"}))
-            .err()
-            .unwrap();
+        let error = run_typed::<Value>(
+            &engine_path().unwrap(),
+            &[path],
+            &scratch,
+            json!({"kind": "combine"}),
+        )
+        .err()
+        .unwrap();
         assert_eq!(error.code, "request");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_search_failure_keeps_the_query_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine");
+        let query = "SEARCH_PRIVATE_MARKER";
+        let options = json!({"op":"lookup", "query":{"query":query}});
+        let exported = crate::app_log::capture_export(|| {
+            for code in ["invalid-request", "panic"] {
+                let reply = json!({"type":"error", "code":code, "message":query});
+                let script = format!("#!/bin/sh\nread -r job\necho '{reply}'\n");
+                crate::test_exec::write_script(&engine, &script);
+                let error = run_cancellable_typed::<Value>(
+                    &engine,
+                    &[],
+                    &Scratch::create().unwrap(),
+                    json!({"kind":"search", "options":options}),
+                    &|| false,
+                    |_| {},
+                )
+                .err()
+                .unwrap();
+                assert_eq!(error.message, query);
+            }
+        });
+        assert!(exported.contains("search failed: panic"), "{exported}");
+        assert!(!exported.contains("invalid-request"), "{exported}");
+        assert!(!exported.contains(query), "{exported}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn scratch_of_an_engine_that_may_still_run_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine");
+        crate::test_exec::write_script(
+            &engine,
+            "#!/bin/sh\nread request\necho invalid\nexec sleep 60\n",
+        );
         let scratch = Scratch::create().unwrap();
         let path = scratch.path().to_owned();
-        scratch.keep();
+        watch::FAIL_KILL.set(true);
+        let error = run_typed::<Value>(&engine, &[], &scratch, json!({"kind":"combine"}))
+            .err()
+            .unwrap();
+        assert!(error.message.contains("unconfirmed exit"), "{error}");
         drop(scratch);
         assert!(path.exists());
         fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn a_book_from_before_1970_opens_with_its_stored_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH - Duration::from_millis(1234))
+            .unwrap();
+        let revision = crate::store::witness::stat(&file).unwrap().fact();
+        let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+        grant.recheck().unwrap();
+        assert_eq!(
+            Some(file_revision(&path).unwrap()),
+            witness_revision(&revision)
+        );
     }
 
     #[test]

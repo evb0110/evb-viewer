@@ -49,7 +49,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         outputPath: '/tmp/fixture.tiff',
         outputPaths: ['/tmp/fixture.tiff'],
     },
-    'windowTabs.saveWorkspaceCheckpoint': true,
     'windowTabs.setDocumentDrafts': true,
     'windowTabs.discardWorkspaceCheckpoint': '1',
     'windowTabs.resumeWorkspaceCheckpoint': undefined,
@@ -71,7 +70,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     'settings.getRecoveryNotice': null,
     'settings.save': undefined,
     'shell.openExternal': undefined,
-    'system.releaseRendererHeavyWork': true,
     'djvu.startOpenForViewing': {
         jobId: 'djvu-open-fixture',
         requestId: 'djvu-request-fixture',
@@ -131,7 +129,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     ],
     'djvu.cleanupTemp': undefined,
     'documentWorkingCopy.retainDocumentRevisions': undefined,
-    'documentWorkingCopy.releasePinnedDocumentRevision': undefined,
 };
 
 function createAsyncDefault(path: string) {
@@ -156,22 +153,11 @@ function createAsyncDefault(path: string) {
     if (path.endsWith('.get')) {
         return vi.fn(async () => ({}));
     }
-    if (path === 'system.acquireRendererHeavyWork') {
-        return vi.fn(async (request?: { cycleId?: string }) => ({
-            cycleId: request?.cycleId ?? 'cycle-fixture',
-            leaseId: 'rhw-fixture-1',
-            generation: 1,
-        }));
-    }
     if (path.endsWith('.readFile') || path.endsWith('.readFileRange')) {
         return vi.fn(async () => new Uint8Array());
     }
     if (path.endsWith('.registerFilesForOpen')) {
         return vi.fn(async () => []);
-    }
-    // Like desktop, a pin names its own immutable ref beside the document.
-    if (path === 'documentWorkingCopy.pinDocumentRevision') {
-        return vi.fn(async (ref: string) => `${ref}.pinned.pdf`);
     }
     if (path.endsWith('.getDocumentRevision')) {
         return vi.fn(async () => ({

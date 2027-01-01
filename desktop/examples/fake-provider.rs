@@ -9,6 +9,7 @@
 //! images as type, size and digest, text digest), so a lane can read what
 //! the provider received and in which order. Each CLI reports a small
 //! synthetic model catalog in its own form.
+#![allow(clippy::disallowed_methods, reason = "a test program")]
 use serde_json::{Value, json};
 use std::{
     env,

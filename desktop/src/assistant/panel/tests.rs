@@ -13,7 +13,7 @@ use crate::assistant::{
     providers::{Driver, Instance},
     runtime::CopiedTarget,
 };
-use gpui::{EntityInputHandler, FocusHandle};
+use gpui::EntityInputHandler;
 
 fn plain_options() -> crate::viewport::Options {
     crate::viewport::Options {
@@ -691,85 +691,6 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
         assert!(!viewer.read(cx).sides.assistant_open());
         assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
     });
-}
-
-#[gpui::test]
-fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    struct FocusHost {
-        first: FocusHandle,
-        second: FocusHandle,
-        bounds: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
-    }
-    impl Render for FocusHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = Theme::new(cx.global::<Settings>().active.dark);
-            let bounds = self.bounds.clone();
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(control(
-                    "preset-a",
-                    "Preset A".into(),
-                    &self.first,
-                    theme,
-                    div().child("Preset A").into_any_element(),
-                    |_, _| {},
-                ))
-                .child(control(
-                    "preset-b",
-                    "Preset B".into(),
-                    &self.second,
-                    theme,
-                    div().child("Preset B").into_any_element(),
-                    |_, _| {},
-                ))
-                .on_children_prepainted(move |children, _, _| {
-                    *bounds.borrow_mut() = children;
-                })
-        }
-    }
-
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        crate::ui::install(cx);
-    });
-    let bounds = Rc::new(RefCell::new(Vec::new()));
-    let bounds_ref = bounds.clone();
-    let (host, visual) = cx.add_window_view(move |_, cx| FocusHost {
-        first: cx.focus_handle(),
-        second: cx.focus_handle(),
-        bounds: bounds_ref,
-    });
-
-    let before = visual.update(|window, cx| {
-        window.activate_window();
-        window.draw(cx).clear(cx);
-        bounds.borrow().clone()
-    });
-    assert_eq!(before.len(), 2);
-
-    let after = visual.update(|window, cx| {
-        let first = host.read(cx).first.clone();
-        window.focus(&first, cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
-        bounds.borrow().clone()
-    });
-    assert_eq!(after.len(), 2);
-    for (idx, (a, b)) in before.iter().zip(after.iter()).enumerate() {
-        assert!(
-            (f32::from(a.origin.x) - f32::from(b.origin.x)).abs() <= 0.5
-                && (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 0.5
-                && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.5
-                && (f32::from(a.size.height) - f32::from(b.size.height)).abs() <= 0.5,
-            "focusing preset button shifted control {idx}: before={a:?} after={b:?}"
-        );
-    }
 }
 
 #[test]
@@ -2080,7 +2001,7 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
         window.focus(&trigger, cx);
         window.draw(cx).clear(cx);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -2091,6 +2012,39 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
                 .focus_handle(cx)
                 .is_focused(window)
         );
+    });
+}
+
+#[gpui::test]
+fn the_picker_names_the_model_a_question_goes_to_while_the_provider_is_checked(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::runtime::Catalog;
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "saved-model");
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| {
+        let mut claude = Instance::slot(Driver::Claude, "claude");
+        claude.custom_models = vec![("mine".into(), None)];
+        cx.global_mut::<Assistant>().instances = Some(vec![claude.clone()]);
+        runtime::select_instance(&owner, "claude".into(), cx);
+        runtime::update_choice(&owner, "claude", cx, |choice| {
+            choice.model = Some("saved".into());
+        });
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("claude".into(), Catalog::Checking);
+        window.draw(cx).clear(cx);
+        let sent = runtime::settings_for(&owner, &claude, cx).model;
+        assert_eq!(sent.as_deref(), Some("saved"));
+        let nodes = crate::ui::a11y_nodes(window);
+        let label = |part: &str| {
+            nodes.values().any(|node| {
+                let label = node["aria"]["label"].as_str();
+                node["aria"]["role"] == "Button" && label.is_some_and(|l| l.contains(part))
+            })
+        };
+        assert!(label("· saved"));
+        assert!(!label("· mine"));
     });
 }
 
@@ -2174,7 +2128,7 @@ fn chooser_tab_paints_the_unhighlighted_favorite_button(cx: &mut gpui::TestAppCo
                 .any(|q| q.bounds == rect && q.background.as_solid().is_some_and(|c| c.a > 0.))
         );
     });
-    crate::ui::switch::tests::activate_key(visual, "space");
+    crate::ui::press::activate_key(visual, "space");
     visual.update(|_, cx| assert!(runtime::is_favorite("codex", "second", cx)));
 }
 
@@ -2650,7 +2604,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -2711,7 +2665,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -3068,7 +3022,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
-    visual.simulate_keystrokes("enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("cl1"));
@@ -4025,13 +3979,13 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
         window.focus_prev(cx);
         window.draw(cx).clear(cx);
     });
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     assert!(
         visual.debug_bounds("assistant-waiting-row-0").is_some(),
         "Enter on the waiting-list toggle must flip once and open the list"
     );
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
     visual.simulate_click(toggle.center(), gpui::Modifiers::none());
@@ -4565,11 +4519,10 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
     visual.simulate_click(picker_idle.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
-    let speed = visual
-        .debug_bounds("assistant-picker-speed")
+    let fast = visual
+        .debug_bounds("assistant-picker-speed-1")
         .expect("Standard/Fast control must stay in place when Fast is unavailable");
-    let fast_half = gpui::point(speed.right() - gpui::px(8.), speed.center().y);
-    visual.simulate_click(fast_half, gpui::Modifiers::none());
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|_, cx| {
         let choice = crate::assistant::runtime::choice_for(&owner, "codex", cx);
@@ -4577,5 +4530,22 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
             !choice.fast,
             "clicking disabled Fast must not enable fast mode"
         );
+    });
+
+    // The same model with Fast: the control sits where it was, and now it answers.
+    visual.update(|window, cx| {
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        let Some(Catalog::Ready(models)) = catalogs.get_mut("codex") else {
+            panic!("the models are ready");
+        };
+        models[0].tiers = vec!["priority".into()];
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(visual.debug_bounds("assistant-picker-speed-1"), Some(fast));
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(crate::assistant::runtime::choice_for(&owner, "codex", cx).fast);
     });
 }

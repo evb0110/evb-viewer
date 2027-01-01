@@ -1002,6 +1002,11 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
 #[test]
 fn appends_highlight_color_rewrite_as_display_rgb() {
     let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
+    // CMYK cyan shares its first three components with RGB red.
+    document
+        .get_dictionary_mut(markup_id)
+        .unwrap()
+        .set("C", vec![1.into(), 0.into(), 0.into(), 0.into()]);
     let pdf_path = temp_pdf_path("append-highlight-color");
     let mut original_bytes = Vec::new();
     document.save_to(&mut original_bytes).unwrap();
@@ -1029,6 +1034,7 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
     let loaded = Document::load(&pdf_path).unwrap();
     let markup = loaded.get_dictionary(markup_id).unwrap();
     let color = markup.get(b"C").unwrap().as_array().unwrap();
+    assert_eq!(color.len(), 3);
     assert_approximately(color[0].as_float().unwrap() as f64, 1.0);
     assert_approximately(color[1].as_float().unwrap() as f64, 0.0);
     assert_approximately(color[2].as_float().unwrap() as f64, 0.0);

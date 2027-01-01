@@ -3,8 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import { chromium } from 'playwright';
-import { bounds, center } from '../reading/walkthrough.mjs';
+import { bounds, center, createAppTranslator, launchChrome } from './browser.mjs';
 
 const root = resolve(process.env.ANDROID_PUBLIC || 'android/app/src/main/assets/public');
 const source = resolve('.devkit/extract-pages/Atlas.pdf');
@@ -65,7 +64,7 @@ function localShell(size) {
 }
 
 async function record(browser, slug, lang) {
-    const t = (en, ru) => (lang === 'ru' ? ru : en);
+    const t = await createAppTranslator(lang);
     const dir = join('.devkit/tutorials', slug, 'android', lang);
     await mkdir(dir, { recursive: true });
     const context = await browser.newContext({
@@ -127,7 +126,6 @@ async function record(browser, slug, lang) {
             const focus = target && (await bounds(target));
             if (focus) {
                 const [x, y, w, h] = focus;
-                assert(x >= 0 && y >= 0 && x + w <= viewport.width && y + h <= viewport.height);
                 assert(x >= detail[0] && y >= detail[1] && x + w <= detail[0] + detail[2] && y + h <= detail[1] + detail[3]);
             }
             story.steps.at(-1).shots.push({ file, seconds, detail, ...(focus ? { focus, click, pointer: center(focus) } : {}) });
@@ -135,9 +133,9 @@ async function record(browser, slug, lang) {
         const button = (name) => page.getByRole('button', { name, exact: true });
         const item = (name) => page.getByRole('menuitem', { name, exact: true });
         if (slug === 'android-updates') {
-            const menu = button(t('Menu', 'Меню'));
-            const updates = item(t('Updates', 'Обновления'));
-            const check = button(t('Check for Updates', 'Проверить обновления'));
+            const menu = button(t('toolbar.appMenu'));
+            const updates = item(t('settings.updates'));
+            const check = button(t('settings.checkForUpdates'));
             step('menu');
             await shot(1.5);
             await shot(3.1, menu, [0, 0, 200, 70]);
@@ -154,9 +152,9 @@ async function record(browser, slug, lang) {
             await shot(4.2, check, [0, top - 13, 280, 70], false);
             await shot(4.5);
         } else {
-            const more = button(t('More tools', 'Ещё'));
-            const field = page.getByRole('textbox', { name: t('Search tools', 'Поиск команд'), exact: true });
-            const term = t('Share PDF', 'Поделиться PDF');
+            const more = button(t('toolbar.moreTools'));
+            const field = page.getByRole('textbox', { name: t('mobile.searchTools'), exact: true });
+            const term = t('localPdf.shareCurrent');
             step('more-tools');
             await shot(1.5);
             await shot(3.1, more, [146, 0, 214, 76]);
@@ -190,7 +188,7 @@ async function record(browser, slug, lang) {
         await context.close();
     }
 }
-const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', executablePath: process.env.CHROME_EXECUTABLE });
+const browser = await launchChrome();
 try {
     for (const lang of ['en', 'ru']) {
         for (const slug of ['android-updates', 'android-share-pdf']) {

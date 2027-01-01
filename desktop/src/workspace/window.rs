@@ -62,6 +62,7 @@ use crate::{
         losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
 };
+use evb_ui::Look;
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
@@ -552,20 +553,24 @@ impl Opening {
         cx: &mut Context<WorkspaceWindow>,
     ) -> Self {
         let tab = id.clone();
-        let hold = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
-                .await;
-            let _ = this.update(cx, |workspace, cx| {
-                if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
-                    opening.hold = None;
-                    cx.notify();
-                }
-            });
+        // A new file gets its tab after a while. A tab that is in the strip already leaves the last
+        // picture, with the opening mark over it, until it has one of its own.
+        let hold = source.is_some().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
+                    .await;
+                let _ = this.update(cx, |workspace, cx| {
+                    if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
+                        opening.hold = None;
+                        cx.notify();
+                    }
+                });
+            })
         });
         Self {
             id,
-            hold: Some(hold),
+            hold,
             background: false,
             source,
             command: None,
@@ -717,8 +722,18 @@ fn lower_strip_height(window: &Window, cx: &App) -> Pixels {
     if shell::fullscreen(window) {
         return px(0.);
     }
-    let scale = cx.global::<Settings>().active.scale();
+    let scale = Look::of(cx).scale(window);
     window.pixel_snap(px((chrome::ROW * scale).round()))
+}
+
+/// Whether the document of `viewer` stays open in another window after a close of `scope`. `here`
+/// counts the tabs of this window that show each document.
+fn survives(viewer: &Viewer, scope: Scope, here: &HashMap<u64, usize>, cx: &App) -> bool {
+    !matches!(scope, Scope::Quit | Scope::UpdateRestart)
+        && viewer.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            shared.views() > here.get(&shared.key).copied().unwrap_or(0)
+        })
 }
 
 fn window_options(
@@ -941,7 +956,6 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::app_log::log_graphics_adapter(window);
-        Settings::follow_display(window, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -1373,9 +1387,15 @@ impl WorkspaceWindow {
             .iter()
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
+        let shown_readers: Vec<_> = (visibility_updates.iter().filter(|(_, shown)| *shown))
+            .filter_map(|(viewer, _)| viewer.read(cx).reader_key())
+            .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_visibility(shown, cx);
+                if v.reconcile_visibility(shown, cx) {
+                    let key = v.reader_key();
+                    v.release_later(key.is_some_and(|key| !shown_readers.contains(&key)), cx);
+                }
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -2031,6 +2051,7 @@ impl WorkspaceWindow {
                     can_cut: false,
                     can_copy: false,
                     can_paste: true,
+                    ..Default::default()
                 })
             })
         } else {
@@ -3660,6 +3681,33 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Shows a page of the app: where it is open, else in an empty tab, the active one first.
+    fn show_page(
+        &mut self,
+        is_open: fn(&Viewer) -> bool,
+        open: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.model.tabs();
+        let active = self.model.active_tab().into_iter();
+        let tab = tabs
+            .iter()
+            .find(|tab| is_open(self.tabs[*tab].read(cx)))
+            .or_else(|| {
+                active.chain(&tabs).find(|tab| {
+                    self.interactive_viewer(tab)
+                        .is_some_and(|viewer| viewer.read(cx).vacant())
+                })
+            })
+            .cloned()
+            .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+        self.activate(&tab, window, cx);
+        if let Some(viewer) = self.tabs.get(&tab).cloned() {
+            viewer.update(cx, |viewer, cx| open(viewer, window, cx));
+        }
+    }
+
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if crate::application::update::sealed(cx) {
             return;
@@ -3684,71 +3732,21 @@ impl WorkspaceWindow {
                 };
                 self.new_whiteboard(target, window, cx);
             }
-            Action::TaskManager => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_task_manager_page())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    }
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    return;
-                }
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).vacant())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    }
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                }
-            }
+            Action::TaskManager => self.show_page(
+                Viewer::is_task_manager_page,
+                Viewer::open_task_manager_page,
+                window,
+                cx,
+            ),
             Action::CombineFiles => {
                 self.show_combine_page(false, window, cx);
             }
-            Action::Reader(crate::shell::catalog::Command::Settings) => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_settings_page())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                    }
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                }
-            }
+            Action::Reader(crate::shell::catalog::Command::Settings) => self.show_page(
+                Viewer::is_settings_page,
+                Viewer::open_settings_page,
+                window,
+                cx,
+            ),
             Action::NextTab | Action::PreviousTab => {
                 let delta = if action == Action::NextTab { 1 } else { -1 };
                 if let Some(tab) = self.model.cycle(self.chosen_tab(), delta) {
@@ -4007,7 +4005,7 @@ impl WorkspaceWindow {
             );
         }
 
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let anchor = self
             .active_viewer()
             .and_then(|viewer| viewer.read(cx).split_menu_anchor_bounds(window, cx))
@@ -4708,16 +4706,17 @@ impl WorkspaceWindow {
     /// Whether a restored document is still opening. One that waits for its password is not: it
     /// did not stop the app, and the reader may leave the question open for days.
     fn restore_pending(&self, cx: &App) -> bool {
-        self.restore_blocks_close(Scope::UpdateRestart, cx)
+        self.restore_that_blocks_close(Scope::UpdateRestart, cx)
+            .is_some()
     }
 
-    /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
+    /// The restored tab, still opening, that holds the close. A tab that only waits for its
     /// file has nothing to lose, and that file may never answer. The work of one that recovers work
     /// stays in the store for the next start, so it only holds a window that closes while the app goes
     /// on. An update restart brings every tab back and waits for all.
-    fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
-        self.restoring.iter().any(|tab| {
-            self.tabs.get(tab).is_some_and(|viewer| {
+    fn restore_that_blocks_close(&self, scope: Scope, cx: &App) -> Option<&String> {
+        self.restoring.iter().find(|tab| {
+            self.tabs.get(*tab).is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
                     && (scope == Scope::UpdateRestart
@@ -4726,26 +4725,26 @@ impl WorkspaceWindow {
         })
     }
 
-    /// Takes a tab out; its view closes and lets its document go.
-    fn remove_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = self.tabs.remove(tab) else {
-            return;
-        };
-        self.opening.retain(|o| o.id != tab);
-        let was_settings = viewer.read(cx).is_settings_page();
+    /// Forgets `tab`, which closes or goes to another window. The layout still names it.
+    fn detach(&mut self, tab: &str) -> Option<Entity<Viewer>> {
+        let viewer = self.tabs.remove(tab)?;
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
         self.shortened_tabs.borrow_mut().remove(tab);
         self.tab_focuses.remove(tab);
-        if self
-            .middle_press
-            .as_ref()
-            .is_some_and(|(pressed, _)| pressed == tab)
-        {
-            self.middle_press = None;
-        }
+        self.middle_press.take_if(|(pressed, _)| pressed == tab);
+        Some(viewer)
+    }
+
+    /// Takes a tab out; its view closes and lets its document go.
+    fn remove_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.detach(tab) else {
+            return;
+        };
+        self.opening.retain(|o| o.id != tab);
+        let was_settings = viewer.read(cx).is_settings_page();
         let removed = self.model.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = removed {
@@ -4783,7 +4782,9 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if self.restore_blocks_close(Scope::UpdateRestart, cx)
+        if self
+            .restore_that_blocks_close(Scope::UpdateRestart, cx)
+            .is_some()
             || !self.incoming.is_empty()
             || !self.outgoing.is_empty()
         {
@@ -5106,41 +5107,32 @@ impl WorkspaceWindow {
             attention::present(window, reason, cx);
             return;
         }
-        if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
-            self.restoring.contains(tab)
-                && self.tabs.get(tab).is_some_and(|viewer| {
-                    let viewer = viewer.read(cx);
-                    !viewer.waiting_for_password()
-                        && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+        let blocking = self
+            .restore_that_blocks_close(scope, cx)
+            .cloned()
+            .or_else(|| {
+                let here = self.views_here(cx);
+                self.model.tabs().into_iter().find(|tab| {
+                    let viewer = self.tabs[tab].read(cx);
+                    viewer.is_close_blocked(scope, survives(viewer, scope, &here, cx), cx)
                 })
-        }) {
+            });
+        if let Some(tab) = blocking {
             self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-            attention::present(window, reason, cx);
-            return;
         }
-        let mut here: HashMap<u64, usize> = HashMap::new();
+        self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
+        attention::present(window, reason, cx);
+    }
+
+    /// How many tabs of this window show each document.
+    fn views_here(&self, cx: &App) -> HashMap<u64, usize> {
+        let mut here = HashMap::new();
         for viewer in self.tabs.values() {
             if let Some(shared) = viewer.read(cx).shared() {
                 *here.entry(shared.read(cx).key).or_default() += 1;
             }
         }
-        if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
-            let viewer = self.tabs[tab].read(cx);
-            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart)
-                && viewer.shared().is_some_and(|shared| {
-                    let shared = shared.read(cx);
-                    shared.views() > here.get(&shared.key).copied().unwrap_or(0)
-                });
-            viewer.is_close_blocked(scope, survives, cx)
-        }) {
-            self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-            attention::present(window, reason, cx);
-            return;
-        }
-        self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-        attention::present(window, reason, cx);
+        here
     }
 
     pub(super) fn prepare_close(
@@ -5152,23 +5144,14 @@ impl WorkspaceWindow {
     ) -> Decision {
         if !self.outgoing.is_empty()
             || !self.incoming.is_empty()
-            || self.restore_blocks_close(scope, cx)
+            || self.restore_that_blocks_close(scope, cx).is_some()
         {
             return Decision::Blocked;
         }
-        let mut here: HashMap<u64, usize> = HashMap::new();
-        for viewer in self.tabs.values() {
-            if let Some(shared) = viewer.read(cx).shared() {
-                *here.entry(shared.read(cx).key).or_default() += 1;
-            }
-        }
+        let here = self.views_here(cx);
         for tab in self.model.tabs() {
             let viewer = self.tabs[&tab].clone();
-            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart)
-                && viewer.read(cx).shared().is_some_and(|shared| {
-                    let shared = shared.read(cx);
-                    shared.views() > here.get(&shared.key).copied().unwrap_or(0)
-                });
+            let survives = survives(viewer.read(cx), scope, &here, cx);
             let decision = viewer.update(cx, |viewer, cx| {
                 viewer.may_close(scope, survives, answers, window, cx)
             });
@@ -5465,10 +5448,7 @@ impl WorkspaceWindow {
             return false;
         };
         let last = self.tabs.len() <= 1;
-        if let Some(viewer) = self.tabs.remove(tab) {
-            self.activation_order.retain(|id| id != tab);
-            self.subscriptions.remove(tab);
-            self.checked_kept_notices.remove(tab);
+        if let Some(viewer) = self.detach(tab) {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
             crate::assistant::runtime::schedule_retire_documents(cx);
@@ -5497,10 +5477,7 @@ impl WorkspaceWindow {
             return;
         };
         session::add_held_to_combine(tab, cx);
-        if let Some(viewer) = self.tabs.remove(tab) {
-            self.activation_order.retain(|id| id != tab);
-            self.subscriptions.remove(tab);
-            self.checked_kept_notices.remove(tab);
+        if let Some(viewer) = self.detach(tab) {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
             crate::assistant::runtime::schedule_retire_documents(cx);
@@ -5842,7 +5819,7 @@ impl WorkspaceWindow {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
         let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
         let strip_scope = top.then(|| {
@@ -5884,6 +5861,7 @@ impl WorkspaceWindow {
         let quiet = self.model.panes.len() > 1 && !active_pane;
         let only = pane.tabs.len() == 1;
         let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
+        #[expect(clippy::disallowed_methods, reason = "to move: scroll")]
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
             .debug_selector(|| format!("tab-list-{}", pane.id))
@@ -5950,6 +5928,7 @@ impl WorkspaceWindow {
             // The close button's place: an unsaved tab shows a dot centered in
             // the exact same slot as the close icon so turning the dot into `×`
             // on save or hover never shifts either glyph.
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let mark = if unsaved || busy {
                 Some(
                     div()
@@ -5974,6 +5953,7 @@ impl WorkspaceWindow {
             } else {
                 None
             };
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let close_icon = div()
                 .absolute()
                 .inset_0()
@@ -5990,280 +5970,279 @@ impl WorkspaceWindow {
                                 .group_hover(group.clone(), |style| style.visible())
                         }),
                 );
-            list = list.child(
-                div()
-                    .id(group.clone())
-                    .group(group.clone())
-                    .debug_selector(|| format!("tab-{tab}"))
-                    .role(Role::Tab)
-                    .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
-                    .keyboard_control(theme)
-                    .aria_label(if unsaved {
-                        format!("{label}, {}", strings.text("tabs.unsavedChanges"))
-                    } else {
-                        label.clone()
-                    })
-                    .aria_selected(shown)
-                    // Its presses are its own, not the title row's.
-                    .occlude()
-                    .relative()
-                    .flex()
-                    .flex_shrink(1.)
-                    .items_center()
-                    .gap(px(tokens::SPACE_SM * scale))
-                    .min_w(px((tokens::TAB_CLOSE_SIZE
-                        + tokens::SPACE_3XL
-                        + tokens::SPACE_SM)
-                        * 2.
-                        * scale))
-                    .when(only, |tab| {
-                        tab.max_w(px(if title_row { 608. } else { 288. } * scale))
-                    })
-                    .pl(px(tokens::SPACE_9XL * scale))
-                    .pr(px((tokens::TAB_CLOSE_SIZE
-                        + tokens::SPACE_3XL
-                        + tokens::SPACE_SM)
-                        * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.dimmed)
-                    .when(shown, |tab| {
-                        tab.bg(theme.tab_shown)
-                            .text_color(theme.text)
-                            .rounded_t(px(tokens::CONTROL_RADIUS))
-                    })
-                    .when(shown && quiet, |tab| {
-                        // The padding keeps the title on its line.
-                        let gap = px(tokens::SPACE_SM * scale);
-                        tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
-                    })
-                    .when(!shown, |button| {
-                        button.control_states(
-                            theme.strip.lifting(theme.text),
-                            self.switching() == Some(tab),
-                        )
-                    })
-                    .when(moving, |tab| tab.opacity(0.6))
-                    .when(divider, |tab| {
-                        tab.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(relative(0.28))
-                                .bottom(relative(0.28))
-                                .w(px(1.))
-                                .bg(theme.tab_divider),
-                        )
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            workspace.middle_press = Some((middle_down_id.clone(), event.position));
-                        }),
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
+            let child = div()
+                .id(group.clone())
+                .group(group.clone())
+                .debug_selector(|| format!("tab-{tab}"))
+                .role(Role::Tab)
+                .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
+                .keyboard_control(theme)
+                .aria_label(if unsaved {
+                    format!("{label}, {}", strings.text("tabs.unsavedChanges"))
+                } else {
+                    label.clone()
+                })
+                .aria_selected(shown)
+                // Its presses are its own, not the title row's.
+                .occlude()
+                .relative()
+                .flex()
+                .flex_shrink(1.)
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .min_w(px((tokens::TAB_CLOSE_SIZE
+                    + tokens::SPACE_3XL
+                    + tokens::SPACE_SM)
+                    * 2.
+                    * scale))
+                .when(only, |tab| {
+                    tab.max_w(px(if title_row { 608. } else { 288. } * scale))
+                })
+                .pl(px(tokens::SPACE_9XL * scale))
+                .pr(px((tokens::TAB_CLOSE_SIZE
+                    + tokens::SPACE_3XL
+                    + tokens::SPACE_SM)
+                    * scale))
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(theme.dimmed)
+                .when(shown, |tab| {
+                    tab.bg(theme.tab_shown)
+                        .text_color(theme.text)
+                        .rounded_t(px(tokens::CONTROL_RADIUS))
+                })
+                .when(shown && quiet, |tab| {
+                    // The padding keeps the title on its line.
+                    let gap = px(tokens::SPACE_SM * scale);
+                    tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
+                })
+                .when(!shown, |button| {
+                    button.control_states(
+                        theme.strip.lifting(theme.text),
+                        self.switching() == Some(tab),
                     )
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            if workspace.take_middle_click(&middle_up_id, event.position) {
-                                workspace.close_tab(&middle_up_id, window, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            workspace.tab_menu(&menu_id, Some(event.position), window, cx);
-                        }),
-                    )
-                    .when_some(tab_scroll, |el, scroll| {
-                        el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
-                            if scroll_tab_strip(&scroll, event, window.line_height()) {
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }))
-                    })
-                    .on_key_down(
-                        cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
-                            let key = &event.keystroke;
-                            let trigger = !event.is_held
-                                && ((key.key == "f10"
-                                    && key.modifiers.shift
-                                    && !key.modifiers.control
-                                    && !key.modifiers.alt
-                                    && !key.modifiers.platform
-                                    && !key.modifiers.function)
-                                    || ((key.key == "menu" || key.key == "contextmenu")
-                                        && !key.modifiers.modified()));
-                            if trigger {
-                                cx.stop_propagation();
-                                workspace.tab_menu(&keyboard_id, None, window, cx);
-                                return;
-                            }
-                            if key.modifiers.modified() {
-                                return;
-                            }
-                            match key.key.as_str() {
-                                "left" | "right" | "up" | "down" | "home" | "end" => {
-                                    if workspace.move_tab_focus(
-                                        &keyboard_id,
-                                        key.key.as_str(),
-                                        window,
-                                        cx,
-                                    ) {
-                                        cx.stop_propagation();
-                                    }
-                                }
-                                "enter" | "space" if !event.is_held => {
-                                    cx.stop_propagation();
-                                    workspace.activate(&keyboard_id, window, cx);
-                                }
-                                _ => {}
-                            }
-                        }),
-                    )
-                    .on_click(
-                        cx.listener(move |workspace, event: &ClickEvent, window, cx| {
-                            workspace.activate(&id, window, cx);
-                            if event.click_count() == 2
-                                && event.standard_click()
-                                && !cx.has_active_drag()
-                                && workspace.model.panes.len() > 1
-                            {
-                                workspace.run(Action::MaximizePane, window, cx);
-                            }
-                        }),
-                    )
-                    // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
-                    .on_drag(dragged, move |dragged, _, window, cx| {
-                        let _ = workspace
-                            .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
-                        cx.new(|cx| {
-                            // Only the lifted tab's view owns this subscription.
-                            // An external file drag has no such view.
-                            let activation =
-                                cx.observe_window_activation(window, |_, window, cx| {
-                                    if !window.is_window_active() {
-                                        cx.stop_active_drag(window);
-                                    }
-                                });
-                            cx.on_release(move |_, _| drop(activation)).detach();
-                            dragged.clone()
-                        })
-                    })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
-                    .on_drop(cx.listener({
-                        let pane = pane.id.clone();
-                        move |workspace, paths: &gpui::ExternalPaths, window, cx| {
-                            workspace.open_dropped(paths.paths().to_vec(), &pane, window, cx)
-                        }
-                    }))
-                    .on_drop(
-                        cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
-                            workspace.drop_on_tab(
-                                &dragged.tab,
-                                &drop_target,
-                                window.mouse_position(),
-                                window,
-                                cx,
-                            )
-                        }),
-                    )
-                    .child({
-                        let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
-                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
-                        let measured = text.clone();
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(text)
-                            .child(
-                                canvas(
-                                    move |bounds, window, _| {
-                                        let style = window.text_style();
-                                        let size = style.font_size.to_pixels(window.rem_size());
-                                        let run = style.to_run(measured.len());
-                                        let width = window
-                                            .text_system()
-                                            .shape_line(measured, size, &[run], None)
-                                            .width;
-                                        let shortened = width > bounds.size.width + px(0.5);
-                                        if shortened {
-                                            names.borrow_mut().insert(tab);
-                                        } else {
-                                            names.borrow_mut().remove(&tab);
-                                        }
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                    })
-                    .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
-                        // Read after the title above is measured.
-                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
-                        move || names.borrow().contains(&tab)
-                    })
-                    .when(working, |tab| {
-                        tab.child(div().text_color(theme.primary).child("…"))
-                    })
-                    .child(
+                })
+                .when(moving, |tab| tab.opacity(0.6))
+                .when(divider, |tab| {
+                    tab.child(
                         div()
                             .absolute()
-                            .right(px(tokens::SPACE_3XL * scale))
-                            .top(px((row
-                                - tokens::SPACE_3XS * scale
-                                - tokens::TAB_CLOSE_SIZE * scale)
-                                / 2.))
-                            .when(!shown && !unsaved && !busy, |close| {
-                                close
-                                    .invisible()
-                                    .group_hover(group.clone(), |s| s.visible())
-                            })
-                            .child(
-                                ui::IconButton::custom(
-                                    gpui::SharedString::from(format!("close-{close_id}")),
-                                    strings.text("tabs.closeTab").to_owned(),
-                                    div()
-                                        .relative()
-                                        .size_full()
-                                        .children(mark)
-                                        .child(close_icon),
-                                )
-                                .size(close_size)
-                                .radius(px(tokens::RADIUS_XS))
-                                .states(theme.row)
-                                .on_click(cx.listener(
-                                    move |workspace, _: &ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        workspace.close_tab(&close_id, window, cx)
-                                    },
-                                )),
-                            ),
+                            .left_0()
+                            .top(relative(0.28))
+                            .bottom(relative(0.28))
+                            .w(px(1.))
+                            .bg(theme.tab_divider),
                     )
-                    .relative()
-                    .child({
-                        let (workspace, tab) = (cx.entity(), tab.clone());
-                        canvas(
-                            move |bounds, _, cx| {
-                                workspace.update(cx, |workspace, _| {
-                                    workspace.tab_bounds.insert(tab.clone(), bounds);
-                                });
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        workspace.middle_press = Some((middle_down_id.clone(), event.position));
                     }),
-            );
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if workspace.take_middle_click(&middle_up_id, event.position) {
+                            workspace.close_tab(&middle_up_id, window, cx);
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        workspace.tab_menu(&menu_id, Some(event.position), window, cx);
+                    }),
+                )
+                .when_some(tab_scroll, |el, scroll| {
+                    el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                        if scroll_tab_strip(&scroll, event, window.line_height()) {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                })
+                .on_key_down(
+                    cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        let trigger = !event.is_held
+                            && ((key.key == "f10"
+                                && key.modifiers.shift
+                                && !key.modifiers.control
+                                && !key.modifiers.alt
+                                && !key.modifiers.platform
+                                && !key.modifiers.function)
+                                || ((key.key == "menu" || key.key == "contextmenu")
+                                    && !key.modifiers.modified()));
+                        if trigger {
+                            cx.stop_propagation();
+                            workspace.tab_menu(&keyboard_id, None, window, cx);
+                            return;
+                        }
+                        if key.modifiers.modified() {
+                            return;
+                        }
+                        match key.key.as_str() {
+                            "left" | "right" | "up" | "down" | "home" | "end" => {
+                                if workspace.move_tab_focus(
+                                    &keyboard_id,
+                                    key.key.as_str(),
+                                    window,
+                                    cx,
+                                ) {
+                                    cx.stop_propagation();
+                                }
+                            }
+                            "enter" | "space" if !event.is_held => {
+                                cx.stop_propagation();
+                                workspace.activate(&keyboard_id, window, cx);
+                            }
+                            _ => {}
+                        }
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                        workspace.activate(&id, window, cx);
+                        if event.click_count() == 2
+                            && event.standard_click()
+                            && !cx.has_active_drag()
+                            && workspace.model.panes.len() > 1
+                        {
+                            workspace.run(Action::MaximizePane, window, cx);
+                        }
+                    }),
+                )
+                // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
+                .on_drag(dragged, move |dragged, _, window, cx| {
+                    let _ = workspace
+                        .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
+                    cx.new(|cx| {
+                        // Only the lifted tab's view owns this subscription.
+                        // An external file drag has no such view.
+                        let activation = cx.observe_window_activation(window, |_, window, cx| {
+                            if !window.is_window_active() {
+                                cx.stop_active_drag(window);
+                            }
+                        });
+                        cx.on_release(move |_, _| drop(activation)).detach();
+                        dragged.clone()
+                    })
+                })
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
+                .on_drop(cx.listener({
+                    let pane = pane.id.clone();
+                    move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                        workspace.open_dropped(paths.paths().to_vec(), &pane, window, cx)
+                    }
+                }))
+                .on_drop(
+                    cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
+                        workspace.drop_on_tab(
+                            &dragged.tab,
+                            &drop_target,
+                            window.mouse_position(),
+                            window,
+                            cx,
+                        )
+                    }),
+                )
+                .child({
+                    let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
+                    let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                    let measured = text.clone();
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(text)
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let style = window.text_style();
+                                    let size = style.font_size.to_pixels(window.rem_size());
+                                    let run = style.to_run(measured.len());
+                                    let width = window
+                                        .text_system()
+                                        .shape_line(measured, size, &[run], None)
+                                        .width;
+                                    let shortened = width > bounds.size.width + px(0.5);
+                                    if shortened {
+                                        names.borrow_mut().insert(tab);
+                                    } else {
+                                        names.borrow_mut().remove(&tab);
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                })
+                .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
+                    // Read after the title above is measured.
+                    let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                    move || names.borrow().contains(&tab)
+                })
+                .when(working, |tab| {
+                    tab.child(div().text_color(theme.primary).child("…"))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(tokens::SPACE_3XL * scale))
+                        .top(px((row
+                            - tokens::SPACE_3XS * scale
+                            - tokens::TAB_CLOSE_SIZE * scale)
+                            / 2.))
+                        .when(!shown && !unsaved && !busy, |close| {
+                            close
+                                .invisible()
+                                .group_hover(group.clone(), |s| s.visible())
+                        })
+                        .child(
+                            ui::IconButton::custom(
+                                gpui::SharedString::from(format!("close-{close_id}")),
+                                strings.text("tabs.closeTab").to_owned(),
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .children(mark)
+                                    .child(close_icon),
+                            )
+                            .size(close_size)
+                            .radius(px(tokens::RADIUS_XS))
+                            .states(theme.row)
+                            .on_click(cx.listener(
+                                move |workspace, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    workspace.close_tab(&close_id, window, cx)
+                                },
+                            )),
+                        ),
+                )
+                .relative()
+                .child({
+                    let (workspace, tab) = (cx.entity(), tab.clone());
+                    canvas(
+                        move |bounds, _, cx| {
+                            workspace.update(cx, |workspace, _| {
+                                workspace.tab_bounds.insert(tab.clone(), bounds);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                });
+            list = list.child(child);
         }
         if let Some(shown) = pane.active.clone() {
             let room = [width, reserve_start, reserve_end, px(scale)];
@@ -6829,24 +6808,15 @@ impl WorkspaceWindow {
     }
 }
 
-/// Another window may have been drawn since this one was. What handles the mouse here reads the size
-/// too, so the first listener takes this window's. It also keeps each scroll with what it began on.
-fn display_follower() -> impl IntoElement {
+/// Keeps each scroll with what it began on.
+fn scroll_keeper() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, (), window, _| {
-            window.on_mouse_event(|_: &gpui::MouseMoveEvent, _, window, cx| {
-                Settings::follow_display(window, cx);
-            });
-            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, _, _| {
                 evb_pointer::SCROLL_ENDED.set(true);
-                Settings::follow_display(window, cx);
-            });
-            window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
-                Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|event: &gpui::ScrollEvent, phase, window, cx| {
-                Settings::follow_display(window, cx);
                 if phase.capture() {
                     crate::viewport::wheel::route(event, window, cx);
                 }
@@ -6860,7 +6830,7 @@ fn display_follower() -> impl IntoElement {
 pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     let m = event.keystroke.modifiers;
     if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
-        crate::ui::arm_tooltips(cx);
+        crate::ui::WindowOverlays::arm_tooltips(window, cx);
         if m.shift {
             window.focus_prev(cx);
         } else {
@@ -6872,8 +6842,6 @@ pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut A
 
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Before anything of this window reads its size.
-        Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
         self.redraw_after_focus(window, cx);
@@ -6908,7 +6876,7 @@ impl Render for WorkspaceWindow {
                 // The page in front takes the whole window; the document will stand beside the sidebar.
                 pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
             }
-            if opening.hold.is_some()
+            if (opening.hold.is_some() || opening.source.is_none())
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
             {
@@ -6981,7 +6949,7 @@ impl Render for WorkspaceWindow {
         }
         let active_settings = &cx.global::<Settings>().active;
         let theme = Theme::new(active_settings.dark);
-        let scale = active_settings.scale();
+        let scale = Look::of(cx).scale(window);
         let zen = shell::fullscreen(window);
         let layout = self.shown_layout(window);
         // The assistant sits beside the panes below the shared toolbar; Row 0
@@ -7064,7 +7032,18 @@ impl Render for WorkspaceWindow {
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
         let panes = self.node_element(&layout, body, px(0.), window, cx);
-        let panes = self.chrome.with_sidebar(panes, window, cx);
+        let (mut node, mut first) = (&layout, body.width);
+        while let Node::Split {
+            orientation: Orientation::Horizontal,
+            ratio,
+            first: left,
+            ..
+        } = node
+        {
+            first = split_lengths(*ratio, first, [px(0.); 2], window).1;
+            node = left;
+        }
+        let panes = self.chrome.with_sidebar(panes, first, window, cx);
         // The bars name the active document and show the zoom, which follows pane size.
         cache_chrome &= shown_pane(cx) == old_pane;
         let shared_toolbar = if zen {
@@ -7107,6 +7086,16 @@ impl Render for WorkspaceWindow {
             }
         });
         let overlays = self.caption_overlays(theme, window, cx);
+        let workspace_body = ui::dialog::modal_host(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().size_full().child(panes))
+                .children(assistant),
+            window,
+            cx,
+        );
         let root = div()
             .id("workspace")
             .relative()
@@ -7375,7 +7364,6 @@ impl Render for WorkspaceWindow {
             }),
         )
         .capture_key_down(cx.listener(|w, _, window, cx| {
-            Settings::follow_display(window, cx);
             if !w.opening.is_empty()
                 && field::focused_edit_state(window, cx).is_some_and(|f| f.can_paste)
             {
@@ -7384,20 +7372,13 @@ impl Render for WorkspaceWindow {
                 }
             }
         }))
-        .child(display_follower())
+        .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(div().flex_1().min_w_0().size_full().child(panes))
-                .children(assistant),
-        )
+        .child(workspace_body)
         .children(shared_status_bar)
         .children(overlays)
-        .children(ui::menu_layer(&self.split_menu, cx))
+        .children(ui::menu_layer(&self.split_menu, window, cx))
         .child(ui::toast_layer(&self.toasts, cx))
         .when(sealed, |root| {
             let can_cancel = can_cancel_seal;
@@ -7607,6 +7588,16 @@ mod tests {
                     decision
                 );
             }
+            // So the message about a stopped quit names the tab that does hold it.
+            let busy = workspace.add(Seed::blank(), false, window, cx);
+            workspace.tabs[&busy].update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
+            assert_eq!(
+                workspace.prepare_close(Scope::Quit, &Confirmations::default(), window, cx),
+                Decision::Blocked
+            );
+            workspace.present_blocked_close(Scope::Quit, window, cx);
+            assert_eq!(workspace.model.active_tab(), Some(&busy));
+            workspace.remove_tab(&busy, window, cx);
             workspace.remove_tab(&unsaved, window, cx);
 
             workspace.close_tab("opening", window, cx);

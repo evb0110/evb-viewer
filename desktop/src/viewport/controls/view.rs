@@ -11,16 +11,16 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::{Button, ControlStates as _, Held, Press};
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
 use crate::workspace::{close::JobKind, recent::Entry, session};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
-use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const RECENT_TABLE_INSET: f32 = 15.0;
@@ -39,10 +39,15 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 /// The technical reason of a failed update, closed until the user asks.
-pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crate::ui::Disclosure {
+pub(super) fn update_details(
+    id: &'static str,
+    detail: String,
+    window: &Window,
+    cx: &App,
+) -> crate::ui::Disclosure {
     let active = &cx.global::<Settings>().active;
     let theme = Theme::new(active.dark);
-    let scale = active.scale();
+    let scale = Look::of(cx).scale(window);
     crate::ui::Disclosure::new(
         id,
         text(cx, "errors.runtime.details"),
@@ -226,11 +231,13 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
             None,
         ),
     };
-    let fill_color: gpui::Hsla = gpui::rgba(fill).into();
-    let stroke_color: gpui::Hsla = gpui::rgba(stroke).into();
-    let fold_color: gpui::Hsla = gpui::rgba(fold).into();
-    let badge_fg: gpui::Hsla = gpui::rgba(palette.file_icon_badge_fg).into();
-    let doc_line: gpui::Hsla = gpui::rgba(palette.file_icon_doc_line).into();
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+    let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+    let fill_color: gpui::Hsla = color(fill);
+    let stroke_color: gpui::Hsla = color(stroke);
+    let fold_color: gpui::Hsla = color(fold);
+    let badge_fg: gpui::Hsla = color(palette.file_icon_badge_fg);
+    let doc_line: gpui::Hsla = color(palette.file_icon_doc_line);
 
     let mut page = div()
         .relative()
@@ -298,7 +305,7 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
         .child(page);
 
     if let Some((badge_bg, label, width, font_size)) = badge {
-        let badge_color: gpui::Hsla = gpui::rgba(badge_bg).into();
+        let badge_color: gpui::Hsla = color(badge_bg);
         let left = if width > 20.0 { 2.5 } else { 3.5 };
         container = container.child(
             div()
@@ -475,11 +482,9 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
         .child(el)
 }
 
-type Press = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
 fn press_with(press: &Press) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let press = press.clone();
-    move |event, window, cx| press(event, window, cx)
+    move |event, window, cx| press.go(event, window, cx)
 }
 
 /// The group a toolbar button and the free strips above and below it light up as.
@@ -492,10 +497,11 @@ fn press_group(id: &str) -> SharedString {
 fn full_height_press(
     button: gpui::Div,
     id: &'static str,
-    press: Option<&Press>,
+    press: &Press,
+    window: &Window,
     cx: &App,
 ) -> gpui::Div {
-    let scale = cx.global::<Settings>().active.scale();
+    let scale = Look::of(cx).scale(window);
     // The bar's bottom line takes a pixel.
     let row = (crate::viewport::TOOLBAR * scale).round() - 1.0;
     let gap = (row - (tokens::TOOLBAR_CONTROL_SIZE * scale).round()) / 2.0;
@@ -517,7 +523,7 @@ fn full_height_press(
         .justify_center()
         .h(px(row))
         .child(button)
-        .when_some(press, |cell, press| {
+        .when(!press.refused(), |cell| {
             cell.child(strip("above").top_0().on_click(press_with(press)))
                 .child(strip("below").bottom_0().on_click(press_with(press)))
         })
@@ -562,8 +568,7 @@ impl Viewer {
     ) -> AnyElement {
         let state = action.state(focus);
         let live = state.enabled || state.working;
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
         // `Action::Menu` with `Origin::Platform` (`F10`) opens the `≡` application menu,
@@ -589,12 +594,15 @@ impl Viewer {
         let open = action == Action::Menu
             && (self.controls.dialog_kind() == Some("more-tools")
                 || self.menu_opened_by("menu", cx));
-        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                window.focus(&viewer.focus, cx);
-            }
-            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-        }));
+        let press = Press::when(
+            live,
+            cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                    window.focus(&viewer.focus, cx);
+                }
+                viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+            }),
+        );
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
@@ -604,7 +612,6 @@ impl Viewer {
         .selected(state.selected)
         .open(open || state.working)
         .focus_handle(toolbar_button_focus(id, live, window, cx))
-        .disabled(!live)
         .width(px(control_w))
         .height(px(control_h))
         .padding_x(px(if segmented {
@@ -615,7 +622,7 @@ impl Viewer {
         .icon_size(px(icon_size))
         .radius(px(radius))
         .hover_group(press_group(id))
-        .on_click(press_with(&press));
+        .press(press.clone());
         if matches!(
             action,
             Action::Reader(Command::NavigateBack | Command::NavigateForward)
@@ -652,7 +659,8 @@ impl Viewer {
         let button = full_height_press(
             track_button(button, diagnostic_id(action), cx),
             id,
-            live.then_some(&press),
+            &press,
+            window,
             cx,
         );
         if action == Action::Menu && state.enabled {
@@ -679,34 +687,30 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let label = text(cx, "tabs.splitView");
         let is_split = self.tab.context.is_split;
         let open = self.tab.context.split_menu_open;
         let disabled = (!self.tab.context.can_split && !is_split) || self.tab.context.moving;
-        let press: Press = Rc::new(cx.listener(|_, _: &ClickEvent, _, cx| {
-            cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
-        }));
+        let press = Press::when(
+            !disabled,
+            cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
+            }),
+        );
         let button = crate::ui::IconButton::new(id, "ph:square-split-horizontal", label)
             .selected(is_split)
             .open(open)
             .focus_handle(toolbar_button_focus(id, !disabled, window, cx))
-            .disabled(disabled)
             .width(px(control_h))
             .height(px(control_h))
             .padding_x(px(tokens::TOOLBAR_BUTTON_PADDING * scale))
             .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .hover_group(press_group(id))
-            .on_click(press_with(&press));
-        let button = full_height_press(
-            track_button(button, id, cx),
-            id,
-            (!disabled).then_some(&press),
-            cx,
-        );
+            .press(press.clone());
+        let button = full_height_press(track_button(button, id, cx), id, &press, window, cx);
         if !disabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -777,7 +781,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let picture = self
             .shared()
             .is_some_and(|doc| doc.read(cx).clean_picture().is_some());
@@ -815,17 +819,19 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
-        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                window.focus(&viewer.focus, cx);
-            }
-            viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
-        }));
+        let press = Press::when(
+            primary_enabled,
+            cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                    window.focus(&viewer.focus, cx);
+                }
+                viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
+            }),
+        );
         let primary = track_button(
             crate::ui::IconButton::new("save", icon_name, save_label)
                 .shortcut(save_shortcut)
                 .focus_handle(toolbar_button_focus("save", primary_enabled, window, cx))
-                .disabled(!primary_enabled)
                 .open(save_state.working)
                 .width(px(primary_w))
                 .height(px(control_h))
@@ -834,14 +840,17 @@ impl Viewer {
                 .round_sides(true, false)
                 .icon_color(primary_ink)
                 .hover_group(press_group("save"))
-                .on_click(press_with(&press)),
+                .press(press.clone()),
             "save",
             cx,
         );
-        let primary = full_height_press(primary, "save", primary_enabled.then_some(&press), cx);
-        let open_menu: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.open_save_menu(window, cx);
-        }));
+        let primary = full_height_press(primary, "save", &press, window, cx);
+        let open_menu = Press::when(
+            trigger_enabled,
+            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.open_save_menu(window, cx);
+            }),
+        );
 
         let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
             .focus_handle(toolbar_button_focus(
@@ -850,7 +859,6 @@ impl Viewer {
                 window,
                 cx,
             ))
-            .disabled(!trigger_enabled)
             .width(px(trigger_w))
             .height(px(control_h))
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
@@ -858,11 +866,12 @@ impl Viewer {
             .round_sides(!primary_enabled && trigger_enabled, true)
             .open(self.menu_opened_by("save", cx))
             .hover_group(press_group("save-options"))
-            .on_click(press_with(&open_menu));
+            .press(open_menu.clone());
         let trigger = full_height_press(
             div().flex_none().child(trigger),
             "save-options",
-            trigger_enabled.then_some(&open_menu),
+            &open_menu,
+            window,
             cx,
         )
         .when(trigger_enabled, |el| {
@@ -908,30 +917,32 @@ impl Viewer {
         };
         let state = action.state(focus);
         let (id, key, icon) = action.descriptor();
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                window.focus(&viewer.focus, cx);
-            }
-            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-        }));
+        let press = Press::when(
+            state.enabled,
+            cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                    window.focus(&viewer.focus, cx);
+                }
+                viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+            }),
+        );
         let button = track_button(
             crate::ui::IconButton::new(id, icon, label)
                 .shortcut(action.hint())
                 .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
-                .disabled(!state.enabled)
                 .width(px((control_h * 0.85).round()))
                 .height(px(control_h))
                 .icon_size(px(15.0 * scale))
                 .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .hover_group(press_group(id))
-                .on_click(press_with(&press)),
+                .press(press.clone()),
             id,
             cx,
         );
-        full_height_press(button, id, state.enabled.then_some(&press), cx).into_any_element()
+        full_height_press(button, id, &press, window, cx).into_any_element()
     }
 
     /// Computes stable `(minimum, preferred, group_minimum, group_preferred, current_w)`
@@ -1016,7 +1027,7 @@ impl Viewer {
         cx: &App,
     ) -> ToolbarState {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
         // A cold neighbour already belongs to a book while its reader reopens.
@@ -1135,11 +1146,12 @@ impl Viewer {
         field: gpui::Entity<crate::field::Field>,
         show_total: bool,
         input_width: Option<gpui::Pixels>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
         let padding = 6.0 * scale;
@@ -1206,10 +1218,10 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = ToolbarLayout::for_width(f32::MAX, scale);
         let (_, width, _, _, _) = self.page_control_widths(layout, scale, window);
-        let editor = self.page_editor(field, true, None, cx);
+        let editor = self.page_editor(field, true, None, window, cx);
         Some(
             div()
                 .absolute()
@@ -1250,7 +1262,7 @@ impl Viewer {
     ) -> (AnyElement, gpui::Pixels) {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
 
         let page_action = Action::Reader(Command::PageNavigation);
@@ -1282,7 +1294,7 @@ impl Viewer {
         let label_text = page.clone();
         let display = if let Some(field) = self.controls.page_editor_field().cloned() {
             let input_width = show_total.then(|| px(current_w));
-            let editor = self.page_editor(field, show_total, input_width, cx);
+            let editor = self.page_editor(field, show_total, input_width, window, cx);
             track_button(editor, "page-navigation", cx)
         } else {
             let mut display = div()
@@ -1352,9 +1364,12 @@ impl Viewer {
                             .child(page),
                     )
                 });
-            let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
-            }));
+            let press = Press::when(
+                page_state.enabled,
+                cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
+                }),
+            );
             if page_state.enabled {
                 display = display
                     .keyboard_control_fill(theme, theme.bar.hover)
@@ -1365,7 +1380,8 @@ impl Viewer {
             full_height_press(
                 track_button(display.app_tooltip(tip, ""), "page-navigation", cx),
                 "page-navigation",
-                page_state.enabled.then_some(&press),
+                &press,
+                window,
                 cx,
             )
         };
@@ -1411,7 +1427,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
         let label = text(cx, "optimizePdf.preview.zoom");
@@ -1448,9 +1464,12 @@ impl Viewer {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
-        let press: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.toggle_zoom_popover(window, cx);
-        }));
+        let press = Press::when(
+            enabled,
+            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.toggle_zoom_popover(window, cx);
+            }),
+        );
         if enabled {
             display = if open {
                 display.keyboard_control(theme)
@@ -1464,7 +1483,8 @@ impl Viewer {
         let display = full_height_press(
             track_button(display.app_tooltip(tip, ""), "actual-size", cx),
             "actual-size",
-            enabled.then_some(&press),
+            &press,
+            window,
             cx,
         )
         .when(enabled, |button| {
@@ -1517,7 +1537,7 @@ impl Viewer {
         let field = popover.field.clone();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let effective = self.scale(self.viewport);
         let trigger_bounds = self
             .buttons
@@ -1719,11 +1739,7 @@ impl Viewer {
             .p(px(8.0 * scale))
             .when_some(
                 crate::ui::menu::toolbar_menu_max_height(window, anchor_pos.y),
-                |panel, height| {
-                    panel
-                        .max_h((height - px(2.)).max(px(0.)))
-                        .overflow_y_scroll()
-                },
+                |panel, height| panel.max_h((height - px(2.)).max(px(0.))),
             )
             .child(
                 div()
@@ -1873,7 +1889,8 @@ impl Viewer {
                         Action::RightToLeftPages,
                         cx,
                     )),
-            );
+            )
+            .map(crate::ui::scroll_y);
 
         let content = div()
             .id("zoom-popover")
@@ -1932,7 +1949,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, trigger.label_key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let open = self.menu_opened_by(trigger.id, cx);
@@ -1996,9 +2013,12 @@ impl Viewer {
             );
         }
         let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
-        let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-            viewer.open_command_menu(actions, id, key, window, cx);
-        }));
+        let press = Press::when(
+            enabled,
+            cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.open_command_menu(actions, id, key, window, cx);
+            }),
+        );
         if enabled {
             btn = btn
                 .keyboard_control(theme)
@@ -2009,7 +2029,8 @@ impl Viewer {
         let btn = full_height_press(
             track_button(btn.app_tooltip(label, ""), id, cx),
             id,
-            enabled.then_some(&press),
+            &press,
+            window,
             cx,
         );
         if !enabled {
@@ -2041,7 +2062,7 @@ impl Viewer {
         let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let toolbar = self.toolbar_state(toolbar_width, focus, window, cx);
         let layout = toolbar.layout;
         let has_document = toolbar.has_document;
@@ -2401,10 +2422,10 @@ impl Viewer {
 
     /// On the Start page the mark takes the place of the hint beside Open File,
     /// in the hint's own bounds, so nothing moves.
-    fn start_hint(&self, hint: String, cx: &App) -> gpui::Div {
+    fn start_hint(&self, hint: String, window: &Window, cx: &App) -> gpui::Div {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = self
             .opening_label(cx)
             .filter(|_| self.opening_delay.is_shown());
@@ -2435,6 +2456,7 @@ impl Viewer {
     /// Start has its own inline hint.
     pub(in crate::viewport) fn opening_indicator(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // Combine can cover the Start hint while another picture is still opening.
@@ -2445,7 +2467,7 @@ impl Viewer {
         let label = self.opening_label(cx)?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let over_page_surface = self.is_tool_page() || self.document.is_some();
         let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
@@ -2648,7 +2670,7 @@ impl Viewer {
                     .on_expire(move |cx| {
                         let _ = expire.update(cx, clear);
                     });
-            if self.page_undo_available(notice, cx) {
+            if self.current_undo_notice(notice, cx) {
                 let undo = weak.clone();
                 toast = toast.action(
                     ToastAction::new("undo", text(cx, "toolbar.undo"), move |window, cx| {
@@ -2675,6 +2697,7 @@ impl Viewer {
                             }
                         });
                     })
+                    .enabled(self.page_undo_available(notice, cx))
                     .primary(),
                 );
             }
@@ -3287,8 +3310,7 @@ impl Viewer {
             clear_label,
             cx,
         )
-        .neutral_small()
-        .disabled(!has_recent);
+        .neutral_small();
         let search_wrapper = div()
             .debug_selector(|| "recent-search-box".into())
             .when(stacked_actions, |d| d.w_full())
@@ -3304,36 +3326,13 @@ impl Viewer {
                 let tooltip = if icon_only_actions {
                     remove_gone.clone()
                 } else {
-                    remove_gone_hint.clone()
+                    remove_gone_hint
                 };
                 row.child(
-                    div()
-                        .id("recent-remove-unavailable")
-                        .debug_selector(|| "recent-remove-unavailable".into())
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(remove_gone.clone())
-                        .aria_description(remove_gone_hint.clone())
-                        .app_tooltip(tooltip, "")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1p5()
-                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px_2()
-                        .rounded_md()
-                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                        .text_color(theme.muted)
-                        .whitespace_nowrap()
-                        .control_states(theme.bar.lifting(theme.text), false)
-                        .child(
-                            svg()
-                                .path("ph:x-circle")
-                                .size(px(tokens::CONTROL_ICON_MD * scale))
-                                .flex_none()
-                                .text_color(theme.muted),
-                        )
-                        .when(!icon_only_actions, |b| b.child(remove_gone))
+                    Button::quiet("recent-remove-unavailable", remove_gone, theme, scale)
+                        .icon("ph:x-circle")
+                        .icon_only(icon_only_actions)
+                        .tooltip(tooltip)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.view_event("remove-unavailable-recent");
                             session::remove_gone_recent(cx);
@@ -3341,47 +3340,16 @@ impl Viewer {
                 )
             })
             .child(
-                div()
-                    .id("clear-history")
-                    .debug_selector(|| "clear-history".into())
-                    .role(Role::Button)
-                    .aria_label(clear_aria.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                    .px_2()
-                    .rounded_md()
-                    .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .when(has_recent, |b| {
-                        b.keyboard_control(theme)
-                            .control_states(theme.bar, false)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.dispatch(
-                                    Action::ClearRecent,
-                                    Origin::Toolbar,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                    })
-                    .when(!has_recent, |b| {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .child(
-                        svg()
-                            .path("ph:trash")
-                            .size(px(tokens::CONTROL_ICON_MD * scale))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
-                    .when(!icon_only_actions, |b| b.child(clear))
-                    .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), "")),
+                Button::quiet("clear-history", clear, theme, scale)
+                    .icon("ph:trash")
+                    .icon_only(icon_only_actions)
+                    .aria_label(clear_aria)
+                    .press(Press::when(
+                        has_recent,
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                        }),
+                    )),
             )
         };
 
@@ -3484,22 +3452,8 @@ impl Viewer {
                         .child(err_text),
                 )
                 .child(
-                    div()
-                        .id("recent-retry")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(retry_text.clone())
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.text)
-                        .control_states(theme.bar, retrying)
-                        .child(retry_text)
-                        .when(!retrying, |button| {
-                            button.on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx))
-                        }),
+                    Button::outline("recent-retry", retry_text, theme, scale)
+                        .press(Press::when(!retrying, |_, _, cx| session::retry_recent(cx))),
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
@@ -3557,12 +3511,7 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .when(page_scrolls, |d| d.flex_none())
-                .when(!page_scrolls, |d| {
-                    d.flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                });
+                .when(!page_scrolls, |d| d.flex_1().min_h_0());
 
             // Above the list, not in it: the headings stay while the rows scroll.
             let col_head = (!compact_table).then(|| {
@@ -3633,6 +3582,21 @@ impl Viewer {
                     now_ms,
                     strings,
                 );
+                let progress =
+                    entry
+                        .stopped_at()
+                        .filter(|_| !entry.unavailable())
+                        .map(|(page, total)| {
+                            strings
+                                .text("scanCleanup.preview.page")
+                                .replace("{page}", &strings.format_uint(page as u64))
+                                .replace("{total}", &strings.format_uint(total as u64))
+                        });
+                let details: Vec<_> = compact_table
+                    .then(|| opened.clone())
+                    .into_iter()
+                    .chain(progress.clone())
+                    .collect();
                 let tip = entry.original_path.clone();
                 let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
@@ -3686,14 +3650,19 @@ impl Viewer {
                             .child(text(cx, "assistant.statusUnavailable")),
                     );
                 }
-                if compact_table {
+                if !details.is_empty() {
                     name_details = name_details.child(
                         div()
+                            .debug_selector(|| format!("recent-details-{index}"))
                             .text_size(px(tokens::TEXT_SIZE_META * scale))
                             .text_color(theme.muted)
                             .truncate()
-                            .child(opened.clone()),
+                            .child(details.join(" · ")),
                     );
+                }
+                // Two lines fit beside the file icon, so the row keeps its height.
+                if !compact_table && progress.is_some() {
+                    name_details = name_details.line_height(gpui::relative(tokens::LINE_HEIGHT_XS));
                 }
 
                 let name_cell = div()
@@ -3743,7 +3712,13 @@ impl Viewer {
                     .debug_selector(|| format!("recent-row-{index}"))
                     .role(Role::Button)
                     .keyboard_control(theme)
-                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
+                    .aria_label(
+                        [name, location.clone(), opened.clone()]
+                            .into_iter()
+                            .chain(progress)
+                            .collect::<Vec<_>>()
+                            .join("  ·  "),
+                    )
                     .aria_description(shown_path.clone())
                     .app_tooltip(shown_path.clone(), "")
                     .flex()
@@ -3919,20 +3894,9 @@ impl Viewer {
                         .border_t_1()
                         .border_color(divider)
                         .children(col_head);
-                    if page_scrolls {
-                        frame.child(list).into_any_element()
-                    } else {
-                        let rows = div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(list);
-                        frame
-                            .child(crate::ui::vertical_scrollbar(rows, scroll))
-                            .into_any_element()
-                    }
+                    frame.child(
+                        list.when(!page_scrolls, |list| crate::ui::scroll_area(list, scroll)),
+                    )
                 })
                 .when(!compact_table, |d| {
                     d.child(
@@ -3975,7 +3939,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         match &self.controls.tool {
             Some(super::Tool::Settings(page)) => {
                 return Some(self.settings_page_element(page, theme, scale, window, cx));
@@ -4026,30 +3990,9 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .id("open-document")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
+                Button::primary("open-document", open_label, theme, scale)
+                    .icon("ph:folder-open")
                     .aria_label(open_aria)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tokens::SPACE_3XL * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .px(px(tokens::SPACE_12XL * scale))
-                    .py(px(tokens::SPACE_3XL * scale))
-                    .bg(theme.primary)
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.chrome)
-                    .hover(|s| s.opacity(0.9))
-                    .child(
-                        svg()
-                            .path("ph:folder-open")
-                            .size(px(tokens::ICON_SIZE_LG * scale))
-                            .text_color(theme.chrome),
-                    )
-                    .child(open_label)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         if viewer.opening_in_progress(cx) {
                             return;
@@ -4057,7 +4000,7 @@ impl Viewer {
                         viewer.dispatch(action, Origin::Toolbar, None, window, cx)
                     })),
             )
-            .child(self.start_hint(subtitle, cx));
+            .child(self.start_hint(subtitle, window, cx));
         let start_main = div()
             .relative()
             .when(idle_empty, |el| {
@@ -4108,7 +4051,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let dialog = self.controls.dialog.as_ref()?;
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
@@ -4123,7 +4066,7 @@ impl Viewer {
             return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
-            return Some(self.equalize_overlay(cx));
+            return Some(self.equalize_overlay(window, cx));
         }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
@@ -4216,9 +4159,9 @@ impl Viewer {
                             ("print-queue", index),
                             queue.clone(),
                             index == chosen,
-                            move |_, cx| {
+                            Press::task(true, move |_, cx| {
                                 entity.update(cx, |viewer, cx| viewer.select_print_queue(index, cx))
-                            },
+                            }),
                         ));
                     }
                     modal = modal.child(group);
@@ -4368,7 +4311,7 @@ impl Viewer {
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
                         (false, i) if i == last => crate::ui::DialogButton::new(
-                            crate::ui::dialog::ButtonKind::DangerGhost,
+                            crate::ui::ButtonLook::QuietDanger,
                             label,
                             row(index),
                         )
@@ -4593,13 +4536,29 @@ mod tests {
     #[gpui::test]
     fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
-        use crate::workspace::recent::Recent;
+        use crate::workspace::recent::{ReadingView, Recent};
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sample.pdf");
         std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         let mut recent = Recent::load(None, false).unwrap();
-        assert!(recent.opened(&file).unwrap());
+        let unread = dir.path().join("unread.pdf");
+        std::fs::write(&unread, b"%PDF-1.4\n").unwrap();
+        for (path, page) in [(&unread, 1), (&file, 34)] {
+            assert!(recent.opened(path).unwrap());
+            let fact = crate::store::witness::path_fact(path).unwrap().unwrap();
+            let view = ReadingView {
+                current_page: page,
+                page_count: 210,
+                zoom: 1.,
+                zoom_mode: "width".into(),
+                view_mode: "single".into(),
+                continuous_scroll: true,
+                view_rotation: 0,
+                anchor: None,
+            };
+            assert!(recent.remember(path, &fact, view).unwrap());
+        }
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -4612,7 +4571,7 @@ mod tests {
             ChromeViewerHost::new(viewer, window, cx)
         });
         let handle = cx.update(|window, _| window.window_handle());
-        let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
+        let scale = cx.read(|cx| Look::of(cx).text_scale());
         for (width, compact) in [(1920., false), (1280., false), (900., false), (600., true)] {
             cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4621,6 +4580,11 @@ mod tests {
             let name_left = (frame.left() + px((15. + tokens::SPACE_13XL) * scale)).round();
             assert_eq!((row.left(), row.right()), (frame.left(), frame.right()));
             assert_eq!(cx.debug_bounds("recent-name-0").unwrap().left(), name_left);
+            // The page a reader stopped at takes no extra height, and an unread file shows none.
+            let unread = cx.debug_bounds("recent-row-1").unwrap();
+            assert_eq!(row.size.height, unread.size.height);
+            assert!(cx.debug_bounds("recent-details-0").is_some());
+            assert_eq!(cx.debug_bounds("recent-details-1").is_some(), compact);
             let header = cx.debug_bounds("recent-table-head");
             assert_eq!(header.is_none(), compact);
             if let Some(header) = header {
@@ -7743,10 +7707,7 @@ mod tests {
                 doc.reader = crate::viewport::reader::Readers::default()
                     .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
                     .reader;
-                viewer
-                    .rail
-                    .selection
-                    .click(1, gpui::Modifiers::secondary_key(cx));
+                viewer.rail.selection.toggle(1);
                 viewer.sync_loading_delays(cx);
             });
         });

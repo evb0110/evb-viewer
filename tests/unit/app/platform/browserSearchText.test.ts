@@ -53,7 +53,7 @@ describe('extractBrowserSearchPageText', () => {
             })),
         };
 
-        await expect(extractBrowserSearchPageText(page)).resolves.toBe('Cafe\u0301 ex\uFB01le');
+        await expect(extractBrowserSearchPageText(page)).resolves.toBe('Cafe\u0301 ex\u00AD\uFB01le');
     });
 
     it.each([

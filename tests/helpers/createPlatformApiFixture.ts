@@ -1,4 +1,5 @@
 import type { IPlatformApi } from '@contracts/platformApi';
+import type { IUpdatesCapability } from '@contracts/updatesPlatformFeature';
 import { isRecord } from '@contracts/runtimeGuards';
 import {
     createDefaultPlatformApiFixtureMethod,
@@ -16,7 +17,6 @@ export type TDeepPartial<T> = {
 export type TPlatformApiFixtureOverrides = TDeepPartial<IPlatformApi>;
 
 interface ICreatePlatformApiFixtureOptions<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides> {
-    backend?: 'electron' | 'browser';
     overrides?: TOverrides;
 }
 
@@ -122,8 +122,8 @@ function createBasePlatformApiFixture() {
 
 export function createPlatformApiFixture<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides>({
     overrides = {} as TOverrides,
-}: ICreatePlatformApiFixtureOptions<TOverrides> = {}): IPlatformApi & TOverrides {
+}: ICreatePlatformApiFixtureOptions<TOverrides> = {}): IPlatformApi & { updates: IUpdatesCapability } & NoInfer<TOverrides> {
     const api = createBasePlatformApiFixture();
     deepMerge(api, overrides);
-    return api as unknown as IPlatformApi & TOverrides;
+    return api as unknown as IPlatformApi & { updates: IUpdatesCapability } & NoInfer<TOverrides>;
 }

@@ -6,6 +6,8 @@ mod selection;
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ButtonLook;
+use crate::ui::Press;
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -18,10 +20,11 @@ use crate::{
     },
     viewport::unit::Unit,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, MouseButton, Pixels, Role, SharedString, Subscription, Window, canvas, div, fill,
-    point, prelude::*, px, relative, rgba, size,
+    point, prelude::*, px, relative, size,
 };
 
 const MARGIN_KEYS: [&str; 4] = [
@@ -313,6 +316,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
     let mut x = 0.0_f32;
     while x < w {
         let len = (w - x).min(dash);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.left() + px(x), bounds.top()),
@@ -321,6 +325,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
             color,
         ));
         if h > t {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.left() + px(x), bounds.bottom() - px(t)),
@@ -334,6 +339,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
     let mut y = 0.0_f32;
     while y < h {
         let len = (h - y).min(dash);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.left(), bounds.top() + px(y)),
@@ -342,6 +348,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
             color,
         ));
         if w > t {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.right() - px(t), bounds.top() + px(y)),
@@ -968,10 +975,9 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         if !matches!(crop.stage, Stage::Edit) {
-            return self.crop_selection(dialog, crop, theme, cx);
+            return self.crop_selection(dialog, crop, theme, window, cx);
         }
-        let scale = active.scale();
-        let palette = crate::ui::contrast::palette(active.dark);
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
@@ -999,8 +1005,8 @@ impl Viewer {
         let current_rect = reference.current_crop_preview();
         let area_rect = reference.margins_preview(crop.margins_pt);
         let opposite = opposite.zip(margins);
-        let dash_color: Hsla = Hsla::from(rgba(palette.text_muted)).opacity(0.6);
-        let current_fill: Hsla = Hsla::from(rgba(palette.bg_muted)).opacity(0.65);
+        let dash_color: Hsla = theme.muted.opacity(0.6);
+        let current_fill: Hsla = theme.bg_muted.opacity(0.65);
 
         let render_preview_page = |page_id: &'static str,
                                    area_id: &'static str,
@@ -1020,7 +1026,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .rounded(pad(tokens::RADIUS_SM))
-                .bg(rgba(palette.bg))
+                .bg(theme.bg)
                 .overflow_hidden()
                 .when(show_current, |el| {
                     el.when_some(current_rect, |el, rect| {
@@ -1257,11 +1263,11 @@ impl Viewer {
                 ("crop-unit-option", index),
                 strings.text(unit_option.label_key()).to_owned(),
                 crop.unit == unit_option,
-                move |window, cx| {
+                Press::task(true, move |window, cx| {
                     entity.update(cx, |viewer, cx| {
                         viewer.set_crop_unit(unit_option, window, cx);
                     });
-                },
+                }),
             ));
         }
 
@@ -1285,19 +1291,19 @@ impl Viewer {
         );
         for (index, scope_choice) in scope_choices.into_iter().enumerate() {
             let entity = view.clone();
-            scope_group = scope_group.option(
-                ui::ChoiceRow::new(
-                    ("crop-scope-option", index),
-                    crop.scope_option_label(scope_choice, &strings),
-                    crop.scope == scope_choice,
+            scope_group = scope_group.option(ui::ChoiceRow::new(
+                ("crop-scope-option", index),
+                crop.scope_option_label(scope_choice, &strings),
+                crop.scope == scope_choice,
+                Press::task(
+                    scope_choice != Scope::Selected || crop.has_selected_scope(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.select_crop_scope(scope_choice, window, cx);
                         });
                     },
-                )
-                .disabled(scope_choice == Scope::Selected && !crop.has_selected_scope()),
-            );
+                ),
+            ));
         }
 
         let mut scope_section = div()
@@ -1336,12 +1342,11 @@ impl Viewer {
         let mut mirror_checkbox = ui::Checkbox::new("crop-mirror-checkbox", mirror_effective)
             .size(ui::CheckboxSize::Sm)
             .label(strings.text("crop.mirrorMargins").to_owned())
-            .disabled(!can_mirror)
-            .on_change(move |checked, window, cx| {
+            .press(Press::when(can_mirror, move |&checked, window, cx| {
                 mirror_view.update(cx, |viewer, cx| {
                     viewer.set_crop_mirror(checked, window, cx);
                 });
-            });
+            }));
         if let Some(fields) = &crop.fields {
             mirror_checkbox = mirror_checkbox.focus_handle(fields.mirror.clone());
         }
@@ -1437,14 +1442,14 @@ impl Viewer {
             .selected(selected_button)
             .child(layout)
             .button(
-                DialogButton::secondary(
+                DialogButton::with(
+                    ButtonLook::Outline,
                     strings.text("crop.removeCrop").to_owned(),
-                    move |w, cx| {
+                    Press::task(has_pages, move |w, cx| {
                         remove_view.update(cx, |viewer, cx| viewer.crop_remove(w, cx));
-                    },
+                    }),
                 )
-                .leading()
-                .disabled(!has_pages),
+                .leading(),
             )
             .button(DialogButton::ghost(
                 strings.text("common.cancel").to_owned(),
@@ -1452,12 +1457,13 @@ impl Viewer {
                     cancel_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
                 },
             ))
-            .button(
-                DialogButton::primary(strings.text("crop.apply").to_owned(), move |w, cx| {
+            .button(DialogButton::with(
+                ButtonLook::Primary,
+                strings.text("crop.apply").to_owned(),
+                Press::task(is_valid, move |w, cx| {
                     apply_view.update(cx, |viewer, cx| viewer.crop_apply(w, cx));
-                })
-                .disabled(!is_valid),
-            )
+                }),
+            ))
             .on_dismiss(strings.text("common.close").to_owned(), move |w, cx| {
                 dismiss_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
             })
@@ -1726,7 +1732,7 @@ mod tests {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.page = 2;
-                    viewer.rail.selection.pages = ticked.into_iter().collect();
+                    viewer.rail.selection.set(ticked);
                     let target = viewer.document.as_ref().map(|doc| doc.id);
                     viewer.dispatch(
                         Action::Reader(Command::Crop),

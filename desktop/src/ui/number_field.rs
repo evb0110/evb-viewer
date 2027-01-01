@@ -13,6 +13,8 @@
 //!   Home/End (`min`/`max`), Enter (commit), Escape (revert).
 
 use super::{
+    Access,
+    press::refuse,
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
         FONT_SIZE_XS, ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM,
@@ -21,10 +23,8 @@ use super::{
     tooltip::TooltipExt as _,
 };
 use crate::ui::ControlStates as _;
-use crate::{
-    field::Field,
-    shell::{settings::Settings, theme::Theme},
-};
+use crate::{field::Field, shell::theme::Theme};
+use evb_ui::Look;
 use gpui::{
     App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
@@ -232,16 +232,6 @@ impl Focusable for NumberField {
     }
 }
 
-fn active_decimal_separator(cx: &App) -> &'static str {
-    cx.try_global::<Settings>()
-        .map_or(".", |settings| settings.active.strings.decimal_separator())
-}
-
-fn active_scale(cx: &App) -> f32 {
-    cx.try_global::<Settings>()
-        .map_or(1.0, |settings| settings.active.scale())
-}
-
 impl NumberField {
     pub fn new(
         config: NumberFieldConfig,
@@ -251,13 +241,12 @@ impl NumberField {
     ) -> Entity<Self> {
         let label = label.into();
         let value = initial.map(|v| config.clamp_and_round(v));
-        let sep = active_decimal_separator(cx);
-        let scale = active_scale(cx);
+        let sep = Look::of(cx).decimal;
         let text = value
             .map(|v| format_localized_number(v, config.effective_precision(), sep))
             .unwrap_or_default();
         cx.new(|cx| {
-            let field = cx.new(|cx| Field::inline_number(&text, label, true, scale, cx));
+            let field = cx.new(|cx| Field::inline_number(&text, label, true, 1., cx));
             let observe = cx.observe(&field, |this: &mut Self, field, cx| {
                 let Some(next_text) = field.read(cx).entry().map(str::to_owned) else {
                     return;
@@ -344,7 +333,7 @@ impl NumberField {
         self.config = config;
         self.committed = self.committed.map(|v| config.clamp_and_round(v));
         self.value = self.value.map(|v| config.clamp_and_round(v));
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = self
             .value
             .map(|v| format_localized_number(v, config.effective_precision(), sep))
@@ -368,7 +357,7 @@ impl NumberField {
         self.active_stepper = None;
         self.consumed_click = None;
         let clamped = value.map(|v| self.config.clamp_and_round(v));
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = clamped
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
             .unwrap_or_default();
@@ -395,7 +384,7 @@ impl NumberField {
             .or(self.committed)
             .unwrap_or_else(|| self.config.min.unwrap_or(0.0));
         let next = self.config.clamp_and_round(base + delta);
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
         let value_changed = self.value != Some(next);
         self.pending_step_commit = true;
@@ -496,7 +485,7 @@ impl NumberField {
         self.hold_task = None;
         self.pending_step_commit = false;
         let next = self.config.clamp_and_round(target);
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
         let value_changed = self.value != Some(next);
         let committed_changed = self.committed != Some(next);
@@ -561,7 +550,7 @@ impl NumberField {
     ) -> Option<Option<f64>> {
         let raw = self.field.read(cx).entry()?.to_owned();
         let next = self.entered(&raw);
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = next
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
             .unwrap_or_default();
@@ -602,7 +591,7 @@ impl NumberField {
         self.pending_step_commit = false;
         self.active_stepper = None;
         self.consumed_click = None;
-        let sep = active_decimal_separator(cx);
+        let sep = Look::of(cx).decimal;
         let formatted = self
             .committed
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
@@ -698,8 +687,9 @@ impl NumberFieldElement {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the value may be changed now. What may not is grey and takes no focus.
+    pub fn access(mut self, access: Access) -> Self {
+        self.disabled = access == Access::ReadOnly;
         self
     }
 
@@ -716,11 +706,8 @@ impl NumberFieldElement {
 
 impl RenderOnce for NumberFieldElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let s = |v: f32| px(v * scale);
 
@@ -954,10 +941,7 @@ impl RenderOnce for NumberFieldElement {
                     inset: false,
                 }])
             })
-            .when(self.disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(self.disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .on_click(move |_, window, cx| {
                 if !disabled {
                     window.focus(&click_focus, cx);
@@ -1134,6 +1118,7 @@ impl RenderOnce for NumberFieldElement {
 mod tests {
     use super::*;
     use crate::shell::catalog::language;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     #[test]
@@ -1501,7 +1486,7 @@ mod tests {
                         "Increase",
                         cx,
                     )
-                    .disabled(true),
+                    .access(Access::ReadOnly),
                 )
             }
         }

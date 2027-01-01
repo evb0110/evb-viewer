@@ -1,10 +1,11 @@
-//! Task Manager tab-like page (`Help > Task Manager` and More tools search).
+//! Task Manager tab-like page (`Window > Task Manager` and More tools search).
 //!
 //! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -18,12 +19,13 @@ use crate::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
         Sampler, Snapshot, SortColumn, SortState,
     },
-    ui::{self, Kept, ProgressBar, TooltipExt as _, tokens},
+    ui::{self, Kept, ProgressBar, tokens},
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, rgba, svg,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -307,7 +309,8 @@ fn collect_sampling_inputs(
     if let Some(supervisor) = jobs::existing_app() {
         for job in supervisor.active_jobs() {
             let (kind, title_key, cancellable) = classify_job(&job.kind);
-            let doc_name = job.display_name.clone().or_else(|| {
+            let open = docs_by_key.get(&job.owner).map(|agg| agg.doc.name.clone());
+            let doc_name = open.or_else(|| job.display_name.clone()).or_else(|| {
                 job.input
                     .as_ref()
                     .and_then(|p| p.file_name())
@@ -454,7 +457,7 @@ fn collect_sampling_inputs(
             .unwrap_or("unknown")
             .to_owned(),
         screen_scale: 0.0,
-        ui_scale: settings.scale(),
+        ui_scale: 0.0,
         gpu_device: None,
         gpu_driver: None,
         open_document_count: open_doc_count,
@@ -676,6 +679,7 @@ impl Viewer {
         };
         let mut ctx = page.report_context.clone();
         ctx.screen_scale = window.scale_factor();
+        ctx.ui_scale = Look::of(cx).scale(window);
         (ctx.gpu_device, ctx.gpu_driver) = task_manager::gpu_info(window);
         let report = task_manager::format_report(snapshot, &ctx, |b| strings.format_bytes(b));
         cx.write_to_clipboard(ClipboardItem::new_string(report));
@@ -747,61 +751,24 @@ impl Viewer {
         let cpu_tip = processor_tooltip(logical_cpus, &strings);
 
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
-        let free_label = text(cx, "taskManager.freeMemory");
-        let copy_label = text(cx, "taskManager.copyReport");
-        let palette = crate::ui::contrast::palette(dark);
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
-
-        let free_btn = div()
-            .id("tm-free-memory")
-            .debug_selector(|| "tm-free-memory".into())
-            .role(Role::Button)
-            .aria_label(free_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.strong_border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .control_states(theme.raised, false)
-            .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
-            .child(free_label)
-            .on_click(cx.listener(|viewer, _, _, cx| {
-                viewer.free_all_rebuildable_memory(cx);
-            }));
-
-        let copy_btn = div()
-            .id("tm-copy-report")
-            .debug_selector(|| "tm-copy-report".into())
-            .role(Role::Button)
-            .aria_label(copy_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.primary)
-            .bg(theme.primary)
-            .text_color(primary_fg)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .hover(move |st| st.bg(primary_hover).border_color(primary_hover))
-            .child(svg().path("ph:copy").size(s(14.0)).text_color(primary_fg))
-            .child(copy_label)
-            .on_click(cx.listener(|viewer, _, window, cx| {
-                viewer.copy_task_manager_report(window, cx);
-            }));
+        let free_btn = Button::outline(
+            "tm-free-memory",
+            text(cx, "taskManager.freeMemory"),
+            theme,
+            scale,
+        )
+        .icon("ph:trash")
+        .on_click(cx.listener(|viewer, _, _, cx| viewer.free_all_rebuildable_memory(cx)));
+        let copy_btn = Button::primary(
+            "tm-copy-report",
+            text(cx, "taskManager.copyReport"),
+            theme,
+            scale,
+        )
+        .icon("ph:copy")
+        .on_click(cx.listener(|viewer, _, window, cx| {
+            viewer.copy_task_manager_report(window, cx);
+        }));
 
         let mut header = div()
             .flex()
@@ -854,6 +821,7 @@ impl Viewer {
             })
         };
 
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let make_sort_btn = |id: &'static str,
                              label: String,
                              col: SortColumn,
@@ -1051,7 +1019,6 @@ impl Viewer {
                             strings.text("taskManager.end").to_owned()
                         };
                         let enabled = row.descriptor.can_end;
-                        let held = if restarts { Held::Open } else { Held::Off };
                         let tip = if is_restart {
                             if enabled {
                                 strings.text("taskManager.restartTooltip").to_owned()
@@ -1061,53 +1028,24 @@ impl Viewer {
                         } else {
                             strings.text("taskManager.endTooltip").to_owned()
                         };
-                        let btn_id = SharedString::from(format!("tm-end-{row_id}"));
-                        let danger_bg = theme.error.opacity(if dark { 0.16 } else { 0.08 });
-                        let el = div()
-                            .id(btn_id.clone())
-                            .debug_selector(move || btn_id.to_string())
-                            .role(Role::Button)
-                            .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
-                            .when(enabled, |b| b.keyboard_control(theme))
-                            .h(s(26.0))
-                            .px(s(10.0))
-                            .rounded(s(4.0))
-                            .border_1()
-                            .border_color(if enabled {
-                                theme.strong_border
-                            } else {
-                                theme.border
-                            })
-                            .text_size(s(tokens::FONT_SIZE_XS))
-                            .text_color(if enabled { theme.text } else { theme.dimmed })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(enabled, |b| {
-                                if is_restart {
-                                    b.control_states(theme.row, held)
-                                } else {
-                                    b.hover(move |st| {
-                                        st.bg(danger_bg)
-                                            .border_color(theme.error)
-                                            .text_color(theme.error)
-                                    })
-                                }
-                            })
-                            .child(btn_label)
-                            .app_tooltip(SharedString::from(tip), "");
-                        if enabled {
-                            el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count())
-                                    && !restarts
-                                {
+                        Button::outline(
+                            SharedString::from(format!("tm-end-{row_id}")),
+                            btn_label.clone(),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
+                        .tooltip(tip)
+                        .press(Press::when(
+                            enabled && !restarts,
+                            cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                                if crate::ui::press::first_click(event.click_count()) {
                                     viewer.execute_end_action(end_action.clone(), cx);
                                 }
-                            }))
-                            .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
+                            }),
+                        ))
+                        .into_any_element()
                     });
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));
@@ -1578,9 +1516,8 @@ impl Viewer {
                 div()
                     .id("task-manager-scroll")
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll_handle)
-                    .child(content),
+                    .child(content)
+                    .map(|body| crate::ui::scroll_area(body, &scroll_handle)),
             )
             .into_any_element()
     }
@@ -1717,7 +1654,15 @@ mod tests {
         );
         assert_eq!(state(&mut cx), (1, true));
         assert!(cx.debug_bounds("tm-table").is_some());
-        cx.executor().advance_clock(SAMPLE_INTERVAL);
+        let drawn = viewer.read_with(&cx, |v, _| v.render_count());
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
+        assert_eq!(state(&mut cx), (1, true));
+        assert_eq!(
+            viewer.read_with(&cx, |v, _| v.render_count()),
+            drawn,
+            "drawn again without a new number"
+        );
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
         assert_eq!(state(&mut cx), (2, true));
 
         cx.update(|_, cx| viewer.update(cx, |v, _| v.set_pane_visible(false)));
@@ -1794,7 +1739,7 @@ mod tests {
             "{copied}"
         );
 
-        // The Help menu includes Task Manager, at any depth.
+        // The application menu includes Task Manager.
         fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
             entries.iter().any(|entry| match entry {
                 ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
@@ -1808,14 +1753,14 @@ mod tests {
                 _ => false,
             })
         }
-        let has_help_entry = cx.update(|window, cx| {
+        let has_menu_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
                 lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(
-            has_help_entry,
-            "Task Manager must appear in Help / More tools"
+            has_menu_entry,
+            "Task Manager must appear in the application menu"
         );
 
         cx.update(|window, cx| {

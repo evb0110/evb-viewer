@@ -51,7 +51,7 @@ pub(crate) fn resolve_note_target(
 ) -> Result<NoteTarget> {
     ensure_nonzero_annotation_object_id(target_id, "Note target")?;
     let target_dict = document.dictionary(target_id)?;
-    let target_subtype = annotation_subtype(target_dict);
+    let target_subtype = annotation_subtype_name(document, target_dict).to_ascii_lowercase();
     if target_subtype == "popup" {
         let parent_id = annotation_related_ref(target_dict, b"Parent")
             .ok_or("Popup note target is missing its Parent reference")?;
@@ -59,7 +59,7 @@ pub(crate) fn resolve_note_target(
         let parent_dict = document.dictionary(parent_id)?;
         return Ok(NoteTarget {
             annotation_id: parent_id,
-            annotation_subtype: annotation_subtype(parent_dict),
+            annotation_subtype: annotation_subtype_name(document, parent_dict).to_ascii_lowercase(),
             popup_ref: Some(target_id),
             target_is_popup: true,
         });
@@ -479,7 +479,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     for (index, editor) in editors.iter().enumerate() {
         let page_number = mutation_page_number(editor.page_index)?;
         let page_id = page_resolver.page_id(document, page_number)?;
-        page_index(
+        let page = page_index(
             &mut annotation_indexes,
             document,
             page_id,
@@ -489,11 +489,17 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let mut rect = validate_text_box_rect(editor, page_view)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let name = text_box_name(editor);
-        let target = resolve_text_box_target(document, page_id, editor)?.or_else(|| {
-            annotation_indexes
-                .get(&page_id)
-                .and_then(|index| index.first_free_text_named(&name))
-        });
+        let target = if let Some(id) = &editor.annotation_id {
+            let id = parse_pdf_object_ref(id).ok_or("Invalid imported FreeText annotation id")?;
+            if !page.annotation_refs.contains(&id) {
+                return Err(
+                    "Imported FreeText annotation is not owned by the requested page".into(),
+                );
+            }
+            Some(id)
+        } else {
+            page.first_free_text_named(&name)
+        };
         if let Some(annotation_ref) = target {
             listing
                 .get_or_init(|| AnnotationListing::new(document))
@@ -533,10 +539,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
                     &editor.stable_key,
                     annotation_ref,
                 );
-                annotation_indexes
-                    .get_mut(&page_id)
-                    .expect("Text box page is indexed")
-                    .append_free_text_without_popup(&name, annotation_ref);
+                page.append_free_text_without_popup(&name, annotation_ref);
             }
             continue;
         }
@@ -585,10 +588,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
         );
         document.put_object(annotation_ref, Object::Dictionary(dict));
         report_annotation_identity_binding(identity_bindings, &editor.stable_key, annotation_ref);
-        annotation_indexes
-            .get_mut(&page_id)
-            .expect("FreeText editor pages are indexed before mutation")
-            .append_free_text_without_popup(&name, annotation_ref);
+        page.append_free_text_without_popup(&name, annotation_ref);
     }
     fonts.embed(document, &crate::text_box_font::FONTS)?;
     for (page_id, index) in annotation_indexes {
@@ -642,7 +642,8 @@ pub(crate) fn validate_text_box_targets(
                             .dictionary(id)
                             .ok()
                             .filter(|dict| {
-                                annotation_subtype(dict) == "freetext"
+                                annotation_subtype_name(document, dict)
+                                    .eq_ignore_ascii_case("FreeText")
                                     && read_annotation_name(dict).as_deref() == Some(name.as_str())
                             })
                             .map(|_| id)
@@ -658,7 +659,7 @@ pub(crate) fn validate_text_box_targets(
             find_annotation_page_from_annots(document, id)?
         };
         let dict = document.dictionary(id)?;
-        if annotation_subtype(dict) != "freetext" {
+        if !annotation_subtype_name(document, dict).eq_ignore_ascii_case("FreeText") {
             return Err("Imported FreeText target is not a FreeText annotation".into());
         }
         listing
@@ -713,34 +714,6 @@ pub(crate) fn validate_text_box_targets(
         .map_err(|reason| format!("FreeText target {}R{} is read-only: {reason}", id.0, id.1))?;
     }
     Ok(translations)
-}
-
-fn resolve_text_box_target(
-    document: &impl PdfObjectSource,
-    page_id: ObjectId,
-    editor: &TextBoxMutation,
-) -> Result<Option<ObjectId>> {
-    let Some(annotation_id) = editor.annotation_id.as_deref() else {
-        return Ok(None);
-    };
-    let object_id =
-        parse_pdf_object_ref(annotation_id).ok_or("Invalid imported FreeText annotation id")?;
-    if !get_page_annots(document, page_id)?
-        .iter()
-        .any(|annotation| annotation.as_reference().ok() == Some(object_id))
-    {
-        return Err("Imported FreeText annotation is not owned by the requested page".into());
-    }
-    let dict = document.dictionary(object_id)?;
-    if dict
-        .get(b"Subtype")
-        .ok()
-        .and_then(|value| value.as_name().ok())
-        != Some(b"FreeText")
-    {
-        return Err("Imported FreeText target is not a FreeText annotation".into());
-    }
-    Ok(Some(object_id))
 }
 
 pub(crate) fn validate_text_box_rect(
@@ -831,64 +804,6 @@ pub(crate) fn set_text_box_metadata(
     if is_new || editor.created_at.is_some() {
         dict.set("CreationDate", date(editor.created_at));
     }
-}
-
-pub(crate) fn has_valid_normal_appearance(
-    source: &impl PdfObjectSource,
-    annotation: &Dictionary,
-) -> bool {
-    let Some(appearances) = annotation
-        .get(b"AP")
-        .ok()
-        .and_then(|value| source.resolved(value).ok())
-        .and_then(|value| value.as_dict().ok())
-    else {
-        return false;
-    };
-    let Some(normal) = appearances
-        .get(b"N")
-        .ok()
-        .and_then(|value| source.resolved(value).ok())
-    else {
-        return false;
-    };
-    let Some(stream) = normal.as_stream().ok().or_else(|| {
-        let state = annotation
-            .get(b"AS")
-            .ok()
-            .and_then(|value| source.resolved(value).ok())
-            .and_then(|value| value.as_name().ok())?;
-        normal
-            .as_dict()
-            .ok()?
-            .get(state)
-            .ok()
-            .and_then(|value| source.resolved(value).ok())
-            .and_then(|value| value.as_stream().ok())
-    }) else {
-        return false;
-    };
-    let Some(bbox) = stream
-        .dict
-        .get(b"BBox")
-        .ok()
-        .and_then(|value| annotation_numbers(source, value))
-        .filter(|values| values.len() == 4)
-    else {
-        return false;
-    };
-    if !bbox.iter().all(|v| v.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
-        return false;
-    }
-    if let Ok(matrix) = stream.dict.get(b"Matrix") {
-        let Some(m) = annotation_numbers(source, matrix).filter(|values| values.len() == 6) else {
-            return false;
-        };
-        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
-            return false;
-        }
-    }
-    true
 }
 
 fn attach_pdf_2_0_note_appearance_to_dict(
@@ -1282,7 +1197,7 @@ pub(crate) fn build_page_annotation_index(
         let Ok(dictionary) = document.dictionary(object_id) else {
             continue;
         };
-        let subtype = annotation_subtype(dictionary);
+        let subtype = annotation_subtype_name(document, dictionary).to_ascii_lowercase();
         let marker_form =
             if subtype == "freetext" && annotation_related_ref(dictionary, b"Popup").is_some() {
                 let geometry = page_geometry.get_or_insert_with(|| {

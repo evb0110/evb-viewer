@@ -19,6 +19,29 @@ import { requireDocumentRef, type TLegacyDocumentRef } from '@contracts/document
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
 import { requirePdfDateString } from '@contracts/pdfDateString';
 import * as v from 'valibot';
+import { encodeBase64, openOpfsWorkingCopy, opfsFile, runInlineWorker } from './acceptanceHelpers';
+
+function createAcceptancePageOps(extractHandle?: () => Promise<FileSystemFileHandle>) {
+    return createBrowserPageOpsCapability({
+        clearSearchCaches: async () => undefined,
+        openInputAccept: 'application/pdf',
+        pickFiles: async () => [],
+        buildOpenPdfPickerTypes: () => [],
+        createCombinedPdfFromPaths,
+        pickSaveTarget: extractHandle
+            ? async () => ({ canceled: false, fileName: 'extract.pdf', handle: await extractHandle() })
+            : async () => ({ canceled: true, fileName: '' }),
+        saveBytesToPickerOrDownload: async () => ({ canceled: true, fileName: '' }),
+        writeBytesToHandle: extractHandle
+            ? async (handle, data) => {
+                  const writable = await handle.createWritable();
+                  await writable.write(data as Blob);
+                  await writable.close();
+              }
+            : async () => undefined,
+        repairWorkingCopy: repairBrowserWorkingCopy,
+    });
+}
 
 interface IBrowserPageOpsAcceptanceResult {
     operation: 'delete' | 'reorder' | 'insert';
@@ -164,23 +187,7 @@ async function runOperation(
         saveKind: 'pdf',
     });
     try {
-        const pageOps = createBrowserPageOpsCapability({
-            clearSearchCaches: async () => undefined,
-            openInputAccept: 'application/pdf',
-            pickFiles: async () => [],
-            buildOpenPdfPickerTypes: () => [],
-            createCombinedPdfFromPaths,
-            pickSaveTarget: async () => ({
-                canceled: true,
-                fileName: '',
-            }),
-            saveBytesToPickerOrDownload: async () => ({
-                canceled: true,
-                fileName: '',
-            }),
-            writeBytesToHandle: async () => undefined,
-            repairWorkingCopy: repairBrowserWorkingCopy,
-        });
+        const pageOps = createAcceptancePageOps();
         const mutationOptions = await tokenOf(workingPath);
         const opened = mutationOptions.expectedDocumentRevisionToken;
         await (operation === 'delete'
@@ -281,23 +288,7 @@ async function runBrowserCatalogPartsAcceptance() {
                 saveKind: 'pdf',
             });
             try {
-                const pageOps = createBrowserPageOpsCapability({
-                    clearSearchCaches: async () => undefined,
-                    openInputAccept: 'application/pdf',
-                    pickFiles: async () => [],
-                    buildOpenPdfPickerTypes: () => [],
-                    createCombinedPdfFromPaths,
-                    pickSaveTarget: async () => ({
-                        canceled: true,
-                        fileName: '',
-                    }),
-                    saveBytesToPickerOrDownload: async () => ({
-                        canceled: true,
-                        fileName: '',
-                    }),
-                    writeBytesToHandle: async () => undefined,
-                    repairWorkingCopy: repairBrowserWorkingCopy,
-                });
+                const pageOps = createAcceptancePageOps();
                 return {
                     broken,
                     bookmarks: await settleCatalogPart(async () => (await pageOps.readOutline(workingPath)).map((entry) => entry.title)),
@@ -325,23 +316,7 @@ async function runBrowserIncrementalGeometryAcceptance() {
         saveKind: 'pdf',
     });
     try {
-        const pageOps = createBrowserPageOpsCapability({
-            clearSearchCaches: async () => undefined,
-            openInputAccept: 'application/pdf',
-            pickFiles: async () => [],
-            buildOpenPdfPickerTypes: () => [],
-            createCombinedPdfFromPaths,
-            pickSaveTarget: async () => ({
-                canceled: true,
-                fileName: '',
-            }),
-            saveBytesToPickerOrDownload: async () => ({
-                canceled: true,
-                fileName: '',
-            }),
-            writeBytesToHandle: async () => undefined,
-            repairWorkingCopy: repairBrowserWorkingCopy,
-        });
+        const pageOps = createAcceptancePageOps();
         const rev = async () => ({ expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token });
 
         await pageOps.rotate(workingPath, [1], 3, 90, await rev());
@@ -726,21 +701,12 @@ function writeLargeFixture() {
     };
 }
 
-async function createLargeFixture(name: string, pageCount: number, streamBytes: number) {
-    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeLargeFixture.toString()})()`], { type: 'text/javascript' })));
-    try {
-        return await new Promise<number>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data as number);
-            worker.onerror = (event) => reject(new Error(event.message));
-            worker.postMessage({ name, pageCount, streamBytes });
-        });
-    } finally {
-        worker.terminate();
-    }
-}
-
-async function opfsFile(name: string) {
-    return (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
+function createLargeFixture(name: string, pageCount: number, streamBytes: number) {
+    return runInlineWorker<{ name: string; pageCount: number; streamBytes: number }, number>(writeLargeFixture, {
+        name,
+        pageCount,
+        streamBytes,
+    });
 }
 
 /** What PDF.js reads from `blob` by range: its pages' widths in order, the bookmark's page and the page labels. */
@@ -781,24 +747,6 @@ async function readWithPdfjs(blob: Blob) {
     }
 }
 
-function createLargePageOps(extractHandle: () => Promise<FileSystemFileHandle>) {
-    return createBrowserPageOpsCapability({
-        clearSearchCaches: async () => undefined,
-        openInputAccept: 'application/pdf',
-        pickFiles: async () => [],
-        buildOpenPdfPickerTypes: () => [],
-        createCombinedPdfFromPaths,
-        pickSaveTarget: async () => ({ canceled: false, fileName: 'extract.pdf', handle: await extractHandle() }),
-        saveBytesToPickerOrDownload: async () => ({ canceled: true, fileName: '' }),
-        writeBytesToHandle: async (handle, data) => {
-            const writable = await handle.createWritable();
-            await writable.write(data as Blob);
-            await writable.close();
-        },
-        repairWorkingCopy: repairBrowserWorkingCopy,
-    });
-}
-
 const tokenOf = async (ref: string) => ({ expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(ref)).token });
 
 async function timed<T>(run: () => Promise<T>) {
@@ -809,12 +757,7 @@ async function timed<T>(run: () => Promise<T>) {
 
 const largeScenarios = {
     createFixture: createLargeFixture,
-    /** A working copy of the OPFS file `name`, opened through its handle as a picked file is: no copy is made. */
-    async open(name: string) {
-        const handle = await opfsFile(name);
-        const source = await browserDocumentStore.registerFile(await handle.getFile(), { saveHandle: handle });
-        return browserDocumentStore.cloneAsWorkingCopy(source);
-    },
+    open: openOpfsWorkingCopy,
     async storeSmallPdf(name: string) {
         const document = await PDFDocument.create();
         document.addPage([999, 200]);
@@ -825,7 +768,7 @@ const largeScenarios = {
         });
     },
     async run(operation: 'delete' | 'reorder' | 'insert' | 'extract' | 'merge', ref: string, pageCount: number, other = '') {
-        const pageOps = createLargePageOps(() => opfsFile(`${other || 'extract'}.pdf`));
+        const pageOps = createAcceptancePageOps(() => opfsFile(`${other || 'extract'}.pdf`));
         const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
         try {
             const { ms, result } = await timed(async (): Promise<unknown> => {
@@ -934,12 +877,7 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
             throw new Error('Missing structure output');
         }
         // Keep multi-megabyte files out of Playwright's per-element object encoding.
-        const bytes = new Uint8Array(await output.arrayBuffer());
-        let binary = '';
-        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-            binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-        }
-        return btoa(binary);
+        return encodeBase64(new Uint8Array(await output.arrayBuffer()));
     };
     const staged = async (name: string) => (await stage.getFileHandle(name)).getFile();
     const rewrite = (file: Blob, outputPath?: string) =>
@@ -958,7 +896,7 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
     const original = new Blob([(await frontier.save({ useObjectStreams: false })) as BlobPart]);
     const optimized = await finishBrowserPdfCandidate(original, { fileName: 'frontier.pdf' });
     const signatures = [];
-    for (const kind of ['plain', 'signed'] as const) {
+    for (const kind of ['plain', 'signed', 'reserved-signature'] as const) {
         const bytes = await createPdfConformanceFixture(kind);
         const marker = new TextDecoder('latin1').decode(bytes).lastIndexOf('startxref');
         const broken = new Blob([bytes.slice(0, marker), 'startxref\n9\n%%EOF\n']);

@@ -47,18 +47,6 @@ impl From<io::Error> for Error {
     }
 }
 
-// Keep the same serialized NAVM limit and diagnostic as the viewer. Count
-// bytes without allocating a second copy of an untrusted outline.
-pub(super) fn check_outline_size(nodes: &[DjVuBookmark]) -> Result<()> {
-    let counter = Output {
-        sink: io::sink(),
-        position: 0,
-        limit: 1024 * 1024,
-    };
-    serde_json::to_writer(counter, nodes)
-        .map_err(|_| Error::Invalid("DjVu outline metadata exceeded 1048576 bytes"))
-}
-
 pub(super) struct Pdf<W> {
     dst: Output<W>,
     offsets: Vec<u64>,
@@ -66,9 +54,7 @@ pub(super) struct Pdf<W> {
     targets: BTreeMap<usize, ObjectId>,
     /// The fonts already written, by key.
     fonts: BTreeMap<Vec<u8>, ObjectId>,
-    outline_nodes: usize,
     unresolved: u32,
-    title_chars: usize,
 }
 
 const PAGES: ObjectId = (1, 0);
@@ -101,9 +87,7 @@ impl<W: Write> Pdf<W> {
             pages: Vec::new(),
             targets: BTreeMap::new(),
             fonts: BTreeMap::new(),
-            outline_nodes: 0,
             unresolved: 0,
-            title_chars: 0,
         })
     }
 
@@ -211,23 +195,13 @@ impl<W: Write> Pdf<W> {
         dict: &mut Dictionary,
         nodes: &[DjVuBookmark],
         components: &BTreeMap<&str, usize>,
-        depth: u32,
     ) -> Result<usize> {
         if nodes.is_empty() {
             return Ok(0);
         }
-        // Match the viewer's outline budget, including JS UTF-16 string lengths.
-        self.outline_nodes += nodes.len();
-        if depth > 64 || self.outline_nodes > 10_000 {
-            return Err(Error::Invalid("DjVu outline hierarchy exceeds limit"));
-        }
         let ids: Vec<_> = nodes.iter().map(|_| self.reserve()).collect();
         let mut count = nodes.len();
         for (i, node) in nodes.iter().enumerate() {
-            self.title_chars += node.title.encode_utf16().count();
-            if self.title_chars > 1_000_000 {
-                return Err(Error::Invalid("DjVu outline text exceeds limit"));
-            }
             let mut item = dictionary! {
                 "Parent" => parent,
                 "Title" => text_string(&node.title),
@@ -254,7 +228,7 @@ impl<W: Write> Pdf<W> {
             } else if !node.url.is_empty() {
                 self.unresolved += 1;
             }
-            count += self.outline(ids[i], &mut item, &node.children, components, depth + 1)?;
+            count += self.outline(ids[i], &mut item, &node.children, components)?;
             self.put(ids[i], item)?;
         }
         dict.set("First", ids[0]);
@@ -287,7 +261,7 @@ impl<W: Write> Pdf<W> {
             }
             let id = self.reserve();
             let mut outlines = dictionary! { "Type" => "Outlines" };
-            self.outline(id, &mut outlines, &doc.outline, &components, 1)?;
+            self.outline(id, &mut outlines, &doc.outline, &components)?;
             self.put(id, outlines)?;
             catalog.set("Outlines", id);
         }
@@ -357,25 +331,5 @@ fn relink(object: &mut Object, ids: &BTreeMap<ObjectId, ObjectId>) {
             .iter_mut()
             .for_each(|(_, item)| relink(item, ids)),
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oversized_serialized_outline_is_a_metadata_error_not_a_pdf_size_retry() {
-        let nodes = [DjVuBookmark {
-            title: "Հ".repeat(524_288),
-            url: "#1".into(),
-            children: Vec::new(),
-        }];
-        assert!(matches!(
-            check_outline_size(&nodes),
-            Err(Error::Invalid(
-                "DjVu outline metadata exceeded 1048576 bytes"
-            ))
-        ));
     }
 }

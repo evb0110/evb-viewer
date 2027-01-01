@@ -159,7 +159,7 @@
                             :selection-run-disabled-reason="selectionRunDisabledReason"
                             :selection-run-label="selectionRunLabel"
                             :settings="settings"
-                            :show-reading-order="showReadingOrder"
+                            :reading-order-applies="readingOrderApplies"
                             :tab="settingsTab"
                             :total-pages="previewTotalPages"
                             @reset-content-boxes="resetScopeContentBoxes"
@@ -383,7 +383,6 @@ import {
     useScanCleanupSettingsWidth,
 } from '@app/modules/scan-cleanup/composables/useScanCleanupPanelWidths';
 import { useScanCleanupWorkspaceSession } from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
-import { scanCleanupReadingOrderApplies } from '@app/modules/scan-cleanup/runtime/scanCleanupReadingOrderApplies';
 import {
     resolveScanCleanupPageFindingEvidence,
     resolveScanCleanupSizeReviewJump,
@@ -596,6 +595,7 @@ const {
     errorCode: detectionErrorCode,
     layoutDetectionComplete,
     outputEstimate,
+    readingOrderApplies,
     pending: detectionPending,
     scheduledPending: detectionScheduledPending,
     terminalStatus: detectionTerminalStatus,
@@ -962,13 +962,6 @@ const hasDocumentOverrides = computed(
     () => Object.keys(settings.pageOverrides).length > 0 || !isDefaultScanCleanupPageOverride(allScopeDefaultOverride.value),
 );
 const hasPageTabOverrides = computed(() => pageTabPageNumbers.value.some((page) => settings.pageOverrides[String(page)] !== undefined));
-const showReadingOrder = computed(() =>
-    scanCleanupReadingOrderApplies(settings, {
-        layoutByPage: authoritativeLayoutByPage.value,
-        settled: detectionTerminalStatus.value !== null,
-        totalPages: previewTotalPages.value,
-    }),
-);
 const scopeLayoutItems = computed(() =>
     documentTab.value
         ? layoutItems.value

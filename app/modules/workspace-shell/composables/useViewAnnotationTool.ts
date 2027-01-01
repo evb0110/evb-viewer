@@ -52,6 +52,10 @@ export const useViewAnnotationTool = (deps: {
             if (deps.isMutationLocked?.value && tool !== 'none') {
                 return false;
             }
+            if (tool !== 'none' && tool !== 'select') {
+                deps.pdfViewerRef.value?.cancelCropSelection?.();
+                deps.pdfViewerRef.value?.cancelRegionCapture?.();
+            }
             annotationTool.value = tool;
             deps.dragMode.value = interaction.dragMode === true;
             if (interaction.dragMode) {

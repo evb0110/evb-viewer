@@ -7,11 +7,13 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TTranslateFn } from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
 import { CombinePdfError } from '@app/modules/combine/combinePdfFiles';
+import CameraCaptureDialog from '@app/modules/combine/components/CameraCaptureDialog.vue';
 import CombinePdfPage from '@app/modules/combine/components/CombinePdfPage.vue';
+import { provideBackStack } from '@app/composables/androidBackStack';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
 import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     combinePdfFiles: vi.fn(),
@@ -49,12 +51,14 @@ vi.mock('@app/modules/combine/combinePdfFiles', () => ({
     isCombineCancellationSupported: mocks.isCombineCancellationSupported,
     getCombinePdfCapabilities: () => ({ supportedExtensions: ['.pdf'] }),
 }));
-const platformApi = createElectronPlatformApiFixture({
-    documentFiles: {
-        savePdfAs: mocks.savePdfAs,
-        getDocumentRevision: mocks.getDocumentRevision,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        documentFiles: {
+            savePdfAs: mocks.savePdfAs,
+            getDocumentRevision: mocks.getDocumentRevision,
+        },
+        documentWorkingCopy: { cleanupFile: mocks.cleanupFile },
     },
-    documentWorkingCopy: { cleanupFile: mocks.cleanupFile },
 });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
@@ -719,6 +723,92 @@ describe('mounted Combine PDF page state machine', () => {
             saveGateA.resolve(null);
             saveGateB.resolve(null);
             scope.stop();
+        }
+    });
+
+    it('shows progress, locks dismissal and Back, and offers Save As in CameraCaptureDialog when opening fails', async () => {
+        const combineGate = deferred<TOpenFileResult>();
+        mocks.combinePdfFiles.mockReturnValueOnce(combineGate.promise);
+        mocks.savePdfAs.mockResolvedValueOnce('/tmp/rescued-scan.pdf');
+        const closeEvents: number[] = [];
+        const runningStates: boolean[] = [];
+        const host = document.createElement('div');
+        document.body.append(host);
+        const app = createApp(
+            defineComponent({
+                setup: () => {
+                    provideBackStack(() => true);
+                    return () =>
+                        h(CameraCaptureDialog, {
+                            visible: true,
+                            openResult: async () => false,
+                            onClose: () => closeEvents.push(1),
+                            onRunningChange: (running: boolean) => runningStates.push(running),
+                        });
+                },
+            }),
+        );
+        app.component(
+            'AppModal',
+            defineComponent({
+                props: { dismissible: Boolean, close: Boolean, open: Boolean },
+                emits: ['update:open'],
+                setup:
+                    (props, { slots, emit }) =>
+                    () =>
+                        h('div', { 'data-dismissible': String(props.dismissible) }, [
+                            slots.close?.(),
+                            slots.body?.(),
+                            slots.footer?.(),
+                            h('button', { 'data-modal-dismiss': '', onClick: () => emit('update:open', false) }),
+                        ]),
+            }),
+        );
+        app.component(
+            'AppButton',
+            defineComponent({
+                props: { label: { type: String, default: '' }, disabled: Boolean, loading: Boolean },
+                emits: ['click'],
+                setup:
+                    (props, { emit }) =>
+                    () =>
+                        h('button', { type: 'button', disabled: props.disabled, 'data-label': props.label, onClick: () => emit('click') }),
+            }),
+        );
+        app.mount(host);
+        try {
+            const fileInput = host.querySelector('[data-camera-input]') as HTMLInputElement;
+            Object.defineProperty(fileInput, 'files', {
+                value: [new File([new Uint8Array([1, 2, 3])], 'page.png', { type: 'image/png' })],
+                configurable: true,
+            });
+            fileInput.dispatchEvent(new Event('change'));
+            await flushUpdates();
+            (host.querySelector('[data-camera-preview]') as HTMLButtonElement).click();
+            await flushUpdates();
+            expect(host.querySelector('[data-combine-phase="combining"]')).not.toBeNull();
+            combineGate.resolve({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/camera-scan.pdf'),
+                originalPath: requireDocumentRef('/tmp/camera-scan.pdf'),
+                isGenerated: true,
+            });
+            await flushUpdates();
+            expect(runningStates.at(-1)).toBe(true);
+            expect(host.querySelector('[data-dismissible]')?.getAttribute('data-dismissible')).toBe('false');
+            window.dispatchEvent(new Event('evb:back', { cancelable: true }));
+            (host.querySelector('[data-modal-dismiss]') as HTMLButtonElement).click();
+            await flushUpdates();
+            expect(closeEvents).toHaveLength(0);
+            const saveAsButton = host.querySelector('button[data-label="toolbar.saveAs"]') as HTMLButtonElement | null;
+            expect(saveAsButton).not.toBeNull();
+            saveAsButton!.click();
+            await flushUpdates();
+            expect(mocks.savePdfAs).toHaveBeenCalledWith('/tmp/camera-scan.pdf', undefined, expect.any(Object));
+            expect(runningStates.at(-1)).toBe(false);
+        } finally {
+            app.unmount();
+            host.remove();
         }
     });
 });

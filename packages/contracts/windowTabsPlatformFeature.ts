@@ -18,18 +18,7 @@ export type TRendererReportedStartupPhase =
           reason: 'renderer-error';
       };
 
-/** A window's startup phase; main adds the failures only it can observe. */
-export type TRendererStartupPhase =
-    | TRendererReportedStartupPhase
-    | {
-          phase: 'failed';
-          reason: 'load-failed' | 'renderer-gone' | 'timed-out';
-      };
-
-export type TRendererStartupFailure = Extract<TRendererStartupPhase, { phase: 'failed' }>;
-
 export interface IWindowTabsCapability {
-    saveWorkspaceCheckpoint?: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>;
     // False: the drafts were captured on a revision that is no longer current, and are sent again for the new one.
     setDocumentDrafts: (recovery: IWorkspaceCheckpointAnnotationRecovery) => Promise<boolean>;
     discardWorkspaceCheckpoint: () => Promise<string>;

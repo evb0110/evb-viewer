@@ -311,6 +311,9 @@ pub enum OcrDiagnosticCode {
     EarlyPrintUnavailable,
     #[serde(rename = "OCR_NO_TEXT_RECOGNIZED")]
     NoTextRecognized,
+    /// The reader was not sure of the page as a whole.
+    #[serde(rename = "OCR_LOW_CONFIDENCE")]
+    LowConfidence,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

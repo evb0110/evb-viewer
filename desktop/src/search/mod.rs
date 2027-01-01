@@ -16,7 +16,7 @@ pub(crate) mod visual;
 use crate::{
     application::grant::Grant,
     djvu,
-    engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
+    engine::{self, Error, Reply, Scratch},
     worker,
 };
 use futures::channel::mpsc as channel;
@@ -29,7 +29,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
@@ -331,6 +331,14 @@ pub enum Source {
     },
 }
 
+impl Source {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Pdf { grant, .. } | Self::Djvu { grant, .. } => &grant.path,
+        }
+    }
+}
+
 /// One index for the current working revision. Only its worker touches the
 /// index files. Each view receives and cancels only its own requests.
 #[derive(Default)]
@@ -394,7 +402,6 @@ impl Pool {
             revision: format!("text-11:rev:{revision}"),
             scratch: Scratch::create()?,
             engine,
-            next_output: AtomicU64::new(0),
         };
         thread::Builder::new()
             .name("evb-search".into())
@@ -475,7 +482,6 @@ struct Index {
     revision: String,
     scratch: Scratch,
     engine: PathBuf,
-    next_output: AtomicU64,
 }
 
 struct Worker<'a> {
@@ -713,59 +719,18 @@ impl Worker<'_> {
         self.work.stop.load(Ordering::Relaxed)
     }
 
-    /// The same poll that handles close also stops a superseded lookup or build.
-    fn job(
-        &self,
-        inputs: &[&Path],
-        job: Value,
-        progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<engine::JobResult, Error> {
-        if self.cancelled() {
-            return Err(Error::new("cancelled", "search cancelled"));
-        }
+    /// Keep this job’s output in its own directory until the caller has read or moved it.
+    fn job(&self, inputs: &[&Path], job: Value) -> Result<(Scratch, engine::Outcome), Error> {
         let scratch = Scratch::create()?;
-        let (sender, events) = mpsc::channel();
-        let process = RunProcess::spawn(
+        let result = engine::run_cancellable_typed(
             &self.index.engine,
             inputs,
-            scratch.path(),
-            &job,
-            move |event| {
-                let _ = sender.send(event);
-            },
+            &scratch,
+            job,
+            &|| self.cancelled(),
+            |_| {},
         )?;
-        let result = loop {
-            if self.cancelled() {
-                process.kill()?;
-                return Err(Error::new("cancelled", "search cancelled"));
-            }
-            match events.recv_timeout(Duration::from_millis(50)) {
-                Ok(RunEvent::Progress(update)) => progress(update.completed, update.total),
-                Ok(RunEvent::Finished(result)) => break result,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err(Error::new("exited", "the engine ended without a reply"));
-                }
-            }
-        };
-        match &result {
-            Ok(_) => process.finish(engine::RUN_EXIT_TIMEOUT)?,
-            Err(_) => process.kill()?,
-        }
-        let mut result = result?;
-        // Keep a named output past the job scratch with a unique prefix so
-        // parallel extraction workers never collide on the same output name.
-        if let Some(name) = result.output.take() {
-            let seq = self.index.next_output.fetch_add(1, Ordering::Relaxed);
-            let kept = self
-                .index
-                .scratch
-                .path()
-                .join(format!("out-{seq}-{}", name.replace('/', "-")));
-            fs::rename(scratch.path().join(&name), &kept)?;
-            result.output = Some(kept.to_string_lossy().into_owned());
-        }
-        Ok(result)
+        Ok((scratch, result))
     }
 
     fn progress(&self, scanned: u32, total: u32) {
@@ -802,12 +767,11 @@ impl Worker<'_> {
                     "resultOffset": 0, "matchCase": follow.request.query.match_case,
                     "wholeWord": follow.request.query.whole_word, "useRegex": false,
                     "pages": null}}}),
-            &mut |_, _| {},
         );
         self.index.check_source()?;
         follow.searched = committed;
         // A failure only ends the provisional matches: the index answers.
-        let Ok(result) = result else {
+        let Ok((_, result)) = result else {
             follow.finished = true;
             return Ok(());
         };
@@ -895,11 +859,10 @@ impl Worker<'_> {
         file.file.flush()?;
         let wordless = file.wordless;
         drop(file);
-        let result = self.job(
+        let (_scratch, result) = self.job(
             &[&records],
             json!({"kind": "search", "options": {"op": "index", "revision": self.index.revision,
                 "pageCount": page_count}}),
-            &mut |_, _| {},
         )?;
         if result.report["op"] != "coverage" {
             return Err(Error::new("protocol", "missing search index coverage"));
@@ -925,11 +888,10 @@ impl Worker<'_> {
             (HashMap::new(), None)
         } else {
             collect_chunked_pages(&wanted, |chunk_pages| {
-                let result = self.job(
+                let (_scratch, result) = self.job(
                     &[path],
                     json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
                         "pages": chunk_pages}}),
-                    &mut |_, _| {},
                 )?;
                 let page_count = result.report["value"]
                     .as_u64()
@@ -941,7 +903,6 @@ impl Worker<'_> {
                 for line in BufReader::new(File::open(&output)?).split(b'\n') {
                     parsed.push(pdf_line(&line?)?);
                 }
-                fs::remove_file(output)?;
                 Ok((parsed, page_count))
             })?
         };
@@ -1028,11 +989,10 @@ impl Worker<'_> {
         payload: &str,
     ) -> HashMap<u32, PageText> {
         let mut decoded = HashMap::new();
-        let Ok(mut result) = self.job(
+        let Ok((_, mut result)) = self.job(
             &[path],
             json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
                 "afterPage": 0, "pages": pages, "payload": payload}}),
-            &mut |_, _| {},
         ) else {
             return decoded;
         };
@@ -1132,14 +1092,13 @@ impl Worker<'_> {
         file.flush()?;
         let length = file.stream_position()?;
         drop(file);
-        let result = self.job(
+        let (_scratch, result) = self.job(
             &[&records],
             json!({"kind":"search","options":{"op":"pages","revision":self.index.revision,
                 "offset":0,"length":length,"query":{"query":placed.query.text,
                 "limit":RESULT_LIMIT,"contextChars":CONTEXT_CHARS,"resultOffset":0,
                 "matchCase":placed.query.match_case,"wholeWord":placed.query.whole_word,
                 "useRegex":placed.query.use_regex,"pages":null}}}),
-            &mut |_, _| {},
         )?;
         let matches: Window = serde_json::from_value(result.report["value"].clone())
             .map_err(|error| Error::new("protocol", error))?;
@@ -1151,14 +1110,13 @@ impl Worker<'_> {
             Offset::At(at) => json!(at),
             Offset::Last => json!("last"),
         };
-        let result = self.job(
+        let (_scratch, result) = self.job(
             &[index],
             json!({"kind": "search", "options": {"op": "lookup", "revision": self.index.revision,
                 "query": {"query": request.query.text, "limit": RESULT_LIMIT,
                     "contextChars": CONTEXT_CHARS, "resultOffset": offset,
                     "matchCase": request.query.match_case, "wholeWord": request.query.whole_word,
                     "useRegex": request.query.use_regex, "pages": null}}}),
-            &mut |_, _| {},
         )?;
         match result.report["op"].as_str() {
             Some("matches") => serde_json::from_value(result.report["value"].clone())

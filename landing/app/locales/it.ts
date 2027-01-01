@@ -4,14 +4,6 @@ export default {
         description:
             "Strumenti offline per pulire scansioni grezze e file DjVu, eseguire l'OCR, aggiungere annotazioni ed esportare PDF nel browser e su macOS, Windows, Linux e Android. Gratis e con licenza MIT.",
     },
-    header: {
-        nav: {
-            home: 'Home',
-            features: 'Funzionalità',
-            docs: 'Documentazione',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Passa alla modalità scura',
         switchToLight: 'Passa alla modalità chiara',
@@ -86,7 +78,7 @@ export default {
             downloadFor: 'Scarica per {platform}',
             downloadInstaller: 'Scarica {installerLabel}',
             browseInstallers: 'Sfoglia tutti gli installer',
-            chromeExtension: 'Estensione Chrome',
+            chromeExtension: 'Estensione per Chrome',
             openInBrowser: 'Usa nel browser',
         },
         film: {
@@ -237,7 +229,7 @@ export default {
                 },
                 assistant: {
                     question: "Usa l'IA?",
-                    answer: 'EVB Assistant è opzionale e disattivato per impostazione predefinita. Se lo attivi, usa il tuo account Codex, Claude o Pi e può esporre un server MCP locale; pulizia delle scansioni, OCR, ricerca ed esportazione non lo usano mai.',
+                    answer: 'Solo se attivi l’assistente facoltativo dell’app desktop. È disattivato per impostazione predefinita. Richiede Codex, Claude o Pi sul tuo computer e il tuo account, e invia a quel provider le pagine necessarie per una risposta. Pulizia delle scansioni, OCR, ricerca ed esportazione non lo usano mai. Un’altra impostazione, anch’essa disattivata per impostazione predefinita, consente ad altre app di IA sul tuo computer di usare EVB Viewer (MCP).',
                 },
             },
         },
@@ -254,7 +246,6 @@ export default {
                 point3: 'Ripulisci le scansioni, riconosci il testo e modifica le pagine',
             },
             chromeExtension: {
-                title: 'Estensione per Chrome',
                 description: 'Ideale quando apri link PDF e DjVu in Chrome e vuoi che EVB Viewer sostituisca il visualizzatore integrato.',
                 point1: 'Sostituisce il visualizzatore PDF di Chrome e apre i link DjVu',
                 point2: 'Esegue localmente ricerca, annotazioni, modifica delle pagine, OCR e pulizia delle scansioni',
@@ -354,7 +345,6 @@ export default {
             unsupportedNote:
                 'L’app desktop non funziona su Windows 7, 8 o 8.1 né sui Mac Intel. Su Windows 7, 8 e 8.1 usa l’app web in Firefox 115 ESR. Nei browser senza accesso al file system, come Firefox e Safari, il salvataggio scarica una copia.',
             chrome: 'Chrome',
-            chromeExtension: 'Estensione per Chrome',
             chromeArch: 'Chrome 128+ e browser Chromium',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -392,7 +382,6 @@ export default {
             li4: 'L’OCR nel browser legge le stesse lingue dell’app desktop. Puoi pulire le scansioni nel browser prima di eseguire l’OCR.',
         },
         chromeExtension: {
-            heading: 'Estensione per Chrome',
             intro: 'Installa EVB Viewer da Chrome Web Store per sostituire il visualizzatore PDF integrato di Chrome e aprire i link PDF e DjVu direttamente nell’area di lavoro di EVB Viewer.',
             li1: 'Apre i link web a file PDF e DjVu in EVB Viewer mantenendo l’indirizzo del documento nella barra URL di Chrome.',
             li2: 'Esegue localmente ricerca, annotazioni, modifica delle pagine, OCR, pulizia delle scansioni e conversione da DjVu a PDF nello spazio di archiviazione dell’estensione.',
@@ -405,7 +394,6 @@ export default {
         bookmarks: {
             title: 'In questa pagina',
             browserQuickstart: 'Avvio rapido nel browser',
-            chromeExtension: 'Estensione per Chrome',
             workspaceOverview: 'Panoramica area di lavoro',
             unsignedInstallation: 'Installazione',
             openAndCombine: 'Aprire e combinare file',
@@ -539,10 +527,11 @@ export default {
             menuScanOcr: 'Scansione e OCR',
             menuScanOcrActions: 'Pulisci scansione, Riconosci testo (OCR), Rivedi testo',
             menuWindow: 'Finestra',
-            menuWindowActions: 'Spostare una scheda in una finestra nuova o esistente oppure unire più finestre',
+            menuWindowActions:
+                'Spostare una scheda in una finestra nuova o esistente oppure unire più finestre, e aprire Gestione attività',
             menuHelp: 'Aiuto',
             menuHelpActions:
-                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (Gestione attività e log), Ringraziamenti e Controlla aggiornamenti / Informazioni su EVB Viewer (Windows/Linux)',
+                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (log), Ringraziamenti e Controlla aggiornamenti / Informazioni su EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Apri file',
             shortcutSave: 'Salva',
             shortcutSaveAs: 'Salva con nome',

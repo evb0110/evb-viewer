@@ -1511,6 +1511,7 @@ export default {
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         emptyPages: 'Leere Seiten: {pages}',
+        doubtfulPages: 'Der Text dieser Seiten ist möglicherweise fehlerhaft ({count}):',
         noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
         noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
         noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',
@@ -2299,8 +2300,8 @@ export default {
             other: '{count} ausgewählte Lesezeichen entfernen',
         }),
         deleteSelectedBookmarks: plural({
-            one: '{count} ausgewähltes Lesezeichen löschen',
-            other: '{count} ausgewählte Lesezeichen löschen',
+            one: '{count} ausgewähltes Lesezeichen entfernen',
+            other: '{count} ausgewählte Lesezeichen entfernen',
         }),
         moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
@@ -2625,10 +2626,6 @@ export default {
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
-        successorDescription:
-            'Laden Sie EVB Viewer herunter. Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen werden übernommen.',
-        successorReadyDescription: 'EVB Viewer öffnet sich mit all Ihrer Arbeit und ersetzt EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer ist geöffnet. Schließen Sie es und versuchen Sie es erneut.',
         upToDateTitle: 'Sie sind auf dem neuesten Stand',
         upToDateDescription: 'Sie verwenden bereits die neueste Version ({version}).',
         noNewerVersionDescription: 'Es ist keine neuere Version verfügbar.',
@@ -2703,8 +2700,6 @@ export default {
             'Inzwischen wurde eine andere Version veröffentlicht oder installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installDidNotStart:
             'Die neue Version ist nicht gestartet, Ihre aktuelle Version funktioniert aber weiter: Starten Sie den Computer neu und suchen Sie dann erneut nach Updates.',
-        copyKept:
-            'Ein früherer Wechsel zu EVB Viewer hat eine Kopie der App hinterlassen: {path}. Ihre aktuelle Version funktioniert weiter: Verschieben Sie diese Kopie in einen anderen Ordner oder löschen Sie sie, und suchen Sie dann erneut nach Updates.',
         installInterrupted:
             'Ein früheres Update wurde nicht abgeschlossen, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, öffnen Sie sie erneut und suchen Sie nach Updates.',
         installRestartComputer:

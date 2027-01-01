@@ -61,8 +61,9 @@ const duplicates = [
 
 // D09: no PDF or DjVu reader, document codec or OCR crate in the UI process.
 // evb-pointer shares native input samples using only the Rust standard library.
+// evb-ui has the parts of the interface that know no application.
 const FORBIDDEN_PACKAGE =
-    /^(evb-(?!(?:desktop|updater|pointer) )|hayro|lopdf |pdf|djvu|jbig2|jpeg2000|openjpeg|mupdf|tesseract|leptonica|ort |ort-sys |onnx|ocr|scan-)/u;
+    /^(evb-(?!(?:desktop|updater|pointer|ui) )|hayro|lopdf |pdf|djvu|jbig2|jpeg2000|openjpeg|mupdf|tesseract|leptonica|ort |ort-sys |onnx|ocr|scan-)/u;
 const forbiddenPackages = packages.filter((name) => FORBIDDEN_PACKAGE.test(name));
 const FORBIDDEN_MARKERS = [
     'lopdf',

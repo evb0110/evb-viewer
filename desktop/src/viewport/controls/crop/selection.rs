@@ -3,7 +3,7 @@
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::Button;
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -14,10 +14,11 @@ use crate::{
         unit::Unit,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Window,
-    canvas, div, fill, point, prelude::*, px, rgba, size,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -423,7 +424,7 @@ impl Viewer {
                     viewer.dismiss(window, cx);
                     viewer
                         .editor
-                        .feedback_unchanged("errors.pageOps.crop", None);
+                        .feedback_unchanged("errors.pageOps.crop", None, None);
                     return;
                 };
                 let margins_pt = geometry
@@ -457,19 +458,20 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: cursor")]
     pub(super) fn crop_selection(
         &self,
         dialog: &Dialog,
         crop: &CropDialog,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
-        let palette = crate::ui::contrast::palette(active.dark);
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
-        let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
+        let cutout_fill = theme.bg.opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");
         let area = match &crop.stage {
             Stage::Select(selection) => selection.area(),
@@ -531,8 +533,10 @@ impl Viewer {
                         |_, _, _| (),
                         move |bounds, _, window, _| {
                             for band in cutout_bands(bounds, area).into_iter().flatten() {
+                                #[expect(clippy::disallowed_methods, reason = "document: paint")]
                                 window.paint_quad(fill(band, cutout_fill));
                             }
+                            #[expect(clippy::disallowed_methods, reason = "document: paint")]
                             window.paint_quad(
                                 fill(area, gpui::transparent_black())
                                     .border_widths(border_width)
@@ -584,6 +588,7 @@ impl Viewer {
     pub(in crate::viewport) fn crop_hint(
         &self,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let Panel::Crop(crop) = &self.controls.dialog.as_ref()?.panel else {
@@ -593,7 +598,7 @@ impl Viewer {
             return None;
         };
         let dragging = selection.area().is_some();
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let hint = text(cx, "toolbar.cropHint");
         let cancel = text(cx, "common.cancel");
@@ -625,26 +630,9 @@ impl Viewer {
                         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().min_w_0().whitespace_normal().child(hint))
                         .child(
-                            div()
-                                .id("cancel-crop")
-                                .flex_none()
-                                .cursor_default()
-                                .debug_selector(|| "cancel-crop".into())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(cancel.clone()))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.strong_border)
-                                .bg(theme.overlay)
-                                .control_states(theme.raised, false)
-                                .text_color(theme.text)
-                                .px(pad(tokens::SPACE_3XL))
-                                .py(pad(tokens::SPACE_XS))
-                                .child(cancel)
-                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
+                            Button::outline("cancel-crop", cancel, theme, scale)
+                                .small()
+                                .hosted(false)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dismiss(window, cx)
                                 })),

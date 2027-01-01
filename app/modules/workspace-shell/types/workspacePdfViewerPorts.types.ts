@@ -12,10 +12,14 @@ export type IWorkspacePdfViewerCropPort = IPdfViewerCropExpose;
 
 export type IWorkspacePdfViewerSplitPort = IPdfViewerSaveExpose;
 
-export interface IWorkspacePdfViewerAnnotationToolsPort extends Pick<
-    IPdfViewerAnnotationCommandExpose,
-    'selectedAnnotations' | 'updateSelectedAnnotationProperties' | 'canRotateSelectedAnnotations' | 'prepareAnnotationToolChange'
-> {}
+export interface IWorkspacePdfViewerAnnotationToolsPort
+    extends
+        Pick<
+            IPdfViewerAnnotationCommandExpose,
+            'selectedAnnotations' | 'updateSelectedAnnotationProperties' | 'canRotateSelectedAnnotations' | 'prepareAnnotationToolChange'
+        >,
+        Partial<Pick<IPdfViewerCropExpose, 'cancelCropSelection'>>,
+        Partial<Pick<IPdfViewerExpose, 'cancelRegionCapture'>> {}
 
 export interface IWorkspacePdfViewerAnnotationChangesPort
     extends

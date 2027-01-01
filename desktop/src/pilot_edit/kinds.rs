@@ -83,6 +83,8 @@ pub struct AnnotationInventory {
     pub total_records: usize,
     /// Zero-based page indices whose annotations could not be read.
     pub unreadable_pages: Vec<u32>,
+    /// A page has an annotation that holds a file.
+    pub paper_clips: bool,
 }
 
 impl AnnotationInventory {
@@ -94,6 +96,7 @@ impl AnnotationInventory {
             total_records: 0,
             total_page_count,
             unreadable_pages: Vec::new(),
+            paper_clips: false,
         }
     }
 
@@ -168,6 +171,7 @@ pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
             total_page_count: pages,
             total_records: 0,
             unreadable_pages: Vec::new(),
+            paper_clips: false,
         },
         Metadata::from_catalog(&catalog, pages as u32),
     )
@@ -264,6 +268,7 @@ pub(crate) fn parse_bounded_stream(
     unreadable_pages.dedup();
     let mut entities = Vec::new();
     let mut total_records = 0;
+    let mut paper_clips = false;
     for line in lines {
         if stop.stopped() {
             return Err(cancelled());
@@ -272,6 +277,7 @@ pub(crate) fn parse_bounded_stream(
         let Some(entries) = chunk["entries"].as_array() else {
             return Err(Error::new("protocol", "Malformed annotation parse chunk"));
         };
+        paper_clips |= entries.iter().any(|e| e["subtype"] == "FileAttachment");
         for entity in entries.iter().filter_map(from_parse) {
             total_records += 1;
             if entities.len() < max_records {
@@ -304,6 +310,7 @@ pub(crate) fn parse_bounded_stream(
         total_page_count,
         total_records,
         unreadable_pages,
+        paper_clips,
     };
     Ok((entities, inventory))
 }
@@ -479,10 +486,10 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     })
 }
 
-/// `#rrggbb` as the text box writer's RGB triple.
+/// A colour as the text box writer's RGB triple.
 pub(crate) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let [_, r, g, b] =
-        crate::shell::settings::parse_hex_rrggbb_exact(value?.as_str()?)?.to_be_bytes();
+    let hex = crate::history::semantic::normalize_color_str(value?.as_str()?);
+    let [_, r, g, b] = crate::shell::settings::parse_hex_rrggbb_exact(&hex)?.to_be_bytes();
     Some([r, g, b])
 }
 
@@ -1393,6 +1400,13 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_text_box_saves_every_spelling_of_its_colour() {
+        for spelling in ["#ff0000", "#F00", "red"] {
+            assert_eq!(rgb(Some(&json!(spelling))), Some([255, 0, 0]), "{spelling}");
+        }
     }
 
     #[test]

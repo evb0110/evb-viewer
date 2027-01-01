@@ -69,7 +69,7 @@ pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
-pub use step::{Place, Step, StepDone, StepTicket};
+pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -523,11 +523,7 @@ impl Slot {
         digest: Option<&str>,
         stored: Option<&str>,
     ) -> std::io::Result<Evidence> {
-        if digest.is_none()
-            && self.recovery_file != RecoveryFile::Changed
-            && self.fact.is_some()
-            && witness::approval_of_file(file).is_ok_and(|now| self.trusted(&now))
-        {
+        if digest.is_none() && witness::approval_of_file(file).is_ok_and(|now| self.proves(&now)) {
             return Ok(Evidence::Same);
         }
         if let Some(known) = stored.or_else(|| self.content.get().map(String::as_str)) {
@@ -549,6 +545,11 @@ impl Slot {
             );
         }
         Ok(Evidence::Unknown)
+    }
+
+    /// Whether a file approved as `now` is, without reading it, the one the edits opened on.
+    fn proves(&self, now: &str) -> bool {
+        self.recovery_file != RecoveryFile::Changed && self.fact.is_some() && self.trusted(now)
     }
 
     fn trusted(&self, now: &str) -> bool {
@@ -2034,6 +2035,11 @@ impl PilotEdit {
         }
     }
 
+    /// Whether the file approved as `version` is untouched since these edits opened on it.
+    pub(crate) fn opened_as(&self, version: &str) -> bool {
+        self.document.proves(version)
+    }
+
     /// Handle to check a file against what was read at open, if that was `version`.
     pub fn opening(&self, version: &str) -> Option<Opening> {
         let slot = &self.document;
@@ -2796,10 +2802,11 @@ impl PilotEdit {
         opacity: f64,
         batch: &mut Vec<BatchEdit>,
     ) -> Option<String> {
+        let wanted = crate::history::semantic::normalize_color_str(color);
         let same_color = |value: Option<&Value>| {
             value
                 .and_then(Value::as_str)
-                .is_some_and(|other| other.eq_ignore_ascii_case(color))
+                .is_some_and(|other| crate::history::semantic::normalize_color_str(other) == wanted)
         };
         let candidates: Vec<(&Entity, Vec<geometry::Rect>)> = self
             .live()
@@ -5477,9 +5484,11 @@ const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or 
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
 const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
-/// The most pixels a placed image may have: Save refuses a larger one (`placed_image_raster.rs`), and
-/// with it every other change of the document.
-const MAX_IMAGE_PIXELS: u64 = 80_000_000;
+/// The most pixels and the longest side of a placed PNG: Save, which decodes it, refuses a larger one
+/// (`placed_image_raster.rs`), and with it every other change of the document. It writes a JPEG of any
+/// size as it is.
+const MAX_IMAGE_PIXELS: f64 = 80_000_000.;
+const MAX_IMAGE_SIDE: f64 = 32_768.;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
@@ -5648,24 +5657,31 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         image::ImageFormat::Jpeg => Some("image/jpeg"),
         _ => None,
     };
-    if direct_mime.is_some() && bytes.len() > MAX_RASTER {
-        return Err(too_large());
-    }
-    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-        .into_decoder()
-        .map_err(|_| refuse())?;
+    // A picture that has to be decoded takes up to a quarter of the computer's memory.
+    let memory = crate::ledger::resources::Resources::current()
+        .scheduling_memory()
+        .map_or(1 << 30, |total| total / 4);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(memory);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|_| refuse())?;
     let (width, height) = decoder.dimensions();
-    if width == 0
-        || height == 0
-        || width > 32_768
-        || height > 32_768
-        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
-    {
+    if width == 0 || height == 0 {
         return Err(too_large());
     }
+    // How much smaller a PNG of the picture has to be.
+    let [w, h] = [width, height].map(f64::from);
+    let mut scale = (MAX_IMAGE_PIXELS / (w * h))
+        .sqrt()
+        .min(MAX_IMAGE_SIDE / w.max(h));
+    let as_it_is = |mime: &&str| {
+        let jpeg = *mime == "image/jpeg";
+        bytes.len() <= MAX_RASTER && (jpeg || scale >= 1.) && save_writes(bytes, jpeg)
+    };
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     // The others become a PNG, or are damaged.
-    if let Some(mime) = direct_mime.filter(|mime| save_writes(bytes, *mime == "image/jpeg")) {
+    if let Some(mime) = direct_mime.filter(as_it_is) {
         match orientation {
             Orientation::NoTransforms => {
                 return Ok(PreparedImage {
@@ -5698,27 +5714,34 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
             _ => {}
         }
     }
+    if decoder.total_bytes() > memory {
+        return Err(too_large());
+    }
     let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| {
         Error::new("image", "This image file is damaged and cannot be placed.")
             .with_reason(crate::engine::UserReason::ImageDamaged)
     })?;
     decoded.apply_orientation(orientation);
-    let (out_w, out_h) = (decoded.width(), decoded.height());
-    if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {
-        return Err(refuse());
+    let size = [decoded.width(), decoded.height()].map(f64::from);
+    loop {
+        if scale < 1. {
+            let [w, h] = [decoded.width(), decoded.height()]
+                .map(|side| ((f64::from(side) * scale) as u32).max(1));
+            decoded = decoded.thumbnail_exact(w, h);
+        }
+        let mut png = Vec::new();
+        decoded
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|_| refuse())?;
+        if png.len() <= MAX_RASTER {
+            return Ok(PreparedImage {
+                raster: raster_record(&png, "image/png", decoded.width(), decoded.height()),
+                rotation: 0,
+                size,
+            });
+        }
+        scale = (MAX_RASTER as f64 / png.len() as f64).sqrt() * 0.95;
     }
-    let mut png = Vec::new();
-    decoded
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|_| refuse())?;
-    if png.len() > MAX_RASTER {
-        return Err(too_large());
-    }
-    Ok(PreparedImage {
-        raster: raster_record(&png, "image/png", out_w, out_h),
-        rotation: 0,
-        size: [out_w, out_h].map(f64::from),
-    })
 }
 
 /// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.

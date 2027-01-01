@@ -141,7 +141,8 @@ impl Outline {
         self.kept().filter_map(|d| d.page)
     }
 
-    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
+    /// The listed notices of pages that kept their own text.
+    pub fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
@@ -242,7 +243,7 @@ pub struct Request {
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
-    recognition: jobs::Stop,
+    pub(super) recognition: jobs::Stop,
 }
 
 impl Handle {
@@ -441,16 +442,6 @@ fn failed(code: &str, outline: Outline) -> Finish {
     }
 }
 
-/// One engine run through the supervisor; progress goes to `progress`.
-fn engine_run(
-    supervisor: &Supervisor,
-    stop: &jobs::Stop,
-    spec: Spec,
-    progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    supervisor.run(spec, stop, progress)
-}
-
 fn recognize(
     request: &Request,
     models: &Models,
@@ -469,15 +460,14 @@ fn recognize(
         Ok(input) => input,
         Err(finish) => return *finish,
     };
-    let preflight = engine_run(
-        supervisor,
-        &handle.job,
+    let preflight = supervisor.run(
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &[], true),
             inputs: vec![input.clone()],
             storage: crate::jobs::Storage::Scratch,
         },
+        &handle.job,
         &mut |_, _| {},
     );
     let report = match preflight {
@@ -558,15 +548,14 @@ fn recognize(
         done: 0,
         total: requested,
     }));
-    let run = engine_run(
-        supervisor,
-        &handle.recognition,
+    let run = supervisor.run(
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &all, false),
             inputs,
             storage: crate::jobs::Storage::Pages,
         },
+        &handle.recognition,
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
@@ -661,9 +650,7 @@ fn write(
     finished: BTreeMap<u32, PathBuf>,
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
     let (pages, files): (Vec<u32>, Vec<PathBuf>) = finished.into_iter().unzip();
-    engine_run(
-        supervisor,
-        &handle.job,
+    supervisor.run(
         Spec {
             owner,
             job: json!({"kind": "ocr-write", "options": {
@@ -671,6 +658,7 @@ fn write(
             inputs: std::iter::once(input.to_owned()).chain(files).collect(),
             storage: crate::jobs::Storage::Scratch,
         },
+        &handle.job,
         &mut |_, _| {},
     )
 }

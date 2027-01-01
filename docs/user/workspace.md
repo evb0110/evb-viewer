@@ -17,8 +17,8 @@ the file tabs. In a smaller window or a split view, look under **Menu**.
 | Change zoom, page layout or rotation while reading         | **View**       |
 | Open the Annotations panel, add a note, or insert an image | **Annotate**   |
 | Clean up a scan, recognize text or review it               | **Scan & OCR** |
-| Switch tabs, move tabs between windows, or merge windows   | **Window**     |
-| Open the guide, shortcuts, Task Manager, logs, or updates  | **Help**       |
+| Switch or move tabs, merge windows, or open Task Manager   | **Window**     |
+| Open the guide, shortcuts, logs, or updates                | **Help**       |
 
 Highlight and drawing tools live in the Annotations sidebar and toolbar. On
 macOS, **About EVB Viewer** and **Check for Updates** sit in the application
@@ -37,7 +37,7 @@ share sheet for a PDF.
 
 ## Work with pages
 
-Open the sidebar and choose **Pages**. A line marks your reading position.
+Open the sidebar and choose **Pages**. The page you are reading is highlighted.
 A check mark shows which pages you have selected for an operation. The number
 identifies a page by its position in the file. If the PDF also defines a
 different page label, such as _iv_, or a bookmark title, you can see it beside

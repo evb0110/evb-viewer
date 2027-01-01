@@ -6,9 +6,7 @@ use super::{
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{
-    history::pages::PageMap, jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings,
-};
+use crate::{history::pages::PageMap, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -129,8 +127,6 @@ pub struct Session {
     /// The run an assistant request still waits for; its cancel means that one. Only the request
     /// holds it, so this ends with the request.
     pub awaited: Weak<Arc<Run>>,
-    /// How long the pages of the run still take.
-    pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
@@ -277,6 +273,10 @@ impl Session {
         fill(strings.text(key), &[("language", language)])
     }
 
+    pub fn time_left(&self) -> Option<u64> {
+        self.run.as_ref()?.handle.recognition.left()
+    }
+
     pub fn applying(&self) -> bool {
         self.status == Status::Applying
     }
@@ -337,7 +337,6 @@ impl Session {
         self.unseen = false;
         self.saved = false;
         self.status = Status::Running(Phase::Preparing);
-        self.estimate = Estimate::default();
     }
 
     pub fn owns(&self, run: &Arc<Run>) -> bool {
@@ -445,19 +444,6 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
 
 const MAX_NO_TEXT_PAGE_RUNS: usize = 6;
 
-fn format_page_ranges(pages: &[u32], limit: usize, strings: &Strings) -> (String, usize) {
-    let runs = crate::page_range::runs(pages.iter().copied());
-    let shown_runs = &runs[..runs.len().min(limit)];
-    let formatted = crate::page_range::format_runs(shown_runs.iter().copied(), "–", ", ", |n| {
-        strings.format_uint(u64::from(n))
-    });
-    let shown: usize = shown_runs
-        .iter()
-        .map(|&(start, end)| (end - start) as usize + 1)
-        .sum();
-    (format!("\u{2068}{formatted}\u{2069}"), shown)
-}
-
 fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String> {
     if total == 0 {
         return None;
@@ -476,7 +462,7 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
             &[("count", strings.format_uint(total as u64))],
         ));
     }
-    let (listed, shown) = format_page_ranges(pages, MAX_NO_TEXT_PAGE_RUNS, strings);
+    let (listed, shown) = crate::page_range::listed(pages, MAX_NO_TEXT_PAGE_RUNS, strings);
     let more = total.saturating_sub(shown);
     if more == 0 {
         Some(fill(
@@ -504,19 +490,36 @@ impl Outcome {
         (!pages.is_empty()).then(|| {
             fill(
                 strings.text("ocr.emptyPages"),
-                &[("pages", format_page_ranges(&pages, usize::MAX, strings).0)],
+                &[(
+                    "pages",
+                    crate::page_range::listed(&pages, usize::MAX, strings).0,
+                )],
             )
         })
     }
 
-    pub fn empty_pages(&self) -> std::collections::BTreeSet<u32> {
+    pub fn empty_pages(&self) -> BTreeSet<u32> {
+        self.pages_told("OCR_NO_TEXT_RECOGNIZED")
+    }
+
+    /// Pages that were read, but not with certainty.
+    pub fn doubtful_pages(&self) -> BTreeSet<u32> {
+        self.pages_told("OCR_LOW_CONFIDENCE")
+    }
+
+    pub fn doubtful_label(&self, strings: &Strings) -> String {
+        let count = strings.format_uint(self.doubtful_pages().len() as u64);
+        fill(strings.text("ocr.doubtfulPages"), &[("count", count)])
+    }
+
+    fn pages_told(&self, code: &str) -> BTreeSet<u32> {
         let Self::Applied { outline } = self else {
             return Default::default();
         };
         outline
             .diagnostics
             .iter()
-            .filter(|d| d.info && d.code == "OCR_NO_TEXT_RECOGNIZED")
+            .filter(|d| d.info && d.code == code)
             .filter_map(|d| d.page.filter(|p| *p > 0))
             .collect()
     }
@@ -571,7 +574,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                     strings.text("ocr.changedPages"),
                     &[(
                         "pages",
-                        format_page_ranges(&outline.changed, usize::MAX, strings).0,
+                        crate::page_range::listed(&outline.changed, usize::MAX, strings).0,
                     )],
                 ));
             }
@@ -604,20 +607,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         }
         Outcome::NothingToDo { outline } => {
             // `formatOcrNoPagesToProcessDescription`.
-            let kept: Vec<_> = outline
-                .diagnostics
-                .iter()
-                .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-                .collect();
-            let count = if outline.kept_count > 0 {
-                outline.kept_count as usize
-            } else if kept.is_empty() {
-                0
-            } else {
-                kept.len() + outline.omitted as usize
-            };
+            let kept = outline.kept().next();
+            let count = outline.kept_pages();
             let mut lines = Vec::new();
-            match (count, kept.first()) {
+            match (count, kept) {
                 (1, Some(only)) if only.page.is_some() => lines.extend(diagnostic(only)),
                 (0, _) => {}
                 _ => lines.push(fill(

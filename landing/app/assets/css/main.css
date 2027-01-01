@@ -177,6 +177,7 @@
   --landing-accent: var(--color-accent-500);
   --landing-accent-tint: #e6eaee;
   --landing-on-accent: #fff;
+  --landing-focus-ring: 3px solid var(--landing-accent);
 
   /* Control primitives (components/ui): accent buttons and badges on slate
      surfaces, the roles the site's buttons, cards and popovers paint with. */
@@ -245,6 +246,11 @@
 
   a {
     color: inherit;
+  }
+
+  :focus-visible {
+    outline: var(--landing-focus-ring);
+    outline-offset: 2px;
   }
 
   .landing-root {
@@ -397,48 +403,6 @@
     width: 100%;
   }
 
-  .release-sidebar-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.6rem;
-    margin-top: 1rem;
-  }
-
-  .release-sidebar-platform-list {
-    display: grid;
-    gap: 0.7rem;
-    margin-top: 1rem;
-  }
-
-  .release-sidebar-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    padding: 0.85rem 0.95rem;
-    border: 1px solid var(--landing-border);
-    border-radius: 0.8rem;
-    background: var(--landing-surface-strong);
-  }
-
-  .release-sidebar-os {
-    margin: 0;
-    font-weight: 600;
-  }
-
-  .release-sidebar-arch {
-    margin: 0.18rem 0 0;
-    color: var(--landing-muted);
-    font-size: 0.86rem;
-  }
-
-  .release-sidebar-type {
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    color: var(--landing-muted);
-    text-align: right;
-  }
-
   .content-section {
     margin-top: clamp(2.5rem, 6vw, 4.5rem);
   }
@@ -480,10 +444,12 @@
   }
 
   .installer-card,
-  .stat-card,
   .feature-card,
   .doc-card,
-  .release-sidebar {
+  .workflow-card,
+  .table-card,
+  .docs-bookmark-card,
+  .docs-section {
     border-radius: 1rem;
     border: 1px solid var(--landing-border);
     background: var(--landing-surface);
@@ -640,6 +606,11 @@
     box-shadow:
       0 1px 2px rgba(28, 26, 22, 0.04),
       0 18px 40px -28px rgba(28, 26, 22, 0.26);
+  }
+
+  /* The list clips its rows, so their ring stays inside. */
+  .installer-list :focus-visible {
+    outline-offset: -3px;
   }
 
   .installer-item {
@@ -848,27 +819,6 @@
     font-size: 0.9375rem;
   }
 
-  .stats-grid {
-    display: grid;
-    gap: 0.75rem;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin-bottom: 0.85rem;
-  }
-
-  .stat-value {
-    margin: 0;
-    font-size: 1.65rem;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: var(--landing-ink);
-  }
-
-  .stat-label {
-    margin: 0.4rem 0 0;
-    font-size: 0.88rem;
-    color: var(--landing-muted);
-  }
-
   .features-grid {
     display: grid;
     gap: 0.85rem;
@@ -912,13 +862,6 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
-  .workflow-card {
-    border-radius: 1rem;
-    border: 1px solid var(--landing-border);
-    background: var(--landing-surface);
-    box-shadow: var(--landing-shadow);
-  }
-
   .workflow-card h3 {
     margin: 0.32rem 0 0.35rem;
   }
@@ -934,14 +877,6 @@
     font-size: 0.8rem;
     letter-spacing: 0.08em;
     color: var(--landing-muted);
-  }
-
-  .table-card {
-    border-radius: 1rem;
-    border: 1px solid var(--landing-border);
-    background: var(--landing-surface);
-    box-shadow: var(--landing-shadow);
-    overflow: hidden;
   }
 
   .table-wrap {
@@ -995,13 +930,6 @@
     align-self: start;
   }
 
-  .docs-bookmark-card {
-    border-radius: 1rem;
-    border: 1px solid var(--landing-border);
-    background: var(--landing-surface);
-    box-shadow: var(--landing-shadow);
-  }
-
   .bookmark-title {
     margin: 0;
     font-size: 0.82rem;
@@ -1032,10 +960,8 @@
     cursor: pointer;
   }
 
-  .bookmark-link:hover,
-  .bookmark-link:focus-visible {
+  .bookmark-link:hover {
     background: color-mix(in srgb, var(--landing-surface-strong) 88%, white 12%);
-    outline: none;
   }
 
   .docs-main {
@@ -1046,10 +972,6 @@
 
   .docs-section {
     overflow-wrap: anywhere;
-    border-radius: 1rem;
-    border: 1px solid var(--landing-border);
-    background: var(--landing-surface);
-    box-shadow: var(--landing-shadow);
     padding: 1rem;
     scroll-margin-top: var(--sticky-anchor-offset);
   }
@@ -1081,34 +1003,10 @@
     margin-top: 0;
   }
 
-  .docs-code {
-    margin: 0.62rem 0 0;
-    border-radius: 0.82rem;
-    border: 1px solid var(--landing-border);
-    background: color-mix(in srgb, var(--landing-surface-strong) 72%, black 28%);
-    color: color-mix(in srgb, var(--landing-ink) 94%, white 6%);
-    padding: 0.82rem 0.92rem;
-    font-family: var(--font-mono);
-    font-size: 0.83rem;
-    line-height: 1.45;
-    overflow-x: auto;
-  }
-
   .doc-card {
     display: flex;
     flex-direction: column;
     gap: 0.8rem;
-  }
-
-  .release-sidebar-head h3 {
-    margin: 0.3rem 0 0;
-    font-size: 1.18rem;
-  }
-
-  .release-sidebar-head p {
-    margin: 0.45rem 0 0;
-    color: var(--landing-muted);
-    line-height: 1.55;
   }
 
   .doc-card h3 {
@@ -1153,7 +1051,6 @@
     font-weight: 700;
   }
 
-  .footer-description,
   .footer-meta {
     font-size: 0.88rem;
     color: var(--landing-muted);
@@ -1206,7 +1103,6 @@
       flex-wrap: wrap;
     }
 
-    .stats-grid,
     .features-grid,
     .docs-grid,
     .workflow-grid {

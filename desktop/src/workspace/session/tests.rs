@@ -7552,13 +7552,13 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
 
     let assert_no_menu_open = |context: &str, view: &mut gpui::VisualTestContext| {
         let (any_tab_open, global_open) = handle
-            .update(view, |workspace, _, cx| {
+            .update(view, |workspace, window, cx| {
                 let any_tab = workspace
                     .agent_tabs()
                     .1
                     .iter()
                     .any(|(_, _, _, v)| v.read(cx).menu_open(cx));
-                (any_tab, crate::ui::menu::any_open(cx))
+                (any_tab, crate::ui::WindowOverlays::menu_open(window, cx))
             })
             .unwrap();
         assert!(
@@ -7589,7 +7589,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         .unwrap();
     settle_and_draw(&mut view);
     assert!(
-        view.read(crate::ui::menu::any_open),
+        view.update(|window, cx| crate::ui::WindowOverlays::menu_open(window, cx)),
         "app menu must be open before choosing an item"
     );
     view.simulate_keystrokes("up"); // Help (last top-level submenu)
@@ -12804,7 +12804,8 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
         Some(viewer_b.entity_id())
     );
 
-    // Split again, open both a toolbar menu and the split menu, then join panes.
+    // Split again: opening the split menu closes the toolbar menu, and joining panes
+    // dismisses the open split menu.
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
     });
@@ -12832,12 +12833,16 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
             );
         });
     });
+    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&active_pane_id, window, cx);
         })
         .unwrap();
-    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
+    assert!(
+        !view.read(|cx| split_active.read(cx).menu_open(cx)),
+        "opening the split menu must close an already-open toolbar menu"
+    );
     assert!(
         handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
@@ -12852,14 +12857,52 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
     settle_and_draw(&mut view);
 
     assert!(
-        !view.read(|cx| split_active.read(cx).menu_open(cx)),
-        "joining panes must dismiss any open toolbar menu"
-    );
-    assert!(
         !handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
             .unwrap(),
         "joining panes must dismiss the split menu"
+    );
+
+    // Split once more, open only the toolbar menu, and verify joining panes dismisses it.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    let split_active = handle
+        .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
+        .unwrap();
+    let active_pane_id = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .1
+                .clone()
+        })
+        .unwrap();
+    view.update(|window, cx| {
+        split_active.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Menu,
+                crate::shell::commands::Origin::Menu,
+                window,
+                cx,
+            );
+        });
+    });
+    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_side(&active_pane_id, window, cx);
+        })
+        .unwrap();
+    settle_and_draw(&mut view);
+
+    assert!(
+        !view.read(|cx| split_active.read(cx).menu_open(cx)),
+        "joining panes must dismiss any open toolbar menu"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -17121,6 +17164,39 @@ fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn settings_take_the_empty_tab_behind_a_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("settings-empty-tab", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let tabs = |view: &gpui::VisualTestContext| -> Vec<String> {
+        view.read(|cx| {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter().map(|tab| tab.0.clone()).collect()
+        })
+    };
+    let before = tabs(&view);
+    assert_eq!(before.len(), 2);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate(&before[0], window, cx)
+        })
+        .unwrap();
+    view.dispatch_action(crate::shell::commands::Preferences);
+    view.run_until_parked();
+    assert_eq!(tabs(&view), before);
+    let shown = view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        workspace
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .is_settings_page()
+    });
+    assert!(shown);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The running job reports to the view that started it, so a move would end it unasked.
 #[gpui::test]
 fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {
@@ -18119,6 +18195,20 @@ fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::Test
     assert!((beside[0] - beside[1]).abs() <= 1.0, "{beside:?}");
     assert!(beside[0] + beside[1] < 1440. - 250., "{beside:?}");
     assert_eq!(saved(&mut view), Some(true));
+
+    // In a narrow window it lies over the left half only: the other takes the first press.
+    view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(820.)));
+    settle_and_draw(&mut view);
+    for (x, open) in [(700., true), (380., false)] {
+        view.simulate_click(gpui::point(gpui::px(x), gpui::px(500.)), Default::default());
+        settle_and_draw(&mut view);
+        assert_eq!(saved(&mut view), Some(open), "pressed at {x}");
+    }
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    settle_and_draw(&mut view);
     view.update(|window, cx| {
         new_viewer.update(cx, |viewer, cx| viewer.open_settings_page(window, cx));
     });
@@ -19813,7 +19903,10 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
         assert_eq!(summary.lifetime, ui::ToastLifetime::Persistent);
         let text = summary.description.as_deref().unwrap();
         assert!(text.contains("Accessibility tags were removed"), "{text}");
-        assert!(text.contains("outside the cropped output: 2"), "{text}");
+        assert!(
+            text.contains("outside the cropped output: \u{2068}2\u{2069}."),
+            "{text}"
+        );
     });
     fs::remove_dir_all(root).unwrap();
 }
@@ -20396,6 +20489,145 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
             assert!(tabs.iter().all(|t| t.3.read(cx).shared().is_none()));
         })
         .unwrap();
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn modal_dialog_in_split_covers_sidebar_and_both_halves_and_closes_on_outside_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("modal-dialog-split-window");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    view.run_until_parked();
+
+    let (first_pane, first_viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let tab = tabs.last().unwrap();
+            (tab.1.clone(), tab.3.clone())
+        })
+        .unwrap();
+
+    view.update(|window, cx| {
+        window.activate_window();
+        let focus = first_viewer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    settle_and_draw(&mut view);
+
+    // Split right so the window has sidebar + left half + right half.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    settle_and_draw(&mut view);
+
+    let right_viewer = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
+                .map(|(_, _, _, viewer)| viewer.clone())
+                .unwrap()
+        })
+        .unwrap();
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.active_viewer().cloned())
+            .unwrap(),
+        Some(right_viewer.clone())
+    );
+
+    let sidebar_bounds = view
+        .debug_bounds("sidebar-scroll")
+        .expect("sidebar must be visible in split");
+    let left_content = view
+        .debug_bounds(format!("content-{first_pane}").leak())
+        .expect("left split pane must be visible");
+
+    // Open Print dialog from the active right half.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Print), cx);
+    });
+    settle_and_draw(&mut view);
+    assert!(
+        view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "Print must open a modal dialog in the right split half"
+    );
+
+    let top_strip = view
+        .debug_bounds("workspace-top-strip")
+        .expect("top strip must be visible");
+    let backdrop = view
+        .debug_bounds("dialog-backdrop")
+        .expect("modal backdrop must be painted");
+    let surface = view
+        .debug_bounds("dialog-surface")
+        .expect("modal surface must be painted");
+
+    assert_eq!(
+        backdrop.left(),
+        gpui::px(0.),
+        "backdrop must cover the sidebar"
+    );
+    assert_eq!(
+        backdrop.right(),
+        gpui::px(1440.),
+        "backdrop must cover both split halves"
+    );
+    assert!(
+        backdrop.top() > top_strip.bottom(),
+        "backdrop must sit below the tab bar and toolbar: backdrop={backdrop:?}, top_strip={top_strip:?}"
+    );
+    assert!(
+        backdrop.bottom() < gpui::px(820.),
+        "backdrop must leave the status bar uncovered: backdrop={backdrop:?}"
+    );
+    assert!(
+        (surface.center().x - gpui::px(720.)).abs() <= gpui::px(1.),
+        "dialog in a split must center in the whole window: surface={surface:?}"
+    );
+
+    // Click in the inactive left half (outside the dialog): closes the dialog and stays in the right pane.
+    let left_outside = gpui::point(
+        left_content.left() + gpui::px(24.),
+        left_content.top() + gpui::px(24.),
+    );
+    assert!(!surface.contains(&left_outside));
+    view.simulate_click(left_outside, gpui::Modifiers::none());
+    settle_and_draw(&mut view);
+    assert!(
+        !view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "clicking in the other split half must dismiss the modal dialog"
+    );
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.active_viewer().cloned())
+            .unwrap(),
+        Some(right_viewer.clone()),
+        "dismissing by clicking the other split half must not switch panes"
+    );
+
+    // Re-open Print and click inside the sidebar: closes the dialog.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Print), cx);
+    });
+    settle_and_draw(&mut view);
+    assert!(view.read(|cx| right_viewer.read(cx).modal_open(cx)));
+    view.simulate_click(sidebar_bounds.center(), gpui::Modifiers::none());
+    settle_and_draw(&mut view);
+    assert!(
+        !view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "clicking in the sidebar must dismiss the modal dialog in a split"
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -21,9 +21,9 @@ use evb_image_codecs::{
 use crate::{
     bilevel_image_page,
     flate::{deflate_up_filtered_rgb_grayscale, deflate_up_filtered_slices},
-    image::{assert_pixel_limit, icc_profile_matches_channels},
+    image::assert_pixel_limit,
     netpbm::{is_rgb_data_grayscale, PbmP4Image},
-    pdf::{ImagePage, ImagePayload},
+    pdf::{icc_profile_matches_channels, ImagePage, ImagePayload},
     Result, DEFAULT_DPI,
 };
 
@@ -607,7 +607,8 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
 }
 
 /// The frames that `visit_tiff_pdf_pages_from_reader` steps through, without their pixels.
-pub(crate) fn count_tiff_pages<R: Read + Seek>(reader: R) -> Result<usize> {
+pub(crate) fn count_tiff_pages<R: Read + Seek>(mut reader: R) -> Result<usize> {
+    verify_tiff_ifd_chain(&mut reader, "TIFF", DEFAULT_MAX_TIFF_FRAMES)?;
     let mut decoder = Decoder::new(BufReader::new(reader))?;
     let mut pages = 1;
     while decoder.more_images() {
@@ -1519,36 +1520,7 @@ fn read_tiff_icc_profile<R: Read + Seek>(
         .image_ifd()
         .find_tag_bytes(Tag::IccProfile, &mut profile, 0)
         .ok()??;
-    (read == profile.len()
-        && icc_profile_matches_channels(&profile, channels)
-        && has_bounded_icc_tag_table(&profile))
-    .then_some(profile)
-}
-
-// A channel-matched ICC header is insufficient: a truncated or out-of-bounds tag
-// table must not replace the TIFF's ordinary color space. Tags may share data
-// (including optimized profiles), so validate only the table and each range.
-fn has_bounded_icc_tag_table(profile: &[u8]) -> bool {
-    let word = |at: usize| -> Option<usize> {
-        Some(u32::from_be_bytes(profile.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
-    };
-    let Some(declared) = word(0) else {
-        return false;
-    };
-    let Some(table_end) = word(128).and_then(|count| count.checked_mul(12)?.checked_add(132))
-    else {
-        return false;
-    };
-    if table_end == 132 || table_end > declared || declared > profile.len() {
-        return false;
-    }
-    profile[132..table_end].chunks_exact(12).all(|entry| {
-        let offset = u32::from_be_bytes(entry[4..8].try_into().unwrap()) as usize;
-        let size = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
-        offset >= table_end
-            && size >= 8
-            && offset.checked_add(size).is_some_and(|end| end <= declared)
-    })
+    (read == profile.len() && icc_profile_matches_channels(&profile, channels)).then_some(profile)
 }
 
 fn read_tiff_orientation<R: Read + Seek>(decoder: &mut Decoder<R>) -> u16 {

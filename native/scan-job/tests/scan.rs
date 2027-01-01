@@ -135,13 +135,6 @@ fn scan_and_resume() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(report.summary.unwrap().input_pages, 1);
     // Each publication gets a fresh trailer ID. All page objects, streams,
     // offsets and the remaining trailer must be identical on resume.
-    fn omit_id(mut bytes: Vec<u8>) -> Vec<u8> {
-        while let Some(start) = bytes.windows(5).rposition(|b| b == b"/ID[<") {
-            let end = bytes[start..].iter().position(|b| *b == b']').unwrap() + start;
-            bytes.drain(start..=end);
-        }
-        bytes
-    }
     assert_eq!(omit_id(host.scratch("output")?.unwrap()), omit_id(pdf));
     fs::remove_dir_all(host.dir)?;
     Ok(())
@@ -1502,6 +1495,92 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     }
 
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// PDF assembly generates a fresh trailer ID; nothing else may differ.
+fn omit_id(mut bytes: Vec<u8>) -> Vec<u8> {
+    while let Some(start) = bytes.windows(5).rposition(|b| b == b"/ID[<") {
+        let end = bytes[start..].iter().position(|b| *b == b']').unwrap() + start;
+        bytes.drain(start..=end);
+    }
+    bytes
+}
+
+/// A paused Android run continues after an update with the records of the old
+/// version. They count as not there, and the reader's own choices stay.
+#[test]
+fn a_record_of_an_older_version_is_measured_again() -> Result<(), Box<dyn std::error::Error>> {
+    // Written by the released 0.2.8-nightly.20270101.5 for this very page.
+    let old: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/record-0.2.8-nightly.20270101.5.json"
+    ))?;
+    let png = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../scan-cleanup/tests/fixtures/split/spread-polyglot-01.png"),
+    )?;
+    let page = evb_scan_cleanup::io::raster::decode_image_bytes(&png, 45_000_000, 40_000)?.rgb;
+    let (width, height) = (page.width() as u32, page.height() as u32);
+    let points = |px: u32| f64::from(px) * 72.0 / 150.0;
+    let pdf = build_image_and_text_pdf(
+        page.data(),
+        width,
+        height,
+        points(width),
+        points(height),
+        None,
+        None,
+    );
+    let clean = |label: &str, margin: f64, detection: bool, review: serde_json::Value| {
+        let dir = std::env::temp_dir().join(format!("scan-old-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("page.pdf");
+        fs::write(&src, &pdf)?;
+        let record = serde_json::to_vec(&old)?;
+        let mut records = 16u64.to_le_bytes().to_vec();
+        records.extend((16 + record.len() as u64).to_le_bytes());
+        records.extend(record);
+        fs::write(dir.join("records"), records)?;
+        let host = Files {
+            dir: dir.clone(),
+            src,
+        };
+        let margins = serde_json::json!({
+            "leftMm": margin, "topMm": margin, "rightMm": margin, "bottomMm": margin
+        });
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: serde_json::json!({
+                    "layoutMode": "auto",
+                    "outputMode": "auto",
+                    "crop": true,
+                    "matchPageSize": false,
+                    "normalizeIllumination": true,
+                    "pageOverrides": {"1": {"marginsMm": margins}}
+                }),
+                detection: Some(detection),
+                review: Some(review),
+                ..Default::default()
+            },
+        )?;
+        let output = host.scratch("output")?.ok_or("no output")?;
+        fs::remove_dir_all(dir)?;
+        Ok::<_, Box<dyn std::error::Error>>((report.summary.unwrap().output_pages, omit_id(output)))
+    };
+    let none = serde_json::Value::Null;
+    let (pages, fresh) = clean("fresh", 9.0, false, none.clone())?;
+    assert_eq!(pages, 2);
+    let stored = clean("records", 9.0, true, none.clone())?;
+    assert!(stored == (2, fresh.clone()), "the old record was used");
+    let review = serde_json::json!({
+        "layoutByPage": {"1": old["classification"]},
+        "pagePlanEvidenceByPage": {"1": old["pagePlanEvidence"]}
+    });
+    let sent = clean("review", 9.0, false, review)?;
+    assert!(sent == (2, fresh.clone()), "the old page plan was used");
+    assert!(clean("margins", 2.0, true, none)?.1 != fresh);
     Ok(())
 }
 
@@ -3714,14 +3793,6 @@ fn margin_reuse_cases(
             "skipBlankPages": false, "pageOverrides": {},
         })
     }
-    fn omit_id(mut bytes: Vec<u8>) -> Vec<u8> {
-        // PDF assembly generates a fresh trailer ID; nothing else may differ.
-        while let Some(start) = bytes.windows(5).rposition(|b| b == b"/ID[<") {
-            let end = bytes[start..].iter().position(|b| *b == b']').unwrap() + start;
-            bytes.drain(start..=end);
-        }
-        bytes
-    }
     fn detected(
         root: &std::path::Path,
         name: &str,
@@ -5337,6 +5408,65 @@ fn comments_after(
     names.sort();
     fs::remove_dir_all(dir)?;
     Ok(names)
+}
+
+/// Both apps count with these cases before a cleanup, so the cleanup must make these pages.
+#[test]
+fn a_cleanup_makes_the_halves_the_apps_count() -> Result<(), Box<dyn std::error::Error>> {
+    let hidden = || b"<< /Type /Annot /Subtype /Text /Rect [350 20 360 30] /F 2 >>".to_vec();
+    let two_pages = annotated_spread([hidden(), hidden(), hidden(), hidden()]);
+    let single = build_vector_pages_pdf(&[(144., 216., "0 g 30 30 60 90 re f".to_owned())]);
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../desktop/tests/fixtures/scan-output-halves.json"
+    ))?;
+    for case in cases.as_array().unwrap() {
+        let source = match case["classification"].as_str() {
+            Some("two-page-spread") => &two_pages,
+            Some("single-uncut-page") => &single,
+            // `an_automatic_offcut_loses_no_comment` counts an offcut's page. A sheet that is
+            // not measured yet is an answer only the apps give.
+            _ => continue,
+        };
+        let dir = std::env::temp_dir().join(format!("scan-halves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("sheet.pdf");
+        fs::write(&src, source)?;
+        let cut = case["cut"]
+            .as_f64()
+            .map(|x| serde_json::json!({"xNormalized": x, "rotationDegrees": 0}));
+        let report = convert(
+            &Files {
+                dir: dir.clone(),
+                src,
+            },
+            &ConvertOptions {
+                settings: serde_json::json!({
+                    "layoutMode": case["layoutMode"],
+                    "outputMode": "grayscale",
+                    "crop": false,
+                    "matchPageSize": false,
+                    "pageOverrides": {"1": {
+                        "layoutOverride": case["layoutOverride"], "manualSplit": cut
+                    }}
+                }),
+                ..Default::default()
+            },
+        )?;
+        let halves: Vec<_> = report
+            .output_mappings
+            .iter()
+            .map(|page| page["half"].clone())
+            .collect();
+        assert_eq!(
+            serde_json::json!(halves),
+            case["halves"],
+            "{}",
+            case["name"]
+        );
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
 }
 
 #[test]

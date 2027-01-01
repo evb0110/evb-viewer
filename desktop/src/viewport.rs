@@ -16,7 +16,6 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
-mod changed;
 pub(crate) mod chrome;
 mod comments;
 mod context_menu;
@@ -36,6 +35,7 @@ mod marked_words;
 mod page_entry;
 mod page_raster;
 mod pages;
+mod place;
 mod quiet;
 mod reader;
 mod results;
@@ -102,6 +102,10 @@ use std::{
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
 const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
+/// How long a page rests before the pages and zoom steps left behind go.
+const REST_RELEASE: Duration = Duration::from_secs(3);
+/// How long a tab is hidden before only its page stays. Quick switching back reads nothing again.
+const HIDDEN_RELEASE: Duration = Duration::from_secs(1);
 /// After this pause, replace any unfinished sample with the final view.
 const ZOOM_GRACE: Duration = Duration::from_millis(28);
 
@@ -168,6 +172,10 @@ pub(crate) fn install_memory_pool_for_test(pool: Pool, cx: &mut gpui::App) {
 pub(crate) enum ReleaseScope {
     DropAll,
     KeepVisiblePage,
+    /// The tab went behind another one and comes back as it was: page and page list stay.
+    KeepShown,
+    /// The page on screen rests: what is planned and the pages beside it stay.
+    KeepNear,
 }
 
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
@@ -211,7 +219,7 @@ pub(crate) struct TaskManagerDocInfo {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     /// Pointer offset from the start of the scrollbar thumb.
-    Thumb(scrollbar::Axis, f64),
+    Thumb(gpui::Axis, crate::ui::scrollbar::Grip),
     /// The hand tool or middle mouse button moves the pages with the pointer (A04). Last, where the
     /// press was.
     Pan(gpui::Point<Pixels>, MouseButton, gpui::Point<Pixels>),
@@ -467,6 +475,7 @@ enum Source {
     Djvu(Djvu),
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
 thread_local! {
@@ -845,6 +854,7 @@ fn paint_shell_page_label(
     let run = gpui::TextRun {
         len: label.len(),
         font,
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         color: hsla(0.0, 0.0, 0.42, 0.24),
         background_color: None,
         underline: None,
@@ -1017,6 +1027,8 @@ pub struct Viewer {
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The text of the page under the mouse, so that the cursor changes over it without a redraw.
+    text_hitboxes: Vec<Hitbox>,
     /// The cursor last shown over the page. It stays until the page under a still mouse is read.
     page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
@@ -1087,6 +1099,8 @@ pub struct Viewer {
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
     pane_visible: bool,
+    /// See `release_later`.
+    release_task: Option<Task<()>>,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1095,12 +1109,19 @@ pub struct Viewer {
     #[cfg(test)]
     drawn_place: (String, (f64, f64)),
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     opening_delay: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     busy_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     working_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     tab_busy_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     review_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     search_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     scan_choices_loading: DelayedLoading,
     notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
     bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
@@ -1334,6 +1355,7 @@ impl Viewer {
             gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
+            text_hitboxes: Vec::new(),
             page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
@@ -1355,6 +1377,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             sides: Default::default(),
             pane_visible: true,
+            release_task: None,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1382,13 +1405,13 @@ impl Viewer {
             pane: Default::default(),
             #[cfg(test)]
             drawn_place: Default::default(),
-            opening_delay: DelayedLoading::default(),
-            busy_loading: DelayedLoading::default(),
-            working_loading: DelayedLoading::default(),
-            tab_busy_loading: DelayedLoading::default(),
-            review_loading: DelayedLoading::default(),
-            search_loading: DelayedLoading::default(),
-            scan_choices_loading: DelayedLoading::default(),
+            opening_delay: Default::default(),
+            busy_loading: Default::default(),
+            working_loading: Default::default(),
+            tab_busy_loading: Default::default(),
+            review_loading: Default::default(),
+            search_loading: Default::default(),
+            scan_choices_loading: Default::default(),
             notes_import: crate::ui::Kept::new(),
             bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
@@ -1453,15 +1476,50 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+    /// Returns true when the view just went off screen.
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
         let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
         }
+        let hidden = self.pane_visible && !shown;
         self.set_pane_visible(shown);
         if resumed {
             self.refresh_pdf(false, cx);
         }
+        hidden
+    }
+
+    /// Gives back what the view does not need once it stayed hidden or at rest for a moment.
+    /// `reader_too`: no other tab shows this document, so its reader lets go as well.
+    pub(crate) fn release_later(&mut self, reader_too: bool, cx: &mut Context<Self>) {
+        let hidden = !self.pane_visible;
+        let wait = if hidden { HIDDEN_RELEASE } else { REST_RELEASE };
+        self.release_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.pane_visible == hidden || !(hidden || viewer.rested) {
+                    return;
+                }
+                let scope = if hidden {
+                    ReleaseScope::KeepShown
+                } else {
+                    ReleaseScope::KeepNear
+                };
+                let (_, mut retired) = viewer.release_for_memory(scope);
+                if hidden && let Some(doc) = &mut viewer.document {
+                    retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
+                }
+                if retired.is_empty() {
+                    // The memory of tiles that went while pages moved still waits for reuse.
+                    crate::tiles::trim_allocator(cx);
+                }
+                viewer.drop_on_owner_window(retired, cx);
+                if hidden && reader_too {
+                    viewer.request_engine_release(false);
+                }
+            });
+        }));
     }
 
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
@@ -1498,7 +1556,7 @@ impl Viewer {
         let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
-            name: document.name.clone(),
+            name: (shared.as_ref()).map_or_else(|| document.name.clone(), |s| s.name()),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,
@@ -1573,6 +1631,7 @@ impl Viewer {
                     let _ = window.drop_image(image);
                 }
             });
+            crate::tiles::trim_allocator(cx);
         });
     }
 
@@ -1582,7 +1641,25 @@ impl Viewer {
         &mut self,
         scope: ReleaseScope,
     ) -> (u64, Vec<Arc<RenderImage>>) {
-        let keeps_visible = matches!(scope, ReleaseScope::KeepVisiblePage);
+        if scope == ReleaseScope::KeepNear {
+            let before = self.ledger.used();
+            let row = if self.view_mode == layout::ViewMode::Single {
+                1
+            } else {
+                2
+            };
+            let retired = self.document.as_mut().map_or_else(Vec::new, |doc| {
+                let pages = || doc.tiles.viewport_plan().iter().map(|key| key.page);
+                let (Some(first), Some(last)) = (pages().min(), pages().max()) else {
+                    return Vec::new();
+                };
+                let near = first.saturating_sub(row)..=last.saturating_add(row);
+                doc.tiles.release_left_behind(near, &mut self.ledger)
+            });
+            return (before.saturating_sub(self.ledger.used()), retired);
+        }
+        let keeps_visible = scope != ReleaseScope::DropAll;
+        let keep_rail = scope == ReleaseScope::KeepShown;
         let (mut freed, mut retired) = (0u64, Vec::new());
         if !keeps_visible {
             if let Some(f) = self.last_complete_frame.take() {
@@ -1610,7 +1687,8 @@ impl Viewer {
             retired.append(&mut doc.dropped_stand_ins);
             (doc._preview_warm_task, doc.base_retry_task) = (None, None);
             if keeps_visible {
-                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |_| false));
+                let tiles = &mut doc.tiles;
+                retired.extend(tiles.release_non_visible(&mut self.ledger, keep_rail, |_| false));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept, None);
@@ -1628,9 +1706,10 @@ impl Viewer {
             }
             self.ahead.clear();
             self.rail_overscan.clear();
-            freed = freed
-                .saturating_add(before.saturating_sub(self.ledger.used()))
-                .saturating_add(Self::clear_document_preview_caches(doc));
+            freed = freed.saturating_add(before.saturating_sub(self.ledger.used()));
+            if !keep_rail {
+                freed = freed.saturating_add(Self::clear_document_preview_caches(doc));
+            }
         }
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
@@ -2624,7 +2703,7 @@ impl Viewer {
         let images = document.tiles.release_hidden(&mut self.ledger);
         drop(images);
         self.ledger.set_hidden(true);
-        crate::tiles::trim_allocator();
+        crate::tiles::trim_allocator(cx);
         self.status = Status::Empty;
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
@@ -3061,6 +3140,7 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.wheel.glide.settle(&mut self.scroll);
         self.margins.zoom_before = None;
         self.editor.note_tooltip.dismiss_on_viewport_change();
         if matches!(
@@ -3086,7 +3166,7 @@ impl Viewer {
                 let before = self.held_before(focus);
                 self.zoom = zoom;
                 self.clear_quiet();
-                self.wheel.fence();
+                self.wheel.fence(&mut self.scroll);
                 let count = self.pages().len();
                 if count > 0 {
                     let page = self.page.clamp(1, count);
@@ -3212,7 +3292,7 @@ impl Viewer {
 
     fn jump(&mut self, page: usize) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
     }
@@ -3333,7 +3413,7 @@ impl Viewer {
         cx: &gpui::App,
     ) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab
@@ -3434,7 +3514,7 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.step_row(forward);
     }
 
@@ -3553,7 +3633,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         self.scroll_delta(dx, dy, None);
@@ -3578,7 +3658,7 @@ impl Viewer {
             })
         });
         if whole {
-            self.wheel.fence();
+            self.wheel.fence(&mut self.scroll);
             if self.continuous {
                 self.step_row(forward);
             } else {
@@ -3680,7 +3760,7 @@ impl Viewer {
         }
     }
 
-    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
@@ -3688,22 +3768,27 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
+        let continuing = self.wheel.motion(now).moving;
         if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
-        self.dismiss_note_tooltip(cx);
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        if let Some(window) = window {
+            crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+        }
         self.cancel_reveal();
         self.input(
             "wheel",
             json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
         );
         match intent {
-            wheel::Intent::Zoom { rate } => self.zoom_by(
-                (dy * rate).exp(),
-                event.position,
-                wheel_zoom_grace(event.delta),
-                cx,
-            ),
+            wheel::Intent::Zoom { rate } => {
+                let factor = (dy * rate).exp();
+                if self.zoom_refused(continuing, factor) {
+                    return;
+                }
+                self.zoom_by(factor, event.position, wheel_zoom_grace(event.delta), cx);
+            }
             wheel::Intent::Scroll => {
                 // Wheel deltas follow the content: positive moves it down.
                 let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
@@ -3712,19 +3797,35 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
-                let before = self.scroll;
+                let shown = self.scroll;
+                (self.wheel.glide).resume(now, [dx, dy], &mut self.scroll);
+                let (before, page) = (self.scroll, self.page);
                 self.scroll_delta(dx, dy, Some((now, notches)));
                 evb_pointer::frames::applied(
                     [self.scroll.left - before.left, self.scroll.top - before.top],
                     notches.is_some(),
                 );
+                // A notch and a turned page show at once.
+                if notches.is_none() && (self.continuous || page == self.page) {
+                    (self.wheel.glide).hear(now, before, shown, &mut self.scroll);
+                }
             }
         }
         cx.notify();
     }
 
+    /// The frame about to be drawn shows a precise scroll where it is now.
+    fn glide(&mut self, cx: &mut Context<Self>) {
+        if let Some(geometry) = &self.geometry {
+            let now = cx.background_executor().now();
+            self.wheel.glide.step(now, geometry, &mut self.scroll);
+            self.rested = false;
+            cx.notify();
+        }
+    }
+
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
-    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+    fn on_pinch(&mut self, event: &PinchEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let factor = wheel::pinch_factor(event.delta);
         self.input(
             "pinch",
@@ -3736,18 +3837,25 @@ impl Viewer {
             let now = cx.background_executor().now();
             let continuing = self.wheel.motion(now).moving;
             self.wheel.zoom(now);
-            // Don't retry a refused spread on every packet. Reversing is immediate.
-            if continuing
-                && factor > 1.0
-                && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
-            {
+            if self.zoom_refused(continuing, factor) {
                 return;
             }
-            self.dismiss_note_tooltip(cx);
+            self.editor.note_tooltip.dismiss_on_viewport_change();
+            if let Some(window) = window {
+                crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+            }
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }
+    }
+
+    /// The rest of a gesture does not ask again for a zoom that had not enough memory.
+    /// Reversing is immediate.
+    fn zoom_refused(&self, continuing: bool, factor: f64) -> bool {
+        continuing
+            && factor > 1.0
+            && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
     }
 
     /// Keep the point under `position` in place as the zoom changes.
@@ -3775,7 +3883,6 @@ impl Viewer {
             geometry.scale_for_page(anchor.page, fallback)
         });
         let next = layout::clamp_manual_zoom(base_scale * factor);
-        crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             if self.page_turn_hold.is_some() && self.zoom_hold_before().is_none() {
                 self.clear_page_turn_hold();
@@ -4015,10 +4122,10 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_focus(cx);
+                    self.release_annotation_focus(window, cx);
                     cx.stop_propagation();
                     cx.notify();
-                } else if self.step_note_marker(modifiers.shift, bounds, cx) {
+                } else if self.step_note_marker(modifiers.shift, bounds, window, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -4102,7 +4209,7 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         let mut scale_changed = false;
         if first_layout {
@@ -4153,7 +4260,6 @@ impl Viewer {
                 self.rested = false;
             }
         }
-        self.show_changed_places(cx);
         let geometry = self.layout(viewport, scale_factor);
         self.scroll = geometry.settled(self.scroll);
         if scale_changed {
@@ -4191,10 +4297,8 @@ impl Viewer {
         // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
-        // Pages read again after an Undo can lie elsewhere, and the toolbar names the page gone to.
-        let moves = self.changed_places_ready();
-        if area.0 > 0.0 && area.1 > 0.0 && (!same || moves) {
-            self.geometry = Some(self.fit(area, window.scale_factor(), cx));
+        if area.0 > 0.0 && area.1 > 0.0 && !same {
+            self.geometry = Some(self.fit(area, window.scale_factor()));
         } else if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -4214,6 +4318,12 @@ impl Viewer {
             f64::from(self.page_width(window, cx)),
             f64::from(f32::from(height)),
         )
+    }
+
+    /// The size of the controls where no window is at hand, for the display the pages were laid
+    /// out for.
+    fn ui_scale(&self, cx: &gpui::App) -> f32 {
+        evb_ui::Look::of(cx).scale_at(self.scale_factor)
     }
 
     /// Lays out the page area, plans and requests tiles, and returns what
@@ -4237,7 +4347,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
         let layout_started = Instant::now();
-        let geometry = self.fit(viewport, scale_factor, cx);
+        let geometry = self.fit(viewport, scale_factor);
         let mut layout_plan_secs = layout_started.elapsed().as_secs_f64();
         if let Some(hold) = &mut self.page_turn_hold {
             hold.rescale(scale_factor);
@@ -5133,6 +5243,7 @@ impl Viewer {
                     width: key.rect[2],
                     height: key.rect[3],
                     exact_placement: key.exact_placement,
+                    exact_scans: !document.tiles.is_thumbnail(&key),
                     preview: document.tiles.is_thumbnail(&key),
                     view: document.tiles.unfinished_area(&key),
                     opaque: true,
@@ -5277,6 +5388,7 @@ impl Viewer {
             self.retry_base_after_idle(cx);
         } else if asks.speculative && !started_text {
             self.measure_margins();
+            self.link_attachments(cx);
         }
     }
 
@@ -5444,6 +5556,7 @@ impl Viewer {
             width,
             height,
             exact_placement: false,
+            exact_scans: false,
             preview: true,
             view: None,
             opaque: true,
@@ -5982,6 +6095,7 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
+        self.release_later(false, cx);
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm(cx) {
@@ -6089,7 +6203,7 @@ impl Viewer {
             "prepareMs": (self.last_prepare_ms * 1000.0).round() / 1000.0,
             "notice": self.editor.notice_json(),
             // M18: the page list's selection and the open dialog.
-            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageSelection": self.rail.selection.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
             // M18: the document's metadata as this view shows it.
             "metadata": document.edits.as_ref().map(|edits| {
@@ -6426,13 +6540,16 @@ fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
 /// and blur scale with the page (#2516). The reader and Scan Cleanup both draw their sheets here.
 fn paint_paper(window: &mut Window, page: Bounds<Pixels>, zoom: f32) {
     let shadow = [BoxShadow {
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         color: hsla(0.0, 0.0, 0.0, 0.18),
         offset: point(px(0.0), px(zoom)),
         blur_radius: px(4.0 * zoom),
         spread_radius: px(0.0),
         inset: false,
     }];
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     window.paint_drop_shadows(page, Corners::default(), &shadow);
+    #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
     window.paint_quad(fill(page, rgb(0xffffff)));
 }
 
@@ -6531,7 +6648,7 @@ impl Viewer {
                 self.editor.feedback_key("common.selectionUnavailable");
             }
             doc.text.leave_link();
-            self.release_annotation_focus(cx);
+            self.release_annotation_focus(window, cx);
             window.focus(&self.focus, cx);
             if accepted {
                 // SetTextSelection submits a range atomically. A caret has no markup.
@@ -6592,7 +6709,7 @@ impl Render for Viewer {
             };
             Some(settings.strings.text(key).to_owned())
         });
-        let opening = self.opening_indicator(cx);
+        let opening = self.opening_indicator(window, cx);
         let showing_opening = opening.is_some();
         // Note windows contribute only the current frame's controls.
         self.edit_buttons.clear();
@@ -6612,10 +6729,11 @@ impl Render for Viewer {
         }
         let page_surface = self.page_surface(window, cx);
         let modal = self.dialog_overlay(window, cx);
-        let (opening_in_area, opening_on_modal) = if page_surface.is_some() && modal.is_none() {
-            (None, opening)
-        } else {
+        let in_area = scan.is_none() && page_surface.is_none() || modal.is_some();
+        let (opening_in_area, opening_on_modal) = if in_area {
             (opening, None)
+        } else {
+            (None, opening)
         };
         let hint = hint_text.map(|hint_text| {
             div()
@@ -6651,6 +6769,7 @@ impl Render for Viewer {
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
             .role(Role::Document)
@@ -6713,7 +6832,7 @@ impl Render for Viewer {
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, window, cx| {
                 // AppKit uses Touch for trackpad momentum.
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
@@ -6723,7 +6842,7 @@ impl Render for Viewer {
                     && viewer.editor.eraser.is_none()
                     && !palm
                 {
-                    viewer.on_wheel(event, cx);
+                    viewer.on_wheel(event, Some(window), cx);
                 }
             }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
@@ -6738,7 +6857,7 @@ impl Render for Viewer {
                         .as_ref()
                         .is_some_and(|page| page.is_hovered_at(event.position, window))
                 {
-                    viewer.on_pinch(event, cx);
+                    viewer.on_pinch(event, Some(window), cx);
                 }
             }))
             .child(
@@ -6757,6 +6876,11 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                let mouse = window.mouse_position();
+                                viewer.text_hitboxes = (viewer.document.iter())
+                                    .flat_map(|doc| doc.text.text_boxes(mouse))
+                                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                                    .collect();
                                 viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
@@ -6799,10 +6923,12 @@ impl Render for Viewer {
                     move |_area, (frame, notices, strip), window, cx| {
                         // A note card that passes under the pointer does not take the scroll.
                         let pages = entity.clone();
-                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             let here = phase.capture() && _area.contains(&event.position);
                             if here && pages.read(cx).wheel.holds() {
-                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                pages.update(cx, |viewer, cx| {
+                                    viewer.on_wheel(event, Some(window), cx)
+                                });
                                 cx.stop_propagation();
                             }
                         });
@@ -6857,6 +6983,10 @@ impl Render for Viewer {
                             evb_pointer::frames::painted_rows(actual);
                         }
                         if let Some(area) = frame.area {
+                            #[expect(
+                                clippy::disallowed_methods,
+                                reason = "document: colour, paint"
+                            )]
                             window.paint_quad(
                                 fill(area, hsla(0.58, 0.6, 0.5, 0.18))
                                     .border_widths(px(1.0))
@@ -6935,7 +7065,7 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if viewer.document.is_some() {
-                            viewer.paint_scrollbar(_area, theme, window);
+                            viewer.paint_scrollbar(window, &theme);
                         }
                         if viewer.capture.active() {
                             viewer.paint_capture(_area, theme, dark, window);
@@ -7008,7 +7138,6 @@ impl Render for Viewer {
                             viewer.note_paint(failures, cx);
                             dropped
                         });
-                        let had_dropped = !dropped.is_empty();
                         #[cfg(test)]
                         let dropped_ptrs: Vec<usize> = dropped
                             .iter()
@@ -7024,11 +7153,14 @@ impl Render for Viewer {
                             });
                         }
                         let busy = entity.read(cx).busy();
-                        if had_dropped && !busy {
-                            tiles::trim_allocator();
-                        }
                         if busy || quiet {
                             window.request_animation_frame();
+                        }
+                        if entity.update(cx, |viewer, _| viewer.wheel.glide.asks()) {
+                            let pages = entity.clone();
+                            window.on_next_frame(move |_, cx| {
+                                pages.update(cx, |viewer, cx| viewer.glide(cx));
+                            });
                         }
                     },
                 )
@@ -7036,14 +7168,14 @@ impl Render for Viewer {
             )
             .children(opening_in_area)
             .children(djvu_banner)
-            .children(self.scrollbar_page_bubble(theme, cx))
+            .children(self.scrollbar_page_bubble(theme, window, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
             .children(self.link_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
-            .children(self.page_entry_mark(cx))
-            .children(self.capture_controls(theme, cx))
+            .children(self.page_entry_mark(window, cx))
+            .children(self.capture_controls(theme, window, cx))
             .children(self.capture_flash(theme));
         Self::reader_input(div().id("viewer"), cx)
             .when(!reading && conversion.is_none(), |view| {
@@ -7093,9 +7225,9 @@ impl Render for Viewer {
             .children(opening_on_modal)
             .child(crate::ui::stop_place::watch())
             .children(modal)
-            .children(self.crop_hint(theme, cx))
+            .children(self.crop_hint(theme, window, cx))
             .children(conversion)
-            .children(self.review_menu_layer(cx))
+            .children(self.review_menu_layer(window, cx))
     }
 }
 
@@ -7184,7 +7316,7 @@ impl Viewer {
         }
         if self.scan_open() && self.shared().is_some() {
             let bar = self.scan_toolbar_element(toolbar_width, window, cx);
-            let menu = self.controls.menu_layer(cx);
+            let menu = self.controls.menu_layer(window, cx);
             return (bar, None, menu);
         }
         self.fit_before_toolbar(window, cx);
@@ -7197,7 +7329,7 @@ impl Viewer {
         }
         let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
-        let menu = self.controls.menu_layer(cx);
+        let menu = self.controls.menu_layer(window, cx);
         (bar, zoom_popover, menu)
     }
 
@@ -7477,8 +7609,10 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
-        self.last_complete_frame.is_some()
+        self.scan_open() || self.last_complete_frame.is_some()
     }
 
     #[cfg(test)]
@@ -8792,7 +8926,7 @@ mod tests {
                 assert!(split.document.is_some());
                 assert!(matches!(split.status, Status::Open));
                 assert!(
-                    split.opening_indicator(cx).is_none(),
+                    split.opening_indicator(window, cx).is_none(),
                     "split must never show opening indicator"
                 );
                 // Frame 1 at half width (Split Right): stand-ins cover Page 1 immediately.
@@ -8809,7 +8943,7 @@ mod tests {
                         .any(|(_, label)| label.as_ref() == "1"),
                     "Split Right Frame 1 must paint Page 1 from stand-ins, not a blank shell"
                 );
-                assert!(split.opening_indicator(cx).is_none());
+                assert!(split.opening_indicator(window, cx).is_none());
             });
 
             // Tab move (`snapshot`) at same width: exact tiles on Frame 1, zero indicator.
@@ -8820,7 +8954,7 @@ mod tests {
                 cx.new(|cx| Viewer::tab(source.options.clone(), move_seed, window, cx));
             moved_entity.update(cx, |moved, cx| {
                 assert!(matches!(moved.status, Status::Open));
-                assert!(moved.opening_indicator(cx).is_none());
+                assert!(moved.opening_indicator(window, cx).is_none());
                 let frame1 = moved.prepare(bounds, 1.0, false, cx);
                 assert!(
                     !frame1.images.is_empty(),
@@ -9164,7 +9298,7 @@ mod tests {
                 cx,
             );
 
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
             let asks = viewer.engine_asks(cx);
@@ -9259,7 +9393,7 @@ mod tests {
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.drag = None;
@@ -9319,7 +9453,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
+    fn only_a_page_that_has_no_text_says_so_and_only_to_a_screen_reader(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::selection::{
@@ -9371,7 +9505,7 @@ mod tests {
                         "{label}: no modal overlay"
                     );
                     assert!(
-                        viewer.opening_indicator(cx).is_none(),
+                        viewer.opening_indicator(window, cx).is_none(),
                         "{label}: no opening indicator"
                     );
                     let entity = cx.entity();
@@ -9403,6 +9537,11 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(
+                tree.contains("No text found on page 1."),
+                label == "empty",
+                "{label}: {tree}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(dir);
@@ -11288,18 +11427,42 @@ mod tests {
                     modifiers: Default::default(),
                     phase: gpui::TouchPhase::Moved,
                 },
+                None,
                 cx,
             );
         });
-        let output = shown.borrow();
-        let (label, notices) = output.as_ref().unwrap();
-        assert_eq!(label, &before);
-        assert!(
-            notices
-                .iter()
-                .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
-        );
+        {
+            let output = shown.borrow();
+            let (label, notices) = output.as_ref().unwrap();
+            assert_eq!(label, &before);
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
+            );
+        }
         other.release(lease);
+
+        // The rest of the gesture asks for no more, whether it comes as a pinch or as a wheel.
+        let mut wheel = |by: f32| {
+            view.update(cx, |v, cx| {
+                let event = ScrollEvent {
+                    position: v.page_hitbox.as_ref().unwrap().bounds.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                    modifiers: gpui::Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    touch_phase: gpui::TouchPhase::Moved,
+                    ..Default::default()
+                };
+                let before = v.zoom;
+                v.hear(&event, cx);
+                v.zoom != before
+            })
+        };
+        assert!(!wheel(40.), "zooms in again during the refused gesture");
+        assert!(wheel(-40.), "the other direction works at once");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -13187,7 +13350,7 @@ mod tests {
     fn an_opening_page_never_swaps_its_number_for_the_opening_indicator(
         cx: &mut gpui::TestAppContext,
     ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
             viewer.status = Status::Presenting;
             viewer.rested = false;
@@ -13202,7 +13365,7 @@ mod tests {
                 .opening_delay
                 .force_elapsed_for_test(LOADING_REVEAL_DELAY);
             assert!(viewer.opening_indicator_shown(cx));
-            assert!(viewer.opening_indicator(cx).is_some());
+            assert!(viewer.opening_indicator(window, cx).is_some());
 
             // Time spent behind another tab does not count.
             viewer.set_pane_visible(false);
@@ -13651,16 +13814,6 @@ mod tests {
                 window.draw(cx).clear(cx);
                 window.draw(cx).clear(cx);
             });
-            let panel = cx
-                .debug_bounds("annotations-panel")
-                .expect("annotations-panel");
-            let tools = cx
-                .debug_bounds("annotations-tools-slot")
-                .expect("annotations-tools-slot");
-            assert!(
-                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
-                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
-            );
             let inspector = cx
                 .debug_bounds("annotation-inspector-body")
                 .expect("annotation-inspector-body");
@@ -13669,7 +13822,7 @@ mod tests {
                 .expect("annotation-inspector-content");
             assert!(
                 content.left() - inspector.left() >= ring
-                    && inspector.right() - content.right() >= ring
+                    && inspector.right() - content.right() >= px(crate::ui::Scrollbar::width())
                     && content.top() - inspector.top() >= ring,
                 "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
             );

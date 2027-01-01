@@ -1,0 +1,457 @@
+//! Segmented control: Stable's `AppRadioGroup variant="table" indicator="hidden"`
+//! / `.app-segmented` (Theme with icon + label segments; Interface Size with
+//! equal-width text segments).
+//!
+//! Stateless `RenderOnce` control: the caller owns the selected value `T`,
+//! passes localized labels and optional `ph:` icon names, and handles updates
+//! in [`SegmentedControl::on_change`].
+use crate::{
+    ControlStates as _, Look, Press, Theme, contrast,
+    press::refuse,
+    radio::{GroupFocus, Radios},
+    tokens::{
+        self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
+        LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
+    },
+};
+use gpui::{
+    App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px, relative, rgba, svg,
+};
+
+/// One option inside [`SegmentedControl`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentOption<T> {
+    pub value: T,
+    pub label: SharedString,
+    pub icon: Option<&'static str>,
+    pub refused: bool,
+}
+
+impl<T> SegmentOption<T> {
+    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            icon: None,
+            refused: false,
+        }
+    }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// It cannot be chosen now: the control never gives its value.
+    pub fn refused(mut self, refused: bool) -> Self {
+        self.refused = refused;
+        self
+    }
+}
+
+/// Continuous horizontal segmented choice bar matching Stable's `.app-segmented`
+/// / `.app-choice--table.app-choice--segment`.
+#[derive(IntoElement)]
+pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
+    id: ElementId,
+    label: SharedString,
+    options: Vec<SegmentOption<T>>,
+    selected: T,
+    equal_widths: bool,
+    stacked: bool,
+    press: Press<T>,
+}
+
+impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        options: Vec<SegmentOption<T>>,
+        selected: T,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            options,
+            selected,
+            equal_widths: false,
+            stacked: false,
+            press: Press::Refused(None),
+        }
+    }
+
+    /// Forces equal-width non-wrapping segments (`flex: 1 1 0%`, matching
+    /// Stable's `.settings-theme-options`). By default segments use
+    /// content-aware proportional sizing with wrapping (`flex: 1 0 auto`,
+    /// matching Stable's `.settings-choice-group`) so long translations never
+    /// overflow segment borders.
+    pub fn equal_widths(mut self, equal_widths: bool) -> Self {
+        self.equal_widths = equal_widths;
+        self
+    }
+
+    /// One compact full-width row per option, as Stable's card radio group.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
+
+    /// What a newly chosen value does, or that none can be chosen now.
+    pub fn press(mut self, press: Press<T>) -> Self {
+        self.press = press;
+        self
+    }
+
+    pub fn on_change(self, action: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(move |value: &T, window, cx| {
+            action(value.clone(), window, cx)
+        }))
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
+        let theme = Theme::new(dark);
+        let palette = contrast::palette(dark);
+        let field_border: Hsla = rgba(palette.field_border).into();
+        let group_refused = self.press.refused();
+        let selected_ix = self.options.iter().position(|o| o.value == self.selected);
+        let options = self.options.iter().map(|o| (o.value.clone(), o.refused));
+        let radios = Radios::new(
+            &self.id,
+            options,
+            selected_ix,
+            self.press,
+            GroupFocus::Options,
+            window,
+            cx,
+        );
+
+        let equal_widths = self.equal_widths;
+        let stacked = self.stacked;
+        let mut row = div()
+            .id(self.id.clone())
+            .role(Role::RadioGroup)
+            .aria_label(self.label)
+            .flex()
+            .when(!equal_widths, |el| el.flex_wrap())
+            .w_full()
+            .min_h(px(CONTROL_HEIGHT_SM * scale))
+            .overflow_hidden()
+            .when(!stacked, |el| {
+                el.border_1()
+                    .border_color(field_border)
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(theme.chrome)
+            })
+            .when(stacked, |el| {
+                el.flex_col()
+                    .flex_nowrap()
+                    .gap(px(SPACE_SM * scale))
+                    .border_0()
+                    .bg(gpui::transparent_black())
+            })
+            .when(group_refused, |el| refuse(el.opacity(OPACITY_DISABLED)));
+
+        let option_count = self.options.len();
+        for (ix, option) in self.options.into_iter().enumerate() {
+            let is_selected = selected_ix == Some(ix);
+            let item_disabled = radios.refused(ix);
+
+            let fg = if is_selected {
+                theme.primary
+            } else if item_disabled {
+                theme.muted
+            } else {
+                theme.text
+            };
+
+            let segment = div()
+                .id((self.id.clone(), SharedString::from(ix.to_string())))
+                .debug_selector(|| format!("{}-{ix}", self.id));
+            let mut segment = radios
+                .option(ix, option.label.clone(), segment)
+                .relative()
+                .flex()
+                .when(equal_widths, |el| {
+                    el.flex_1().min_w_0().px(px(SPACE_LG * scale))
+                })
+                .when(!equal_widths, |el| {
+                    el.max_w_full()
+                        .flex_grow(1.0)
+                        .flex_shrink_0()
+                        .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
+                        .px(px(SPACE_3XL * scale))
+                        .ml(px(-1.))
+                        .mt(px(-1.))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(field_border)
+                })
+                .items_center()
+                .justify_center()
+                .gap(px(SPACE_LG * scale))
+                .py(px(SPACE_SM * scale))
+                .text_color(fg)
+                .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                .line_height(relative(LINE_HEIGHT_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .when(equal_widths, |el| el.whitespace_normal().text_center())
+                .when(stacked, |el| el.whitespace_nowrap())
+                .when(!stacked && !equal_widths, |el| {
+                    el.whitespace_normal().text_center()
+                })
+                .when(equal_widths && ix > 0, |el| {
+                    el.border_l_1().border_color(field_border)
+                })
+                .when(stacked, |el| {
+                    el.w_full()
+                        .ml(px(0.))
+                        .mt(px(0.))
+                        .min_h(px(tokens::CONTROL_HEIGHT_XS * scale))
+                        .py(px(0.))
+                        .border_1()
+                        .border_color(field_border)
+                        .rounded(px(CONTROL_RADIUS))
+                        .text_size(px(tokens::FONT_SIZE_XS * scale))
+                        .when(!is_selected, |el| {
+                            el.bg(rgba(palette.bg_elevated)).text_color(theme.muted)
+                        })
+                })
+                .when(item_disabled && is_selected, |el| theme.raised.mark_on(el))
+                .when(!item_disabled, |el| {
+                    el.control_states(theme.raised.lifting(theme.text), is_selected)
+                })
+                .when(equal_widths && ix == 0, |el| {
+                    el.rounded_l(px((CONTROL_RADIUS - 1.).max(0.)))
+                })
+                .when(equal_widths && ix + 1 == option_count, |el| {
+                    el.rounded_r(px((CONTROL_RADIUS - 1.).max(0.)))
+                });
+
+            if let Some(icon) = option.icon {
+                segment = segment.child(
+                    svg()
+                        .path(icon)
+                        .size(px(CONTROL_ICON_SM * scale))
+                        .flex_none()
+                        .text_color(fg),
+                );
+            }
+            segment = segment.child(
+                div()
+                    .debug_selector(|| format!("{}-{ix}-label", self.id))
+                    .min_w_0()
+                    .child(option.label),
+            );
+            // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
+            // drawn as an overlay on keyboard focus only so mouse clicks stay clean and
+            // keyboard focus never shifts the segment's inner content.
+            if radios.ring(ix, window) {
+                let (ring, inset) = if is_selected {
+                    (theme.raised.on_ink, px(DROP_INDICATOR_HEIGHT))
+                } else {
+                    (theme.primary, px(0.))
+                };
+                segment = segment.child(
+                    div()
+                        .absolute()
+                        .inset(inset)
+                        .border(px(DROP_INDICATOR_HEIGHT))
+                        .border_color(ring)
+                        .when(ix == 0, |el| {
+                            el.rounded_l(px((CONTROL_RADIUS - 2.).max(0.)))
+                        })
+                        .when(ix + 1 == option_count, |el| {
+                            el.rounded_r(px((CONTROL_RADIUS - 2.).max(0.)))
+                        }),
+                );
+            }
+            row = row.child(segment);
+        }
+
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        Context, Edges, Render, Rgba, ScaledPixels, TestAppContext, VisualTestContext, size,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Choice {
+        Light,
+        Dark,
+    }
+
+    struct SegmentedHarness {
+        selected: Choice,
+    }
+
+    impl Render for SegmentedHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            div().p(px(12.)).w(px(360.)).child(
+                SegmentedControl::new(
+                    "theme-segmented",
+                    "Theme",
+                    vec![
+                        SegmentOption::new(Choice::Light, "Light").icon("ph:sun"),
+                        SegmentOption::new(Choice::Dark, "Dark").icon("ph:moon"),
+                    ],
+                    self.selected,
+                )
+                .on_change(move |next, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.selected = next;
+                        cx.notify();
+                    });
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn segmented_control_switches_selection_with_arrow_keys(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(400.), px(100.)), |_, _| SegmentedHarness {
+            selected: Choice::Light,
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Dark);
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Light);
+
+        // The left arrow moved keyboard focus and selection back to the first segment.
+        for dark in [false, true] {
+            cx.update(|window, cx| {
+                cx.set_global(Look {
+                    dark,
+                    ..Look::default()
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = cx.debug_bounds("theme-segmented-0").unwrap();
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let quads = window.painted_quads();
+                let fill = quads
+                    .iter()
+                    .filter(|q| q.bounds == bounds.scale(scale))
+                    .find_map(|q| q.background.as_solid())
+                    .expect("selected segment fill");
+                let ring = quads
+                    .iter()
+                    .find(|q| {
+                        q.bounds.is_contained_within(&bounds.scale(scale))
+                            && q.border_widths
+                                == Edges::all(ScaledPixels(DROP_INDICATOR_HEIGHT * scale))
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("no inset focus border in {bounds:?}, dark={dark}, quads={quads:?}")
+                    });
+                assert_eq!(fill, Theme::new(dark).raised.on);
+                assert_eq!(ring.border_color.a, 1.);
+                let ratio = contrast::ratio(
+                    Rgba::from(ring.border_color).into(),
+                    Rgba::from(fill).into(),
+                );
+                assert!(ratio >= 3., "dark={dark}, focus contrast {ratio}:1");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn segmented_control_click_and_proportional_spanish_layout(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, point};
+        use std::{cell::Cell, rc::Rc};
+
+        struct ScaleHarness {
+            selected: &'static str,
+            changes: Rc<Cell<usize>>,
+            equal: bool,
+        }
+
+        impl Render for ScaleHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                let changes = self.changes.clone();
+                div().p(px(12.)).w(px(460.)).child(
+                    SegmentedControl::new(
+                        "scale-es",
+                        "Tamaño de la interfaz",
+                        vec![
+                            SegmentOption::new("auto", "Automático"),
+                            SegmentOption::new("compact", "Compacto"),
+                            SegmentOption::new("default", "Predeterminado"),
+                            SegmentOption::new("comfortable", "Cómodo"),
+                            SegmentOption::new("large", "Grande"),
+                        ],
+                        self.selected,
+                    )
+                    .equal_widths(self.equal)
+                    .on_change(move |next, _, cx| {
+                        changes.set(changes.get() + 1);
+                        view.update(cx, |this, cx| {
+                            this.selected = next;
+                            cx.notify();
+                        });
+                    }),
+                )
+            }
+        }
+
+        let changes = Rc::new(Cell::new(0));
+        let changes_init = changes.clone();
+        let handle = cx.open_window(size(px(500.), px(120.)), move |_, _| ScaleHarness {
+            selected: "auto",
+            changes: changes_init,
+            equal: false,
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Clicking near the right edge hits "Grande" via `on_click` exactly once.
+        cx.simulate_click(point(px(430.), px(28.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), "large");
+        assert_eq!(changes.get(), 1);
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("space enter");
+        assert_eq!(changes.get(), 1);
+
+        // Equal-width mode also renders and switches cleanly.
+        view.update(&mut cx, |h, cx| {
+            h.equal = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(40.), px(28.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), "auto");
+        assert_eq!(changes.get(), 2);
+    }
+}

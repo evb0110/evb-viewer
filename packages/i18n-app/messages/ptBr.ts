@@ -1275,7 +1275,7 @@ export default {
             highlightColorTitle: 'Cor do destaque',
             underlineColorTitle: 'Cor do sublinhado',
             strikethroughColorTitle: 'Cor do tachado',
-            squigglyColorTitle: 'Cor do serrilhado',
+            squigglyColorTitle: 'Cor do sublinhado ondulado',
             textColorTitle: 'Cor do texto',
             drawingColorTitle: 'Cor do desenho',
             shapeColorTitle: 'Cor da forma',
@@ -1505,6 +1505,7 @@ export default {
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
         emptyPages: 'Páginas vazias: {pages}',
+        doubtfulPages: 'O texto destas páginas pode conter erros ({count}):',
         noTextPagesOne: 'Nenhum texto encontrado na página {page}.',
         noTextPagesMany: 'Nenhum texto encontrado em {count} páginas: {pages}.',
         noTextPagesMore: 'Nenhum texto encontrado em {count} páginas: {pages} e mais {more}.',
@@ -2278,8 +2279,8 @@ export default {
             other: 'Remover {count} marcadores selecionados',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Excluir {count} marcador selecionado',
-            other: 'Excluir {count} marcadores selecionados',
+            one: 'Remover {count} marcador selecionado',
+            other: 'Remover {count} marcadores selecionados',
         }),
         moved: 'Marcadores movidos',
         removed: 'Marcador removido',
@@ -2600,10 +2601,6 @@ export default {
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi baixada. Reinicie agora para instalar.',
-        successorDescription:
-            'Baixe o EVB Viewer. Ele recebe seus documentos abertos, alterações não salvas, quadros brancos e configurações.',
-        successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
-        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Você está atualizado',
         upToDateDescription: 'Você já tem a versão mais recente ({version}).',
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
@@ -2677,8 +2674,6 @@ export default {
             'Outra versão foi publicada ou instalada nesse meio-tempo, mas sua versão atual continua funcionando: busque atualizações novamente.',
         installDidNotStart:
             'A nova versão não abriu, mas sua versão atual continua funcionando: reinicie o computador e depois busque atualizações novamente.',
-        copyKept:
-            'Uma mudança anterior para o EVB Viewer deixou uma cópia do aplicativo em {path}. Sua versão atual continua funcionando: mova essa cópia para outra pasta ou exclua-a e busque atualizações novamente.',
         installInterrupted:
             'Uma atualização anterior não foi concluída, mas sua versão atual continua funcionando: feche o aplicativo, abra-o novamente e busque atualizações.',
         installRestartComputer:

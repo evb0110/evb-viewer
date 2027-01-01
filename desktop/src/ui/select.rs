@@ -11,8 +11,10 @@ use super::tokens::{
     SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
     TEXT_SIZE_BODY_SM,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use super::{Access, press::refuse};
+use crate::shell::theme::Theme;
 use crate::ui::{ControlStates as _, Held};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -81,8 +83,10 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     scroll: ScrollHandle,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the press that opened the list went down, until its release.
     pressed_at: Option<Point<Pixels>>,
+    overlay: Option<evb_ui::OverlayHandle>,
 }
 
 impl<T: Clone + PartialEq + 'static> EventEmitter<SelectChanged<T>> for Select<T> {}
@@ -104,7 +108,9 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             list_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            surface_bounds: Rc::new(Cell::new(Bounds::default())),
             pressed_at: None,
+            overlay: None,
         })
     }
 
@@ -145,7 +151,24 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if self.open {
             return;
         }
+        let select = cx.entity().downgrade();
+        let bounds = self.trigger_bounds.get();
+        let anchor = (!bounds.is_empty()).then(|| bounds.center());
+        let handle = evb_ui::WindowOverlays::open_popup(
+            evb_ui::OverlayKind::Select,
+            evb_ui::PopupScope {
+                focus: Some(self.list_focus.clone()),
+                surface_bounds: Some(self.surface_bounds.clone()),
+            },
+            anchor,
+            window,
+            cx,
+            move |window, cx| {
+                let _ = select.update(cx, |this, cx| this.close(false, window, cx));
+            },
+        );
         self.open = true;
+        self.overlay = Some(handle);
         self.highlighted = self.selected_index().or_else(|| self.first_enabled());
         if let Some(ix) = self.highlighted {
             self.scroll.scroll_to_item(ix);
@@ -159,6 +182,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             return;
         }
         self.open = false;
+        self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         if restore_focus {
             window.focus(&self.trigger_focus, cx);
@@ -224,6 +249,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         let value = option.value.clone();
         self.selected = Some(value.clone());
         self.open = false;
+        self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         window.focus(&self.trigger_focus, cx);
         cx.emit(SelectChanged(value));
@@ -311,19 +338,17 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the value may be changed now. What may not is grey and takes no focus.
+    pub fn access(mut self, access: Access) -> Self {
+        self.disabled = access == Access::ReadOnly;
         self
     }
 }
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
 
         let read = self.entity.read(cx);
@@ -331,6 +356,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let trigger_focus = read.trigger_focus.clone().tab_stop(!self.disabled);
         let list_focus = read.list_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
+        let surface_bounds_cell = read.surface_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
         let scroll = read.scroll.clone();
         let highlighted = read.highlighted;
@@ -338,7 +364,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let options = read.options.clone();
         let selected_val = read.selected.clone();
 
-        let focused = trigger_focus.is_focused(window);
+        let focused = trigger_focus.is_focused(window) && window.last_input_was_keyboard();
         let disabled = self.disabled;
         let click_entity = self.entity.clone();
         let press_entity = self.entity.clone();
@@ -423,10 +449,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         .when(!disabled, |el| el.control_states(theme.raised, held))
                 },
             )
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             // Stable's select opens on the press, before the release.
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if disabled {
@@ -553,8 +576,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .when(wrap_rows, |el| el.w_full().min_w_0())
                 .flex()
                 .flex_col()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .p(px(SPACE_SM * scale))
                 .gap(px((2. * scale).round()));
 
@@ -789,7 +810,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                         _ => {}
                                     }
                                 })
-                                .child(list.max_h(inner_max_h));
+                                .child(super::scroll_area(list.max_h(inner_max_h), &scroll));
                             let mut surface =
                                 super::motion::menu_in(surface, "select-in").into_any_element();
                             let measured = surface.layout_as_root(
@@ -819,6 +840,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 );
                             }
                             surface.prepaint_at(point(x, y), window, cx);
+                            surface_bounds_cell.set(Bounds::new(point(x, y), measured));
                             surface
                         },
                         |_, mut list, window, cx| list.paint(window, cx),
@@ -1066,6 +1088,7 @@ fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 
@@ -1077,10 +1100,10 @@ mod tests {
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .p(px(16.))
-                .w(px(300.))
-                .child(select(&self.select, "lang-select", "Language", cx).disabled(self.disabled))
+            div().p(px(16.)).w(px(300.)).child(
+                select(&self.select, "lang-select", "Language", cx)
+                    .access(Access::when(!self.disabled)),
+            )
         }
     }
 
@@ -1510,9 +1533,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn select_popup_has_no_sliver_scroll_when_options_fit(cx: &mut TestAppContext) {
+    fn select_options_keep_their_width_and_a_thumb_drag_never_picks_one(cx: &mut TestAppContext) {
         struct FitHarness {
-            select: Entity<Select<&'static str>>,
+            select: Entity<Select<usize>>,
         }
         impl Render for FitHarness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1528,17 +1551,12 @@ mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
         });
-        let select_entity = cx.update(|cx| {
-            Select::new(
-                vec![
-                    SelectOption::new("low", "Low"),
-                    SelectOption::new("med", "Medium"),
-                    SelectOption::new("high", "High"),
-                ],
-                Some("med"),
-                cx,
-            )
-        });
+        let options = |count: usize| {
+            (0..count)
+                .map(|ix| SelectOption::new(ix, format!("Option {ix:02}")))
+                .collect()
+        };
+        let select_entity = cx.update(|cx| Select::new(options(3), Some(0), cx));
         let select_for_view = select_entity.clone();
         let handle = cx.open_window(size(px(500.), px(500.)), move |_, _| FitHarness {
             select: select_for_view,
@@ -1548,12 +1566,29 @@ mod tests {
             select_entity.update(cx, |s, cx| s.open(window, cx));
             window.draw(cx).clear(cx);
         });
-        let max_y = select_entity.read_with(&cx, |s, _| s.scroll.max_offset().y);
+        let scroll = select_entity.read_with(&cx, |s, _| s.scroll.clone());
+        let max_y = scroll.max_offset().y;
         assert_eq!(
             max_y,
             px(0.),
             "select popup whose options fit must not scroll by a sliver: {max_y:?}"
         );
+        let width = scroll.bounds_for_item(0).unwrap().size.width;
+        cx.update(|window, cx| {
+            select_entity.update(cx, |s, cx| s.set_options(options(40), cx));
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(scroll.bounds_for_item(0).unwrap().size.width, width);
+        let area = scroll.bounds();
+        assert!(scroll.max_offset().y > area.size.height);
+        let grab = point(area.right() - px(7.), area.top() + px(8.));
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(grab, MouseButton::Left, none);
+        cx.simulate_mouse_move(area.center(), MouseButton::Left, none);
+        cx.simulate_mouse_up(area.center(), MouseButton::Left, none);
+        cx.run_until_parked();
+        assert!(scroll.offset().y < px(0.));
+        assert!(select_entity.read_with(&cx, |s, _| s.is_open() && s.selected() == Some(&0)));
     }
 
     #[gpui::test]

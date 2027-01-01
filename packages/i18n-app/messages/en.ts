@@ -874,6 +874,7 @@ export default {
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
         emptyPages: 'Empty pages: {pages}',
+        doubtfulPages: 'The text of these pages may be wrong ({count}):',
         noTextPagesOne: 'No text found on page {page}.',
         noTextPagesMany: 'No text found on {count} pages: {pages}.',
         noTextPagesMore: 'No text found on {count} pages: {pages}, and {more} more.',
@@ -2121,7 +2122,7 @@ export default {
         openSubtitle: 'Choose a PDF, DjVu or image to open.',
         openingFile: 'Opening {name}…',
         openingDocument: 'Opening document…',
-        clearHistory: 'Clear History',
+        clearHistory: 'Clear List',
         clearHistoryConfirmTitle: 'Clear recent files?',
         clearHistoryConfirmDescription: 'This removes all entries from Recent Files. The original documents will not be deleted.',
         columnName: 'Name',
@@ -2253,8 +2254,8 @@ export default {
             other: 'Remove {count} selected bookmarks',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Delete {count} selected bookmark',
-            other: 'Delete {count} selected bookmarks',
+            one: 'Remove {count} selected bookmark',
+            other: 'Remove {count} selected bookmarks',
         }),
         moved: 'Bookmarks moved',
         removed: 'Bookmark removed',
@@ -2568,9 +2569,6 @@ export default {
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
-        successorDescription: 'Download EVB Viewer. It takes over your open documents, unsaved changes, whiteboards and settings.',
-        successorReadyDescription: 'EVB Viewer opens with all your work and replaces EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer is open. Close it and try again.',
         upToDateTitle: 'You are up to date',
         upToDateDescription: 'You already have the latest version ({version}).',
         noNewerVersionDescription: 'No newer version is available.',
@@ -2643,8 +2641,6 @@ export default {
             'Another version has been released or installed in the meantime, but your current version keeps working: check for updates again.',
         installDidNotStart:
             'The new version did not start, but your current version keeps working: restart your computer, then check for updates again.',
-        copyKept:
-            'An earlier move to EVB Viewer left a copy of the app at {path}. Your current version keeps working: move that copy to another folder or delete it, then check for updates again.',
         installInterrupted:
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',

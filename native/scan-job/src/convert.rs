@@ -9,6 +9,7 @@ use evb_native_support::{
 };
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
+    domain::source_geometry::SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
     ink_consistency::PageInkConsistencyContext,
     io::{png, raster::decode_image_bytes},
     job::{self, sendable, Page, Rasters},
@@ -442,7 +443,12 @@ struct Conversion<'a, 'b, H> {
     canvas: Option<DocumentCanvas>,
 }
 impl<H: Host> Conversion<'_, '_, H> {
-    fn preview(&mut self, p: &Page, ink: Option<PageInkConsistencyContext>) -> Result<V> {
+    fn preview(
+        &mut self,
+        p: &Page,
+        ink: Option<PageInkConsistencyContext>,
+        cached_mask: Option<TrustedMask>,
+    ) -> Result<V> {
         let index = p.index;
         let n = index + 1;
         let key = format!("page-{n}");
@@ -453,17 +459,18 @@ impl<H: Host> Conversion<'_, '_, H> {
         let settings = &self.options.settings;
         let media = self.records[index]["alternateView"] == true;
         let view = s.view(media);
-        let a = analysis(physical(view), s.dpi);
-        let input = raster(
-            &mut self.source,
-            s,
-            n as u32,
-            p.options.dpi as u32,
-            media,
-            p.options.max_pixels,
-        )?
-        .pixels()?;
+        let cancel = self.host.cancel_flag();
+        let cancel_ref = cancel.as_deref();
         if self.options.preview_stage == Some(PreviewStage::Raw) {
+            let input = raster(
+                &mut self.source,
+                s,
+                n as u32,
+                p.options.dpi as u32,
+                media,
+                p.options.max_pixels,
+            )?
+            .pixels_cancellable(cancel_ref)?;
             let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
             let bytes = png::encode_rgb(&raw.rgb)?;
             let mut file = self.host.create("output")?;
@@ -478,35 +485,31 @@ impl<H: Host> Conversion<'_, '_, H> {
                 "outputs": [],
             }));
         }
-        let canonical = if p.options.dpi != a as f64 {
-            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?.pixels()?)
-        } else {
-            None
-        };
-        let mask = trusted_mask(&mut self.source, s, p, settings)?;
-        let layers = match mask {
-            Some((mask, _)) => self
-                .source
-                .layer(n as u32, false, physical(view))?
-                .map(|(background, _)| (mask, background)),
-            None => None,
-        };
+        let PageRasters {
+            analysis_dpi,
+            input,
+            canonical,
+            layers,
+        } = fetch_page_rasters(&mut self.source, s, p, settings, media, cached_mask)?;
+        let input = input.pixels_cancellable(cancel_ref)?;
+        let canonical = canonical
+            .map(|r| r.pixels_cancellable(cancel_ref))
+            .transpose()?;
         let rasters = Rasters {
             input: &input,
             analysis: Some(canonical.as_deref().unwrap_or(&input)),
             mask: layers.as_ref().map(|l| l.0.as_slice()),
             background: layers.as_ref().map(|l| l.1.as_slice()),
         };
-        let cancel = self.host.cancel_flag();
         let (page, mut outputs, effective_page) = render_page_for_annotations(
             p,
             s.annotated,
             &rasters,
-            Some(a as f64),
+            Some(analysis_dpi as f64),
             self.canvas,
             ink,
             job::Destination::Preview,
-            cancel.as_deref().unwrap_or(&RUNNING),
+            cancel_ref.unwrap_or(&RUNNING),
         )?;
         let p = effective_page.as_ref().unwrap_or(p);
         drop(canonical);
@@ -939,6 +942,17 @@ fn load_record(
     } else {
         V::Null
     };
+    // Android continues a paused run with its stored records, also after an
+    // update. A page measured by an older version counts as not measured.
+    let outdated = |plan: &V| {
+        let version = &plan["sourceCleanupGeometry"]["schemaVersion"];
+        !version.is_null() && *version != SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION
+    };
+    if outdated(&record["pagePlanEvidence"])
+        || outdated(&record["alternateViewProposal"]["pagePlanEvidence"])
+    {
+        record = V::Null;
+    }
     // Earlier detection records could carry an automatically widened view
     // as the sole plan. Recompute the cropped page unless explicitly accepted.
     if record["alternateView"] == true
@@ -957,6 +971,9 @@ fn load_record(
     }
     if options.preview == Some(n) && !review["documentPrior"].is_null() {
         record["documentPrior"] = review["documentPrior"].clone();
+    }
+    if outdated(&review["pagePlanEvidenceByPage"][&key]) {
+        return Ok(record);
     }
     for (src, dst) in [
         ("layoutByPage", "classification"),
@@ -1496,7 +1513,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     json!({"layout":plan["layoutClassification"],"excluded":p.options.excluded,"outputs":outputs})
                 } else {
                     conversion
-                        .preview(p, ink)
+                        .preview(p, ink, cached_masks[position].take())
                         .map_err(|error| page_error(p.index + 1, error))?
                 };
                 if options.preview.is_some() {
@@ -1734,5 +1751,101 @@ mod tests {
         );
         // Dewarp doubles working-set weight so concurrent pages stay bounded.
         assert_eq!(page_working_set_bytes(3500, 4958, true), weight_600 * 2);
+    }
+
+    #[test]
+    fn preview_cancels_before_rasterizing_pixels() {
+        use std::io;
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        struct CancelledHost {
+            pdf: Vec<u8>,
+            cancel: Arc<AtomicBool>,
+        }
+        impl Host for CancelledHost {
+            fn input_len(&self, _: usize) -> io::Result<u64> {
+                Ok(self.pdf.len() as u64)
+            }
+            fn read_at(&self, _: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+                let start = offset as usize;
+                let end = start
+                    .checked_add(buf.len())
+                    .filter(|&e| e <= self.pdf.len())
+                    .ok_or(io::ErrorKind::UnexpectedEof)?;
+                buf.copy_from_slice(&self.pdf[start..end]);
+                Ok(())
+            }
+            fn create(&self, _: &str) -> io::Result<Box<dyn Write + '_>> {
+                Ok(Box::new(io::sink()))
+            }
+            fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn remove(&self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn workers(&self) -> usize {
+                1
+            }
+            fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+                Some(Arc::clone(&self.cancel))
+            }
+        }
+
+        use lopdf::dictionary;
+
+        // Minimal valid 1-page PDF (no streams needed; cancellation stops before pixel render).
+        let mut doc = lopdf::Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 300.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+
+        let host = CancelledHost {
+            pdf,
+            cancel: Arc::new(AtomicBool::new(true)),
+        };
+        for stage in [Some(PreviewStage::Raw), None] {
+            let options = ConvertOptions {
+                settings: json!({"layoutMode": "force-single", "outputMode": "grayscale"}),
+                preview: Some(1),
+                preview_stage: stage,
+                ..Default::default()
+            };
+            let err = convert(&host, &options).unwrap_err();
+            assert!(
+                err.to_string().contains("interrupted")
+                    || err
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                    || err
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|e| e.to_string().contains("interrupted")),
+                "stage {stage:?} should stop with Interrupted when cancel flag is set, got: {err}"
+            );
+        }
     }
 }

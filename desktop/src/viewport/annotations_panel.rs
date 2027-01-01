@@ -1,6 +1,6 @@
 //! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
 //! parts — tools (with active-mode chips only when a mode is on), the
-//! `Viewer::notes_element(column, cx)` list, and the inline style inspector below it.
+//! `Viewer::notes_element(column, window, cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
 //! editors are shared directly with `viewport/styles.rs` (single owner).
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::swatch;
+use crate::ui::{Press, swatch};
 use crate::{
     shell::{
         commands::{Action, Origin},
@@ -23,88 +23,32 @@ use crate::{
     },
     ui::{self, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
-    prelude::*, px, rgba, svg,
+    MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, prelude::*, px,
+    svg,
 };
 use serde_json::json;
 
 /// Stable's 12 tools in exact `PdfAnnotationToolbar.vue` order: Select plus
 /// `ANNOTATION_MENU_TOOLS` (`app/utils/annotationMenuTools.ts`).
-const PANEL_TOOLS: [(&str, Option<Tool>, &str, &str); 12] = [
-    (
-        "annotation-tool-select",
-        None,
-        "annotations.select",
-        "ph:cursor",
-    ),
-    (
-        "annotation-tool-draw",
-        Some(Tool::Draw),
-        "annotations.draw",
-        "ph:pen-nib",
-    ),
-    (
-        "annotation-tool-text",
-        Some(Tool::Text),
-        "annotations.text",
-        "ph:text-t",
-    ),
-    (
-        "annotation-tool-note",
-        Some(Tool::Note),
-        "annotations.createNotes",
-        "ph:chat-circle-dots",
-    ),
-    (
-        "annotation-tool-highlight",
-        Some(Tool::Highlight),
-        "annotations.highlight",
-        "ph:highlighter",
-    ),
-    (
-        "annotation-tool-underline",
-        Some(Tool::Underline),
-        "annotations.underline",
-        "ph:text-underline",
-    ),
-    (
-        "annotation-tool-strikethrough",
-        Some(Tool::StrikeOut),
-        "annotations.strikethrough",
-        "ph:text-strikethrough",
-    ),
-    (
-        "annotation-tool-squiggly",
-        Some(Tool::Squiggly),
-        "annotations.squiggly",
-        "ph:wave-sine",
-    ),
+const PANEL_TOOLS: [(&str, Option<Tool>); 12] = [
+    ("annotation-tool-select", None),
+    ("annotation-tool-draw", Some(Tool::Draw)),
+    ("annotation-tool-text", Some(Tool::Text)),
+    ("annotation-tool-note", Some(Tool::Note)),
+    ("annotation-tool-highlight", Some(Tool::Highlight)),
+    ("annotation-tool-underline", Some(Tool::Underline)),
+    ("annotation-tool-strikethrough", Some(Tool::StrikeOut)),
+    ("annotation-tool-squiggly", Some(Tool::Squiggly)),
     (
         "annotation-tool-rectangle",
         Some(Tool::Shape(Figure::Rectangle)),
-        "annotations.rectangle",
-        "ph:rectangle",
     ),
-    (
-        "annotation-tool-circle",
-        Some(Tool::Shape(Figure::Circle)),
-        "annotations.circle",
-        "ph:circle",
-    ),
-    (
-        "annotation-tool-line",
-        Some(Tool::Shape(Figure::Line)),
-        "annotations.line",
-        "ph:line-segment",
-    ),
-    (
-        "annotation-tool-arrow",
-        Some(Tool::Shape(Figure::Arrow)),
-        "annotations.arrow",
-        "ph:arrow-up-right",
-    ),
+    ("annotation-tool-circle", Some(Tool::Shape(Figure::Circle))),
+    ("annotation-tool-line", Some(Tool::Shape(Figure::Line))),
+    ("annotation-tool-arrow", Some(Tool::Shape(Figure::Arrow))),
 ];
 
 fn format_stepper_value(
@@ -123,53 +67,23 @@ fn format_stepper_value(
     }
 }
 
-/// Stable `PdfAnnotationFillControl.vue`: diagonal slash over muted background for
-/// empty/no-fill, and 135-degree diagonal split for mixed fill values.
-fn fill_well_state_canvas(
-    mixed: bool,
-    bg_muted: Hsla,
-    bg_accented: Hsla,
-    text_muted: Hsla,
-    scale: f32,
-) -> AnyElement {
+/// Stable `PdfAnnotationFillControl.vue`: 135-degree diagonal split for mixed fill values.
+fn mixed_fill(upper_color: Hsla, lower_color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
-                return;
-            }
-            if mixed {
-                let mut upper = PathBuilder::fill();
-                upper.move_to(point(bounds.left(), bounds.top()));
-                upper.line_to(point(bounds.right(), bounds.top()));
-                upper.line_to(point(bounds.left(), bounds.bottom()));
-                upper.close();
-                if let Ok(path) = upper.build() {
-                    window.paint_path(path, bg_accented);
-                }
-                let mut lower = PathBuilder::fill();
-                lower.move_to(point(bounds.right(), bounds.top()));
-                lower.line_to(point(bounds.right(), bounds.bottom()));
-                lower.line_to(point(bounds.left(), bounds.bottom()));
-                lower.close();
-                if let Ok(path) = lower.build() {
-                    window.paint_path(path, text_muted);
-                }
-            } else {
-                let mut bg = PathBuilder::fill();
-                bg.move_to(point(bounds.left(), bounds.top()));
-                bg.line_to(point(bounds.right(), bounds.top()));
-                bg.line_to(point(bounds.right(), bounds.bottom()));
-                bg.line_to(point(bounds.left(), bounds.bottom()));
-                bg.close();
-                if let Ok(path) = bg.build() {
-                    window.paint_path(path, bg_muted);
-                }
-                let mut slash = PathBuilder::stroke(px(1.5 * scale));
-                slash.move_to(point(bounds.left(), bounds.top()));
-                slash.line_to(point(bounds.right(), bounds.bottom()));
-                if let Ok(path) = slash.build() {
-                    window.paint_path(path, text_muted);
+            let corners = [bounds.top_right(), bounds.bottom_left()];
+            for (corner, color) in [
+                (bounds.origin, upper_color),
+                (bounds.bottom_right(), lower_color),
+            ] {
+                let mut half = PathBuilder::fill();
+                half.move_to(corner);
+                half.line_to(corners[0]);
+                half.line_to(corners[1]);
+                half.close();
+                if let Ok(path) = half.build() {
+                    window.paint_path(path, color);
                 }
             }
         },
@@ -204,21 +118,24 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let palette = crate::ui::contrast::palette(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let labels = active.strings.clone();
 
         let column = ui::panel::Column::new(sidebar_width, scale);
         let sidebar_width = column.inner;
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
-        let list = self.notes_element(column, cx);
+        let list = self.notes_element(column, window, cx);
         let inspector =
-            self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
+            self.annotations_inspector_section(column, scale, theme, &labels, window, cx);
 
-        crate::ui::focus_ring_scroll_y("annotations-panel", scale)
+        // Runs the sidebar's width: the columns in it keep clear of its bar themselves.
+        div()
+            .id("annotations-panel")
+            .flex()
+            .flex_col()
+            .min_h_0()
             .debug_selector(|| "annotations-panel".into())
             .flex_1()
-            .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(
@@ -239,6 +156,7 @@ impl Viewer {
                     .child(list),
             )
             .child(inspector)
+            .map(|body| ui::scroll_area(body, &scroll))
             .into_any_element()
     }
 
@@ -279,43 +197,48 @@ impl Viewer {
         let mut rows = Vec::new();
         for chunk in PANEL_TOOLS.chunks(cols) {
             let mut row = div().flex().items_center().gap(px(grid_gap)).w_full();
-            for &(id, tool, label_key, icon) in chunk {
+            for &(id, tool) in chunk {
+                let (_, label_key, icon) = tool
+                    .map_or((id, "annotations.select", "ph:cursor"), |tool| {
+                        tool.action().descriptor()
+                    });
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
                     current_tool.is_none() && !self.hand && self.area.is_none()
                 };
-                let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
                 let stop_tip = stop_tip(&label);
                 let entity = cx.entity();
                 let btn = cell(id, icon, label)
                     .pressed(is_active)
-                    .disabled(disabled)
                     .when(tool.is_some() && is_active, |btn| {
                         btn.tooltip_text(stop_tip)
                     })
-                    .on_click(move |_, window, cx| {
-                        entity.update(cx, |viewer, cx| {
-                            viewer.after_note(window, cx, move |viewer, window, cx| {
-                                if let Some(t) = tool {
-                                    if viewer.editor.busy()
-                                        || viewer
-                                            .shared()
-                                            .is_some_and(|shared| shared.read(cx).saving)
-                                    {
-                                        return;
+                    .press(Press::when(
+                        can_annotate || tool.is_none(),
+                        move |_, window, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.after_note(window, cx, move |viewer, window, cx| {
+                                    if let Some(t) = tool {
+                                        if viewer.editor.busy()
+                                            || viewer
+                                                .shared()
+                                                .is_some_and(|shared| shared.read(cx).saving)
+                                        {
+                                            return;
+                                        }
+                                        viewer.arm(t, cx);
+                                    } else {
+                                        viewer.choose_pointer(false, cx);
+                                        viewer.record(json!({"event": "tool", "tool": "None"}));
                                     }
-                                    viewer.arm(t, cx);
-                                } else {
-                                    viewer.choose_pointer(false, cx);
-                                    viewer.record(json!({"event": "tool", "tool": "None"}));
-                                }
-                                let target = viewer.focus_handle(cx);
-                                window.focus(&target, cx);
+                                    let target = viewer.focus_handle(cx);
+                                    window.focus(&target, cx);
+                                });
                             });
-                        });
-                    });
+                        },
+                    ));
                 let btn_slot = div()
                     .when(id == "annotation-tool-select", |el| {
                         el.debug_selector(|| "annotation-tool-select-slot".into())
@@ -345,16 +268,18 @@ impl Viewer {
             let label = labels.text(label_key).to_owned();
             let stop_tip = stop_tip(&label);
             cell(id, icon, label)
-                .disabled(!can_annotate || idle)
                 .when(action == Action::SelectDrawings, |btn| {
                     btn.pressed(selecting)
                         .when(selecting, |btn| btn.tooltip_text(stop_tip))
                 })
-                .on_click(cx.listener(move |viewer, _, window, cx| {
-                    viewer.run_action(action, Origin::Toolbar, window, cx);
-                    let target = viewer.focus_handle(cx);
-                    window.focus(&target, cx);
-                }))
+                .press(Press::when(
+                    can_annotate && !idle,
+                    cx.listener(move |viewer, _, window, cx| {
+                        viewer.run_action(action, Origin::Toolbar, window, cx);
+                        let target = viewer.focus_handle(cx);
+                        window.focus(&target, cx);
+                    }),
+                ))
         });
         rows.push(div().flex().gap(px(grid_gap)).children(group));
 
@@ -507,13 +432,11 @@ impl Viewer {
             .into_any_element()
     }
 
-    #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_section(
         &mut self,
         column: ui::panel::Column,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -543,7 +466,6 @@ impl Viewer {
                 column.inner,
                 scale,
                 theme,
-                palette,
                 labels,
                 window,
                 cx,
@@ -605,7 +527,7 @@ impl Viewer {
                             .child(heading.clone()),
                     )
                     .child(
-                        crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
+                        crate::ui::focus_ring_column("annotation-inspector-body", scale)
                             .debug_selector(|| "annotation-inspector-body".into())
                             .flex_1()
                             .pt(crate::ui::focus_ring_bleed(scale))
@@ -613,7 +535,8 @@ impl Viewer {
                                 div()
                                     .debug_selector(|| "annotation-inspector-content".into())
                                     .child(body),
-                            ),
+                            )
+                            .map(crate::ui::scroll_y),
                     )
             })
             .id("annotation-inspector-region")
@@ -640,7 +563,6 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -663,7 +585,7 @@ impl Viewer {
         let decimal_sep = labels.decimal_separator();
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
+        let step_bg: Hsla = theme.bg_muted;
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -698,6 +620,7 @@ impl Viewer {
                     .map_or(color, |key| labels.text(key))
                     .to_owned();
                 let id = SharedString::from(format!("panel-swatch-{color}"));
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let fill = Some(gpui::rgb(rgb).into());
                 let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
                     .when(index == 0, |el| {
@@ -735,6 +658,7 @@ impl Viewer {
             };
             let custom_el = match custom_rgb {
                 Some(rgb) => {
+                    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                     let fill = Some(gpui::rgb(rgb).into());
                     swatch::swatch("style-color-custom", fill, true, px(swatch_size), theme)
                         .debug_selector(|| "panel-swatch-custom-active".into())
@@ -875,10 +799,12 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .disabled(live_value <= stepper.min + 1e-6)
-                .on_click(move |_, _, cx| {
-                    less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
-                });
+                .press(Press::when(
+                    live_value > stepper.min + 1e-6,
+                    move |_, _, cx| {
+                        less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
+                    },
+                ));
                 let more_btn = ui::IconButton::new(
                     SharedString::from(format!("panel-{more_id}")),
                     "ph:plus",
@@ -887,10 +813,12 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .disabled(live_value >= stepper.max - 1e-6)
-                .on_click(move |_, _, cx| {
-                    more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
-                });
+                .press(Press::when(
+                    live_value < stepper.max - 1e-6,
+                    move |_, _, cx| {
+                        more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
+                    },
+                ));
                 let less_slot = div()
                     .when(less_id == "style-width-less", |el| {
                         el.debug_selector(|| "panel-style-step-btn".into())
@@ -1064,9 +992,8 @@ impl Viewer {
             };
             let initial_fill = selected.unwrap_or("").to_owned();
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
-            let bg_muted: Hsla = rgba(palette.bg_muted).into();
-            let bg_accented: Hsla = rgba(palette.bg_accented).into();
             let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
@@ -1104,13 +1031,12 @@ impl Viewer {
                             .size_full()
                             .rounded(px(tokens::RADIUS_XS * scale))
                             .overflow_hidden()
-                            .child(fill_well_state_canvas(
-                                current.mixed,
-                                bg_muted,
-                                bg_accented,
-                                theme.muted,
-                                scale,
-                            )),
+                            .bg(theme.bg_muted)
+                            .child(if current.mixed {
+                                mixed_fill(theme.bg_accented, theme.muted)
+                            } else {
+                                ui::swatch::slash(theme.muted, px(1.5 * scale))
+                            }),
                     )
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1223,10 +1149,9 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .disabled(!turn.fits)
-            .on_click(move |_, _, cx| {
+            .press(Press::when(turn.fits, move |_, _, cx| {
                 ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
-            });
+            }));
             let cw_btn = ui::IconButton::new(
                 "panel-style-turn-right",
                 "ph:arrow-clockwise",
@@ -1235,10 +1160,9 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .disabled(!turn.fits)
-            .on_click(move |_, _, cx| {
+            .press(Press::when(turn.fits, move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
-            });
+            }));
             let turn_bounds_entity = cx.entity();
             rows.push(
                 div()

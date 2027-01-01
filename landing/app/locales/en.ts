@@ -4,14 +4,6 @@ export default {
         description:
             'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs in the browser and on macOS, Windows, Linux, and Android. Free and MIT licensed.',
     },
-    header: {
-        nav: {
-            home: 'Home',
-            features: 'Features',
-            docs: 'Documentation',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Switch to dark mode',
         switchToLight: 'Switch to light mode',
@@ -236,7 +228,7 @@ export default {
                 },
                 assistant: {
                     question: 'Does it use AI?',
-                    answer: 'The desktop app includes an optional AI assistant, turned off by default. You don’t need it to clean up scans, recognize text, search or export documents.',
+                    answer: 'Only if you turn on the optional assistant in the desktop app. It is off by default. It needs Codex, Claude or Pi on your computer and your own account, and it sends the pages needed for an answer to that provider. Scan cleanup, OCR, search and export never use it. A separate setting, also off by default, lets other AI apps on your computer use EVB Viewer (MCP).',
                 },
             },
         },
@@ -251,7 +243,6 @@ export default {
                 point3: 'Add notes, organize pages and recognize text.',
             },
             chromeExtension: {
-                title: 'Chrome extension',
                 description: 'Best when you open PDF and DjVu links in Chrome and want EVB Viewer to replace the built-in viewer.',
                 point1: 'Replaces Chrome’s PDF viewer and opens DjVu links',
                 point2: 'Runs search, annotations, page edits, OCR, and scan cleanup locally',
@@ -347,7 +338,6 @@ export default {
             unsupportedNote:
                 'The desktop app does not run on Windows 7, 8 or 8.1 or on Intel Macs. On Windows 7, 8 and 8.1, use the web app in Firefox 115 ESR. In browsers without file system access, such as Firefox and Safari, saving downloads a copy.',
             chrome: 'Chrome',
-            chromeExtension: 'Chrome extension',
             chromeArch: 'Chrome 128+ and Chromium browsers',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -385,7 +375,6 @@ export default {
             li4: 'OCR in the browser reads the same languages as the desktop app. You can clean scans in the browser before running OCR.',
         },
         chromeExtension: {
-            heading: 'Chrome extension',
             intro: 'Install EVB Viewer from the Chrome Web Store to replace Chrome’s built-in PDF viewer and open PDF and DjVu links directly in the EVB Viewer workspace.',
             li1: 'Opens web links to PDF and DjVu files in EVB Viewer while keeping the document address in Chrome’s URL bar.',
             li2: 'Runs search, annotations, page editing, OCR, scan cleanup, and DjVu-to-PDF conversion locally in the extension’s browser storage.',
@@ -398,7 +387,6 @@ export default {
         bookmarks: {
             title: 'On this page',
             browserQuickstart: 'Browser quick start',
-            chromeExtension: 'Chrome extension',
             workspaceOverview: 'Workspace overview',
             unsignedInstallation: 'Installation',
             openAndCombine: 'Open and combine files',
@@ -527,10 +515,10 @@ export default {
             menuScanOcr: 'Scan & OCR',
             menuScanOcrActions: 'Clean up scan, Recognize text (OCR), Review text',
             menuWindow: 'Window',
-            menuWindowActions: 'Move a tab to a new or existing window, or merge windows',
+            menuWindowActions: 'Move a tab to a new or existing window, or merge windows, and open Task Manager',
             menuHelp: 'Help',
             menuHelpActions:
-                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (Task Manager and logs), Acknowledgements, and Check for Updates / About EVB Viewer (Windows/Linux)',
+                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (logs), Acknowledgements, and Check for Updates / About EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Open file',
             shortcutSave: 'Save',
             shortcutSaveAs: 'Save As',

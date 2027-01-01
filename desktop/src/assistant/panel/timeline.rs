@@ -2,6 +2,7 @@
 //! live elapsed status, Stable error cards, and scroll-follow state machine
 //! (`AssistantTimeline.vue` and `AssistantMessage.vue` parity).
 use super::{Target, composer, picker, text, work};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
@@ -18,9 +19,8 @@ use crate::{
     ui::{IconButton, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px,
-    relative, rgba, svg,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, MouseButton, Role as A11y,
+    ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px, relative, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -100,6 +100,7 @@ struct MessageCopyButton {
 }
 
 impl RenderOnce for MessageCopyButton {
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let index = self.index;
         let owner = self.owner;
@@ -838,15 +839,12 @@ fn render_timeline_contents(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
-    let palette = crate::ui::contrast::palette(dark);
     let button_height = crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS);
     let body_size = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY);
     let small = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM);
     let kicker = crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER);
-    let user_bg: Hsla = rgba(palette.bg_muted).into();
+    let scale = crate::ui::text_scale(cx);
+    let user_bg: Hsla = theme.bg_muted;
     let waiting_on_check = cx
         .global::<Assistant>()
         .panels
@@ -1061,8 +1059,6 @@ fn render_timeline_contents(
                             };
                             let act_owner = owner.clone();
                             let act_target = target.clone();
-                            let key_owner = owner.clone();
-                            let key_target = target.clone();
                             let show_action = action == ErrorAction::ChangeModel
                                 || (target.is_some()
                                     && retry_message(conversation, index).is_some());
@@ -1092,81 +1088,26 @@ fn render_timeline_contents(
                                     .when(show_action, |card| {
                                         card.child(
                                             div().flex().items_center().child(
-                                                div()
-                                                    .id(("assistant-error-action", index))
-                                                    .role(A11y::Button)
-                                                    .aria_label(SharedString::from(
-                                                        btn_label.clone(),
-                                                    ))
-                                                    .keyboard_control(theme)
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(tokens::SPACE_SM))
-                                                    .px(px(tokens::SPACE_3XL))
-                                                    .h(button_height)
-                                                    .rounded(px(tokens::RADIUS_SM))
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .bg(theme.overlay)
-                                                    .text_size(kicker)
-                                                    .text_color(theme.text)
-                                                    .control_states(theme.raised, false)
-                                                    .on_click(move |_: &ClickEvent, window, cx| {
-                                                        match action {
-                                                            ErrorAction::ChangeModel => {
-                                                                picker::open_picker(
-                                                                    &act_owner, window, cx,
-                                                                );
-                                                            }
-                                                            ErrorAction::Retry => {
-                                                                if let Some(t) = act_target.as_ref()
-                                                                {
-                                                                    composer::retry_last(
-                                                                        t, index, window, cx,
-                                                                    );
-                                                                }
-                                                            }
+                                                Button::outline(
+                                                    ("assistant-error-action", index),
+                                                    btn_label,
+                                                    theme,
+                                                    scale,
+                                                )
+                                                .small()
+                                                .icon(btn_icon)
+                                                .on_click(move |_, window, cx| match action {
+                                                    ErrorAction::ChangeModel => {
+                                                        picker::open_picker(&act_owner, window, cx);
+                                                    }
+                                                    ErrorAction::Retry => {
+                                                        if let Some(t) = act_target.as_ref() {
+                                                            composer::retry_last(
+                                                                t, index, window, cx,
+                                                            );
                                                         }
-                                                    })
-                                                    .on_key_down(
-                                                        move |event: &KeyDownEvent, window, cx| {
-                                                            if matches!(
-                                                                event.keystroke.key.as_str(),
-                                                                "enter" | "space"
-                                                            ) && !event
-                                                                .keystroke
-                                                                .modifiers
-                                                                .modified()
-                                                            {
-                                                                match action {
-                                                                    ErrorAction::ChangeModel => {
-                                                                        picker::open_picker(
-                                                                            &key_owner, window, cx,
-                                                                        );
-                                                                    }
-                                                                    ErrorAction::Retry => {
-                                                                        if let Some(t) =
-                                                                            key_target.as_ref()
-                                                                        {
-                                                                            composer::retry_last(
-                                                                                t, index, window,
-                                                                                cx,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                                cx.stop_propagation();
-                                                            }
-                                                        },
-                                                    )
-                                                    .child(
-                                                        svg()
-                                                            .path(btn_icon)
-                                                            .size(px(tokens::ICON_SIZE_XS))
-                                                            .flex_none()
-                                                            .text_color(theme.muted),
-                                                    )
-                                                    .child(btn_label),
+                                                    }
+                                                }),
                                             ),
                                         )
                                     }),
@@ -1362,8 +1303,6 @@ fn render_timeline_contents(
         .size_full()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
         .on_scroll(move |_: &ScrollEvent, _, cx| {
             let max_y = f32::from(on_scroll_handle.max_offset().y).max(0.0);
             let scroll_top = (-f32::from(on_scroll_handle.offset().y)).clamp(0.0, max_y);
@@ -1379,8 +1318,6 @@ fn render_timeline_contents(
         let scroll_label = strings.text("assistant.scrollToEnd").to_owned();
         let click_scroll = scroll.clone();
         let click_state = timeline_state.clone();
-        let key_scroll = scroll.clone();
-        let key_state = timeline_state.clone();
         let jump = |handle: &ScrollHandle, state: &Entity<TimelineState>, cx: &mut App| {
             let max_y = f32::from(handle.max_offset().y).max(0.0);
             let current_x = handle.offset().x;
@@ -1422,14 +1359,7 @@ fn render_timeline_contents(
                     .on_click(move |_: &ClickEvent, _, cx| {
                         jump(&click_scroll, &click_state, cx);
                     })
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.keystroke.modifiers.modified()
-                        {
-                            cx.stop_propagation();
-                            jump(&key_scroll, &key_state, cx);
-                        }
-                    })
+                    .keeps_press_keys()
                     .child(
                         svg()
                             .path("ph:caret-down")
@@ -1441,36 +1371,33 @@ fn render_timeline_contents(
             )
     });
 
-    crate::ui::vertical_scrollbar(
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(viewport)
-            .children(
-                timeline_state
-                    .read(cx)
-                    .announcement
-                    .clone()
-                    .map(|(index, text)| {
-                        div()
-                            .id(("assistant-reply-status", index))
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size(px(1.))
-                            .overflow_hidden()
-                            .opacity(0.)
-                            .message(Voice::Status, text)
-                    }),
-            )
-            .children(scroll_to_end_pill),
-        scroll,
-    )
-    .into_any_element()
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(crate::ui::scroll_area(viewport, scroll))
+        .children(
+            timeline_state
+                .read(cx)
+                .announcement
+                .clone()
+                .map(|(index, text)| {
+                    div()
+                        .id(("assistant-reply-status", index))
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(1.))
+                        .overflow_hidden()
+                        .opacity(0.)
+                        .message(Voice::Status, text)
+                }),
+        )
+        .children(scroll_to_end_pill)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -2245,7 +2172,7 @@ mod tests {
                 max_y > px(0.),
                 "timeline must overflow vertically for scrollbar test, got max_y={max_y:?}"
             );
-            let thumb: Hsla = rgba(tokens::LIGHT.scrollbar_thumb).into();
+            let thumb: Hsla = gpui::rgba(tokens::LIGHT.scrollbar_thumb).into();
             let has_thumb = window
                 .painted_quads()
                 .iter()

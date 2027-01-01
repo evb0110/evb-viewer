@@ -1275,7 +1275,7 @@ export default {
             highlightColorTitle: 'Markeringskleur',
             underlineColorTitle: 'Onderstrepingskleur',
             strikethroughColorTitle: 'Doorhalingskleur',
-            squigglyColorTitle: 'Kleur van kronkellijn',
+            squigglyColorTitle: 'Kleur van golvende onderstreping',
             textColorTitle: 'Tekstkleur',
             drawingColorTitle: 'Tekenkleur',
             shapeColorTitle: 'Vormkleur',
@@ -1503,6 +1503,7 @@ export default {
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         emptyPages: 'Lege pagina’s: {pages}',
+        doubtfulPages: 'De tekst van deze pagina’s bevat mogelijk fouten ({count}):',
         noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
         noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
         noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',
@@ -2605,10 +2606,6 @@ export default {
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
-        successorDescription:
-            'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
-        successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
         upToDateTitle: 'U bent up-to-date',
         upToDateDescription: 'U hebt al de nieuwste versie ({version}).',
         noNewerVersionDescription: 'Er is geen nieuwere versie beschikbaar.',
@@ -2683,8 +2680,6 @@ export default {
             'Er is intussen een andere versie uitgebracht of geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installDidNotStart:
             'De nieuwe versie is niet gestart, maar uw huidige versie blijft werken: start uw computer opnieuw op en zoek daarna opnieuw naar updates.',
-        copyKept:
-            'Een eerdere overstap naar EVB Viewer heeft een kopie van de app achtergelaten in {path}. Uw huidige versie blijft werken: verplaats die kopie naar een andere map of verwijder deze en zoek daarna opnieuw naar updates.',
         installInterrupted:
             'Een eerdere update is niet voltooid, maar uw huidige versie blijft werken: sluit de app, open deze opnieuw en zoek naar updates.',
         installRestartComputer: 'De update is pas voltooid na opnieuw opstarten: start uw computer opnieuw op en open daarna de app weer.',

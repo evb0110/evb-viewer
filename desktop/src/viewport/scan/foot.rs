@@ -6,13 +6,14 @@
 //! The primary button keeps its exact width and slot across idle, checking, and running
 //! so nothing shifts when cleanup starts or ends.
 use super::{super::Viewer, text};
+use crate::ui::{Button, ButtonLook, Press};
 use crate::{
     jobs::eta,
     ocr::session::fill,
     scan::{
         findings,
-        job::{Layout, PageRecord, Records},
-        settings::{LayoutMode, PageLayout, PageOverride},
+        job::{Layout, Records},
+        settings::{LayoutMode, PageLayout},
     },
     shell::{
         catalog::Strings,
@@ -22,13 +23,13 @@ use crate::{
     },
     ui::{
         self, ControlStates as _, Popover, PopoverAlign, PopoverSide, ProgressBar,
-        ProgressBarVariant, TooltipExt as _, motion, popover, stop_place::StopPlace, tokens,
+        ProgressBarVariant, TooltipExt as _, motion, popover, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, EntityId, FocusHandle, Focusable as _, FontWeight, Hsla,
-    MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative,
-    rgba, svg,
+    MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative, svg,
 };
 
 use std::sync::Arc;
@@ -121,49 +122,6 @@ enum TopBarState {
     },
 }
 
-fn exact_page_delta(
-    own: &PageOverride,
-    layout_mode: LayoutMode,
-    record: Option<&PageRecord>,
-) -> Option<u32> {
-    match own.layout_override {
-        PageLayout::Single | PageLayout::KeepLeft | PageLayout::KeepRight => Some(1),
-        PageLayout::Spread => Some(2),
-        PageLayout::Auto => match layout_mode {
-            LayoutMode::ForceSingle => Some(1),
-            LayoutMode::ForceTwoPage => Some(2),
-            LayoutMode::Auto => match record?.layout {
-                Layout::Spread => Some(2),
-                Layout::Single | Layout::Offcut => Some(1),
-            },
-        },
-    }
-}
-
-/// Single owner for the exact `(input_scans, output_pages)` calculation.
-#[cfg(test)]
-pub(super) fn exact_output_counts_for(
-    total: u32,
-    options: &crate::scan::settings::Options,
-    records: Option<&crate::scan::job::Records>,
-) -> Option<(u32, u32)> {
-    if options.skip_blank_pages || total == 0 {
-        return None;
-    }
-    let mut input_pages: u32 = 0;
-    let mut output_pages: u32 = 0;
-    for page in 1..=total {
-        let own = options.page_ref(page);
-        if own.excluded {
-            continue;
-        }
-        let delta = exact_page_delta(own, options.layout_mode, records.and_then(|r| r.page(page)))?;
-        input_pages += 1;
-        output_pages += delta;
-    }
-    (input_pages > 0).then_some((input_pages, output_pages))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DocSummaryKey {
     document_id: Option<EntityId>,
@@ -182,6 +140,8 @@ struct DocSummaryKey {
 struct DocSummary {
     all_included_pages: usize,
     exact_counts: Option<(u32, u32)>,
+    /// Whether a page is, or may be, cut in two.
+    may_split: bool,
     has_current_records: bool,
     check_failed: bool,
     flagged_pages: Arc<Vec<u32>>,
@@ -481,21 +441,19 @@ impl Viewer {
         let options = &document.scan.options;
         let has_current_records = current.is_some();
         let mut all_included_pages: usize = 0;
-        let mut exact_possible = !options.skip_blank_pages && total > 0;
-        let mut exact_output: u32 = 0;
+        let mut exact_output = (!options.skip_blank_pages).then_some(0);
+        let mut may_split = false;
         let mut flagged_pages = Vec::new();
         for page in 1..=total {
             let own = options.page_ref(page);
             let record = current.as_deref().and_then(|r| r.page(page));
             if !own.excluded {
                 all_included_pages += 1;
-                if exact_possible {
-                    if let Some(delta) = exact_page_delta(own, options.layout_mode, record) {
-                        exact_output += delta;
-                    } else {
-                        exact_possible = false;
-                    }
-                }
+                let halves = findings::output_halves(options.layout_mode, own, record);
+                may_split |= halves.is_none_or(|halves| halves.len() > 1);
+                exact_output = exact_output
+                    .zip(halves)
+                    .map(|(pages, halves)| pages + halves.len() as u32);
             }
             if !own.excluded
                 && let Some(record) = record
@@ -517,11 +475,13 @@ impl Viewer {
                 flagged_pages.push(page);
             }
         }
-        let exact_counts = (exact_possible && all_included_pages > 0)
-            .then_some((all_included_pages as u32, exact_output));
+        let exact_counts = exact_output
+            .filter(|_| all_included_pages > 0)
+            .map(|pages| (all_included_pages as u32, pages));
         let summary = DocSummary {
             all_included_pages,
             exact_counts,
+            may_split,
             has_current_records,
             check_failed,
             flagged_pages: Arc::new(flagged_pages),
@@ -537,6 +497,16 @@ impl Viewer {
     /// Cached 1-based flagged page list shared across the top toolbar and thumbnail rail.
     pub(super) fn scan_flagged_pages(&mut self, cx: &App) -> Arc<Vec<u32>> {
         self.scan_doc_summary(cx).1.flagged_pages
+    }
+
+    /// Whether a page is, or may be, cut in two, so that Reading Order has something to order.
+    pub(super) fn scan_may_split(&mut self, cx: &App) -> bool {
+        self.scan_doc_summary(cx).1.may_split
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan_exact_output_counts(&mut self, cx: &App) -> Option<(u32, u32)> {
+        self.scan_doc_summary(cx).1.exact_counts
     }
 
     fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, ScopeSummary, DisplayedRunScope) {
@@ -571,28 +541,23 @@ impl Viewer {
                 let (current, _, _) = self.scan_preview_plan(cx);
                 let mut valid_count: usize = 0;
                 let mut included_pages = Vec::new();
-                let mut exact_possible = false;
-                let mut exact_output: u32 = 0;
+                let mut exact_output = None;
                 if let Some(shared) = self.shared() {
                     let options = &shared.read(cx).scan.options;
-                    exact_possible = !options.skip_blank_pages;
+                    exact_output = (!options.skip_blank_pages).then_some(0);
                     for &page in self.scan.selected.iter() {
                         if (1..=total).contains(&page) {
                             valid_count += 1;
                             let own = options.page_ref(page);
                             if !own.excluded {
                                 included_pages.push(page);
-                                if exact_possible {
-                                    if let Some(delta) = exact_page_delta(
-                                        own,
+                                exact_output = exact_output
+                                    .zip(findings::output_halves(
                                         options.layout_mode,
+                                        own,
                                         current.as_deref().and_then(|r| r.page(page)),
-                                    ) {
-                                        exact_output += delta;
-                                    } else {
-                                        exact_possible = false;
-                                    }
-                                }
+                                    ))
+                                    .map(|(pages, halves)| pages + halves.len() as u32);
                             }
                         }
                     }
@@ -611,8 +576,9 @@ impl Viewer {
                             selected: true,
                             pages: included_count,
                         },
-                        exact_counts: (exact_possible && included_count > 0)
-                            .then_some((included_count as u32, exact_output)),
+                        exact_counts: exact_output
+                            .filter(|_| included_count > 0)
+                            .map(|pages| (included_count as u32, pages)),
                         selected_included_pages: Some(Arc::new(included_pages)),
                     }
                 } else {
@@ -668,22 +634,12 @@ impl Viewer {
             scope,
         };
         let ui_font = SharedString::from(ui::FONT);
-        let body_sm = px(tokens::TEXT_SIZE_BODY_SM * scale);
         let title_sz = px(tokens::TEXT_SIZE_TITLE_LG * scale);
 
-        let shape_primary = |label: &str, calls: &mut ShapeCounter| -> f32 {
-            tokens::SPACE_6XL * scale * 2.0
-                + tokens::ICON_SIZE_XS * scale
-                + tokens::SPACE_SM * scale
-                + measure_text(
-                    window,
-                    label,
-                    ui_font.clone(),
-                    body_sm,
-                    FontWeight::MEDIUM,
-                    calls,
-                )
-                + 8.0 * scale
+        let button_w = |look, label: &str, icons, calls: &mut ShapeCounter| -> f32 {
+            Button::width(look, icons, scale, |size, weight| {
+                measure_text(window, label, ui_font.clone(), size, weight, calls)
+            })
         };
         let cache = &mut self.scan.toolbar_cache;
         let rebuild = cache
@@ -697,18 +653,7 @@ impl Viewer {
                 SharedString::from(strings.text("scanCleanup.advanced.title").to_owned());
             let stop_label = SharedString::from(strings.text("scanCleanup.stop").to_owned());
             let primary_label = SharedString::from(scope.label(strings));
-            let back_full_w = tokens::SPACE_3XL * scale * 2.0
-                + tokens::CONTROL_ICON_SM * scale
-                + tokens::SPACE_SM * scale
-                + measure_text(
-                    window,
-                    &back_label,
-                    ui_font.clone(),
-                    body_sm,
-                    FontWeight::MEDIUM,
-                    &mut cache.shape_calls,
-                )
-                + 6.0 * scale;
+            let back_full_w = button_w(ButtonLook::Quiet, &back_label, 1, &mut cache.shape_calls);
             let title_w = measure_text(
                 window,
                 &title_text,
@@ -717,26 +662,19 @@ impl Viewer {
                 FontWeight::NORMAL,
                 &mut cache.shape_calls,
             ) + 6.0 * scale;
-            let advanced_w = measure_text(
-                window,
+            let advanced_w = button_w(
+                ButtonLook::Quiet,
                 &advanced_label,
-                ui_font.clone(),
-                body_sm,
-                FontWeight::MEDIUM,
+                0,
                 &mut cache.shape_calls,
-            ) + 2. * tokens::SPACE_3XL * scale
-                + 2.;
-            let primary_btn_w = shape_primary(&primary_label, &mut cache.shape_calls);
-            let stop_btn_w = tokens::SPACE_6XL * scale * 2.0
-                + measure_text(
-                    window,
-                    &stop_label,
-                    ui_font.clone(),
-                    body_sm,
-                    FontWeight::MEDIUM,
-                    &mut cache.shape_calls,
-                )
-                + 8.0 * scale;
+            );
+            let primary_btn_w = button_w(
+                ButtonLook::Primary,
+                &primary_label,
+                1,
+                &mut cache.shape_calls,
+            );
+            let stop_btn_w = button_w(ButtonLook::Outline, &stop_label, 0, &mut cache.shape_calls);
             cache.text = Some(CachedTextWidths {
                 key: style_key,
                 back_label,
@@ -757,7 +695,12 @@ impl Viewer {
         let cached = cache.text.as_mut().expect("cached text widths populated");
         if cached.primary_scope != scope {
             let primary_label = SharedString::from(scope.label(strings));
-            cached.primary_btn_w = shape_primary(&primary_label, &mut cache.shape_calls);
+            cached.primary_btn_w = button_w(
+                ButtonLook::Primary,
+                &primary_label,
+                1,
+                &mut cache.shape_calls,
+            );
             cached.primary_label = primary_label;
             cached.primary_scope = scope;
             cached.last_fit = None;
@@ -974,19 +917,14 @@ impl Viewer {
         }
     }
 
-    /// Commits pending numeric fields, verifies that what the button promises (document,
-    /// generation, total pages, selection revision, scope, and frozen page list) still matches,
-    /// and admits cleanup at once with the just-committed options (or refreshes without starting
-    /// if the set of pages changed).
+    /// Verifies that what the button promises (document, generation, total pages, selection
+    /// revision, scope, and frozen page list) still matches, and starts the cleanup, or
+    /// refreshes without starting if the set of pages changed.
     pub(super) fn scan_start_displayed_run(
         &mut self,
         displayed: &DisplayedRunScope,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.scan_commit_active_numbers(cx);
-        if self.scan_run_in_progress(cx) || self.scan_loading(cx) {
-            return false;
-        }
         let current_doc_id = self.shared().map(gpui::Entity::entity_id);
         let current_generation = self.shared().map_or(0, |shared| shared.read(cx).generation);
         let current_total_pages = self.scan_page_count();
@@ -1017,8 +955,7 @@ impl Viewer {
         } else {
             None
         };
-        self.scan_start_run(frozen_pages, cx);
-        true
+        self.scan_start_run(frozen_pages, cx)
     }
 
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
@@ -1039,9 +976,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = &cx.global::<Settings>().active;
-        let (strings, scale, dark) = (settings.strings.clone(), settings.scale(), settings.dark);
-        let palette = ui::contrast::palette(dark);
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
+        let (strings, scale) = (settings.strings.clone(), Look::of(cx).scale(window));
         let s = |v: f32| px(v * scale);
 
         let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);
@@ -1129,46 +1064,13 @@ impl Viewer {
         }
 
         // Left group: Back + title (when room allows).
-        let back_btn = div()
-            .id("scan-back")
-            .debug_selector(|| "scan-back".into())
-            .role(Role::Button)
-            .aria_label(back_label.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .h(s(tokens::CONTROL_HEIGHT_SM))
-            .when(compact_back, |el| {
-                el.w(s(tokens::CONTROL_HEIGHT_SM))
-                    .app_tooltip(back_label.clone(), "")
-            })
-            .when(!compact_back, |el| {
-                el.px(s(tokens::SPACE_3XL)).gap(s(tokens::SPACE_SM))
-            })
-            .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .text_size(body_sm)
-            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .map(ui::navigation_cursor)
-            .keyboard_control(*theme)
-            .control_states(theme.bar, false)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        let back_btn = Button::quiet("scan-back", back_label, *theme, scale)
+            .icon("ph:caret-left")
+            .icon_only(compact_back)
+            .navigates()
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                 viewer.close_scan(window, cx);
-            }))
-            .child(
-                svg()
-                    .path("ph:caret-left")
-                    .size(s(tokens::CONTROL_ICON_SM))
-                    .flex_none()
-                    .text_color(theme.muted),
-            )
-            .when(!compact_back, |el| el.child(back_label));
+            }));
 
         // Compact error indicator + popover + assertive live region when the middle slot
         // collapses at narrow widths, so active errors and Retry/Dismiss never disappear.
@@ -1227,69 +1129,24 @@ impl Viewer {
                     );
 
                 let close_popover = error_popover.clone();
-                let action_btn: AnyElement = if let Some(token) = failure_token {
+                let action_btn = if let Some(token) = failure_token {
                     let close_label = SharedString::from(strings.text("common.close").to_owned());
-                    div()
-                        .id("scan-dismiss-error")
-                        .debug_selector(|| "scan-dismiss-error".into())
-                        .role(Role::Button)
-                        .aria_label(close_label.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(s(tokens::CONTROL_HEIGHT_XS))
-                        .px(s(tokens::SPACE_5XL))
-                        .rounded(s(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.strong_border)
-                        .bg(theme.chrome)
-                        .text_size(body_sm)
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.strong)
-                        .whitespace_nowrap()
-                        .map(ui::navigation_cursor)
-                        .keyboard_control(*theme)
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    Button::outline("scan-dismiss-error", close_label, *theme, scale)
+                        .small()
                         .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
                             close_popover.update(cx, |pop, cx| pop.close(false, window, cx));
                             viewer.scan_action_pressed(event, window, cx);
                             viewer.scan_dismiss_failure(token, cx);
                         }))
-                        .child(close_label)
-                        .into_any_element()
                 } else {
                     let retry_label = SharedString::from(strings.text("common.retry").to_owned());
-                    div()
-                        .id("scan-retry")
-                        .debug_selector(|| "scan-retry".into())
-                        .role(Role::Button)
-                        .aria_label(retry_label.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(s(tokens::CONTROL_HEIGHT_XS))
-                        .px(s(tokens::SPACE_5XL))
-                        .rounded(s(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.primary)
-                        .bg(theme.primary)
-                        .text_size(body_sm)
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg)
-                        .whitespace_nowrap()
-                        .map(ui::navigation_cursor)
-                        .keyboard_control(*theme)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    Button::primary("scan-retry", retry_label, *theme, scale)
+                        .small()
                         .on_click(cx.listener(move |viewer, event, window, cx| {
                             close_popover.update(cx, |pop, cx| pop.close(false, window, cx));
                             viewer.scan_action_pressed(event, window, cx);
                             viewer.scan_retry_detection(cx);
                         }))
-                        .child(retry_label)
-                        .into_any_element()
                 };
 
                 let popover_body = div()
@@ -1380,6 +1237,7 @@ impl Viewer {
                 .app_tooltip(full, "")
                 .child(words)
         };
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let middle_action = |id: &'static str, words: String| {
             div()
                 .id(id)
@@ -1630,25 +1488,8 @@ impl Viewer {
 
         let advanced_open =
             self.scan.advanced_open && self.scan.settings_tab == super::SettingsTab::Document;
-        let advanced = div()
-            .id("scan-advanced")
-            .debug_selector(|| "scan-advanced".into())
-            .role(Role::Button)
-            .aria_label(advanced_label.clone())
-            .aria_expanded(advanced_open)
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(s(tokens::CONTROL_HEIGHT_SM))
-            .px(s(tokens::SPACE_3XL))
-            .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
-            .text_size(body_sm)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .map(ui::navigation_cursor)
-            .keyboard_control(*theme)
-            .control_states(theme.bar, advanced_open)
+        let advanced = Button::quiet("scan-advanced", advanced_label, *theme, scale)
+            .opens(advanced_open)
             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                 if viewer.scan.settings_tab == super::SettingsTab::Page {
                     viewer.scan_done(cx);
@@ -1657,175 +1498,69 @@ impl Viewer {
                 }
                 viewer.scan.advanced_open = !viewer.scan.advanced_open;
                 cx.notify();
-            }))
-            .child(advanced_label);
+            }));
 
-        let compact_primary_label = SharedString::from(strings.format_uint(scope.pages as u64));
-        let action_px = if compact_action {
-            s(tokens::SPACE_3XL)
-        } else {
-            s(tokens::SPACE_6XL)
+        let (primary, stop, cancel) = (
+            if compact_action {
+                SharedString::from(strings.format_uint(scope.pages as u64))
+            } else {
+                primary_label.clone()
+            },
+            stop_label,
+            strings.text("scanCleanup.cancel").to_owned(),
+        );
+        let run = |id| Button::primary(id, primary.clone(), *theme, scale).icon("ph:play");
+        let stop = |id| {
+            Button::outline(id, stop.clone(), *theme, scale)
+                .icon(compact_action.then_some("ph:stop"))
+                .icon_only(compact_action)
         };
-        let action_gap = if compact_action {
-            s(tokens::SPACE_XS)
-        } else {
-            s(tokens::SPACE_SM)
-        };
-        let action_sizer = |icon: Option<&'static str>, label: Option<SharedString>| {
-            div()
-                .col_start(1)
-                .row_start(1)
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_w(s(tokens::CONTROL_HEIGHT_SM))
-                .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(action_px)
-                .gap(action_gap)
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .text_size(body_sm)
-                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .invisible()
-                .when_some(icon, |el, icon| {
-                    el.child(svg().path(icon).size(s(tokens::ICON_SIZE_XS)).flex_none())
-                })
-                .when_some(label, |el, label| el.child(label))
-        };
-
-        let action_button: AnyElement = if let TopBarState::Running { serial, .. } = state {
-            let cancel = strings.text("scanCleanup.cancel").to_owned();
-            div()
-                .col_start(1)
-                .row_start(1)
-                .id("scan-stoprun")
-                .debug_selector(|| "scan-stoprun".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(cancel.clone()))
-                .when(compact_action, |el| el.app_tooltip(cancel.clone(), ""))
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .min_w(s(tokens::CONTROL_HEIGHT_SM))
-                .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(action_px)
-                .rounded(s(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(theme.strong_border)
-                .bg(theme.chrome)
-                .text_size(body_sm)
-                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.strong)
-                .whitespace_nowrap()
-                .keyboard_control(*theme)
-                .control_states(theme.raised, false)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        // Both hold the place, so the bar does not move when one follows the other.
+        let hold = |button: Button| div().col_start(1).row_start(1).flex().child(button.place());
+        let (held_primary, held_stop) =
+            (hold(run("scan-run-place")), hold(stop("scan-stop-place")));
+        let action_button = if let TopBarState::Running { serial, .. } = state {
+            stop("scan-stoprun")
+                .aria_label(cancel.clone())
+                .when(compact_action, |button| button.tooltip(cancel))
+                .stops(true)
                 .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
                     viewer.scan_action_pressed(event, window, cx);
                     viewer.scan_stop_run(serial, cx);
                 }))
-                .when(compact_action, |el| {
-                    el.child(
-                        svg()
-                            .path("ph:stop")
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(theme.strong),
-                    )
-                })
-                .when(!compact_action, |el| el.child(stop_label.clone()))
-                .child(StopPlace)
-                .into_any_element()
         } else {
             let ready = scope.pages > 0
                 && !loading
                 && !self
                     .shared()
                     .is_some_and(|d| d.read(cx).scan_verification_failed());
-            let hover = theme.primary.opacity(0.90);
-            let copy_hint = strings.text("scanCleanup.start.copy").to_owned();
+            let copy_hint = strings.text("scanCleanup.start.copy");
             let displayed = displayed_scope;
-            div()
-                .col_start(1)
-                .row_start(1)
-                .id("scan-run-button")
-                .debug_selector(|| "scan-cleanup".into())
-                .role(Role::Button)
+            run("scan-run-button")
                 .aria_label(primary_label.clone())
-                .when(compact_action, |el| {
-                    el.app_tooltip_with(
-                        primary_label.clone(),
-                        "",
-                        copy_hint.clone(),
-                        ui::TOOLTIP_DELAY,
-                    )
-                })
-                .when(!compact_action, |el| el.app_tooltip(copy_hint, ""))
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .min_w(s(tokens::CONTROL_HEIGHT_SM))
-                .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(action_px)
-                .gap(action_gap)
-                .rounded(s(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(theme.primary)
-                .bg(theme.primary)
-                .text_color(primary_fg)
-                .text_size(body_sm)
-                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .when(ready, |el| {
-                    el.keyboard_control(*theme)
-                        .hover(move |style| style.bg(hover))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, event, window, cx| {
-                            if viewer.scan_start_displayed_run(&displayed, cx) {
-                                viewer.scan_action_pressed(event, window, cx);
-                            }
-                        }))
-                })
-                .when(!ready, |el| {
-                    el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .child(
-                    svg()
-                        .path("ph:play")
-                        .size(s(tokens::ICON_SIZE_XS))
-                        .flex_none()
-                        .text_color(primary_fg),
-                )
-                .child(if compact_action {
-                    compact_primary_label.clone()
+                .tooltip(if compact_action {
+                    format!("{primary_label}. {copy_hint}")
                 } else {
-                    primary_label.clone()
+                    copy_hint.to_owned()
                 })
-                .into_any_element()
-        };
+                .press(Press::when(
+                    ready,
+                    cx.listener(move |viewer, event, window, cx| {
+                        if viewer.scan_start_displayed_run(&displayed, cx) {
+                            viewer.scan_action_pressed(event, window, cx);
+                        }
+                    }),
+                ))
+        }
+        .wide();
 
         let action_slot = div()
             .grid()
             .grid_cols(1)
             .flex_none()
-            .child(if compact_action {
-                action_sizer(Some("ph:play"), Some(compact_primary_label))
-            } else {
-                action_sizer(Some("ph:play"), Some(primary_label))
-            })
-            .child(if compact_action {
-                action_sizer(Some("ph:stop"), None)
-            } else {
-                action_sizer(None, Some(stop_label))
-            })
-            .child(action_button);
+            .child(held_primary)
+            .child(held_stop)
+            .child(div().col_start(1).row_start(1).child(action_button));
 
         let right_group = div()
             .flex()

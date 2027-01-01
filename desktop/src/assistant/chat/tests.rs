@@ -1096,11 +1096,33 @@ fn a_codex_error_before_a_refused_start_is_not_charged_to_the_next_turn() {
 }
 
 #[test]
+fn provider_protocol_failures_reach_the_conversation() {
+    let late = "exec 1>&-; sleep 0.1; echo delayed >&2";
+    for (driver, output, expected) in [
+        (Driver::Pi, "echo broken", "malformed output"),
+        (Driver::Pi, late, "delayed"),
+        (Driver::Codex, late, "delayed"),
+    ] {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let mut cli = instance(driver.id(), driver);
+        let path = rig.profile.path().join("cli");
+        providers::double::script(&path, &format!("#!/bin/sh\nread -r request\n{output}\n"));
+        cli.binary_path = Some(path);
+        rig.send_text(&key, &cli, "go");
+        rig.settle(&key);
+        let message = rig.last(&key);
+        rig.chats.shutdown();
+        assert!(message.contains(expected), "{driver:?}: {message}");
+    }
+}
+
+#[test]
 fn provider_failures_are_reported_and_leave_no_process() {
     let _ = fake_provider();
     let cases: &[(Driver, &str, &str)] = &[
-        (Driver::Codex, "login", "codex login"),
-        (Driver::Claude, "login", "sign in"),
+        (Driver::Claude, "login", "fake-provider"),
+        (Driver::Codex, "login", "fake-provider"),
         (Driver::Codex, "malformed", "malformed output"),
         (Driver::Claude, "malformed", "malformed output"),
         (Driver::Codex, "exit", "exited"),
@@ -1112,15 +1134,11 @@ fn provider_failures_are_reported_and_leave_no_process() {
     for (driver, behavior, expected) in cases {
         let mut rig = rig(behavior);
         let key = rig.key(driver.id(), "tab-a");
-        rig.chats
-            .send(
-                &key,
-                &instance(driver.id(), *driver),
-                1,
-                rig.guard("tab-a"),
-                say("go", None),
-            )
-            .unwrap();
+        let mut cli = instance(driver.id(), *driver);
+        if *behavior == "login" {
+            cli.home_path = Some(rig.profile.path().join("account"));
+        }
+        rig.send_text(&key, &cli, "go");
         rig.settle(&key);
         let conversation = rig.chats.get(&key).unwrap();
         assert!(
@@ -1131,6 +1149,23 @@ fn provider_failures_are_reported_and_leave_no_process() {
             "{driver:?} {behavior}: {:?}",
             conversation.messages
         );
+        if *behavior == "login" {
+            let strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language("es"));
+            let notice = conversation
+                .messages
+                .last()
+                .unwrap()
+                .notice
+                .as_ref()
+                .unwrap();
+            let translated = notice.render(&strings);
+            assert_ne!(translated, notice.english());
+            assert!(
+                translated.contains("account") && translated.contains(expected),
+                "{translated}"
+            );
+        }
         // Wait for the exit event, then check that every process is gone.
         rig.pump(|c| {
             c.conversations.values().all(|c| c.process_id().is_none())

@@ -2,20 +2,17 @@
 //! standard About panel). Compiled on all platforms so its layout, lifecycle,
 //! and accessibility stay verified everywhere.
 
+use crate::ui::Button;
 use crate::{
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl, Theme},
-    },
-    ui::{
-        self, Badge, BadgeSize, BadgeTone, BadgeVariant, ControlStates as _, Heading as _, tokens,
-    },
+    shell::{settings::Settings, theme::Theme},
+    ui::{self, Badge, BadgeSize, BadgeTone, BadgeVariant, Heading as _, tokens},
     version,
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role, Subscription,
-    Window, div, img, prelude::*, px, relative,
+    App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role, Subscription, Window,
+    div, img, prelude::*, px, relative,
 };
 use std::sync::{Arc, OnceLock};
 
@@ -84,14 +81,16 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<gpui::WindowHandle<A
     use crate::ui::chrome::Frame;
     use gpui::{Bounds, SharedString, WindowBounds, WindowOptions, point, size};
     let active = &cx.global::<Settings>().active;
-    let scale = active.scale();
     let title: SharedString = active.strings.text("menu.about").to_owned().into();
+    let front = session::front(cx).and_then(|handle| {
+        let facts = |window: &Window, cx: &App| (window.display(cx), window.scale_factor());
+        handle.update(cx, |_, window, cx| facts(window, cx)).ok()
+    });
+    let (display, factor) = front.unwrap_or((None, 1.));
+    let scale = Look::of(cx).scale_at(factor);
     let width = px((ABOUT_WIDTH * scale).round());
     let height = px((ABOUT_HEIGHT * scale).round());
-    let display = session::front(cx)
-        .and_then(|handle| handle.update(cx, |_, window, cx| window.display(cx)).ok())
-        .flatten()
-        .or_else(|| cx.primary_display());
+    let display = display.or_else(|| cx.primary_display());
     let visible = display
         .as_ref()
         .map(|d| d.visible_bounds())
@@ -118,10 +117,10 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<gpui::WindowHandle<A
 }
 
 impl gpui::Render for AboutWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let s = |v: f32| px(v * scale);
         let strings = &active.strings;
 
@@ -168,71 +167,18 @@ impl gpui::Render for AboutWindow {
                 )
             });
 
-        let acknowledgements_button = div()
-            .id("about-window-acknowledgements")
-            .debug_selector(|| "about-window-acknowledgements".into())
-            .role(Role::Button)
-            .aria_label(acknowledgements_label.clone())
-            .track_focus(&self.acknowledgements_focus)
-            .keyboard_control(theme)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(s(tokens::CONTROL_HEIGHT_SM))
-            .px(s(tokens::SPACE_6XL))
-            .rounded(s(tokens::CONTROL_RADIUS))
-            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .control_states(theme.raised, false)
-            .on_click(|_: &ClickEvent, _, cx| {
-                session::show_acknowledgements(cx);
-            })
-            .on_key_down(|event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                    && !event.is_held
-                {
-                    cx.stop_propagation();
-                    session::show_acknowledgements(cx);
-                }
-            })
-            .child(acknowledgements_label);
+        let acknowledgements_button = Button::quiet(
+            "about-window-acknowledgements",
+            acknowledgements_label,
+            theme,
+            scale,
+        )
+        .focus_handle(&self.acknowledgements_focus)
+        .on_click(|_, _, cx| session::show_acknowledgements(cx));
 
-        let close_button = div()
-            .id("about-window-close")
-            .debug_selector(|| "about-window-close".into())
-            .role(Role::Button)
-            .aria_label(close_label.clone())
-            .track_focus(&self.close_focus)
-            .keyboard_control(theme)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(s(tokens::CONTROL_HEIGHT_SM))
-            .px(s(tokens::SPACE_8XL))
-            .rounded(s(tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.elevated)
-            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .control_states(theme.raised, false)
-            .on_click(|_: &ClickEvent, window, _| {
-                window.remove_window();
-            })
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                    && !event.is_held
-                {
-                    cx.stop_propagation();
-                    window.remove_window();
-                }
-            })
-            .child(close_label);
+        let close_button = Button::outline("about-window-close", close_label, theme, scale)
+            .focus_handle(&self.close_focus)
+            .on_click(|_, window, _| window.remove_window());
 
         div()
             .id("about-window")

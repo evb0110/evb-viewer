@@ -3,7 +3,7 @@
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::Button;
 use crate::{
     engine::Error,
     jobs::{self, Ran, Stop, eta, files},
@@ -18,14 +18,14 @@ use crate::{
         catalog::{Command, Strings},
         commands::Action,
         settings::Settings,
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
     workspace::close::{Job, JobKind},
 };
+use evb_ui::Look;
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
-    Window, div, point, prelude::*, px, rgba, svg,
+    AnyElement, BoxShadow, ClickEvent, Context, Task, Window, div, point, prelude::*, px, rgba, svg,
 };
 use std::{
     path::{Path, PathBuf},
@@ -54,6 +54,20 @@ pub struct ExportOutcome {
     reveal: Option<PathBuf>,
 }
 
+impl ExportOutcome {
+    fn plain(line: String, warn: bool) -> Self {
+        Self {
+            seq: next_export_outcome_seq(),
+            line,
+            warn,
+            description: None,
+            detail: None,
+            retry: None,
+            reveal: None,
+        }
+    }
+}
+
 const DJVU_BANNER_MAX_WIDTH: f32 = 864.0;
 const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 
@@ -70,11 +84,11 @@ pub(super) struct Export {
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<serde_json::Value, String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
-    print_warning: Option<(String, String)>,
+    print_warning: Option<(u64, String, String)>,
     /// Per-open-document dismiss state for the floating DjVu banner.
     djvu_banner_dismissed: bool,
     /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
-    _task: Option<Task<()>>,
+    pub(super) _task: Option<Task<()>>,
 }
 
 enum Running {
@@ -84,7 +98,7 @@ enum Running {
     /// The total is zero for a single file.
     Attachments(Stop),
     /// Only the read-only destination check can be abandoned immediately.
-    Choosing(Stop, output::Format, futures::future::AbortHandle),
+    Choosing(Stop, Option<output::Format>, futures::future::AbortHandle),
     Engine(Stop, output::Format),
     PreparingPrint(Stop, files::Cancel),
     SystemPrint(Option<Stop>),
@@ -321,6 +335,92 @@ impl Viewer {
         wait
     }
 
+    /// Only the read-only approval may be abandoned while its drive still holds the call.
+    pub(super) fn choose_destination<T, F>(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        format: Option<output::Format>,
+        count: u32,
+        check: F,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<T>, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(PathBuf, SystemTime, &Strings) -> T + Send + 'static,
+    {
+        use crate::store::reach;
+        self.controls.set_picker(true);
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let response = cx.prompt_for_new_path(folder, Some(name));
+        cx.spawn(async move |viewer, cx| {
+            let answer = response.await;
+            let closed = SystemTime::now();
+            let picked = viewer.update(cx, |viewer, cx| {
+                viewer.controls.set_picker(false);
+                cx.notify();
+                let path = match answer {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return Ok(None),
+                    _ => return Err(strings.text("errors.export.writeFailed").to_owned()),
+                };
+                let (abort, registration) = futures::future::AbortHandle::new_pair();
+                let check = Running::Choosing(Stop::default(), format, abort);
+                viewer.export.running = Some((check, 0, count));
+                viewer.export.estimate = None;
+                viewer.export.outcome = None;
+                viewer.export.last_result = None;
+                Ok(Some((path, registration)))
+            });
+            let Some((path, registration)) = picked.unwrap_or(Ok(None))? else {
+                return Ok(None);
+            };
+            let words = strings.clone();
+            let drive = path.clone();
+            let work = files::run(path.clone(), cx.background_executor(), move || {
+                reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
+                    check(path, closed, &words)
+                })
+                .ok_or(drive)
+            });
+            match futures::future::Abortable::new(work, registration).await {
+                Ok(Ok(answer)) => Ok(Some(answer)),
+                Err(_) => Ok(None),
+                Ok(Err(path)) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    Err(strings
+                        .text("errors.workspace.driveSilentFileDescription")
+                        .replace("{fileName}", &format!("\u{2068}{file}\u{2069}")))
+                }
+            }
+        })
+    }
+
+    pub(super) fn finish_choice<T>(
+        &mut self,
+        owner: u64,
+        choice: Result<Option<T>, String>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Stop, T)> {
+        cx.notify();
+        let stop = match self.export.running.take() {
+            Some((Running::Choosing(stop, ..), ..)) if !stop.stopped() => Some(stop),
+            None => None,
+            _ => return None,
+        };
+        if self.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+            return None;
+        }
+        match choice {
+            Ok(answer) => stop.zip(answer),
+            Err(line) => {
+                self.export.last_result = Some(Err(line.clone()));
+                self.export.outcome = Some(ExportOutcome::plain(line, true));
+                None
+            }
+        }
+    }
+
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
     /// chosen on the bytes of `generation` (§7 DOCX page scope).
     pub(super) fn export_docx_pages(
@@ -351,10 +451,6 @@ impl Viewer {
         let selected_count = pages.len() as u32;
         let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
-        let destination = cx.prompt_for_new_path(&directory, Some(&name));
-        self.controls.set_picker(true);
-        self.export.outcome = None;
-        self.export.last_result = None;
         let request = Request {
             source,
             pages: Some(pages),
@@ -362,49 +458,31 @@ impl Viewer {
             fallback_rtl,
         };
         let strings = cx.global::<Settings>().active.strings.clone();
+        let choice = self.choose_destination(
+            &directory,
+            &name,
+            None,
+            selected_count,
+            move |path, closed, words| {
+                let chosen = request
+                    .choose(&path, words)
+                    .and_then(|chosen| output::in_time(&path, closed, words).map(|()| chosen));
+                (request, path, chosen)
+            },
+            cx,
+        );
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
-            let choice = destination.await;
-            let closed = SystemTime::now();
-            let stop = Stop::default();
-            let (choice, request) = match choice {
-                Ok(Ok(Some(path))) => {
-                    let words = strings.clone();
-                    // The drive can take its time to tell what is there.
-                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        let chosen = request.choose(&path, &words);
-                        let chosen = chosen.and_then(|chosen| {
-                            output::in_time(&path, closed, &words).map(|()| chosen)
-                        });
-                        ((chosen, path), request)
-                    });
-                    let (chosen, request) = chosen.await;
-                    (Ok(Some(chosen)), request)
-                }
-                Ok(Ok(None)) => (Ok(None), request),
-                _ => (Err(()), request),
-            };
-            let Ok(Some((path, chosen))) = viewer.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
-                cx.notify();
-                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
-                    return None;
-                }
-                let (chosen, path) = match choice {
-                    Ok(Some(chosen)) => chosen,
-                    Ok(None) => return None,
-                    Err(()) => {
-                        viewer.open_error("errors.ocr.exportDocx", None, cx);
-                        return None;
-                    }
-                };
+            let choice = choice.await;
+            let Ok(Some((stop, (request, path, chosen)))) = viewer.update(cx, |viewer, cx| {
+                let approved = viewer.finish_choice(owner, choice, cx)?;
                 if !viewer.targets_current(generation, cx) {
                     return None;
                 }
-                viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
-                viewer.export.outcome = None;
+                viewer.export.running =
+                    Some((Running::Docx(approved.0.clone()), 0, selected_count));
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
-                Some((path, chosen))
+                Some(approved)
             }) else {
                 return;
             };
@@ -465,13 +543,8 @@ impl Viewer {
                         )
                     }
                     Ok(Outcome::Saved { unavailable, .. }) => {
-                        let pages: Vec<String> =
-                            unavailable.iter().take(5).map(u32::to_string).collect();
-                        let more = unavailable.len() > 5;
-                        let mut listed = pages.join(", ");
-                        if more {
-                            listed.push('…');
-                        }
+                        let listed =
+                            crate::page_range::listed_of(&unavailable, unavailable.len(), strings);
                         (
                             "partial",
                             Some((
@@ -560,15 +633,7 @@ impl Viewer {
         line: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: line.into(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(line.into(), false));
         cx.notify();
     }
 
@@ -610,7 +675,10 @@ impl Viewer {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Annotations(_) => "sidebar.annotations",
                 Running::Attachments(_) => "sidebar.savingAttachments",
-                Running::Choosing(_, format, _) | Running::Engine(_, format) => format.status(),
+                Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => {
+                    format.status()
+                }
+                Running::Choosing(_, None, _) => "pageOps.operationInProgress",
                 Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
@@ -718,7 +786,6 @@ impl Viewer {
                             let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
-                    .soft()
                     .icon("ph:arrow-square-out"),
                 );
             }
@@ -759,7 +826,8 @@ impl Viewer {
         viewer: &gpui::Entity<Viewer>,
     ) -> Option<crate::ui::ToastItem> {
         use crate::ui::{ToastItem, ToastLifetime, ToastTone};
-        let (title, description) = self.export.print_warning.as_ref()?;
+        let (seq, title, description) = self.export.print_warning.as_ref()?;
+        let seq = *seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
         Some(
@@ -770,16 +838,31 @@ impl Viewer {
             )
             .description(description.clone())
             .lifetime(ToastLifetime::Default)
+            .revision(seq)
             .on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    viewer.export.print_warning = None;
-                    cx.notify();
+                    if viewer
+                        .export
+                        .print_warning
+                        .as_ref()
+                        .is_some_and(|(s, _, _)| *s == seq)
+                    {
+                        viewer.export.print_warning = None;
+                        cx.notify();
+                    }
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    viewer.export.print_warning = None;
-                    cx.notify();
+                    if viewer
+                        .export
+                        .print_warning
+                        .as_ref()
+                        .is_some_and(|(s, _, _)| *s == seq)
+                    {
+                        viewer.export.print_warning = None;
+                        cx.notify();
+                    }
                 });
             }),
         )
@@ -838,13 +921,11 @@ pub(super) fn print_warning_copy(prepared: &output::Prepared, cx: &gpui::App) ->
     let title = strings.text("print.omittedAnnotationsTitle").to_owned();
     let mut description = strings.count("print.omittedAnnotationsDescription", count);
     if !prepared.warnings.is_empty() {
-        let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
-        pages.sort_unstable();
-        pages.dedup();
-        let list: Vec<String> = pages.iter().map(u32::to_string).collect();
+        let pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
+        let list = crate::page_range::listed(&pages, usize::MAX, strings).0;
         let page_label = strings
             .text("print.fileNamePages")
-            .replace("{pages}", &list.join(", "));
+            .replace("{pages}", &list);
         description.push_str(" (");
         description.push_str(&page_label);
         description.push(')');
@@ -862,7 +943,7 @@ impl Viewer {
     fn pdf_progress(&self) -> Option<(u32, u32)> {
         match &self.export.running {
             Some((
-                Running::Choosing(_, output::Format::Pdf, _)
+                Running::Choosing(_, Some(output::Format::Pdf), _)
                 | Running::Engine(_, output::Format::Pdf),
                 done,
                 total,
@@ -906,8 +987,9 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let palette = crate::ui::contrast::palette(active.dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let shadows: Vec<BoxShadow> = palette
             .shadow_popup
             .iter()
@@ -946,28 +1028,12 @@ impl Viewer {
                 }
             })
             .child(
-                div()
-                    .id("djvu-banner-convert")
-                    .debug_selector(|| "djvu-banner-convert".into())
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .flex_none()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .h(px(tokens::CONTROL_HEIGHT_XS * scale))
-                    .flex()
-                    .items_center()
-                    .text_size(px(tokens::FONT_SIZE_XS * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.primary)
-                    .whitespace_nowrap()
-                    .control_states(theme.bar, true)
-                    .aria_label(SharedString::from(action_label.clone()))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                Button::outline("djvu-banner-convert", action_label, theme, scale)
+                    .small()
+                    .truncated()
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
-                    }))
-                    .child(action_label),
+                    })),
             );
 
         let dismiss_btn = div()
@@ -1105,7 +1171,6 @@ impl Viewer {
         let (done, total) = self.pdf_progress()?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
         let title = if self
             .document
             .as_ref()
@@ -1122,6 +1187,7 @@ impl Viewer {
         let cancel = active.strings.text("common.cancel").to_owned();
         let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
         let count = eta::with_time(format!("{done}/{total}"), left, &active.strings);
+        let label = title.clone();
         let fill = ((done as f32) / (total.max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
@@ -1131,21 +1197,7 @@ impl Viewer {
                 .button(DialogButton::secondary(cancel, move |_, cx| {
                     let _ = viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
                 }))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6. * scale))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme.border)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(fill))
-                                .rounded_full()
-                                .bg(theme.primary),
-                        ),
-                )
+                .child(ui::ProgressBar::new("conversion-progress", label).value(Some(fill)))
                 .child(
                     div()
                         .text_color(theme.muted)
@@ -1320,82 +1372,44 @@ impl Viewer {
         if (layout.is_some() || format == output::Format::Pdf) && self.pane_visible {
             window.focus(&self.focus, cx);
         }
-        let stop = Stop::default();
-        let (abort, registration) = futures::future::AbortHandle::new_pair();
-        self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
-        self.export.estimate = None;
-        self.export.outcome = None;
-        self.export.last_result = None;
         let strings = cx.global::<Settings>().active.strings.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let response = cx.prompt_for_new_path(&folder, Some(&name));
+        let choice = self.choose_destination(
+            &folder,
+            &name,
+            Some(format),
+            count,
+            move |path, closed, words| {
+                let chosen = if let Some(layout) = layout {
+                    source
+                        .choose_copy(closed, path, words)
+                        .map(|copy| output::Chosen::Layout(copy, layout))
+                        .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
+                } else {
+                    request
+                        .choose(&source, &path, words)
+                        .and_then(|chosen| output::in_time(&path, closed, words).map(|()| chosen))
+                };
+                (chosen, source, request)
+            },
+            cx,
+        );
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
-            let response = response.await;
-            let closed = SystemTime::now();
-            let choice = match response {
-                Ok(Ok(Some(path))) if !stop.stopped() => {
-                    let words = strings.clone();
-                    let drive = path.clone();
-                    let check = files::run(path.clone(), cx.background_executor(), move || {
-                        use crate::store::reach;
-                        reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
-                            let chosen = if let Some(layout) = layout {
-                                source.choose_copy(closed, path, &words)
-                                    .map(|copy| output::Chosen::Layout(copy, layout))
-                                    .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
-                            } else {
-                                request.choose(&source, &path, &words).and_then(|chosen| {
-                                    output::in_time(&path, closed, &words).map(|()| chosen)
-                                })
-                            };
-                            (chosen, source, request)
-                        }).ok_or(drive)
-                    });
-                    match futures::future::Abortable::new(check, registration).await {
-                        Ok(answer) => answer.map(Some).map_err(|path| {
-                            let file = path.file_name().unwrap_or_default().to_string_lossy();
-                            strings.text("errors.workspace.driveSilentFileDescription")
-                                .replace("{fileName}", &format!("\u{2068}{file}\u{2069}"))
-                        }),
-                        Err(_) => Ok(None),
-                    }
+            let choice = choice.await;
+            let Ok(Some((stop, (chosen, source, request)))) = viewer.update_in(cx, |viewer, window, cx| {
+                let choice = if matches!(choice, Ok(Some(_))) && layout.is_some() && revision != viewer.pdf_revision(cx) {
+                    Err(strings.text("errors.export.documentChanged").to_owned())
+                } else { choice };
+                if let Some(approved) = viewer.finish_choice(owner, choice, cx)
+                    && viewer.targets_current(generation, cx) {
+                    let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
+                    viewer.export.running = Some((Running::Engine(approved.0.clone(), format), 0, total));
+                    viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
+                    return Some(approved);
                 }
-                Ok(Ok(_)) => Ok(None),
-                _ => Err(strings.text("errors.export.writeFailed").to_owned()),
-            };
-            let Ok(Some((chosen, source, request))) = viewer.update_in(cx, |viewer, window, cx| {
-                cx.notify();
-                if !stop.stopped() && viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
-                    let problem = match choice {
-                        Ok(Some(_)) if layout.is_some() && revision != viewer.pdf_revision(cx) => {
-                            Some(strings.text("errors.export.documentChanged").to_owned())
-                        }
-                        Ok(Some(approved)) if viewer.targets_current(generation, cx) => {
-                            let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
-                            viewer.export.running = Some((Running::Engine(stop.clone(), format), 0, total));
-                            viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
-                            return Some(approved);
-                        }
-                        Err(message) => Some(message),
-                        Ok(_) => None,
-                    };
-                    if let Some(line) = problem {
-                        viewer.export.last_result = Some(Err(line.clone()));
-                        viewer.export.outcome = Some(ExportOutcome {
-                            seq: next_export_outcome_seq(),
-                            line,
-                            description: None,
-                            detail: None,
-                            warn: true,
-                            retry: None,
-                            reveal: None,
-                        });
-                    }
-                }
-                viewer.export.running = None;
                 viewer.finish_pdf(attempt, true, window, cx);
                 None
             }) else { return };
@@ -1674,7 +1688,8 @@ impl Viewer {
             return None;
         }
         if prepared.omitted > 0 || !prepared.warnings.is_empty() {
-            self.export.print_warning = Some(print_warning_copy(&prepared, cx));
+            let (title, description) = print_warning_copy(&prepared, cx);
+            self.export.print_warning = Some((next_export_outcome_seq(), title, description));
             cx.notify();
         }
         Some(prepared)
@@ -1739,20 +1754,13 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("print.cancelled")
-                .to_owned(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        let line = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("print.cancelled")
+            .to_owned();
+        self.export.outcome = Some(ExportOutcome::plain(line, false));
         cx.notify();
     }
 
@@ -1773,15 +1781,7 @@ impl Viewer {
                 .text(crate::shell::catalog::file_error_key(&error).unwrap_or("print.failed"))
                 .to_owned(),
         };
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: message,
-            warn: true,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(message, true));
         cx.notify();
     }
 }
@@ -2409,6 +2409,12 @@ mod tests {
                         node["aria"]["role"] == "Dialog" && node["aria"]["label"] == name
                     }),
                     "missing progress dialog {name}"
+                );
+                assert!(
+                    ui::a11y_nodes(window).values().any(|node| {
+                        node["aria"]["role"] == "ProgressIndicator" && node["aria"]["label"] == name
+                    }),
+                    "the progress is not told"
                 );
             });
         }
@@ -3825,17 +3831,68 @@ fn print_failure_uses_localized_title_without_engine_prose(cx: &mut gpui::TestAp
     });
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn stale_print_warning_expiry_does_not_clear_newer_warning(cx: &mut gpui::TestAppContext) {
+    let (dir, view, visual) = crate::viewport::tab::tests::editable_tab("print-warning-seq", cx);
+    let first = visual.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.export.print_warning = Some((
+                next_export_outcome_seq(),
+                "First warning".into(),
+                "Page 1".into(),
+            ));
+            viewer.print_warning_toast("t", &cx.entity()).unwrap()
+        })
+    });
+    let second = visual.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.export.print_warning = Some((
+                next_export_outcome_seq(),
+                "Second warning".into(),
+                "Page 2".into(),
+            ));
+            viewer.print_warning_toast("t", &cx.entity()).unwrap()
+        })
+    });
+    assert_ne!(
+        first.revision, second.revision,
+        "each print warning must carry its own revision"
+    );
+
+    visual.update(|window, cx| {
+        (first.on_expire.expect("on_expire"))(cx);
+        (first.on_dismiss.expect("on_dismiss"))(window, cx);
+    });
+    visual.read(|cx| {
+        let kept = view
+            .read(cx)
+            .print_warning_toast("t", &view)
+            .expect("stale print warning expiry/dismiss must not clear newer warning");
+        assert_eq!(kept.revision, second.revision);
+        assert_eq!(kept.title.as_ref(), "Second warning");
+    });
+
+    visual.update(|_, cx| {
+        (second.on_expire.expect("on_expire"))(cx);
+    });
+    visual.read(|cx| {
+        assert!(view.read(cx).print_warning_toast("t", &view).is_none());
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn lost_text_is_named_by_page_in_every_language() {
     use crate::shell::catalog::language;
     let english = Strings::new(language("en"));
     assert_eq!(
         text_lost_message(&[12, 40, 41], &english),
-        "Text was not kept on 3 pages: 12, 40, 41."
+        "Text was not kept on 3 pages: \u{2068}12, 40–41\u{2069}."
     );
     assert_eq!(
         text_lost_message(&[7], &english),
-        "Text was not kept on 1 page: 7."
+        "Text was not kept on 1 page: \u{2068}7\u{2069}."
     );
     let file = |name: &str, pages: &[u32]| FileLoss {
         file: name.into(),
@@ -3843,15 +3900,18 @@ fn lost_text_is_named_by_page_in_every_language() {
     };
     assert_eq!(
         losses_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
-        "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
+        "a.djvu: Text was not kept on 1 page: \u{2068}7\u{2069}.\nb.djvu: Text was not kept on 2 pages: \u{2068}1–2\u{2069}."
     );
     let files: Vec<_> = (1..=9).map(|i| file(&format!("{i}.djvu"), &[7])).collect();
-    assert!(losses_in_files(&files, &english).contains("9.djvu: Text was not kept on 1 page: 7."));
-    let many: Vec<u32> = (1..=25).collect();
-    assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
+    assert!(
+        losses_in_files(&files, &english)
+            .contains("9.djvu: Text was not kept on 1 page: \u{2068}7\u{2069}.")
+    );
+    let many: Vec<u32> = (1..=25).map(|n| 2 * n).collect();
+    assert!(text_lost_message(&many, &english).ends_with("38, 40\u{2069} and 5 more."));
     for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
         let message = text_lost_message(&[12, 40, 41], &Strings::new(language(locale)));
-        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(message.contains("12, 40–41"), "{locale}: {message}");
         assert!(!message.contains(['{', '}']), "{locale}: {message}");
         assert!(!message.starts_with("Text was"), "{locale}: {message}");
         let damaged = FileLoss {

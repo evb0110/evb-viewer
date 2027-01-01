@@ -423,6 +423,11 @@ impl Run {
         }
     }
 
+    /// Where `hit` finds this run, as a quad.
+    pub fn area(&self) -> [f64; 8] {
+        self.quad(0., 1.)
+    }
+
     pub fn hit(&self, point: [f64; 2]) -> Option<(usize, bool)> {
         let [u, v] = inverse(self.matrix, point);
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {

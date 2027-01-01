@@ -1,18 +1,19 @@
 //! Virtualized scan thumbnails and page selection.
 
-use super::super::{StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
+use super::super::{StretchedImages, Viewer, pages, stretched::StretchedPictures, thumbnails};
 use crate::{
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
     tiles::TileKey,
-    ui::{self, tokens},
+    ui::{self, Pick, scrollbar::Press, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
-    fill as fill_quad, point, prelude::*, px, rgb, size,
+    point, prelude::*, px, rgb, size,
 };
 use serde_json::json;
 
@@ -21,10 +22,9 @@ pub(super) const PAGE_LIST_MIN: f32 = 128.;
 pub(super) const PAGE_LIST_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 /// Virtualized thumbnail rail geometry constants (PR-S14).
-const SCAN_RAIL_INSET: f32 = thumbnails::SCROLLBAR_WIDTH + 6.;
+const SCAN_RAIL_INSET: f32 = ui::Scrollbar::width() + 6.;
 const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = thumbnails::ROW_GAP + 8.;
-pub(super) const SCAN_RAIL_SCROLLBAR: f32 = thumbnails::SCROLLBAR_WIDTH;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone)]
@@ -35,17 +35,13 @@ pub(in crate::viewport) struct ScanRailItem {
     pub(in crate::viewport) key: Option<TileKey>,
 }
 
-pub(super) fn scan_rail_outline_color(theme: &Theme, is_leader: bool) -> Option<gpui::Hsla> {
-    is_leader.then_some(theme.primary)
-}
-
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
 pub(in crate::viewport) struct ScanRail {
     // A Space selection survives navigation even when only one page is checked.
     pub(super) checked_revision: Option<u64>,
     pub(super) focus: Option<gpui::FocusHandle>,
-    pub(super) scroll: f32,
+    pub(super) scroll: f64,
     pub(super) followed_page: u32,
     pub(super) origin: Point<Pixels>,
     pub(super) label_height: f32,
@@ -56,7 +52,7 @@ pub(in crate::viewport) struct ScanRail {
     /// `(page, row_top, thumb_height)` for each currently displayed page.
     pub(super) tops: Vec<(u32, f64, f64)>,
     pub(super) content_height: f64,
-    pub(super) thumb_drag: Option<f64>,
+    pub(super) grip: Option<ui::scrollbar::Grip>,
     /// Last laid-out inner width in quarter-pixels, for width-only scroll anchoring (A4/Q97).
     pub(super) inner_quarter_px: u32,
     pub(super) resize_anchor: Option<thumbnails::ResizeAnchor>,
@@ -79,22 +75,33 @@ impl ScanRail {
         start..end.max(start)
     }
 
-    pub(super) fn bar(&self) -> Option<thumbnails::RailBar> {
+    pub(super) fn bar(&self) -> Option<ui::Scrollbar> {
         let shown = self.shown?;
-        thumbnails::RailBar::new(
-            f64::from(f32::from(shown.size.height)),
-            self.content_height,
-            f64::from(self.scroll),
+        ui::Scrollbar::vertical(
+            shown,
+            self.content_height - f64::from(shown.size.height),
+            self.scroll,
         )
     }
 }
 
 impl Viewer {
+    fn release_scan_thumb(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan.rail.grip.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
     /// shared reader wheel normalization (`wheel::pixel_delta`).
-    pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
+    pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f64 {
         let delta = super::super::wheel::pixel_delta(delta);
-        self.scan.rail.scroll -= f32::from(delta.y);
+        self.scan.rail.scroll -= f64::from(delta.y);
         self.scan.rail.scroll
     }
 
@@ -130,7 +137,7 @@ impl Viewer {
         self.scan.rail.shown = Some(bounds);
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).clamp(1.0, 240.0);
-        self.scan.rail.label_height = 26. * cx.global::<Settings>().active.scale();
+        self.scan.rail.label_height = 26. * Look::of(cx).scale_at(scale_factor);
         let total = self.scan_page_count();
 
         let visible = f64::from(f32::from(bounds.size.height));
@@ -143,7 +150,7 @@ impl Viewer {
             && !self.scan.rail.tops.is_empty()
             && self.scan.rail.followed_page == self.scan.page)
             .then(|| {
-                let scroll = f64::from(self.scan.rail.scroll);
+                let scroll = self.scan.rail.scroll;
                 if let Some(&(page, top, thumb_h)) = self
                     .scan
                     .rail
@@ -248,21 +255,21 @@ impl Viewer {
                 .iter()
                 .find(|&&(p, _, _)| p == self.scan.page)
                 && let Some(next_scroll) = thumbnails::resolve_reveal_scroll_top(
-                    f64::from(self.scan.rail.scroll),
+                    self.scan.rail.scroll,
                     visible,
                     content,
                     top,
                     self.scan.rail.row_total_height(height),
                 )
             {
-                self.scan.rail.scroll = next_scroll as f32;
+                self.scan.rail.scroll = next_scroll;
             }
             self.scan.rail.followed_page = self.scan.page;
         }
 
-        let max_scroll = (content - visible).max(0.0) as f32;
+        let max_scroll = (content - visible).max(0.0);
         self.scan.rail.scroll = self.scan.rail.scroll.clamp(0.0, max_scroll);
-        let scroll = f64::from(self.scan.rail.scroll);
+        let scroll = self.scan.rail.scroll;
         let (items, wanted_visible, wanted_overscan) = self.thumbnail_requests(
             scroll,
             visible,
@@ -373,15 +380,13 @@ impl Viewer {
         if self.scan.selected.len() == 1
             && self.scan.rail.checked_revision != Some(self.scan.selected.revision())
         {
-            self.scan.selected.clear();
+            self.scan.selected.set([]);
         }
         if let Toggle = key {
-            if !self.scan.selected.remove(&page) {
-                self.scan.selected.insert(page);
-            }
+            self.scan.selected.toggle(page);
             self.scan.rail.checked_revision = Some(self.scan.selected.revision());
         }
-        self.scan.anchor = Some(next);
+        self.scan.selected.move_to(Some(next));
         self.scan_finish_selection(next, cx);
     }
 
@@ -395,34 +400,31 @@ impl Viewer {
         let total = self.scan_page_count();
         let mut page = page.clamp(1, total);
         self.scan.rail.checked_revision = None;
-        let toggle = modifiers.control || modifiers.platform;
-        if modifiers.shift {
-            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
-            if !toggle {
-                self.scan.selected.clear();
+        let here = self.scan.page.clamp(1, total);
+        let selected = &mut self.scan.selected;
+        match Pick::of(modifiers) {
+            Pick::Range { add } => selected.extend(here, page, add, pages::span),
+            Pick::Toggle => {
+                if selected.is_empty() {
+                    selected.set([here]);
+                }
+                // The last selected page stays.
+                if selected.len() > 1 || !selected.contains(&page) {
+                    selected.toggle(page);
+                }
+                if !selected.contains(&page) {
+                    page = if selected.contains(&here) {
+                        here
+                    } else {
+                        *selected.first().expect("a selected page remains")
+                    };
+                    selected.move_to(Some(page));
+                }
             }
-            for p in anchor.min(page)..=anchor.max(page) {
-                self.scan.selected.insert(p);
+            Pick::Plain => {
+                selected.set([page]);
+                selected.move_to(Some(page));
             }
-            self.scan.anchor = Some(anchor);
-        } else if toggle {
-            if self.scan.selected.is_empty() {
-                self.scan.selected.insert(self.scan.page.clamp(1, total));
-            }
-            if self.scan.selected.len() > 1 && self.scan.selected.remove(&page) {
-                page = if self.scan.selected.contains(&self.scan.page) {
-                    self.scan.page
-                } else {
-                    *self.scan.selected.first().expect("a selected page remains")
-                };
-            } else {
-                self.scan.selected.insert(page);
-            }
-            self.scan.anchor = Some(page);
-        } else {
-            self.scan.selected.clear();
-            self.scan.selected.insert(page);
-            self.scan.anchor = Some(page);
         }
         self.scan_finish_selection(page, cx);
     }
@@ -444,11 +446,16 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn scan_page_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_page_list(
+        &mut self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
-        let scale = settings.scale();
+        let scale = Look::of(cx).scale(window);
         let s = move |v: f32| px(v * scale);
 
         let total = self.scan_page_count();
@@ -565,7 +572,12 @@ impl Viewer {
                                 .flex_col()
                                 .items_center()
                                 .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                .text_color(if is_leader { theme.strong } else { theme.text })
+                                .text_color(if is_leader {
+                                    theme.bar.on_ink
+                                } else {
+                                    theme.text
+                                })
+                                .when(is_leader, |label| label.font_weight(gpui::FontWeight::BOLD))
                                 .child(number),
                         )
                         .into_any_element()
@@ -579,6 +591,7 @@ impl Viewer {
             .focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let list = div()
             .id("scan-pages")
             .track_focus(&focus)
@@ -603,50 +616,34 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
-                    let Some(shown) = viewer.scan.rail.shown else {
+                    let Some(bar) = viewer.scan.rail.bar().filter(|bar| bar.hit(event.position))
+                    else {
                         return;
                     };
-                    if f32::from(event.position.x)
-                        < f32::from(shown.right()) - SCAN_RAIL_SCROLLBAR - 2.0
-                    {
-                        return;
-                    }
-                    let Some(bar) = viewer.scan.rail.bar() else {
-                        return;
-                    };
-                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
-                    let delta = bar.page_delta(y);
-                    if delta == 0.0 {
-                        viewer.scan.rail.thumb_drag = Some(y - bar.top);
-                    } else {
-                        viewer.scan.rail.scroll = (f64::from(viewer.scan.rail.scroll) + delta)
-                            .clamp(0.0, bar.range)
-                            as f32;
+                    match bar.press(event.position) {
+                        Press::Thumb(grip) => viewer.scan.rail.grip = Some(grip),
+                        Press::Page(to) => viewer.scan.rail.scroll = to,
                     }
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                let Some(grab) = viewer.scan.rail.thumb_drag else {
+                let Some(grab) = viewer.scan.rail.grip else {
                     return;
                 };
                 if !event.dragging() {
-                    viewer.scan.rail.thumb_drag = None;
+                    viewer.scan.rail.grip = None;
+                    cx.notify();
                     return;
                 }
-                if let (Some(shown), Some(bar)) = (viewer.scan.rail.shown, viewer.scan.rail.bar()) {
-                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
-                    viewer.scan.rail.scroll = bar.scroll_at(y, grab) as f32;
+                if let Some(bar) = viewer.scan.rail.bar() {
+                    viewer.scan.rail.scroll = bar.drag(event.position, grab);
                     cx.notify();
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, _| {
-                    viewer.scan.rail.thumb_drag = None;
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_scan_thumb))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_scan_thumb))
             .child(
                 canvas(
                     {
@@ -674,7 +671,7 @@ impl Viewer {
                             (thumbnails::rows_layer(rows, bounds, window, cx), fading)
                         }
                     },
-                    move |bounds, (mut rows, fading), window, cx| {
+                    move |_, (mut rows, fading), window, cx| {
                         let mut painted = Vec::new();
                         {
                             let viewer = entity.read(cx);
@@ -683,8 +680,6 @@ impl Viewer {
                                     if !item.visible {
                                         continue;
                                     }
-                                    let is_leader = item.page == viewer.scan.page;
-                                    let is_selected = viewer.scan.selected.contains(&item.page);
                                     let card = Bounds::new(
                                         item.bounds.origin - point(px(6.0), px(6.0)),
                                         size(
@@ -693,18 +688,23 @@ impl Viewer {
                                                 + px(viewer.scan.rail.label_height + 8.0),
                                         ),
                                     );
-                                    {
-                                        theme_copy.bar.paint(
-                                            card,
-                                            gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            is_selected.into(),
-                                            false,
-                                            window,
-                                        );
-                                    }
+                                    let mark = ui::RowMark {
+                                        here: item.page == viewer.scan.page,
+                                        chosen: viewer.scan.selected.contains(&item.page),
+                                        keys: false,
+                                    };
+                                    mark.paint(card, &theme_copy, false, window);
+                                    #[expect(
+                                        clippy::disallowed_methods,
+                                        reason = "to move: paint"
+                                    )]
                                     window.paint_quad(gpui::PaintQuad {
                                         bounds: item.bounds,
                                         corner_radii: gpui::Corners::all(px(2.0)),
+                                        #[expect(
+                                            clippy::disallowed_methods,
+                                            reason = "to move: colour"
+                                        )]
                                         background: rgb(0xffffff).into(),
                                         border_widths: gpui::Edges::all(px(1.0)),
                                         border_color: theme_copy.border,
@@ -723,42 +723,10 @@ impl Viewer {
                                     {
                                         painted.push(painted_key.clone());
                                     }
-                                    if let Some(outline) =
-                                        scan_rail_outline_color(&theme_copy, is_leader)
-                                    {
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
-                                            background: gpui::transparent_black().into(),
-                                            border_widths: gpui::Edges::all(px(2.0)),
-                                            border_color: outline,
-                                            border_style: Default::default(),
-                                        });
-                                    }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
-                                    let track = Bounds::new(
-                                        point(
-                                            bounds.right() - px(SCAN_RAIL_SCROLLBAR),
-                                            bounds.origin.y,
-                                        ),
-                                        size(px(SCAN_RAIL_SCROLLBAR), bounds.size.height),
-                                    );
-                                    window.paint_quad(fill_quad(
-                                        track,
-                                        theme_copy.border.opacity(0.25),
-                                    ));
-                                    let thumb = Bounds::new(
-                                        point(
-                                            bounds.right() - px(SCAN_RAIL_SCROLLBAR - 1.0),
-                                            bounds.origin.y + px(bar.top as f32),
-                                        ),
-                                        size(px(SCAN_RAIL_SCROLLBAR - 2.0), px(bar.length as f32)),
-                                    );
-                                    window.paint_quad(fill_quad(
-                                        thumb,
-                                        theme_copy.muted.opacity(0.7),
-                                    ));
+                                    let held = viewer.scan.rail.grip.is_some();
+                                    bar.paint(held, &theme_copy, window.scale_factor(), window);
                                 }
                             }
                         }

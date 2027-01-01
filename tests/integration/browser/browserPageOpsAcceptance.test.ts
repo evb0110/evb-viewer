@@ -350,7 +350,7 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
         expect(evidence.inputSizes[1]).toBeGreaterThan(2 ** 31);
         expect(evidence.inputSizes[2]).toBeGreaterThan(2 ** 31);
         expect(evidence.boot).toEqual({ pageCount: 1, warnings: [] });
-        expect(evidence.signatures).toEqual([false, true]);
+        expect(evidence.signatures).toEqual([false, true, false]);
         expect(evidence.validation).toMatchObject({ isValid: true, tool: 'native' });
         expect(evidence.refusal).toEqual({
             code: 'too-large',

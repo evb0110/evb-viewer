@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-use link::Target;
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
+use link::{Files, Target};
 pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{
@@ -23,6 +23,7 @@ use super::{
     geometry::Run,
 };
 use crate::pilot_edit::{Note, NoteEdits};
+use crate::shell::status::{self, Voice};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
     rgba,
@@ -135,6 +136,8 @@ enum Annotation {
         #[serde(rename = "contentsObj")]
         contents: Option<Contents>,
     },
+    /// Also a paper clip: the list of attached files says what it opens.
+    #[serde(alias = "FileAttachment")]
     Link {
         id: String,
         rect: [f64; 4],
@@ -339,6 +342,32 @@ fn clipped_pdf_rect(
 }
 
 impl Page {
+    /// Gives paper clips and links to attached files their target, and makes the names of the files
+    /// in the text links, after the page's own, which win.
+    fn link_files(&mut self, files: &Files) {
+        for link in Arc::make_mut(&mut self.links) {
+            if let Some(file) = files.links.get(&link.id) {
+                link.target = Target::Ready(file.clone());
+            }
+        }
+        let State::Ready(text) = &self.state else {
+            return;
+        };
+        for (rect, file) in link::named_files(text, files) {
+            let [l, b, r, t] = rect;
+            let centre = [(l + r) / 2., (b + t) / 2.];
+            let taken =
+                |link: &Link| !matches!(link.target, Target::None) && contains(link.rect, centre);
+            if !self.links.iter().any(taken) {
+                Arc::make_mut(&mut self.links).push(Link {
+                    id: String::new(),
+                    rect,
+                    target: Target::Ready(file),
+                });
+            }
+        }
+    }
+
     fn refresh_tagged_plan(&mut self, number: usize) {
         self.tagged_plan = match (
             &self.state,
@@ -414,6 +443,8 @@ enum Drag {
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
+    /// What opens the attached files on a page, once their list is read.
+    files: Option<Arc<Files>>,
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
     retained: BTreeMap<usize, Arc<Inventory>>,
@@ -520,6 +551,21 @@ impl Layer {
                 }
             }
         }
+    }
+
+    /// The document's attached files. A changed document gets a new layer.
+    pub fn link_files(&mut self, files: &[crate::output::attachments::Attachment]) {
+        if self.files.is_some() {
+            return;
+        }
+        let files = Files::new(files);
+        for page in self.pages.values_mut() {
+            // The others follow when their own links are read.
+            if page.link_index.is_none() {
+                page.link_files(&files);
+            }
+        }
+        self.files = Some(Arc::new(files));
     }
 
     /// This view has read all the text on `number`, and there is some. A page it has not read, or only
@@ -791,6 +837,11 @@ impl Layer {
                 }
                 if for_links {
                     page.link_index = next;
+                    if next.is_none()
+                        && let Some(files) = &self.files
+                    {
+                        page.link_files(files);
+                    }
                     if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                         page.refresh_tagged_plan(number);
                     }
@@ -945,14 +996,6 @@ impl Layer {
             .is_some_and(|page| page.painted_contains(position))
     }
 
-    /// The words of a shown page inside PDF rectangles, once its text is read.
-    pub fn words_in(&self, number: usize, rects: &[[f64; 4]]) -> String {
-        match self.pages.get(&number).map(|page| &page.state) {
-            Some(State::Ready(text)) => text.words_in(rects),
-            _ => String::new(),
-        }
-    }
-
     /// Where a placed page is in the window, while it is laid out.
     pub fn placement(&self, number: usize) -> Option<Placement> {
         self.pages.get(&number).map(|page| page.placement)
@@ -1007,6 +1050,27 @@ impl Layer {
             return gpui::CursorStyle::IBeam;
         }
         gpui::CursorStyle::Arrow
+    }
+
+    /// Boxes around the text of the page under `position`, in window coordinates.
+    pub fn text_boxes(&self, position: Point<Pixels>) -> Vec<Bounds<Pixels>> {
+        let Some((number, _)) = self.pdf_point(position) else {
+            return Vec::new();
+        };
+        let page = &self.pages[&number];
+        let State::Ready(text) = &page.state else {
+            return Vec::new();
+        };
+        let at = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+        (text.runs.iter())
+            .filter_map(|run| window_rect(page.placement, &[run.area()]))
+            .map(|[x0, y0, x1, y1]| Bounds::from_corners(at(x0, y0), at(x1, y1)))
+            .filter(|area| {
+                page.painted_slices()
+                    .iter()
+                    .any(|band| band.intersects(area))
+            })
+            .collect()
     }
 
     /// Whether a read still owed can change `cursor(position)`. Beside every page, `current` decides.
@@ -1628,6 +1692,7 @@ impl Layer {
                 && let Some(page) = self.pages.get(&mark.page)
             {
                 let color = if mark.current { CURRENT_MARK } else { MARK };
+                #[expect(clippy::disallowed_methods, reason = "document: colour")]
                 paint_at_color_clipped(
                     window,
                     page.placement,
@@ -1643,6 +1708,7 @@ impl Layer {
         if let Some(bounds) = self.focused_link.and_then(|key| self.link_bounds(key)) {
             // A double outline stays visible on light and dark PDF content.
             for (pad, color) in [(4., 0xffffff), (2., 0x163e60)] {
+                #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
                 window.paint_quad(
                     gpui::outline(
                         bounds.dilate(px(pad)),
@@ -1695,6 +1761,7 @@ impl Layer {
 
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
         if let Some(page) = self.pages.get(&number) {
+            #[expect(clippy::disallowed_methods, reason = "document: colour")]
             paint_at_color_clipped(
                 window,
                 page.placement,
@@ -1749,46 +1816,42 @@ impl Layer {
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
-        // Only snapshot and rewrite parent children when a placed page emits a
-        // nested tagged tree, keeping untagged documents at zero extra work.
-        let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
-        let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
+        let mut sheets = builder.parent_node().children().to_vec();
         let mut focused = None;
         for (&number, page) in &self.pages {
+            let b = page.placement.bounds;
+            let page_rect = accesskit::Rect {
+                x0: device(b.left()),
+                y0: device(b.top()),
+                x1: device(b.right()),
+                y1: device(b.bottom()),
+            };
+            let name = LinkTarget::Page(number, Default::default()).label(strings, labels);
+            let mut inside = Vec::new();
             'text: {
-                let b = page.placement.bounds;
-                let page_rect = accesskit::Rect {
-                    x0: device(b.left()),
-                    y0: device(b.top()),
-                    x1: device(b.right()),
-                    y1: device(b.bottom()),
-                };
                 if let Some(plan) = &page.tagged_plan {
-                    if let Some(top) = &mut top_children {
-                        plan.emit(
-                            document,
-                            number,
-                            page.placement,
-                            scale,
-                            page_rect,
-                            builder,
-                            &mut selection,
-                            &mut actions,
-                            &mut runs,
-                            top,
-                            |key| {
-                                let Target::Ready(target) = &page.links.get(key.index)?.target
-                                else {
-                                    return None;
-                                };
-                                Some(target.label(strings, labels))
-                            },
-                            |key| {
-                                self.link_bounds(key)
-                                    .map(|rect| bounds_to_accesskit(rect, scale))
-                            },
-                        );
-                    }
+                    plan.emit(
+                        document,
+                        number,
+                        page.placement,
+                        scale,
+                        page_rect,
+                        builder,
+                        &mut selection,
+                        &mut actions,
+                        &mut runs,
+                        &mut inside,
+                        |key| {
+                            let Target::Ready(target) = &page.links.get(key.index)?.target else {
+                                return None;
+                            };
+                            Some(target.label(strings, labels))
+                        },
+                        |key| {
+                            self.link_bounds(key)
+                                .map(|rect| bounds_to_accesskit(rect, scale))
+                        },
+                    );
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
                     // its text to be read as that of a page without tags.
                     if plan.speaks() {
@@ -1798,6 +1861,19 @@ impl Layer {
                 let text = match &page.state {
                     State::Waiting => break 'text,
                     State::Ready(text) if !text.text().trim().is_empty() => Some(text),
+                    State::Ready(text) if !text.incomplete() => {
+                        let id = builder.synthetic_node_id((document, number, "no text"));
+                        let printed = labels.label(number).unwrap_or_else(|| number.to_string());
+                        let text = strings
+                            .text("ocr.noTextPagesOne")
+                            .replace("{page}", &printed);
+                        let mut node = status::node(Voice::Status, text);
+                        node.set_bounds(page_rect);
+                        if builder.push_child(id, node) {
+                            inside.push(id);
+                        }
+                        None
+                    }
                     _ => None,
                 };
                 if page.tagged_plan.is_none()
@@ -1835,9 +1911,7 @@ impl Layer {
                         if builder.push_child(id, node) {
                             selection = mapped;
                             runs.push(published);
-                            if let Some(top) = &mut top_children {
-                                top.push(id);
-                            }
+                            inside.push(id);
                         }
                     }
                 }
@@ -1863,10 +1937,8 @@ impl Layer {
                     node.add_action(accesskit::Action::Focus);
                     node.set_bounds(bounds_to_accesskit(visible, scale));
                     actions.push((id, Press::Link(key)));
-                    if builder.push_child(id, node)
-                        && let Some(top) = &mut top_children
-                    {
-                        top.push(id);
+                    if builder.push_child(id, node) {
+                        inside.push(id);
                     }
                 }
             }
@@ -1889,10 +1961,8 @@ impl Layer {
                 node.set_description(note.text.clone());
                 node.set_value(note.text.clone());
                 node.set_bounds(rect);
-                if builder.push_child(id, node)
-                    && let Some(top) = &mut top_children
-                {
-                    top.push(id);
+                if builder.push_child(id, node) {
+                    inside.push(id);
                 }
             }
             for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
@@ -1909,9 +1979,7 @@ impl Layer {
                     node.add_action(accesskit::Action::Focus);
                 }
                 if builder.push_child(id, node) {
-                    if let Some(top) = &mut top_children {
-                        top.push(id);
-                    }
+                    inside.push(id);
                     if remark.focused {
                         focused = Some(id);
                     }
@@ -1921,6 +1989,14 @@ impl Layer {
                     };
                     actions.push((id, press));
                 }
+            }
+            let id = builder.synthetic_node_id((document, number, "page"));
+            let mut sheet = accesskit::Node::new(Role::Group);
+            sheet.set_label(name);
+            sheet.set_bounds(page_rect);
+            sheet.set_children(inside);
+            if builder.push_child(id, sheet) {
+                sheets.push(id);
             }
         }
         let focused = actions
@@ -1934,9 +2010,7 @@ impl Layer {
         if let Some(selection) = selection.and_then(reading::Reading::finish) {
             builder.parent_node().set_text_selection(selection);
         }
-        if let Some(top) = top_children {
-            builder.parent_node().set_children(top);
-        }
+        builder.parent_node().set_children(sheets);
         #[cfg(test)]
         self.active_descendant
             .set(builder.parent_node().active_descendant());
@@ -1991,6 +2065,7 @@ pub(crate) fn paint_mark(
 
 /// Fills page-space quads on a placed page, clipped to the page.
 fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+    #[expect(clippy::disallowed_methods, reason = "document: colour")]
     paint_at_color(window, placement, quads, rgba(color).into());
 }
 

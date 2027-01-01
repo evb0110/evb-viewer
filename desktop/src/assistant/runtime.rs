@@ -109,6 +109,19 @@ pub struct Panel {
     pub timer_key: Option<super::chat::Key>,
 }
 
+impl Panel {
+    /// The provider this tab's questions go to, if one was chosen for them.
+    fn talks_to<'a>(&'a self, default: Option<&'a str>) -> Option<&'a str> {
+        if self.choose_again {
+            return None;
+        }
+        let asked = self.pending_send.as_ref();
+        self.instance
+            .as_deref()
+            .or_else(|| default.filter(|_| asked.is_none_or(|p| p.instance.is_some())))
+    }
+}
+
 /// An instance's reported models: read once, when the user first opens its
 /// model choice, by a short CLI run that starts no conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +139,15 @@ impl Catalog {
 
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Blocked(providers::Blocked::Missing))
+    }
+
+    /// The state of a provider that cannot be used, in two words.
+    pub fn failure_key(&self) -> &'static str {
+        if self.is_missing() {
+            "assistant.statusNotFound"
+        } else {
+            "assistant.statusUnavailable"
+        }
     }
 
     pub fn reason(&self, instance: &Instance, strings: &Strings) -> Option<String> {
@@ -180,7 +202,7 @@ pub struct Assistant {
     #[cfg(test)]
     reserved_listener: Arc<Mutex<Option<std::net::TcpListener>>>,
     #[cfg(test)]
-    opened_ports: Arc<Mutex<Vec<u16>>>,
+    opened_servers: Arc<Mutex<Vec<super::http::ServerState>>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -215,6 +237,7 @@ pub struct Assistant {
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     pub(crate) checking_delay: crate::ui::motion::DelayedLoading,
     shell: Arc<ShellEnvironment>,
 }
@@ -568,11 +591,11 @@ fn install_inner(
     start_keyring(keyring_jobs, cx);
     let (servers, server_jobs) = mpsc::unbounded();
     #[cfg(test)]
-    let opened_ports = Arc::new(Mutex::new(Vec::new()));
+    let opened_servers = Arc::new(Mutex::new(Vec::new()));
     start_servers(
         server_jobs,
         #[cfg(test)]
-        opened_ports.clone(),
+        opened_servers.clone(),
         cx,
     );
     super::panel::bind(cx);
@@ -620,14 +643,14 @@ fn install_inner(
         #[cfg(test)]
         reserved_listener: Arc::new(Mutex::new(reserved)),
         #[cfg(test)]
-        opened_ports,
+        opened_servers,
         panels: HashMap::new(),
         applied: (false, false),
         registering: false,
         pending: None,
         guides: Default::default(),
         guide: Guide::default(),
-        checking_delay: crate::ui::motion::DelayedLoading::default(),
+        checking_delay: Default::default(),
         shell: Arc::new(ShellEnvironment::new(env)),
     });
     apply(cx);
@@ -677,7 +700,7 @@ fn apply(cx: &mut App) {
 
 fn start_servers(
     mut jobs: mpsc::UnboundedReceiver<ServerJob>,
-    #[cfg(test)] opened_ports: Arc<Mutex<Vec<u16>>>,
+    #[cfg(test)] opened_servers: Arc<Mutex<Vec<super::http::ServerState>>>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -696,7 +719,7 @@ fn start_servers(
             };
             let previously_closed = last_closed;
             #[cfg(test)]
-            let opened_log = opened_ports.clone();
+            let opened_log = opened_servers.clone();
             let (closed, opened) = cx
                 .background_executor()
                 .spawn(async move {
@@ -714,7 +737,7 @@ fn start_servers(
                             opened_log
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .push(running.server.port());
+                                .push(running.server.state());
                         }
                         running
                     });
@@ -1195,7 +1218,7 @@ pub fn trace(cx: &App) {
 }
 
 impl DocumentTab {
-    pub(super) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
+    pub(crate) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
         Self {
             tab,
             document: viewer.owner().map(|s| s.read(cx).key),
@@ -1274,6 +1297,12 @@ fn retire_documents(cx: &mut App) {
     }
 }
 
+/// Whether any chat has messages. They end with the process.
+pub fn has_conversation(cx: &App) -> bool {
+    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
+    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
+}
+
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {
     let Some(chats) = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref()) else {
         return false;
@@ -1296,18 +1325,10 @@ fn store(profile: &std::path::Path) -> secrets::Store {
 /// The provider instance one tab talks to.
 pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     let assistant = cx.global::<Assistant>();
+    let default = assistant.default_instance();
     match assistant.panels.get(owner) {
-        Some(panel) if panel.choose_again => None,
-        Some(panel) if panel.instance.is_some() => panel.instance.clone(),
-        Some(panel)
-            if panel
-                .pending_send
-                .as_ref()
-                .is_some_and(|p| p.instance.is_none()) =>
-        {
-            None
-        }
-        _ => assistant.default_instance(),
+        Some(panel) => panel.talks_to(default.as_deref()).map(str::to_owned),
+        None => default,
     }
 }
 
@@ -1682,12 +1703,7 @@ fn saved(
         assistant.statuses.remove(id);
         let default = assistant.default_instance();
         for panel in assistant.panels.values_mut() {
-            let selected = if panel.choose_again {
-                None
-            } else {
-                panel.instance.as_deref().or(default.as_deref())
-            };
-            if selected == Some(id) {
+            if panel.talks_to(default.as_deref()) == Some(id) {
                 panel.checking_requested = false;
             }
             if panel
@@ -2026,12 +2042,7 @@ pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut 
         let default = assistant.default_instance();
         let mut waiting = Vec::new();
         for (owner, panel) in &mut assistant.panels {
-            let selected = if panel.choose_again {
-                None
-            } else {
-                panel.instance.as_deref().or(default.as_deref())
-            };
-            if selected == Some(id) {
+            if panel.talks_to(default.as_deref()) == Some(id) {
                 if !failed {
                     panel.dismissed_banner = None;
                 }
@@ -2209,6 +2220,15 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
 pub(crate) fn checking_indicator_shown(cx: &App) -> bool {
     cx.try_global::<Assistant>()
         .is_some_and(|assistant| assistant.checking_delay.is_shown())
+}
+
+/// The mark of a running check: still until it has lasted long enough to spin.
+pub(crate) fn checking_icon(cx: &App) -> &'static str {
+    if checking_indicator_shown(cx) {
+        "ph:circle-notch"
+    } else {
+        "ph:dots-three"
+    }
 }
 
 #[cfg(test)]

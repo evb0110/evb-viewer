@@ -4,14 +4,6 @@ export default {
         description:
             'Offline-Werkzeuge zum Bereinigen roher Scans und von DjVu-Dateien, für OCR, Annotationen und PDF-Export im Browser und auf macOS, Windows, Linux und Android. Kostenlos und unter der MIT-Lizenz.',
     },
-    header: {
-        nav: {
-            home: 'Startseite',
-            features: 'Funktionen',
-            docs: 'Dokumentation',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Zum dunklen Modus wechseln',
         switchToLight: 'Zum hellen Modus wechseln',
@@ -237,7 +229,7 @@ export default {
                 },
                 assistant: {
                     question: 'Nutzt es KI?',
-                    answer: 'EVB Assistant ist optional und standardmäßig deaktiviert. Wenn du ihn aktivierst, verwendet er dein eigenes Codex-, Claude- oder Pi-Konto und kann einen lokalen MCP-Server bereitstellen; Scan-Bereinigung, OCR, Suche und Export verwenden ihn nie.',
+                    answer: 'Nur wenn du in der Desktop-App den optionalen Assistenten einschaltest. Er ist standardmäßig ausgeschaltet. Er benötigt Codex, Claude oder Pi auf deinem Computer und dein eigenes Konto und sendet die für eine Antwort benötigten Seiten an diesen Anbieter. Scan-Bereinigung, OCR, Suche und Export verwenden ihn nie. Eine eigene Einstellung, ebenfalls standardmäßig ausgeschaltet, lässt andere KI-Apps auf deinem Computer EVB Viewer verwenden (MCP).',
                 },
             },
         },
@@ -254,7 +246,6 @@ export default {
                 point3: 'Scans bereinigen, Text erkennen und Seiten bearbeiten',
             },
             chromeExtension: {
-                title: 'Chrome-Erweiterung',
                 description:
                     'Ideal, wenn du PDF- und DjVu-Links in Chrome öffnest und den integrierten Viewer durch EVB Viewer ersetzen möchtest.',
                 point1: 'Ersetzt den PDF-Viewer von Chrome und öffnet DjVu-Links',
@@ -359,7 +350,6 @@ export default {
             unsupportedNote:
                 'Die Desktop-App läuft nicht unter Windows 7, 8 oder 8.1 und nicht auf Intel-Macs. Unter Windows 7, 8 und 8.1 die Web-App in Firefox 115 ESR verwenden. In Browsern ohne Dateisystemzugriff, etwa Firefox und Safari, lädt Speichern eine Kopie herunter.',
             chrome: 'Chrome',
-            chromeExtension: 'Chrome-Erweiterung',
             chromeArch: 'Chrome 128+ und Chromium-Browser',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -397,7 +387,6 @@ export default {
             li4: 'OCR im Browser liest dieselben Sprachen wie die Desktop-App. Du kannst Scans vor der Texterkennung direkt im Browser bereinigen.',
         },
         chromeExtension: {
-            heading: 'Chrome-Erweiterung',
             intro: 'Installiere EVB Viewer aus dem Chrome Web Store, um den integrierten PDF-Viewer von Chrome zu ersetzen und PDF- sowie DjVu-Links direkt im Arbeitsbereich von EVB Viewer zu öffnen.',
             li1: 'Öffnet Weblinks zu PDF- und DjVu-Dateien in EVB Viewer und behält die Dokumentadresse in der Adressleiste von Chrome.',
             li2: 'Führt Suche, Anmerkungen, Seitenbearbeitung, OCR, Scan-Bereinigung und DjVu-zu-PDF-Konvertierung lokal im Browser-Speicher der Erweiterung aus.',
@@ -410,7 +399,6 @@ export default {
         bookmarks: {
             title: 'Auf dieser Seite',
             browserQuickstart: 'Browser-Schnellstart',
-            chromeExtension: 'Chrome-Erweiterung',
             workspaceOverview: 'Arbeitsbereichsübersicht',
             unsignedInstallation: 'Installation',
             openAndCombine: 'Dateien öffnen und kombinieren',
@@ -545,10 +533,10 @@ export default {
             menuScanOcr: 'Scan & OCR',
             menuScanOcrActions: 'Scan bereinigen, Text erkennen (OCR), Text prüfen',
             menuWindow: 'Fenster',
-            menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen',
+            menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen, Task-Manager öffnen',
             menuHelp: 'Hilfe',
             menuHelpActions:
-                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Task-Manager und Protokolle), Danksagungen sowie Nach Updates suchen und Über EVB Viewer (Windows/Linux)',
+                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Protokolle), Danksagungen sowie Nach Updates suchen und Über EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Datei öffnen',
             shortcutSave: 'Speichern',
             shortcutSaveAs: 'Speichern unter',

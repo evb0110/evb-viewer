@@ -4,53 +4,57 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
-pub mod checkbox;
-pub mod choice;
 pub mod chrome;
 pub mod color_picker;
-pub mod contrast;
 pub mod dialog;
-pub mod disclosure;
-pub mod handle;
 pub mod icon_button;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
-pub mod motion;
 pub mod number_field;
-pub(crate) mod panel;
 pub mod popover;
-pub mod progress_bar;
-pub mod sash;
+#[cfg(test)]
+mod press_tests;
+#[cfg(test)]
+mod sash_tests;
 pub mod search_field;
-pub mod segmented;
 pub mod select;
 pub mod slider;
-pub mod state;
-pub(crate) mod stop_place;
-pub(crate) mod swatch;
-pub mod switch;
+#[cfg(test)]
+mod state_tests;
 pub mod toast;
-pub mod tokens;
-pub mod tooltip;
 
-#[allow(unused_imports)]
-pub use checkbox::{Checkbox, CheckboxSize, CheckboxState};
-#[allow(unused_imports)]
-pub use choice::{
-    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
-    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+pub use evb_ui::{
+    Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
+    WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
+    swatch, tokens, tooltip,
 };
+
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
-pub use disclosure::{CaretSide, Disclosure};
-pub use gpui_component::{
-    Sizable, Size as ButtonSize,
-    button::{Button, ButtonVariants},
+pub use evb_ui::button::{Button, ButtonLook};
+#[allow(unused_imports)]
+pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState, tick};
+#[allow(unused_imports)]
+pub use evb_ui::choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
+#[allow(unused_imports)]
+pub use evb_ui::disclosure::{CaretSide, Disclosure};
+pub(crate) use evb_ui::press::navigation_cursor;
+#[cfg(test)]
+pub use evb_ui::sash;
+#[allow(unused_imports)]
+pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
+pub use evb_ui::{
+    progress_bar::{ProgressBar, ProgressBarVariant},
+    sash::{Sash, SashAdjacent, SashChange, SashPanel},
+    switch::{Switch, SwitchSize},
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
@@ -70,30 +74,22 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
-#[allow(unused_imports)]
-pub use progress_bar::{ProgressBar, ProgressBarVariant};
-pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
+pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
 #[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
-#[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
 pub use state::{ControlStates, Held, StateColors};
-pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
     toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};
 
 /// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
 pub trait Heading: StatefulInteractiveElement {
@@ -121,18 +117,14 @@ pub(crate) fn nested_vertical_wheel(
     gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
 }
 
-/// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
+/// Text that follows only a size the reader chose: [`evb_ui::Look::font_px`].
 pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
-    let scale = cx
-        .try_global::<Settings>()
-        .filter(|s| !cfg!(windows) || s.active.scale_id() != "auto")
-        .map_or(1., |s| s.active.scale());
-    px(size * scale)
+    evb_ui::Look::of(cx).font_px(size)
 }
 
-/// Give a control the hand cursor when it navigates to a destination.
-pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
-    element.cursor_pointer()
+/// The scale of [`font_px`], for a part that takes one.
+pub(crate) fn text_scale(cx: &App) -> f32 {
+    evb_ui::Look::of(cx).text_scale()
 }
 
 /// Outward clearance needed inside a clipping or scrolling container so a focused
@@ -141,27 +133,25 @@ pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
     px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
 }
 
-/// Vertical scroll container that preserves focus-ring clearance on its left, right,
-/// and bottom edges by bleeding outward into its parent's padding by
-/// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
-/// controls aligned with siblings outside the scroll region.
-pub fn focus_ring_scroll_y(
-    id: impl Into<gpui::ElementId>,
-    scale: f32,
-) -> gpui::Stateful<gpui::Div> {
-    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+/// A scrolling column of controls. It bleeds into its parent's padding, by [`focus_ring_bleed`] for
+/// the focus rings and on the right by the width of the scrollbar, and pads back by the same
+/// amount: the bar covers no control, shown or not, and controls stay aligned with siblings outside.
+pub fn focus_ring_column(id: impl Into<gpui::ElementId>, scale: f32) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement as _, Styled as _};
     let bleed = focus_ring_bleed(scale);
+    let bar = gpui::px(Scrollbar::width());
     gpui::div()
         .id(id)
         .flex()
         .flex_col()
         .min_w_0()
         .min_h_0()
-        .mx(-bleed)
-        .px(bleed)
+        .ml(-bleed)
+        .pl(bleed)
+        .mr(-bar)
+        .pr(bar)
         .pb(bleed)
         .overflow_hidden()
-        .overflow_y_scroll()
 }
 
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
@@ -172,20 +162,31 @@ pub type Root = gpui_component::Root;
 /// client-decorated Linux window is larger than this by the shadow margin and
 /// the 1 px border the root draws on every side that is not tiled, and
 /// `viewport_size` includes both.
-pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+pub fn content_bounds(window: &Window) -> gpui::Bounds<gpui::Pixels> {
     let margin = gpui_component::window_paddings(window);
     let viewport = window.viewport_size();
     let gpui::Decorations::Client { tiling } = window.window_decorations() else {
-        return viewport;
+        return gpui::Bounds::new(gpui::Point::default(), viewport);
     };
     let snap = |margin, tiled: bool| {
         let border = if tiled { px(0.) } else { px(1.) };
         window.pixel_snap(margin) + window.pixel_snap(border)
     };
-    gpui::size(
-        viewport.width - snap(margin.left, tiling.left) - snap(margin.right, tiling.right),
-        viewport.height - snap(margin.top, tiling.top) - snap(margin.bottom, tiling.bottom),
+    let left = snap(margin.left, tiling.left);
+    let top = snap(margin.top, tiling.top);
+    let right = snap(margin.right, tiling.right);
+    let bottom = snap(margin.bottom, tiling.bottom);
+    gpui::Bounds::new(
+        gpui::point(left, top),
+        gpui::size(
+            viewport.width - left - right,
+            viewport.height - top - bottom,
+        ),
     )
+}
+
+pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+    content_bounds(window).size
 }
 
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by
@@ -432,13 +433,6 @@ pub fn mono_font(cx: &App) -> &'static str {
     startup_fonts(cx).mono
 }
 
-/// Attaches an always-visible vertical scrollbar to a `relative()` parent
-/// whose child tracks `handle` (D32 wrapper around `gpui_component::scroll`).
-pub fn vertical_scrollbar(parent: gpui::Div, handle: &gpui::ScrollHandle) -> gpui::Div {
-    use gpui_component::scroll::ScrollableElement as _;
-    parent.vertical_scrollbar(handle)
-}
-
 fn fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
@@ -468,6 +462,8 @@ impl gpui::AssetSource for Assets {
 
 /// Install once, before any window opens and before the app binds its keys.
 pub fn install(cx: &mut App) {
+    #[cfg(windows)]
+    motion::ask_host_for_software(gpui_platform_windows::graphics_fallback::draws_in_software);
     if let Err(error) = cx.text_system().add_fonts(fonts()) {
         log::warn!("cannot load the UI font: {error:#}");
     }
@@ -489,7 +485,11 @@ pub fn install(cx: &mut App) {
     cx.bind_keys(kept);
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
     sync(cx);
-    cx.observe_global::<Settings>(sync).detach();
+    cx.observe_global::<Settings>(|cx| {
+        contrast::follow_system(cx);
+        sync(cx);
+    })
+    .detach();
 }
 
 /// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
@@ -524,12 +524,52 @@ pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
     root.view().clone().downcast::<V>().ok()
 }
 
+/// [`evb_ui::contrast`] beside the component library, whose own colours come back only when it
+/// loads its theme again.
+pub mod contrast {
+    use super::Settings;
+    pub use evb_ui::contrast::*;
+    use gpui::App;
+
+    /// Draw with the colours of a contrast theme, or with the app's own again.
+    pub fn set(colors: Option<SystemColors>, cx: &mut App) {
+        if evb_ui::contrast::set(colors) {
+            if cx.has_global::<gpui_component::Theme>() {
+                let mode = gpui_component::Theme::global(cx).mode;
+                gpui_component::Theme::change(mode, None, cx);
+            }
+            super::sync(cx);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Follows the system. Call it at start, when the system reports new colours, when a window
+    /// comes to the front and when the app goes from light to dark.
+    pub fn follow_system(cx: &mut App) {
+        // Tests decide for themselves, on any machine.
+        if !cfg!(test) {
+            let dark = cx
+                .try_global::<Settings>()
+                .is_some_and(|settings| settings.active.dark);
+            set(system(dark), cx);
+        }
+    }
+}
+
 /// The library's mode, locale and colours follow Next's settings.
 fn sync(cx: &mut App) {
     let Some(settings) = cx.try_global::<Settings>() else {
         return;
     };
     let dark = settings.active.dark;
+    cx.set_global(evb_ui::Look {
+        dark,
+        size: settings.active.size(),
+        mono: mono_font(cx),
+        display: display_font(cx),
+        decimal: settings.active.strings.decimal_separator(),
+    });
+    let settings = cx.global::<Settings>();
     let locale = LANGUAGES[settings.active.strings.language].0;
     if *gpui_component::locale() != *locale {
         gpui_component::set_locale(locale);
@@ -576,19 +616,14 @@ fn sync(cx: &mut App) {
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;
-        theme.switch = hsla(palette.bg_accented);
-        theme.switch_thumb = colors.chrome;
         theme.list_hover = colors.raised.hover;
         theme.list_active = colors.raised.on;
         theme.title_bar = colors.tab_bar;
         theme.tab_bar = colors.tab_bar;
         theme.sidebar = hsla(palette.sidebar_bg);
         theme.sidebar_border = hsla(palette.sidebar_border);
-        theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
+        theme.scrollbar_thumb = colors.scrollbar_thumb;
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
-        // Keep scrollbars visible whenever a scrollable component (such as a tall
-        // submenu) actually overflows so users have an immediate cue that more rows exist.
-        theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
         theme.link = colors.primary;
         theme.window_border = colors.border;
         theme.font_family = FONT.into();
@@ -724,6 +759,29 @@ mod tests {
         });
     }
 
+    #[test]
+    fn every_loading_circle_comes_from_the_turning_icon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Its name may stand in a table; the element comes from `icon`.
+        let still = [".path", "::svg"].map(|call| format!("{call}(\"ph:circle-notch\")"));
+        let mut folders = vec![root];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    assert!(
+                        !still.iter().any(|call| source.contains(call)),
+                        "{} draws a loading circle that stands still",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
     /// Every icon name in the source paints from the asset source, the
     /// sidebar's tab icons included (`svg().path(..)` had no source before).
     #[test]
@@ -760,102 +818,6 @@ mod tests {
             let svg = Assets.load(&name).unwrap();
             assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
         }
-    }
-
-    #[test]
-    fn only_navigation_helper_sets_the_pointer_cursor() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut pending = vec![root.clone()];
-        let mut found = Vec::new();
-        let pointer_call = concat!("cursor_pointer", "(");
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let name = path.strip_prefix(&root).unwrap();
-                    let source = std::fs::read_to_string(&path).unwrap();
-                    let helper_call = concat!(
-                        "fn navigation_cursor<E: gpui::Styled>(element: E) -> E {\n",
-                        "    element.cursor_pointer",
-                        "()"
-                    );
-                    let source = if name == std::path::Path::new("ui/mod.rs") {
-                        source.replacen(helper_call, "\n", 1)
-                    } else {
-                        source
-                    };
-                    for (line, text) in source.lines().enumerate() {
-                        if text.contains(pointer_call) {
-                            found.push(format!("{}:{}", name.display(), line + 1));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(
-            found.is_empty(),
-            "pointer cursors outside the navigation helper: {found:?}"
-        );
-    }
-
-    /// Every resizable panel edge goes through `ui::Sash` and every draggable page/frame handle
-    /// gets its diagonal resize cursor through `ui::handle`.
-    #[test]
-    fn sash_and_handle_cursors_and_splitter_roles_have_one_owner() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut pending = vec![root.clone()];
-        let mut bad_sash = Vec::new();
-        let mut bad_handle = Vec::new();
-        let sash_tokens = [
-            concat!("CursorStyle::", "ResizeColumn"),
-            concat!("CursorStyle::", "ResizeRow"),
-            concat!("cursor_", "col_resize("),
-            concat!("cursor_", "row_resize("),
-            concat!("Role::", "Splitter"),
-        ];
-        let handle_tokens = [
-            concat!("CursorStyle::", "ResizeUpLeftDownRight"),
-            concat!("CursorStyle::", "ResizeUpRightDownLeft"),
-            concat!("cursor_", "nwse_resize("),
-            concat!("cursor_", "nesw_resize("),
-        ];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    pending.push(path);
-                    continue;
-                }
-                let name = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if !name.ends_with(".rs") {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).unwrap();
-                for (line, text) in source.lines().enumerate() {
-                    if name != "ui/sash.rs" && sash_tokens.iter().any(|tok| text.contains(tok)) {
-                        bad_sash.push(format!("{name}:{}", line + 1));
-                    }
-                    if name != "ui/handle.rs" && handle_tokens.iter().any(|tok| text.contains(tok))
-                    {
-                        bad_handle.push(format!("{name}:{}", line + 1));
-                    }
-                }
-            }
-        }
-        assert!(
-            bad_sash.is_empty(),
-            "column/row resize cursors or splitter role outside ui/sash.rs: {bad_sash:?}"
-        );
-        assert!(
-            bad_handle.is_empty(),
-            "diagonal resize cursors outside ui/handle.rs: {bad_handle:?}"
-        );
     }
 
     /// accesskit offers no Invoke for a button with a selected state, so Narrator and Voice

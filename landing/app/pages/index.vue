@@ -82,9 +82,6 @@
             :theme="filmTheme"
             title="EVB Viewer"
             :label="t('home.film.ariaLabel')"
-            :play-label="t('home.film.play')"
-            :pause-label="t('home.film.pause')"
-            :position-label="t('home.film.position')"
           />
           <p class="home-film-caption">
             {{ t('home.film.caption') }}
@@ -163,54 +160,27 @@
                   <span class="installer-item-info"><span /><span /><span /></span>
                 </div>
               </template>
-              <div
+              <InstallerRow
                 v-for="installer in installersForSelectedPlatform"
                 :key="installer.id"
-                class="installer-row"
-                :class="{ 'installer-row-recommended': isRecommendedInstaller(installer) }"
+                :class="{ 'installer-item-android': installer.platform === 'android' }"
+                :recommended="isRecommendedInstaller(installer)"
+                :title="installerLabel(installer)"
+                :detail="installerDetail(installer)"
+                :meta="installerMeta(installer)"
+                icon="i-ph-download"
+                v-bind="downloadLink(installer, 'github')"
+                @click="countStableDownload(installer, 'github')"
               >
-                <a
-                  class="installer-item"
-                  :class="{
-                    'installer-item-recommended': isRecommendedInstaller(installer),
-                    'installer-item-android': installer.platform === 'android',
-                  }"
-                  :href="installerDownloadHref(installer)"
-                  :download="installer.name"
-                  :aria-label="downloadAriaLabel(installer)"
-                  @click="trackInstallerDownload(installer, 'github')"
+                <template
+                  v-if="hasMirrorForSelectedPlatform"
+                  #mirror
                 >
-                  <div class="installer-item-info">
-                    <div class="installer-item-header">
-                      <span class="installer-item-variant">{{ installerLabel(installer) }}</span>
-                      <span
-                        v-if="isRecommendedInstaller(installer)"
-                        class="installer-badge"
-                      >
-                        {{ t('home.installers.recommended') }}
-                      </span>
-                    </div>
-                    <span class="installer-item-detail">
-                      {{ installerDetail(installer) }}
-                    </span>
-                    <span class="installer-item-meta">
-                      {{ installerMeta(installer) }}
-                    </span>
-                  </div>
-                  <span class="installer-item-chip">
-                    <AppIcon
-                      name="i-ph-download"
-                      class="installer-item-icon"
-                    />
-                  </span>
-                </a>
-                <template v-if="hasMirrorForSelectedPlatform">
                   <a
                     v-if="installer.mirrorDownloadUrl"
                     class="installer-mirror-cell installer-mirror-link"
-                    :href="installer.mirrorDownloadUrl"
-                    :aria-label="mirrorDownloadAriaLabel(installer)"
-                    @click="trackInstallerDownload(installer, 'mirror')"
+                    v-bind="downloadLink(installer, 'mirror')"
+                    @click="countStableDownload(installer, 'mirror')"
                   >
                     {{ t('home.installers.mirror') }}
                   </a>
@@ -220,74 +190,30 @@
                     aria-hidden="true"
                   />
                 </template>
-              </div>
+              </InstallerRow>
 
-              <div
-                v-if="selectedInstallerTab === 'chrome'"
-                class="installer-row"
+              <InstallerRow
+                v-if="store"
+                class="installer-item-store"
+                :title="t(`home.installers.${store.key}.title`)"
+                :detail="t(`home.installers.${store.key}.detail`)"
+                :meta="t(`home.installers.${store.key}.meta`)"
+                :icon="store.icon"
+                :href="store.href"
+                target="_blank"
+                rel="noreferrer"
+                :aria-label="t(`home.installers.${store.key}.ariaLabel`)"
               >
-                <a
-                  class="installer-item installer-item-store"
-                  :href="CHROME_WEB_STORE_URL"
-                  target="_blank"
-                  rel="noreferrer"
-                  :aria-label="t('home.installers.chromeStore.ariaLabel')"
-                >
-                  <div class="installer-item-info">
-                    <div class="installer-item-header">
-                      <span class="installer-item-variant">{{ t('home.installers.chromeStore.title') }}</span>
-                    </div>
-                    <span class="installer-item-detail">
-                      {{ t('home.installers.chromeStore.detail') }}
-                    </span>
-                    <span class="installer-item-meta">
-                      {{ t('home.installers.chromeStore.meta') }}
-                    </span>
-                  </div>
-                  <span class="installer-item-chip">
-                    <AppIcon
-                      name="i-ph-google-chrome-logo"
-                      class="installer-item-icon"
-                    />
-                  </span>
-                </a>
-              </div>
-
-              <div
-                v-if="selectedInstallerTab === 'windows'"
-                class="installer-row"
-              >
-                <a
-                  class="installer-item installer-item-store"
-                  :href="MICROSOFT_STORE_URL"
-                  target="_blank"
-                  rel="noreferrer"
-                  :aria-label="t('home.installers.store.ariaLabel')"
-                >
-                  <div class="installer-item-info">
-                    <div class="installer-item-header">
-                      <span class="installer-item-variant">{{ t('home.installers.store.title') }}</span>
-                    </div>
-                    <span class="installer-item-detail">
-                      {{ t('home.installers.store.detail') }}
-                    </span>
-                    <span class="installer-item-meta">
-                      {{ t('home.installers.store.meta') }}
-                    </span>
-                  </div>
-                  <span class="installer-item-chip">
-                    <AppIcon
-                      name="i-simple-icons-microsoft"
-                      class="installer-item-icon"
-                    />
-                  </span>
-                </a>
-                <span
+                <template
                   v-if="hasMirrorForSelectedPlatform"
-                  class="installer-mirror-cell"
-                  aria-hidden="true"
-                />
-              </div>
+                  #mirror
+                >
+                  <span
+                    class="installer-mirror-cell"
+                    aria-hidden="true"
+                  />
+                </template>
+              </InstallerRow>
             </div>
 
             <p class="installer-hint">
@@ -328,11 +254,12 @@
               <p v-if="nightlyStatus === 'pending'">{{ t('home.installers.loading') }}</p>
               <template v-else-if="nightlyStatus === 'error'">
                 <p>{{ t('home.installers.error') }}</p>
-                <button
-                  type="button"
+                <LandingButton
+                  :label="t('home.installers.retry')"
+                  color="neutral"
+                  variant="outline"
                   @click="refreshNightly()"
-                  >{{ t('home.installers.retry') }}</button
-                >
+                />
               </template>
               <template v-else-if="nightlyStatus === 'success' && nightly">
                 <ul v-if="nightlyInstallers.length">
@@ -341,12 +268,17 @@
                     :key="installer.id"
                   >
                     <a
-                      :href="installerDownloadHref(installer)"
-                      :download="installer.name"
+                      v-bind="downloadLink(installer, 'github')"
                       :aria-label="`Nightly: ${downloadAriaLabel(installer)}`"
                     >
                       {{ downloadAriaLabel(installer) }} · {{ formatFileSize(installer.size) }}
                     </a>
+                    <a
+                      v-if="installer.mirrorDownloadUrl"
+                      v-bind="downloadLink(installer, 'mirror')"
+                      :aria-label="`Nightly: ${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}`"
+                      >{{ t('home.installers.mirror') }}</a
+                    >
                   </li>
                 </ul>
                 <a
@@ -484,8 +416,6 @@
 
 <script setup lang="ts">
 import { RELEASE_TAG_PATTERN } from '@contracts/releaseChannels.mjs';
-import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
-import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 import { GITHUB_REPOSITORY_URL } from '~/constants/githubRepositoryUrl';
 import {
   CLIENT_PROFILE_COOKIE_KEY,
@@ -494,6 +424,7 @@ import {
   serializeClientProfileCookie,
 } from '~~/shared/clientProfileCookie';
 import { toLandingReleaseDownloadHref } from '~~/shared/releaseDownloadRoute';
+import { CHROME_WEB_STORE_URL } from '~~/shared/seo';
 import { selectInstallersForPlatform } from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
 import SiteCopyright from '~/components/SiteCopyright.vue';
@@ -540,7 +471,7 @@ const FEATURE_ICONS = [
   },
   {
     key: 'ocr',
-    icon: 'i-ph-text-t',
+    icon: 'i-ph-text-aa',
   },
   {
     key: 'search',
@@ -548,7 +479,7 @@ const FEATURE_ICONS = [
   },
   {
     key: 'annotate',
-    icon: 'i-ph-highlighter',
+    icon: 'i-ph-pen-nib',
   },
   {
     key: 'pages',
@@ -755,6 +686,15 @@ const hasMirrorForSelectedPlatform = computed(() =>
   installersForSelectedPlatform.value.some((installer) => Boolean(installer.mirrorDownloadUrl)),
 );
 
+const store = computed(() => {
+  if (selectedInstallerTab.value === 'chrome') {
+    return { key: 'chromeStore', href: CHROME_WEB_STORE_URL, icon: 'i-ph-google-chrome-logo' } as const;
+  }
+  return selectedInstallerTab.value === 'windows'
+    ? ({ key: 'store', href: MICROSOFT_STORE_URL, icon: 'i-simple-icons-microsoft' } as const)
+    : null;
+});
+
 function installerPlatformHint(platform: TInstallerTab) {
   if (platform === 'macos') {
     return t('home.installers.platformHint.macos');
@@ -852,26 +792,21 @@ async function detectClientProfile(): Promise<IUserAgentProfile> {
   return buildClientProfile(navigator.userAgent, hintedPlatform, hintedArch);
 }
 
-function trackInstallerDownload(installer: IReleaseInstaller, source: 'github' | 'mirror') {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  const pub = runtimeConfig.public;
-  const config = parseUsageAnalyticsConfig({
-    enabled: pub.analyticsEnabled,
-    endpoint: pub.analyticsEndpoint,
-    websiteId: pub.analyticsWebsiteId,
-  });
-  if (!config) {
-    return;
-  }
+// Every installer link, Stable or Nightly, from GitHub or the mirror, follows this rule.
+function downloadLink(installer: IReleaseInstaller, source: 'github' | 'mirror') {
+  return source === 'mirror'
+    ? { href: installer.mirrorDownloadUrl, 'aria-label': `${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}` }
+    : {
+        href: toLandingReleaseDownloadHref(installer.downloadUrl, GITHUB_REPOSITORY_URL),
+        download: installer.name,
+        'aria-label': downloadAriaLabel(installer),
+      };
+}
 
-  const payload = buildUmamiPayload({
-    websiteId: config.websiteId,
-    hostname: window.location.hostname,
+// Only the Stable installer links are counted.
+function countStableDownload(installer: IReleaseInstaller, source: 'github' | 'mirror') {
+  sendLandingUsage({
     path: window.location.pathname,
-    language: navigator.language,
-    screen: `${window.screen.width}x${window.screen.height}`,
     name: 'download',
     data: {
       platform: installer.platform,
@@ -880,7 +815,6 @@ function trackInstallerDownload(installer: IReleaseInstaller, source: 'github' |
       source,
     },
   });
-  void sendUsageEvent(config.endpoint, payload);
 }
 
 function isRecommendedInstaller(installer: IReleaseInstaller) {
@@ -996,14 +930,6 @@ function downloadAriaLabel(installer: IReleaseInstaller): string {
   return t('home.hero.downloadInstaller', { installerLabel: `${installerLabel(installer)} ${packageLabel(installer)}` });
 }
 
-function installerDownloadHref(installer: IReleaseInstaller): string {
-  return toLandingReleaseDownloadHref(installer.downloadUrl, GITHUB_REPOSITORY_URL);
-}
-
-function mirrorDownloadAriaLabel(installer: IReleaseInstaller): string {
-  return `${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}`;
-}
-
 async function refreshReleaseData() {
   await refresh();
 }
@@ -1033,13 +959,10 @@ async function refreshReleaseData() {
   padding-inline-start: 1.25rem;
 }
 
-.nightly-downloads a,
-.nightly-downloads button {
-  display: inline-block;
-  padding-block: 0.5rem;
-}
-
 .nightly-downloads a {
+  display: inline-block;
+  margin-inline-end: 1rem;
+  padding-block: 0.5rem;
   color: var(--landing-accent);
   text-decoration: underline;
   text-underline-offset: 0.2em;

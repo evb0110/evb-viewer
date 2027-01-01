@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { ensurePdfPageIdentityScope, formatPdfAnnotationDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IRenderPdfAnnotationLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const structTreeLayerFactory = vi.fn();
 const annotationLayerRender = vi.fn();
@@ -29,7 +29,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
     createPdfStructTreeLayer: (...args: unknown[]) => structTreeLayerFactory(...args),
 }));
 
-const platformApi = createElectronPlatformApiFixture();
+const platformApi = createPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -541,5 +541,31 @@ describe('usePdfAnnotationLayerRenderer', () => {
         await expect(renderPromise).resolves.toBeNull();
         expect(annotationLayerRender).not.toHaveBeenCalled();
         expect(annotationLayerDiv.innerHTML).toContain('existingAnnotation');
+    });
+
+    it('ignores empty destination arrays instead of labeling them as internal links', async () => {
+        const renderer = createRenderer();
+        const pdfPage = createPageProxy([
+            {
+                id: 'empty-dest-link',
+                annotationType: 2,
+                dest: [],
+            },
+        ]);
+        const annotationLayerDiv = document.createElement('div');
+
+        await renderer.renderAnnotationLayer(
+            pdfPage as never,
+            annotationLayerDiv,
+            {
+                width: 200,
+                height: 300,
+                rotation: 0,
+            } as never,
+            1,
+        );
+
+        const anchor = annotationLayerDiv.querySelector<HTMLAnchorElement>('a[data-element-id="empty-dest-link"]');
+        expect(anchor?.getAttribute('aria-label')).toBeNull();
     });
 });

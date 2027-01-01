@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// T3 Code's Claude brand coral (`#d97757`).
 const CLAUDE_MARK_RGBA: u32 = 0xd977_57ff;
 
-pub(super) fn icon_path(driver: Driver) -> &'static str {
+pub(crate) fn icon_path(driver: Driver) -> &'static str {
     match driver {
         Driver::Claude => "evb:provider-claude",
         Driver::Pi => "evb:provider-pi",
@@ -19,8 +19,9 @@ pub(super) fn icon_path(driver: Driver) -> &'static str {
     }
 }
 
-pub(super) fn icon_color(driver: Driver, theme: Theme) -> Hsla {
+pub(crate) fn icon_color(driver: Driver, theme: Theme) -> Hsla {
     match driver {
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         Driver::Claude => rgba(CLAUDE_MARK_RGBA).into(),
         Driver::Codex | Driver::Pi => theme.text,
     }
@@ -101,6 +102,7 @@ pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> Str
 
 /// An accent colour and the black or white that reads better on it
 /// (`assistantAccentForegroundColor`).
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(crate) fn accent_colors(accent: &str) -> Option<(Hsla, Hsla)> {
     let value = crate::shell::settings::parse_hex_rgb(accent)?;
     let linear = |shift: u32| {

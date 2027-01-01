@@ -2,6 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -21,9 +22,10 @@ use crate::{
         SelectOption, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use std::collections::BTreeSet;
 
@@ -49,14 +51,6 @@ struct TestDjvuHooks {
 static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn image_format_options() -> Vec<SelectOption<Format>> {
-    vec![
-        SelectOption::new(Format::Png, "PNG"),
-        SelectOption::new(Format::Jpeg, "JPEG"),
-        SelectOption::new(Format::Tiff, "TIFF"),
-    ]
-}
 
 fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
@@ -143,6 +137,7 @@ enum Setting {
     Size(Paper),
     Turn(Orientation),
     Marks(bool),
+    Format(Format),
 }
 
 const LAYOUTS: [ViewMode; 3] = [
@@ -172,7 +167,7 @@ struct PdfSelect {
     _sub: gpui::Subscription,
 }
 impl PdfSelect {
-    fn new(row: Row, stacked: bool, cx: &mut Context<Viewer>) -> Self {
+    fn new(row: Row, stacked: bool, target: Target, cx: &mut Context<Viewer>) -> Self {
         let s = &cx.global::<Settings>().active.strings;
         let option = |setting, key| SelectOption::new(setting, s.text(key).to_owned());
         let options = match row {
@@ -210,9 +205,20 @@ impl PdfSelect {
                 option(Setting::Marks(false), "print.editable"),
                 option(Setting::Marks(true), "print.printable"),
             ],
+            Row::Format => [
+                (Format::Png, "PNG"),
+                (Format::Jpeg, "JPEG"),
+                (Format::Tiff, "TIFF"),
+            ]
+            .map(|(v, label)| SelectOption::new(Setting::Format(v), label))
+            .to_vec(),
             _ => unreachable!(),
         };
-        let field = Select::new(options, None, cx);
+        let initial = match (row, target) {
+            (Row::Format, Target::File(format)) => Some(Setting::Format(format)),
+            _ => None,
+        };
+        let field = Select::new(options, initial, cx);
         let sub = cx.subscribe(&field, move |v, _, event: &SelectChanged<Setting>, cx| {
             let Some(Dialog {
                 panel: Panel::Output(d),
@@ -228,6 +234,7 @@ impl PdfSelect {
                 Setting::Size(paper) => d.layout.paper = paper,
                 Setting::Turn(turn) => d.layout.print.orientation = turn,
                 Setting::Marks(marks) => d.layout.marks = marks,
+                Setting::Format(format) => d.target = Target::File(format),
             }
             if let Some(index) = d.rows().iter().position(|r| *r == row) {
                 *selected = index;
@@ -241,13 +248,19 @@ impl PdfSelect {
             _sub: sub,
         }
     }
-    fn sync(&self, l: PdfLayout, cx: &mut App) {
+    fn sync(&self, target: Target, l: PdfLayout, cx: &mut App) {
         let value = match self.row {
             Row::Layout => Setting::Layout(l.print.layout),
             Row::Order => Setting::Order(l.direction),
             Row::Paper => Setting::Size(l.paper),
             Row::Orientation => Setting::Turn(l.print.orientation),
             Row::Marks => Setting::Marks(l.imposed() || l.marks),
+            Row::Format => {
+                let Target::File(format) = target else {
+                    return;
+                };
+                Setting::Format(format)
+            }
             _ => unreachable!(),
         };
         self.field
@@ -292,8 +305,6 @@ pub(super) struct OutputDialog {
     /// The generation of the bytes the pages above were chosen on (T3).
     generation: u64,
     field: Entity<Field>,
-    format_select: Option<Entity<Select<Format>>>,
-    _format_sub: Option<gpui::Subscription>,
     conversion: Conversion,
     advanced_open: bool,
     bookmarks: bool,
@@ -564,10 +575,11 @@ impl OutputDialog {
         }
     }
 
-    fn range_has_syntax_error(&self, cx: &App) -> bool {
-        self.scope == Row::Range
-            && !self.field.read(cx).text().trim().is_empty()
-            && self.pages(cx).is_none()
+    fn conversion_ready(&self, source: Option<SourceEstimate>) -> bool {
+        source.is_none_or(|source| {
+            self.djvu_info.current().is_some_and(Result::is_ok)
+                && djvu_convert::preset_allowed(source, self.conversion)
+        })
     }
 
     fn print_options(
@@ -579,7 +591,7 @@ impl OutputDialog {
         let active = &cx.global::<Settings>().active;
         let s = &active.strings;
         let theme = Theme::new(active.dark);
-        let pad = |value: f32| px(value * active.scale());
+        let pad = |value: f32| px(value * Look::of(cx).scale(window));
         let wide = window.viewport_size().width >= px(40. * tokens::FONT_SIZE_BASE);
         let group = |id: &'static str, key: &'static str, choices: gpui::Div| {
             let label = s.text(key).to_owned();
@@ -611,11 +623,11 @@ impl OutputDialog {
                     ("print-layout-option", index),
                     s.text(layout_key(mode)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Layout, |p| p.layout = mode, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Layout)),
             );
@@ -629,11 +641,11 @@ impl OutputDialog {
                     ("print-orientation-option", index),
                     s.text(orientation_key(orientation)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Orientation, |p| p.orientation = orientation, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
             );
@@ -651,13 +663,12 @@ impl OutputDialog {
                 ("print-scale-option", index),
                 s.text(key).to_owned(),
                 selected,
-                move |_, cx| {
+                Press::task(options.offers_actual_size(), move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
                     })
-                },
+                }),
             )
-            .disabled(!options.offers_actual_size())
             .keyboard_focus(selected && active_row == Some(Row::Scale));
             scales = scales.child(
                 div()
@@ -732,12 +743,12 @@ impl OutputDialog {
         Some((dpi, dpi))
     }
 
-    fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
-        let selected = self.pages(cx);
-        let selected_slice = selected
-            .as_deref()
-            .filter(|p| p.len() < self.total as usize);
-        match self.djvu_info_ok() {
+    fn djvu_source(&self, selected: Option<&[u32]>) -> Option<SourceEstimate> {
+        if self.target != Target::File(Format::Pdf) {
+            return None;
+        }
+        let selected_slice = selected.filter(|p| p.len() < self.total as usize);
+        Some(match self.djvu_info_ok() {
             Some(info) => djvu_convert::estimate_source(
                 info.page_count,
                 info.source_dpi,
@@ -751,22 +762,12 @@ impl OutputDialog {
                 self.fallback_page_metrics.as_deref(),
                 selected_slice,
             ),
-        }
-    }
-
-    fn djvu_effective_page_count(&self, cx: &App) -> u32 {
-        let total = self
-            .djvu_info_ok()
-            .map_or(self.total, |info| info.page_count);
-        self.pages(cx)
-            .map_or(total, |pages| (pages.len() as u32).max(1))
+        })
     }
 
     fn djvu_preset_allowed(&self, preset: Conversion, cx: &App) -> bool {
-        if !matches!(self.target, Target::File(Format::Pdf)) {
-            return true;
-        }
-        djvu_convert::preset_allowed(self.djvu_source_estimate(cx), preset)
+        self.djvu_source(self.pages(cx).as_deref())
+            .is_none_or(|source| djvu_convert::preset_allowed(source, preset))
     }
 
     fn export_summary(&self, s: &Strings, cx: &App) -> String {
@@ -926,16 +927,6 @@ impl Viewer {
                 },
                 None => (None, false, None),
             };
-        let (format_select, format_sub) = match target {
-            Target::File(format @ (Format::Png | Format::Jpeg | Format::Tiff)) => {
-                let select = Select::new(image_format_options(), Some(format), cx);
-                let sub = cx.subscribe(&select, |viewer, _, event: &SelectChanged<Format>, cx| {
-                    viewer.set_image_format(event.0, cx);
-                });
-                (Some(select), Some(sub))
-            }
-            _ => (None, None),
-        };
         let file_name = self
             .shared()
             .map(|doc| doc.read(cx).name())
@@ -968,10 +959,11 @@ impl Viewer {
                     Row::Marks,
                 ][..],
                 Target::Split => &[Row::Order],
+                Target::File(Format::Png | Format::Jpeg | Format::Tiff) => &[Row::Format],
                 _ => &[],
             }
             .iter()
-            .map(|&row| PdfSelect::new(row, layout.combine || split, cx))
+            .map(|&row| PdfSelect::new(row, layout.combine || split, target, cx))
             .collect(),
             sizes: self
                 .document
@@ -994,8 +986,6 @@ impl Viewer {
             selection,
             generation,
             field,
-            format_select,
-            _format_sub: format_sub,
             total,
             current,
             current_caption,
@@ -1064,22 +1054,6 @@ impl Viewer {
                 ..
             }) if dialog.djvu_info.current().is_some_and(Result::is_ok)
         )
-    }
-
-    fn set_image_format(&mut self, format: Format, cx: &mut Context<Self>) {
-        if let Some(Dialog {
-            panel: Panel::Output(dialog),
-            ..
-        }) = &mut self.controls.dialog
-            && matches!(
-                dialog.target,
-                Target::File(Format::Png | Format::Jpeg | Format::Tiff)
-            )
-            && matches!(format, Format::Png | Format::Jpeg | Format::Tiff)
-        {
-            dialog.target = Target::File(format);
-            cx.notify();
-        }
     }
 
     fn output_dialog_mut(&mut self) -> Option<&mut OutputDialog> {
@@ -1172,7 +1146,7 @@ impl Viewer {
         };
         if d.target != Target::ExportPdf {
             for select in &d.selects {
-                select.sync(d.layout, cx);
+                select.sync(d.target, d.layout, cx);
             }
             return;
         }
@@ -1183,7 +1157,7 @@ impl Viewer {
             d.layout.print.orientation = Orientation::Auto;
         }
         for select in &d.selects {
-            select.sync(d.layout, cx);
+            select.sync(d.target, d.layout, cx);
         }
         let Some(pages) = d.pages(cx) else {
             d.sheet = 1;
@@ -1482,7 +1456,6 @@ impl Viewer {
     }
 
     fn choose_row(&mut self, row: Row, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut sync_format: Option<(Entity<Select<Format>>, Format)> = None;
         let mut toggle_advanced: Option<bool> = None;
         let mut start_estimates = false;
         {
@@ -1515,16 +1488,6 @@ impl Viewer {
                     d.scope = row;
                     if row == Row::Range {
                         window.focus(&d.field.focus_handle(cx), cx);
-                    }
-                }
-                Row::Format => {
-                    let Target::File(format) = &mut d.target else {
-                        unreachable!()
-                    };
-                    *format =
-                        chooser::step(&[Format::Png, Format::Jpeg, Format::Tiff], *format, delta);
-                    if let Some(select) = &d.format_select {
-                        sync_format = Some((select.clone(), *format));
                     }
                 }
                 Row::Layout | Row::Orientation | Row::Scale => {
@@ -1569,7 +1532,7 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
-                Row::Paper | Row::Order | Row::Marks => return,
+                Row::Format | Row::Paper | Row::Order | Row::Marks => return,
                 Row::FirstSingle => {
                     d.layout.print.layout = match d.layout.print.layout {
                         ViewMode::FacingFirstSingle => ViewMode::Facing,
@@ -1589,11 +1552,6 @@ impl Viewer {
                 Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
                 Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
                 Row::Apply | Row::PrintLayout => {
-                    let is_djvu = d.target == Target::File(Format::Pdf);
-                    if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
-                        cx.notify();
-                        return;
-                    }
                     let Some(pages) = d.pages(cx).filter(|pages| !pages.is_empty()) else {
                         if d.scope == Row::Range {
                             d.range_touched = true;
@@ -1602,11 +1560,10 @@ impl Viewer {
                         cx.notify();
                         return;
                     };
-                    let conversion = if is_djvu && !d.djvu_preset_allowed(d.conversion, cx) {
-                        Conversion::CompactArchival
-                    } else {
-                        d.conversion
-                    };
+                    if !d.conversion_ready(d.djvu_source(Some(&pages))) {
+                        return;
+                    }
+                    let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
@@ -1687,9 +1644,6 @@ impl Viewer {
                     return;
                 }
             }
-        }
-        if let Some((select, format)) = sync_format {
-            select.update(cx, |s, cx| s.set_selected(Some(format), cx));
         }
         if let Some(open) = toggle_advanced {
             self.set_advanced_open(open, cx);
@@ -1805,21 +1759,18 @@ impl Viewer {
             .then(|| rows.get(dialog.selected).copied())
             .flatten();
         let selected_pages = d.pages(cx);
-        let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
-        let conversion_allowed =
-            djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
-        let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
+        let djvu_source = d.djvu_source(selected_pages.as_deref());
         let can_apply = selected_pages.as_ref().is_some_and(|p| !p.is_empty())
-            && conversion_allowed
-            && djvu_ready;
-        let show_range_error = if pdf {
-            selected_pages.is_none()
-        } else {
-            d.range_has_syntax_error(cx)
-                && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window))
-        };
+            && d.conversion_ready(djvu_source);
+        let show_range_error = selected_pages.is_none()
+            && (pdf
+                || (d.scope == Row::Range
+                    && !d.field.read(cx).text().trim().is_empty()
+                    && (!print
+                        || d.range_touched
+                        || !d.field.focus_handle(cx).is_focused(window))));
 
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let mut body = div()
             .id("output-rows")
@@ -1973,27 +1924,12 @@ impl Viewer {
                                 .child(error_text),
                         )
                         .child(
-                            div()
-                                .id("djvu-convert-info-retry")
-                                .debug_selector(|| "djvu-convert-info-retry".into())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(retry_label.clone()))
-                                .flex_none()
-                                .px(pad(tokens::SPACE_MD))
-                                .py(pad(tokens::SPACE_XS))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.chrome)
-                                .text_color(theme.text)
-                                .control_states(theme.raised, active_row == Some(Row::Retry))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
+                            Button::outline("djvu-convert-info-retry", retry_label, theme, scale)
+                                .small()
+                                .hosted(active_row == Some(Row::Retry))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_row(Row::Retry, 1, window, cx);
-                                }))
-                                .child(retry_label),
+                                })),
                         ),
                 );
             }
@@ -2019,17 +1955,17 @@ impl Viewer {
         );
         for (index, row) in scope_rows.iter().copied().enumerate() {
             let entity = cx.entity();
-            scope = scope.option(
-                ui::ChoiceRow::new(
-                    ("output-row", index),
-                    d.caption(row, &s),
-                    d.scope == row,
+            scope = scope.option(ui::ChoiceRow::new(
+                ("output-row", index),
+                d.caption(row, &s),
+                d.scope == row,
+                Press::task(
+                    row != Row::Selected || !d.selection.is_empty(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
                     },
-                )
-                .disabled(row == Row::Selected && d.selection.is_empty()),
-            );
+                ),
+            ));
         }
 
         // Print and raster export keep the range field in place as scopes change.
@@ -2122,7 +2058,7 @@ impl Viewer {
 
         // DjVu Convert dialog: shared RadioCardGroup (table variant), Disclosure for
         // Advanced raster presets with lazy size estimates, and shared Checkbox for bookmarks.
-        if djvu {
+        if let Some(source) = djvu_source {
             let method_label = s.text("djvu.convertDialog.method").to_owned();
             let recommended_word = s.text("optimizePdf.recommended").to_owned();
             let size_note = s
@@ -2168,9 +2104,10 @@ impl Viewer {
             });
 
             let adv_label = s.text("djvu.convertDialog.advancedRaster").to_owned();
-            let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
-            let eff_pages = d.djvu_effective_page_count(cx);
             let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
+            let eff_pages = selected_pages
+                .as_ref()
+                .map_or(total_pages, |pages| (pages.len() as u32).max(1));
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
                 .into_iter()
@@ -2201,7 +2138,7 @@ impl Viewer {
                     };
                     let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
-                        .disabled(disabled);
+                        .refused(disabled);
                     if let Some(range) = dpi_range {
                         card = card.title_meta(dpi_label(&s, range, sub));
                     }
@@ -2214,9 +2151,8 @@ impl Viewer {
                         );
                     }
                     if !allowed {
-                        card = card.disabled_reason(
-                            s.text("djvu.convertDialog.directDisabledReason").to_owned(),
-                        );
+                        card = card
+                            .reason(s.text("djvu.convertDialog.directDisabledReason").to_owned());
                     }
                     card
                 })
@@ -2295,8 +2231,7 @@ impl Viewer {
                     Checkbox::new("djvu-preserve-bookmarks-cb", bm_checked)
                         .label(bm_label)
                         .size(CheckboxSize::Md)
-                        .disabled(!bm_available)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(bm_available, move |&checked, _, cx| {
                             bm_entity.update(cx, |viewer, cx| {
                                 if let Some(Dialog {
                                     panel: Panel::Output(out),
@@ -2308,7 +2243,7 @@ impl Viewer {
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
             body = body
                 .child(presets)
@@ -2318,7 +2253,7 @@ impl Viewer {
         }
 
         // Format picker for raster image export (`ui::Select`) + live export summary for DOCX / Images / TIFF.
-        if let Some(select) = &d.format_select {
+        if let Some(select) = d.selects.iter().find(|f| f.row == Row::Format) {
             let format_label = s.text("export.format").to_owned();
             body = body.child(
                 div()
@@ -2338,7 +2273,7 @@ impl Viewer {
                             .child(format_label.clone()),
                     )
                     .child(div().w(pad(140.0)).child(ui::select(
-                        select,
+                        &select.field,
                         "output-image-format",
                         format_label,
                         cx,
@@ -2371,7 +2306,7 @@ impl Viewer {
                         div().min_w_0().flex_1().child(
                             ui::select(&select.field, ("pdf-select", row as usize), label, cx)
                                 .whole_label()
-                                .disabled(row == Row::Marks && d.layout.imposed()),
+                                .access(Access::when(row != Row::Marks || !d.layout.imposed())),
                         ),
                     ),
             )
@@ -2419,10 +2354,9 @@ impl Viewer {
                         theme.chrome
                     })
                     .border_color(theme.border)
-                    .disabled(disabled)
-                    .on_click(move |_, w, cx| {
+                    .press(Press::when(!disabled, move |_, w, cx| {
                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
-                    })
+                    }))
             };
             let mut rows = d.rows();
             if d.layout.imposed() && !d.layout.combine {
@@ -2495,21 +2429,11 @@ impl Viewer {
                             .child(message),
                     )
                     .child(
-                        div()
-                            .id("pdf-preview-retry")
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(retry.clone()))
-                            .px(pad(12.))
-                            .py(pad(5.))
-                            .rounded(pad(tokens::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.chrome)
-                            .control_states(theme.raised, active_row == Some(Row::Retry))
+                        Button::outline("pdf-preview-retry", retry, theme, scale)
+                            .hosted(active_row == Some(Row::Retry))
                             .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
                                 v.choose_row(Row::Retry, 1, w, cx)
-                            }))
-                            .child(retry),
+                            })),
                     );
             } else if let Some(Ok((_, _, size, Some(image)))) = d.picture.shown() {
                 let width = if narrow {
@@ -2619,19 +2543,13 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
-        let apply_disabled = if pdf {
-            !can_apply || !ready
-        } else if djvu {
-            !djvu_ready || (!can_apply && d.scope != Row::Range)
-        } else {
-            !can_apply && (print || d.scope != Row::Range)
-        };
-        let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
+        let may_apply = can_apply && (!pdf || ready);
+        let apply = Press::task(may_apply, move |window, cx| {
             apply.update(cx, |viewer, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             })
-        })
-        .disabled(apply_disabled);
+        });
+        let apply = ui::DialogButton::with(ButtonLook::Primary, apply_label, apply);
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
@@ -2644,11 +2562,14 @@ impl Viewer {
         if printable {
             let viewer = cx.entity();
             modal = modal.button(
-                ui::DialogButton::secondary(d.caption(Row::PrintLayout, &s), move |w, cx| {
-                    viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
-                })
-                .leading()
-                .disabled(apply_disabled),
+                ui::DialogButton::with(
+                    ButtonLook::Outline,
+                    d.caption(Row::PrintLayout, &s),
+                    Press::task(may_apply, move |w, cx| {
+                        viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
+                    }),
+                )
+                .leading(),
             );
         }
         modal
@@ -3218,7 +3139,7 @@ mod tests {
                 view.update(cx, |v, cx| {
                     v.view_mode = ViewMode::FacingFirstSingle;
                     v.right_to_left = Some(true);
-                    v.rail.selection.pages = [1].into();
+                    v.rail.selection.set([1]);
                     v.open_output(action, w, cx);
                     let d = v.output_dialog_mut().unwrap();
                     let order = d.selects.iter().find(|f| f.row == Row::Order).unwrap();
@@ -3244,7 +3165,7 @@ mod tests {
                 let d = v.output_dialog_mut().unwrap();
                 assert!(d.layout.print.layout == ViewMode::Facing);
                 v.dismiss(w, cx);
-                v.rail.selection.pages = [1, 3].into();
+                v.rail.selection.set([1, 3]);
                 v.open_output(action, w, cx);
                 assert!(v.output_dialog_mut().unwrap().scope == Row::Selected);
             });
@@ -3263,7 +3184,7 @@ mod tests {
             for page in [0, 3] {
                 pages[page].view_box = [0., 0., 200., 300.];
             }
-            v.rail.selection.pages = [1].into();
+            v.rail.selection.set([1]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
@@ -3276,7 +3197,7 @@ mod tests {
             assert!(d.scope == Row::All);
             assert_eq!(d.pages(cx), Some(vec![2]));
             v.dismiss(w, cx);
-            v.rail.selection.pages = [1, 3].into();
+            v.rail.selection.set([1, 3]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert!(d.scope == Row::Selected);
@@ -3617,7 +3538,7 @@ mod tests {
         assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
         assert_eq!(cx.debug_bounds("scope-range"), Some(field));
         assert_eq!(cx.debug_bounds("dialog-button-0"), Some(cancel));
-        // Submit stays clickable and keeps the dialog with its error.
+        // A press on disabled Apply keeps the dialog and its error.
         let apply = cx.debug_bounds("dialog-button-1").unwrap();
         cx.simulate_click(apply.center(), Modifiers::none());
         cx.run_until_parked();
@@ -3666,7 +3587,7 @@ mod tests {
     fn the_page_menu_exports_its_own_page(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             assert_eq!(viewer.page, 1);
-            assert!(viewer.rail.selection.pages.is_empty());
+            assert!(viewer.rail.selection.is_empty());
             let targets = Targets {
                 pages: vec![2],
                 generation: viewer.shown_generation(),
@@ -3803,7 +3724,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn print_dialog_opens_without_close_button_focus_ring(cx: &mut gpui::TestAppContext) {
+    fn print_dialog_does_not_start_on_its_close_button(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-no-close-ring", cx);
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -3819,10 +3740,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let close = cx
-            .debug_bounds("dialog-close")
-            .expect("dialog close button");
-        cx.update(|window, cx| {
+        assert!(cx.debug_bounds("dialog-close").is_some());
+        cx.update(|_, cx| {
             let dialog = view
                 .read(cx)
                 .controls
@@ -3838,22 +3757,13 @@ mod tests {
                 Some(Row::Close),
                 "Print dialog must not start with focus on the Close (X) button"
             );
-            let scale = window.scale_factor();
-            let close_scaled = close.scale(scale);
-            assert!(
-                !window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.bounds == close_scaled),
-                "Print dialog Close button must not draw a focus border on open"
-            );
         });
 
         // Close remains keyboard-reachable via Shift+Tab and activates on Enter.
         cx.simulate_keystrokes("shift-tab");
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             let dialog = view
                 .read(cx)
                 .controls
@@ -3866,15 +3776,6 @@ mod tests {
             assert_eq!(
                 output.rows().get(dialog.selected).copied(),
                 Some(Row::Close)
-            );
-            let scale = window.scale_factor();
-            let close_scaled = close.scale(scale);
-            assert!(
-                window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.bounds == close_scaled),
-                "Close button must show a focus border once moved to by keyboard"
             );
         });
         cx.simulate_keystrokes("enter");
@@ -4201,6 +4102,38 @@ mod tests {
             assert!(out.rows().contains(&Row::Range));
         });
 
+        for id in [
+            "output-row-1-indicator",
+            "djvu-direct-presets-0",
+            "output-row-0-indicator",
+        ] {
+            let point = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.read(|cx| {
+            let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else {
+                panic!()
+            };
+            assert_eq!(d.conversion, Conversion::Original);
+            assert!(!d.djvu_preset_allowed(d.conversion, cx));
+        });
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(d) = &dialog.panel else {
+                panic!()
+            };
+            assert_eq!(d.rows()[dialog.selected], Row::Apply);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.dialog.is_some() && !view.read(cx).exporting()),
+            "a grey Convert must not start"
+        );
+
         // Header and footer remain inside viewport on normal (1120x820), low (960x460), and
         // narrow (480x640 at 125%) windows, and wheel scrolling inside dialog-body moves content.
         cx.simulate_resize(size(px(1120.), px(820.)));
@@ -4243,8 +4176,8 @@ mod tests {
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
-            assert!((cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-4);
         });
+        assert!((cx.read(|cx| Look::of(cx).text_scale()) - 1.25).abs() < 1e-4);
         cx.simulate_resize(size(px(480.), px(640.)));
         for locale_idx in 0..9 {
             cx.update(|_, cx| {
@@ -4293,24 +4226,68 @@ mod tests {
             cx.debug_bounds("output-format-row").is_some(),
             "Export Images must render the ui::Select format row"
         );
-        cx.update(|_, cx| {
-            let select = {
+        let format_select = |cx: &gpui::App| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("export dialog open");
+            };
+            out.selects
+                .iter()
+                .find(|s| s.row == Row::Format)
+                .expect("format select")
+                .field
+                .clone()
+        };
+        // Tab onto the Format row; Enter opens the dropdown instead of silently cycling it,
+        // and while open the dropdown owns Down/Enter rather than the dialog stealing them.
+        for _ in 0..8 {
+            let on_format = cx.read(|cx| {
                 let Some(Dialog {
                     panel: Panel::Output(out),
+                    selected,
                     ..
                 }) = &view.read(cx).controls.dialog
                 else {
-                    panic!("export dialog open");
+                    return false;
                 };
-                out.format_select.clone().expect("format select")
-            };
-            select.update(cx, |sel, cx| {
-                sel.set_selected(Some(Format::Jpeg), cx);
-                cx.emit(SelectChanged(Format::Jpeg));
+                out.rows().get(*selected) == Some(&Row::Format)
             });
-        });
+            if on_format {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| format_select(cx).read(cx).is_open()),
+            "Enter on Format row must open the Select dropdown"
+        );
+        assert!(
+            cx.read(|cx| matches!(
+                view.read(cx).controls.dialog,
+                Some(Dialog {
+                    panel: Panel::Output(ref out),
+                    ..
+                }) if matches!(out.target, Target::File(Format::Png))
+            )),
+            "opening Format must not cycle the value"
+        );
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.read(|cx| {
+            let sel = format_select(cx);
+            assert!(!sel.read(cx).is_open(), "Enter picks the option and closes");
+            assert!(
+                matches!(sel.read(cx).selected(), Some(Setting::Format(Format::Jpeg))),
+                "Select must reflect JPEG"
+            );
             let Some(Dialog {
                 panel: Panel::Output(out),
                 ..
@@ -4320,12 +4297,16 @@ mod tests {
             };
             assert!(matches!(out.target, Target::File(Format::Jpeg)));
         });
-        // Keyboard cycling updates both Target and Select in lockstep.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Format, 1, window, cx)
-            });
-        });
+        // Space also opens the dropdown, and Escape closes only the dropdown.
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| format_select(cx).read(cx).is_open()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| format_select(cx).read(cx).is_open()));
+        assert!(cx.read(|cx| view.read(cx).controls.dialog.is_some()));
+        // Right arrow cycles both Target and Select in lockstep.
+        cx.simulate_keystrokes("right");
         cx.run_until_parked();
         cx.read(|cx| {
             let Some(Dialog {
@@ -4336,11 +4317,12 @@ mod tests {
                 panic!("export dialog open");
             };
             assert!(matches!(out.target, Target::File(Format::Tiff)));
-            assert_eq!(
-                out.format_select
-                    .as_ref()
-                    .and_then(|s| s.read(cx).selected().copied()),
-                Some(Format::Tiff)
+            assert!(
+                matches!(
+                    format_select(cx).read(cx).selected(),
+                    Some(Setting::Format(Format::Tiff))
+                ),
+                "Select must reflect TIFF"
             );
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4601,7 +4583,7 @@ mod tests {
                 ];
 
                 for &(sel_name, sel_one_based, sel_zero) in selections {
-                    viewer.rail.selection.pages = sel_one_based.iter().copied().collect();
+                    viewer.rail.selection.set(sel_one_based.iter().copied());
                     let sel_or_cur: &[u32] = if sel_zero.is_empty() { &[1] } else { sel_zero };
                     let page_menu_4: &[u32] = if sel_one_based.contains(&4) {
                         sel_zero

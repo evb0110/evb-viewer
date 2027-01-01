@@ -150,31 +150,6 @@ impl BookmarkChoice {
     }
 }
 
-fn annotation_kind_key(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.text",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.line",
-            Some("arrow") => "annotations.arrow",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circle",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn annotation_delete_key(entity: &Entity) -> &'static str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
     match entity.kind {
@@ -230,6 +205,7 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
         LinkTarget::External(url) => strings
             .text("annotations.externalLink")
             .replace("{url}", &crate::selection::layer::link_address(url)),
+        LinkTarget::Attachment(_, name) => crate::output::attachments::save_label(name, strings),
         _ => strings.text("annotations.internalLink").to_owned(),
     }
 }
@@ -339,7 +315,9 @@ impl Viewer {
             let label = if several {
                 strings.count("contextMenu.annotationsSelected", count)
             } else {
-                strings.text(annotation_kind_key(&entity)).to_owned()
+                strings
+                    .text(crate::shell::catalog::annotation_kind_key(&entity))
+                    .to_owned()
             };
             entries.push(ui::MenuEntry::LabelWithDot {
                 label: label.to_uppercase().into(),
@@ -905,61 +883,29 @@ impl Viewer {
         };
         let delete_hint = if is_mac { "⌦" } else { "Del" };
 
+        // The lock holds for every row.
+        let row = |choice, key: &'static str, may: bool| {
+            ui::MenuItem::new(item_choice(choice), strings.text(key)).disabled(locked || !may)
+        };
+        use BookmarkChoice::*;
         let mut entries = vec![
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::Edit),
-                strings.text("bookmarks.rename"),
-            )
-            .shortcut("F2")
-            .disabled(locked)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::MoveUp),
-                strings.text("combinePdf.moveUp"),
-            )
-            .shortcut(alt_key("↑"))
-            .disabled(locked || !state.can_move_up)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::MoveDown),
-                strings.text("combinePdf.moveDown"),
-            )
-            .shortcut(alt_key("↓"))
-            .disabled(locked || !state.can_move_down)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::Indent),
-                strings.text("bookmarks.nest"),
-            )
-            .shortcut(alt_key("→"))
-            .disabled(locked || !state.can_indent)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::Outdent),
-                strings.text("bookmarks.moveOut"),
-            )
-            .shortcut(alt_key("←"))
-            .disabled(locked || !state.can_outdent)
-            .into(),
+            row(Edit, "bookmarks.rename", true).shortcut("F2").into(),
+            row(MoveUp, "combinePdf.moveUp", state.can_move_up)
+                .shortcut(alt_key("↑"))
+                .into(),
+            row(MoveDown, "combinePdf.moveDown", state.can_move_down)
+                .shortcut(alt_key("↓"))
+                .into(),
+            row(Indent, "bookmarks.nest", state.can_indent)
+                .shortcut(alt_key("→"))
+                .into(),
+            row(Outdent, "bookmarks.moveOut", state.can_outdent)
+                .shortcut(alt_key("←"))
+                .into(),
             ui::MenuEntry::Separator,
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::AddSiblingAbove),
-                strings.text("bookmarks.addSiblingAbove"),
-            )
-            .disabled(locked)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::AddSiblingBelow),
-                strings.text("bookmarks.addSiblingBelow"),
-            )
-            .disabled(locked)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::AddChild),
-                strings.text("bookmarks.addChild"),
-            )
-            .disabled(locked || !state.can_add_child)
-            .into(),
+            row(AddSiblingAbove, "bookmarks.addSiblingAbove", true).into(),
+            row(AddSiblingBelow, "bookmarks.addSiblingBelow", true).into(),
+            row(AddChild, "bookmarks.addChild", state.can_add_child).into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {
                 scope: None,
@@ -968,7 +914,7 @@ impl Viewer {
             },
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
-                item_choice(BookmarkChoice::Remove),
+                item_choice(Remove),
                 if state.removed > 1 {
                     strings.count("bookmarks.deleteSelectedBookmarks", state.removed)
                 } else {

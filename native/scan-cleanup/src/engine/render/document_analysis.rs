@@ -35,6 +35,9 @@ pub(crate) fn analyze_page(
     let recertified_options = options.without_unsealed_automatic_crops();
     let options = recertified_options.as_ref().unwrap_or(options);
     if options.excluded {
+        let (rotated_width, rotated_height) = options
+            .rotation
+            .rotated_dimensions(source.width(), source.height());
         return Ok(PageAnalysisResult {
             outputs: Vec::new(),
             classification: LayoutClassification::SingleUncutPage,
@@ -52,8 +55,8 @@ pub(crate) fn analyze_page(
             decision_basis: crate::split::LayoutDecisionBasis::ExplicitOverride,
             cohort_conflict: None,
             suggested_keep_half: None,
-            rotated_width: source.width(),
-            rotated_height: source.height(),
+            rotated_width,
+            rotated_height,
             calibration_stroke_width_px: None,
             calibration_x_height_px: None,
             candidate_cutter_ratio: None,
@@ -633,14 +636,9 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
         .filter(|_| color_has_chroma)
         .map(|rgb| rgb.resample_to_dimensions(image.width(), image.height()))
         .map(|rgb| rotate_rgb_orthogonal(&rgb, options.rotation));
-    let (full_width, full_height) = match options.rotation {
-        OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
-            (source.width(), source.height())
-        }
-        OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
-            (source.height(), source.width())
-        }
-    };
+    let (full_width, full_height) = options
+        .rotation
+        .rotated_dimensions(source.width(), source.height());
     let scale_x = rotated.width() as f64 / full_width.max(1) as f64;
     let scale_y = rotated.height() as f64 / full_height.max(1) as f64;
     timings.analysis_level_ms += analysis_started.elapsed().as_secs_f64() * 1_000.0;
@@ -2088,6 +2086,25 @@ fn printed_edges(image: &GrayImage, domains: &[Rect], dpi: f64) -> Option<Arc<Bi
     mask.map(Arc::new)
 }
 
+/// A box is relative to its leaf, whose cut can move after the box was drawn.
+pub(super) fn manual_protection_rect(
+    options: &CleanupOptions,
+    half: PageHalf,
+    region: Rect,
+    width: usize,
+    height: usize,
+) -> Option<Rect> {
+    let manual = options.resolved_manual_content_for(half, width, height)?;
+    let x = manual.x.clamp(0., region.width);
+    let y = manual.y.clamp(0., region.height);
+    Some(Rect::new(
+        region.x + x,
+        region.y + y,
+        manual.right().min(region.width) - x,
+        manual.bottom().min(region.height) - y,
+    ))
+}
+
 /// Operator protection on the analysis grid: manual picture authority and
 /// each leaf's manual content box.
 fn manual_protected_mask(
@@ -2099,20 +2116,13 @@ fn manual_protected_mask(
 ) -> Option<BinaryImage> {
     let mut protected = manual_picture_crop_authority(options, size.0, size.1);
     for &(region, half) in leaf_regions {
-        if let Some(manual) = options.resolved_manual_content_for(half, full_width, full_height) {
+        if let Some(manual) = manual_protection_rect(options, half, region, full_width, full_height)
+        {
             let mask = protected.get_or_insert_with(|| BinaryImage::new(size.0, size.1));
-            let left = ((region.x + manual.x.clamp(0.0, region.width)) * scale_x)
-                .floor()
-                .clamp(0.0, size.0.saturating_sub(1) as f64) as usize;
-            let top = ((region.y + manual.y.clamp(0.0, region.height)) * scale_y)
-                .floor()
-                .clamp(0.0, size.1.saturating_sub(1) as f64) as usize;
-            let right = ((region.x + manual.right().clamp(0.0, region.width)) * scale_x)
-                .ceil()
-                .clamp(0.0, size.0 as f64) as usize;
-            let bottom = ((region.y + manual.bottom().clamp(0.0, region.height)) * scale_y)
-                .ceil()
-                .clamp(0.0, size.1 as f64) as usize;
+            let left = (manual.x * scale_x).floor() as usize;
+            let top = (manual.y * scale_y).floor() as usize;
+            let right = (manual.right() * scale_x).ceil().min(size.0 as f64) as usize;
+            let bottom = (manual.bottom() * scale_y).ceil().min(size.1 as f64) as usize;
             for y in top..bottom {
                 for x in left..right {
                     mask.set(x, y, true);
@@ -2376,12 +2386,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             if let Some((gx, _)) = perception_spread_gutter() {
                 split.diagnostics.decision_x = gx;
                 split.diagnostics.whitespace_x = gx;
-                split.physical_fold = Some(crate::split::PhysicalFold {
-                    cutter_x: gx,
-                    fold_band: crate::split::FoldBand::unmeasured(
-                        crate::split::FoldBandUnmeasuredReason::NotApplicable,
-                    ),
-                });
+                split.physical_fold = Some(gx);
             }
         }
         if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {
@@ -2466,7 +2471,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             raw_color: color_source
                 .filter(|im| im.width() == source.width() && im.height() == source.height()),
             raw_source: canonical_routing_source.as_deref().unwrap_or(&rotated),
-            prepare_quality_raster,
             effective_dpi,
             calibration,
             scale_x,
@@ -2571,13 +2575,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     }
     // An automatic cut is the fold of its halves. A hand-set cut can lie
     // elsewhere, and an undivided sheet has no cut.
-    let page_physical_fold_x = split
-        .physical_fold
-        .map(|fold| fold.cutter_x * scale_x)
-        .or_else(|| {
-            (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
-                .then_some(split.diagnostics.fold_x)
-        });
+    let page_physical_fold_x = split.physical_fold.map(|fold| fold * scale_x).or_else(|| {
+        (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
+            .then_some(split.diagnostics.fold_x)
+    });
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs

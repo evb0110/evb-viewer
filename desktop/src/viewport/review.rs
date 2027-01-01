@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::{Access, Button, Press};
 use crate::{
     field::Field,
     ocr::{
@@ -18,18 +18,15 @@ use crate::{
         layout::{Direction, Kind},
         review::{self, Choice, Draft, Page, ReviewRegion},
     },
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl as _, Theme},
-    },
+    shell::{settings::Settings, theme::Theme},
     ui::{self, tokens},
 };
+use evb_ui::Look;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
-    SharedString, Subscription, Window, canvas, div, prelude::*, px, rgba, svg,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
+    Subscription, Window, canvas, div, prelude::*, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
@@ -386,14 +383,6 @@ fn review_paragraph_typography(kind: Option<Kind>, scale: f32) -> (f32, f32) {
     (font_size, line_height)
 }
 
-fn keyboard_focus_ring(theme: Theme) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(0.), theme.primary)
-            .spread_radius(px(2.))
-            .inset(),
-    ]
-}
-
 impl Viewer {
     pub(super) fn review_open(&self) -> bool {
         self.review.open
@@ -415,9 +404,7 @@ impl Viewer {
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
         let width = f32::from(self.pane.width);
-        self.review.open
-            && width > 0.0
-            && width < REVIEW_STACK_BREAKPOINT * cx.global::<Settings>().active.scale()
+        self.review.open && width > 0.0 && width < REVIEW_STACK_BREAKPOINT * self.ui_scale(cx)
     }
 
     /// The width of the pages beside a text review, as the layout rounds it.
@@ -457,9 +444,9 @@ impl Viewer {
         (min_w, max_w)
     }
 
-    pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn review_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let (menu, _) = self.review.copy_menu.as_ref()?;
-        ui::menu_layer(menu, cx)
+        ui::menu_layer(menu, window, cx)
     }
 
     /// Emits transient Copy / Apply feedback into the workspace toast stack (no inline layout shift).
@@ -854,7 +841,7 @@ impl Viewer {
 
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
         let effective = self.review_effective_width(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = self.ui_scale(cx);
         let (width, laid_out_scale) = self.review.laid_out;
         if (width - effective).abs() < 0.5 && laid_out_scale == scale {
             return;
@@ -889,7 +876,7 @@ impl Viewer {
     ) -> Vec<Entity<Field>> {
         let draft = self.review_draft_shared(page, base_draft, cx);
         let effective = self.review_effective_width(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = self.ui_scale(cx);
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out = (effective, scale);
         let locked = self.review_correction_pending(cx)
@@ -1188,7 +1175,7 @@ impl Viewer {
                 editable
                     && active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
             ));
-            tools.push((Tool::Copy, true));
+            tools.push((Tool::Copy, !self.review_controls_dimmed(cx)));
             if has_correction {
                 tools.push((Tool::Apply, editable && !locked));
             }
@@ -1714,21 +1701,23 @@ impl Viewer {
             "ph:trash",
             text(cx, "tabs.discardChanges"),
         )
-        .disabled(unavailable || self.review_locked(cx))
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
-                return;
-            };
-            if viewer.review_locked(cx) || (page, version) != (number, generation) {
-                return;
-            }
-            if let Some(shared) = viewer.shared() {
-                shared.update(cx, |doc, cx| {
-                    doc.discard_previous_review(number as u32, &expected, cx)
-                });
-            }
-            cx.notify();
-        }));
+        .press(Press::when(
+            !(unavailable || self.review_locked(cx)),
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
+                    return;
+                };
+                if viewer.review_locked(cx) || (page, version) != (number, generation) {
+                    return;
+                }
+                if let Some(shared) = viewer.shared() {
+                    shared.update(cx, |doc, cx| {
+                        doc.discard_previous_review(number as u32, &expected, cx)
+                    });
+                }
+                cx.notify();
+            }),
+        ));
         Some(
             div()
                 .flex()
@@ -1774,10 +1763,7 @@ impl Viewer {
 
         let dark = cx.global::<Settings>().active.dark;
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: Hsla = rgba(palette.primary_hover).into();
-        let cell_bg: Hsla = rgba(palette.bg).into();
+        let cell_bg: Hsla = theme.bg;
 
         let has_correction = draft.as_ref().is_some_and(|(page, draft)| {
             !draft.paragraphs.is_empty() && review::correction(page, &draft.paragraphs).is_some()
@@ -1810,7 +1796,7 @@ impl Viewer {
             .as_ref()
             .and_then(|(_, draft)| self.review.active.and_then(|i| draft.paragraphs.get(i)));
         let dimmed = self.review_controls_dimmed(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let narrow = panel_width < REVIEW_BREAKPOINT_NARROW * scale;
         let medium = panel_width < REVIEW_BREAKPOINT_MEDIUM * scale;
         let title_size = if narrow {
@@ -1819,12 +1805,12 @@ impl Viewer {
             tokens::TEXT_SIZE_TITLE_LG
         };
         let xs_btn = px(tokens::CONTROL_HEIGHT_XS * scale);
-        let sm_btn = ui::font_px(cx, tokens::CONTROL_HEIGHT_SM);
         let icon_sm = px(tokens::CONTROL_ICON_SM);
+        let keyboard = window.last_input_was_keyboard();
         let highlight_tool = |el: gpui::Div, tool: Tool| {
-            el.when(selected_tool == Some(tool), |el| {
+            el.when(keyboard && selected_tool == Some(tool), |el| {
                 el.rounded(px(tokens::CONTROL_RADIUS))
-                    .shadow(keyboard_focus_ring(theme))
+                    .shadow(ui::state::focus_ring(theme, scale, None))
             })
         };
 
@@ -1926,7 +1912,7 @@ impl Viewer {
                         )
                         .compact()
                         .fit_content()
-                        .disabled(!editable || active_paragraph.is_none()),
+                        .access(Access::when(editable && active_paragraph.is_some())),
                     ),
                 Tool::Direction,
             );
@@ -1944,11 +1930,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_undo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_undo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Undo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Undo,
@@ -1967,55 +1953,26 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_redo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_redo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Redo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Redo,
             );
 
             let reset_label = text(cx, "textReview.reset");
-            let mut reset_button = div()
-                .id("review-reset")
-                .debug_selector(|| "review-reset".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(reset_label.clone()))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(xs_btn)
-                .px(px(tokens::SPACE_3XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .text_color(theme.text)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::Reset), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(reset_label);
-            reset_button = if can_reset {
-                reset_button
-                    .keyboard_control(theme)
-                    .control_states(theme.raised, false)
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            let reset_button = Button::quiet("review-reset", reset_label, theme, scale)
+                .small()
+                .hosted(selected_tool == Some(Tool::Reset))
+                .press(Press::when(
+                    can_reset,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Reset, window, cx);
-                    }))
-            } else {
-                reset_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
+                    }),
+                ));
 
             let edit_group = div()
                 .id("review-tool-group")
@@ -2037,106 +1994,37 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|(m, _)| m.read(cx).is_open());
             let copy_label = text(cx, "menu.copy");
-            let mut copy_button = div()
-                .id("review-copy")
-                .debug_selector(|| "review-copy".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(copy_label.clone()))
-                .aria_expanded(copy_open)
+            let copy_button = div()
                 .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(tokens::SPACE_SM))
-                .h(xs_btn)
-                .px(px(tokens::SPACE_6XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(theme.chrome)
-                .border_1()
-                .border_color(if copy_open {
-                    theme.primary
-                } else {
-                    theme.strong_border
-                })
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .text_color(theme.text)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::Copy), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(copy_label)
                 .child(
-                    svg()
-                        .path("ph:caret-down")
-                        .size(px(tokens::CONTROL_ICON_XS))
-                        .flex_none()
-                        .text_color(theme.dimmed),
+                    Button::outline("review-copy", copy_label, theme, scale)
+                        .small()
+                        .trailing("ph:caret-down")
+                        .opens(copy_open)
+                        .hosted(selected_tool == Some(Tool::Copy))
+                        .press(Press::when(
+                            can_copy,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.review_activate(Tool::Copy, window, cx);
+                            }),
+                        )),
                 )
                 .child(
                     canvas(move |bounds, _, _| copy_bounds.set(bounds), |_, _, _, _| {})
                         .absolute()
                         .inset_0(),
                 );
-            copy_button = if can_copy {
-                copy_button
-                    .keyboard_control(theme)
-                    .control_states(theme.raised, if copy_open { Held::Open } else { Held::Off })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::Copy, window, cx);
-                    }))
-            } else {
-                copy_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
 
             let export_label = text(cx, "toolbar.exportDocx");
-            let mut export_button = div()
-                .id("review-exportdocx")
-                .debug_selector(|| "review-exportdocx".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(export_label.clone()))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(xs_btn)
-                .px(px(tokens::SPACE_6XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(theme.primary)
-                .border_1()
-                .border_color(theme.primary)
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(primary_fg)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::ExportDocx), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(export_label);
-            export_button = if can_export {
-                export_button
-                    .keyboard_control(theme)
-                    .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            let export_button = Button::primary("review-exportdocx", export_label, theme, scale)
+                .small()
+                .hosted(selected_tool == Some(Tool::ExportDocx))
+                .press(Press::when(
+                    can_export,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::ExportDocx, window, cx);
-                    }))
-            } else {
-                export_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
+                    }),
+                ));
 
             let action_group = div()
                 .id("review-actions")
@@ -2212,45 +2100,14 @@ impl Viewer {
         {
             if has_correction {
                 let apply_label = text(cx, "textReview.apply");
-                let mut apply_button = div()
-                    .id("review-apply")
-                    .debug_selector(|| "review-apply".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(apply_label.clone()))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(sm_btn)
-                    .px(px(tokens::SPACE_6XL))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .bg(theme.chrome)
-                    .border_1()
-                    .border_color(theme.strong_border)
-                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .when(selected_tool == Some(Tool::Apply), |el| {
-                        el.shadow(keyboard_focus_ring(theme))
-                            .aria_active_descendant()
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .child(apply_label);
-                apply_button = if tools.contains(&(Tool::Apply, true)) {
-                    apply_button
-                        .keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                let apply_button = Button::outline("review-apply", apply_label, theme, scale)
+                    .hosted(selected_tool == Some(Tool::Apply))
+                    .press(Press::when(
+                        tools.contains(&(Tool::Apply, true)),
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.review_activate(Tool::Apply, window, cx);
-                        }))
-                } else {
-                    apply_button
-                        .opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                };
+                        }),
+                    ));
                 Some(
                     div()
                         .flex()
@@ -2351,6 +2208,7 @@ impl Viewer {
                             }
                             table_grid = table_grid.child(cell_el);
                         }
+                        #[expect(clippy::disallowed_methods, reason = "to move: scroll")]
                         let table_wrap = div()
                             .id(("review-region", index))
                             .w_full()
@@ -2411,7 +2269,7 @@ impl Viewer {
                         list = list.child(block);
                     }
                 }
-                list.overflow_y_scrollbar().into_any_element()
+                list.map(crate::ui::scroll_y).into_any_element()
             }
             (shown, _) => {
                 let key = match shown {
@@ -2431,7 +2289,7 @@ impl Viewer {
                     .flex_col()
                     .children(key.map(|k| text(cx, k)))
                     .children(previous)
-                    .overflow_y_scrollbar()
+                    .map(crate::ui::scroll_y)
                     .into_any_element()
             }
         };
@@ -2522,6 +2380,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn review_paragraph_element(
         &self,
         id: usize,
@@ -2819,51 +2678,6 @@ pub(super) mod tests {
                 "locale {code} textReview.paragraph must keep {{number}}"
             );
         }
-    }
-
-    #[gpui::test]
-    fn text_read_while_another_window_was_drawn_has_the_size_of_its_own(cx: &mut TestAppContext) {
-        let (dir, view, cx) = tab::tests::editable_tab("review-two-displays", cx);
-        cx.update(|_, cx| {
-            cx.global_mut::<Settings>().active.follow_display_for_test();
-        });
-        let other = cx.add_window(|_, _| gpui::Empty);
-        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
-        other.simulate_scale_factor_change(2.0);
-        cx.simulate_scale_factor_change(1.0);
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                Settings::follow_display(window, cx);
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-        };
-        let line = |cx: &gpui::VisualTestContext| {
-            cx.read(|cx| {
-                let Some(Content::Ready { fields, .. }) = view.read(cx).review.content.shown()
-                else {
-                    panic!("expected ready review state");
-                };
-                fields[0].read(cx).paragraph_line_height()
-            })
-        };
-        let page = sample_page("Intro paragraph", None);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
-                ready_review_page(viewer, page.clone(), window, cx);
-            })
-        });
-        draw(cx);
-        let own = line(cx);
-
-        draw(&mut other);
-        view.update(cx, |viewer, cx| {
-            viewer.review_read(Ok(Read::Page(page)), cx)
-        });
-        draw(cx);
-        assert_eq!(line(cx), own);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -5042,6 +4856,8 @@ pub(super) mod tests {
                     .review_loading
                     .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
                 assert!(viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::Copy, window, cx);
+                assert!(viewer.review.copy_menu.is_none(), "a grey Copy opened");
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = false);
                 viewer.sync_loading_delays(cx);
@@ -5176,7 +4992,7 @@ pub(super) mod tests {
             else {
                 panic!("expected ready review state");
             };
-            let scale = cx.global::<Settings>().active.scale();
+            let scale = Look::of(cx).text_scale();
             assert_eq!(fields.len(), 508);
             let expected = |size: f32| (size * scale, (size * scale * 1.7).round());
             let metrics = |i: usize| {

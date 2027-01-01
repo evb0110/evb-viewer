@@ -14,7 +14,7 @@ import AppCheckbox from '@app/components/ui/AppCheckbox.vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope } from 'vue';
 import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
@@ -43,7 +43,7 @@ vi.mock('@vueuse/core', async (importOriginal) => ({
         stop: vi.fn(),
     }),
 }));
-const platformApi = createElectronPlatformApiFixture();
+const platformApi = createPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({
     isInstalledAndroidApp: isAndroidAppMock,
     getPlatformAPI: () => platformApi,
@@ -174,7 +174,6 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
         results,
         error,
         lastRunReport: ref<IOcrRunReport | null>(null),
-        isExporting: ref(false),
         hasResults: computed(() => results.value.searchablePdfResult !== null),
         progressPercent: computed(() => 0),
         loadLanguages: vi.fn(async () => {}),
@@ -183,7 +182,6 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
         clearResults: vi.fn(),
         clearLastRunReport: vi.fn(),
         clearRunSettingsHistory: vi.fn(),
-        exportDocx: vi.fn(),
     });
 
     const workingCopyPath = ref(requireDocumentRef('/tmp/focus-test.pdf'));

@@ -3477,11 +3477,12 @@ fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
             let first_id = root.get(b"First").unwrap().as_reference().unwrap();
             let first = out.get_dictionary(first_id).unwrap();
             assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
-            // Split needs coordinates to pick an output half; a copy only needs the page.
-            if name == "outline-short-dest" && op == "extract" {
+            // A copy leaves the view as written; a split writes it with its axes open.
+            let open = if op == "split" { vec![Object::Null; 3] } else { Vec::new() };
+            if name == "outline-short-dest" {
                 assert_eq!(
                     first.get(b"Dest").unwrap().as_array().unwrap(),
-                    &vec![Object::Reference(out_p1), "XYZ".into()]
+                    &[vec![Object::Reference(out_p1), "XYZ".into()], open].concat()
                 );
             } else {
                 assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
@@ -3984,71 +3985,53 @@ fn ws09c_l69_merges_dr_renames_colliding_fonts_rewrites_da_and_sets_need_appeara
         b"/Custom_2 9 Tf 1 0 0 rg"
     );
 
-    // Case 2: Imported PDF whose ONLY terminal widget has a valid stored /AP (even though
-    // imported catalog sets /NeedAppearances true) must NOT set /NeedAppearances on output!
-    let (mut imp_with_ap, w_cat, w_p1, _) = ws09_two_page_doc();
-    let w_font = imp_with_ap.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Courier",
-    });
-    let w_ap = imp_with_ap.add_object(Stream::new(
-        dictionary! {
-            "Type" => "XObject",
-            "Subtype" => "Form",
-            "BBox" => vec![0.into(), 0.into(), 95.into(), 30.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "Custom" => w_font } },
-        },
-        b"BT /Custom 12 Tf 2 8 Td (StoredAP) Tj ET".to_vec(),
-    ));
-    let w_parent = imp_with_ap.new_object_id();
-    let w_widget = imp_with_ap.add_object(dictionary! {
-        "Type" => "Annot",
-        "Subtype" => "Widget",
-        "Parent" => w_parent,
-        "P" => w_p1,
-        "Rect" => vec![5.into(), 5.into(), 100.into(), 35.into()],
-        "AP" => dictionary! { "N" => w_ap },
-    });
-    imp_with_ap.set_object(
-        w_parent,
-        dictionary! {
-            "FT" => "Tx",
-            "T" => Object::string_literal("StoredField"),
-            "V" => Object::string_literal("StoredAP"),
-            "Kids" => vec![Object::Reference(w_widget)],
-        },
-    );
-    imp_with_ap
-        .get_dictionary_mut(w_p1)
-        .unwrap()
-        .set("Annots", vec![Object::Reference(w_widget)]);
-    imp_with_ap.get_dictionary_mut(w_cat).unwrap().set(
-        "AcroForm",
-        dictionary! {
-            "Fields" => vec![Object::Reference(w_parent)],
-            "DA" => Object::string_literal("/Custom 12 Tf 0 g"),
-            "DR" => dictionary! { "Font" => dictionary! { "Custom" => w_font } },
-            "NeedAppearances" => true,
-        },
-    );
-    let imp_with_ap_bytes = ws09_save(&mut imp_with_ap);
-
-    let (mut plain, _, _, _) = ws09_two_page_doc();
-    let plain_bytes = ws09_save(&mut plain);
-
-    let merged_ap =
-        page_structure_bytes(PageStructureEdit::Merge, &[&plain_bytes, &imp_with_ap_bytes]).unwrap();
-    let out_ap = Document::load_mem(&merged_ap.data).unwrap();
-    let acro_ap = out_ap.catalog().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap();
-    // Primary had no /DA -> adopts imported doc /DA.
-    assert_eq!(acro_ap.get(b"DA").unwrap().as_str().unwrap(), b"/Custom 12 Tf 0 g");
-    // Terminal widget has valid stored /AP (even though parent has no /AP and source had
-    // NeedAppearances true) -> output must NOT set NeedAppearances!
-    assert!(
-        acro_ap.get(b"NeedAppearances").is_err(),
-        "stored-AP-only import must not blanket-OR NeedAppearances"
-    );
+    // Case 2: the result asks readers to draw the values again if the imported form asks, or if
+    // its stored picture has no area. Otherwise the pictures of the first form stay as they are.
+    for (asks, width, expected) in [(false, 95, None), (true, 95, Some(true)), (false, 0, Some(true))] {
+        let (mut imported, catalog, page, _) = ws09_two_page_doc();
+        let picture = imported.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), width.into(), 30.into()],
+            },
+            b"0 0 95 30 re f".to_vec(),
+        ));
+        let field = imported.new_object_id();
+        let widget = imported.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => field, "P" => page,
+            "Rect" => vec![5.into(), 5.into(), 100.into(), 35.into()],
+            "AP" => dictionary! { "N" => picture },
+        });
+        imported.set_object(
+            field,
+            dictionary! {
+                "FT" => "Tx", "T" => Object::string_literal("StoredField"),
+                "V" => Object::string_literal("Newer value"),
+                "Kids" => vec![Object::Reference(widget)],
+            },
+        );
+        imported.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(widget)]);
+        imported.get_dictionary_mut(catalog).unwrap().set(
+            "AcroForm",
+            dictionary! {
+                "Fields" => vec![Object::Reference(field)],
+                "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+                "NeedAppearances" => asks,
+            },
+        );
+        let plain = ws09_save(&mut ws09_two_page_doc().0);
+        let merged =
+            page_structure_bytes(PageStructureEdit::Merge, &[&plain, &ws09_save(&mut imported)])
+                .unwrap();
+        let merged = Document::load_mem(&merged.data).unwrap();
+        let form = merged.catalog().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap();
+        assert_eq!(form.get(b"DA").unwrap().as_str().unwrap(), b"/Helv 12 Tf 0 g");
+        assert_eq!(
+            form.get(b"NeedAppearances").ok().map(|need| need.as_bool().unwrap()),
+            expected,
+            "asks {asks}, width {width}"
+        );
+    }
 }
 
 fn assert_hex_trailer_id_pair(document: &Document) -> (Vec<u8>, Vec<u8>) {
@@ -4477,6 +4460,38 @@ fn page_edits_keep_incomplete_and_overlong_destinations_on_kept_pages() {
         .map(|shape| Some([vec![Object::Reference(pages[&1])], shape].concat()))
         .collect::<Vec<_>>();
     assert_eq!(destinations, expected);
+
+    let split = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let out = Document::load_mem(&crate::split_pages::split_pages_bytes(&bytes, &split).unwrap().data).unwrap();
+    let pages = out.get_pages();
+    let links = crate::split_navigation::source_annotation_entries(&out, pages[&1]).unwrap();
+    assert_eq!(links.len(), expected.len());
+    for (link, shape) in links.iter().zip(expected) {
+        let link = out.resolved(link).unwrap().as_dict().unwrap();
+        let target = link.get(b"Dest").ok().and_then(|dest| dest.as_array().ok()?.first());
+        assert_eq!(target, Some(&Object::Reference(pages[&2])), "{shape:?}");
+    }
+}
+
+#[test]
+fn page_edits_keep_a_bookmark_branch_without_a_count_folded() {
+    let (mut doc, catalog, p1, _) = ws09_two_page_doc();
+    let [root, branch, leaf] = [(); 3].map(|()| doc.new_object_id());
+    doc.set_object(root, dictionary! {"First" => branch, "Last" => branch, "Count" => 1});
+    doc.set_object(branch, dictionary! {
+        "Title" => Object::string_literal("branch"), "Parent" => root,
+        "First" => leaf, "Last" => leaf,
+    });
+    doc.set_object(leaf, dictionary! {
+        "Title" => Object::string_literal("leaf"), "Parent" => branch,
+        "Dest" => vec![Object::Reference(p1), "Fit".into()],
+    });
+    doc.get_dictionary_mut(catalog).unwrap().set("Outlines", root);
+    let edited = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&ws09_save(&mut doc)]);
+    let out = Document::load_mem(&edited.unwrap().data).unwrap();
+    let root = out.catalog().unwrap().get_deref(b"Outlines", &out).unwrap().as_dict().unwrap();
+    let branch = root.get_deref(b"First", &out).unwrap().as_dict().unwrap();
+    assert_eq!(branch.get(b"Count").unwrap().as_i64().unwrap(), -1);
 }
 
 #[test]

@@ -1,11 +1,13 @@
 //! What a wheel notch or a pinch does to the page, after Electron's
 //! `documentWheelInteraction.ts`.
-use evb_pointer::SCROLL_ENDED;
+use crate::layout::{Geometry, Scroll};
+use evb_pointer::{SCROLL_ENDED, SCROLL_WAITED};
 use gpui::{
     App, Modifiers, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource,
     TouchPhase, Window, px,
 };
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Stable's quiet gap is only a fallback for devices without a phase signal.
@@ -92,10 +94,12 @@ thread_local! {
     static RESENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Where a packet belongs, or None when a press or a command ended its gesture. Fingers begin the
-/// next one; without phases a pause or the other direction does.
-fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Option<Point<Pixels>> {
+/// Where a packet belongs, or None when a press or a command ended its gesture. Fingers that move
+/// begin the next one; without phases a pause or the other direction does.
+fn place(event: &ScrollEvent, window: u64, now: Instant) -> Option<Point<Pixels>> {
     let mut gesture = GESTURE.get();
+    // The vendored Mac and Windows backends send Touch for a scroll that coasts.
+    let momentum = event.source == ScrollSource::Touch;
     let delta = pixel_delta(event.delta);
     let moves = delta != Point::default();
     let along = |of: fn(&Point<Pixels>) -> f32| of(&delta) * of(&gesture.delta);
@@ -103,13 +107,14 @@ fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Opti
     let quiet = (gesture.last).is_none_or(|last| now.duration_since(last) >= QUIET);
     let started = event.touch_phase == TouchPhase::Started;
     let wheel = moves && !gesture.contact && (gesture.coasting || quiet);
-    if !momentum && (started || wheel || reversed && SCROLL_ENDED.get()) {
+    let finger = moves && gesture.contact;
+    if !momentum && (started || wheel || (finger || reversed) && SCROLL_ENDED.get()) {
         SCROLL_ENDED.set(false);
         gesture = Gesture {
             id: gesture.id + 1,
             window,
             start: event.position,
-            contact: started,
+            contact: started || finger,
             ..Gesture::default()
         };
     }
@@ -132,13 +137,11 @@ fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Opti
 /// The window's first listener. GPUI gives a scroll to what lies under it, so a packet whose
 /// pointer has moved on is sent again where its gesture began.
 pub(crate) fn route(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
-    // On a Mac the vendored backend keeps Touch for AppKit's momentum; elsewhere it is a finger.
-    let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
     let id = window.window_handle().window_id().as_u64();
     let place = if RESENDING.get() {
         (pixel_delta(event.delta) != Point::default()).then_some(event.position)
     } else {
-        place(event, momentum, id, cx.background_executor().now())
+        place(event, id, cx.background_executor().now())
     };
     if place == Some(event.position) {
         return;
@@ -157,9 +160,150 @@ pub(crate) fn route(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// A precise scroll without packets for this long has come to rest.
+const REST: Duration = Duration::from_millis(50);
+/// Packets that tell the speed: about 100 ms of a 60 Hz device.
+const PACKETS: usize = 6;
+/// How far behind the finger the view is shown, as a part of the time between two packets. With
+/// the packets' own wait this is no later than showing each packet on the next frame.
+const DELAY: f64 = 0.15;
+/// The part of its distance to the packets' line that a frame makes up. Packets arrive up to half
+/// a refresh early or late, so a frame keeps the speed and corrects its place gently.
+const CORRECTION: f64 = 0.2;
+
+/// Shows a precise scroll where it is at each frame, not at the last packet. Packets move the
+/// true position, this places the view near it. It never moves against the finger. Any scroll
+/// area can own one.
+#[derive(Default)]
+pub(super) struct Glide {
+    /// When each of the newest packets was made, and how far it moved the view.
+    packets: VecDeque<(Instant, [f64; 2])>,
+    /// The true position and the shown one, while frames are due.
+    places: Option<(Scroll, Scroll)>,
+    frame: Option<Instant>,
+    /// The next frame has been asked for. Two paints may come before it.
+    asked: bool,
+}
+
+impl Glide {
+    /// Whether to ask for a frame that moves or settles the view.
+    pub(super) fn asks(&mut self) -> bool {
+        self.places.is_some() && !std::mem::replace(&mut self.asked, true)
+    }
+
+    fn way(&self, axis: usize) -> f64 {
+        self.packets.iter().map(|(_, by)| by[axis]).sum()
+    }
+
+    /// Ends it. What the view has not reached yet it does now, and where it is ahead it stays.
+    /// Whatever else moved the view in between has the last word.
+    pub(super) fn settle(&mut self, scroll: &mut Scroll) {
+        if let Some((truth, shown)) = self.places
+            && shown == *scroll
+        {
+            if (shown.left - truth.left) * self.way(0) <= 0. {
+                (scroll.left, scroll.slack.x) = (truth.left, truth.slack.x);
+            }
+            if (shown.top - truth.top) * self.way(1) <= 0. {
+                (scroll.top, scroll.slack.y) = (truth.top, truth.slack.y);
+            }
+        }
+        *self = Self {
+            asked: self.asked,
+            ..Self::default()
+        };
+    }
+
+    /// Before a packet: puts the view at the true position, which the packet moves. The other
+    /// direction or a pause begins afresh.
+    pub(super) fn resume(&mut self, now: Instant, by: [f64; 2], scroll: &mut Scroll) {
+        let back = by[0] * self.way(0) + by[1] * self.way(1) < 0.;
+        let late = |(last, _): &(Instant, _)| now.duration_since(*last) >= REST;
+        if back || self.packets.back().is_some_and(late) {
+            self.settle(scroll);
+        } else if let Some((truth, shown)) = self.places.take()
+            && shown == *scroll
+        {
+            *scroll = truth;
+        }
+    }
+
+    /// After it: the packet took the true position from `before` to `scroll`. The view stays at
+    /// `shown` until the next frame, or goes along while nothing tells the speed yet.
+    pub(super) fn hear(&mut self, now: Instant, before: Scroll, shown: Scroll, to: &mut Scroll) {
+        let made = now.checked_sub(SCROLL_WAITED.get()).unwrap_or(now);
+        let at = self.packets.back().map_or(made, |last| made.max(last.0));
+        self.packets
+            .push_back((at, [to.left - before.left, to.top - before.top]));
+        if self.packets.len() > PACKETS {
+            self.packets.pop_front();
+        }
+        let truth = *to;
+        if self.packets[0].0 < at {
+            *to = shown;
+        }
+        self.places = Some((truth, *to));
+    }
+
+    /// Moves the view to its place at this frame.
+    pub(super) fn step(&mut self, now: Instant, geometry: &Geometry, scroll: &mut Scroll) {
+        self.asked = false;
+        let (Some((truth, shown)), Some(&(first, _)), Some(&(last, by))) =
+            (self.places, self.packets.front(), self.packets.back())
+        else {
+            return;
+        };
+        if SCROLL_ENDED.get() || shown != *scroll || now.duration_since(last) >= REST {
+            return self.settle(scroll);
+        }
+        let elapsed = (self.frame.replace(now)).map(|at| now.duration_since(at).as_secs_f64());
+        if first == last {
+            return;
+        }
+        let count = self.packets.len() as f64;
+        let delay = (last - first).as_secs_f64() / (count - 1.) * DELAY;
+        let offset = [shown.left - truth.left, shown.top - truth.top];
+        let [dx, dy] = [0, 1].map(|axis| {
+            // The least-squares line through the packets, in time from now and distance from the
+            // true position.
+            let mut place = 0.;
+            let points = self.packets.iter().rev().map(|(at, by)| {
+                let point = (-now.duration_since(*at).as_secs_f64(), place);
+                place -= by[axis];
+                point
+            });
+            let points: Vec<(f64, f64)> = points.collect();
+            let time = points.iter().map(|p| p.0).sum::<f64>() / count;
+            let mean = points.iter().map(|p| p.1).sum::<f64>() / count;
+            let (rise, run) = points.iter().fold((0., 0.), |(rise, run), p| {
+                let t = p.0 - time;
+                (rise + t * (p.1 - mean), run + t * t)
+            });
+            let speed = rise / run;
+            let line = mean - speed * (delay + time);
+            let next = match elapsed {
+                Some(elapsed) if count > 2. => {
+                    let kept = offset[axis] + speed * elapsed;
+                    kept + (line - kept) * CORRECTION
+                }
+                _ => line,
+            };
+            // Half a packet ahead of the true position at most, and never back.
+            let (way, packet) = (self.way(axis).signum(), by[axis].abs());
+            (next * way)
+                .clamp(packet * -1.5, packet * 0.5)
+                .max(offset[axis] * way)
+                * way
+        });
+        *scroll = geometry.scrolled(truth, dx, dy);
+        self.places = Some((truth, *scroll));
+    }
+}
+
 /// What the gesture under way does to the pages.
 #[derive(Default)]
 pub(super) struct Stream {
+    pub(super) glide: Glide,
     last: Option<Instant>,
     gesture: u64,
     zoom: Option<Instant>,
@@ -177,7 +321,8 @@ pub(super) struct Stream {
 
 impl Stream {
     /// A landing ends the scroll that moves this view, not one elsewhere.
-    pub(super) fn fence(&mut self) {
+    pub(super) fn fence(&mut self, scroll: &mut Scroll) {
+        self.glide.settle(scroll);
         self.last = None;
         self.notch = 0.;
         if self.holds() {
@@ -342,9 +487,8 @@ pub(super) fn pinch_factor(delta: f32) -> Option<f64> {
 #[cfg(test)]
 impl super::Viewer {
     pub(super) fn hear(&mut self, event: &ScrollEvent, cx: &mut gpui::Context<Self>) {
-        let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
-        if place(event, momentum, 0, cx.background_executor().now()).is_some() {
-            self.on_wheel(event, cx);
+        if place(event, 0, cx.background_executor().now()).is_some() {
+            self.on_wheel(event, None, cx);
         }
     }
 }
@@ -366,9 +510,10 @@ mod tests {
             let event = ScrollEvent {
                 delta: ScrollDelta::Pixels(point(px(delta.0 as f32), px(delta.1 as f32))),
                 touch_phase: phase,
+                source: [ScrollSource::Pointer, ScrollSource::Touch][usize::from(momentum)],
                 ..Default::default()
             };
-            place(&event, momentum, 0, now).is_some() && self.observe(delta, zoom, now)
+            place(&event, 0, now).is_some() && self.observe(delta, zoom, now)
         }
     }
 
@@ -470,6 +615,137 @@ mod tests {
         });
     }
 
+    /// A second of a real scroll that looked jerky: when its packets and the refreshes of a 60 Hz
+    /// screen came, in tenths of a millisecond.
+    const CAME: [u64; 57] = [
+        0, 150, 256, 502, 618, 987, 1003, 1157, 1319, 1483, 1612, 1815, 1937, 2149, 2245, 2485,
+        2586, 2815, 2928, 3150, 3249, 3486, 3581, 3821, 3946, 4321, 4470, 4655, 4761, 4987, 5135,
+        5328, 5443, 5649, 5813, 5985, 6273, 6317, 6472, 6654, 6777, 7164, 7292, 7674, 7741, 7985,
+        8114, 8319, 8552, 8655, 8756, 8998, 9121, 9335, 9482, 9822, 9856,
+    ];
+    const REFRESHES: [u64; 61] = [
+        150, 331, 502, 647, 817, 987, 1157, 1320, 1483, 1646, 1815, 1983, 2149, 2322, 2485, 2671,
+        2815, 2987, 3164, 3340, 3486, 3662, 3825, 3988, 4155, 4321, 4488, 4655, 4818, 4987, 5158,
+        5328, 5486, 5650, 5818, 5985, 6151, 6317, 6485, 6654, 6830, 6997, 7164, 7319, 7486, 7653,
+        7820, 7985, 8149, 8318, 8486, 8655, 8816, 8998, 9152, 9335, 9495, 9655, 9822, 9988, 10154,
+    ];
+
+    /// Packets through the window, each moving the view by its second number, and where the view
+    /// was at each refresh. Twelve more refreshes follow the last.
+    fn shown_at(
+        packets: &[(u64, f32)],
+        refreshes: &[u64],
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<f64> {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("glide", cx);
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![super::super::tab::tests::PAGE; 120];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            cx.notify();
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.read(|cx| view.read(cx).scroll.top)
+        };
+        let start = draw(cx);
+        let (mut clock, mut packets) = (0, packets.iter().peekable());
+        let mut shown = Vec::new();
+        let last = *refreshes.last().unwrap();
+        for at in (refreshes.iter().copied()).chain((1..=12).map(|n| last + n * 167)) {
+            let mut wait = |until: u64, cx: &mut gpui::VisualTestContext| {
+                let time = Duration::from_micros((until - clock) * 100);
+                cx.executor().advance_clock(time);
+                clock = until;
+            };
+            while let Some((came, by)) = packets.next_if(|packet| packet.0 <= at) {
+                wait(*came, cx);
+                cx.simulate_event(ScrollEvent {
+                    position: point(px(400.), px(400.)),
+                    ..packet(-by, TouchPhase::Moved)
+                });
+            }
+            wait(at, cx);
+            shown.push(draw(cx) - start);
+        }
+        assert!(cx.read(|cx| view.read(cx).wheel.glide.places.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+        shown
+    }
+
+    /// The refreshes within the movement that showed none, and the largest change from one to the
+    /// next.
+    fn unevenness(shown: &[f64]) -> (usize, f64) {
+        let moves: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let jumps = moves.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        (
+            moves.iter().filter(|by| by.abs() < 1.).count(),
+            jumps.fold(0., f64::max),
+        )
+    }
+
+    #[gpui::test]
+    fn every_refresh_of_a_precise_scroll_moves_the_page_evenly(cx: &mut gpui::TestAppContext) {
+        let packets = CAME.map(|at| (at, 40.));
+        let halves = REFRESHES.windows(2).map(|pair| (pair[0] + pair[1]) / 2);
+        let mut fast: Vec<u64> = REFRESHES.into_iter().chain(halves).collect();
+        fast.sort_unstable();
+        for (name, refreshes) in [("60 Hz", &REFRESHES[..]), ("120 Hz", &fast[..])] {
+            let shown = shown_at(&packets, refreshes, cx);
+            let direct: Vec<f64> = (refreshes.iter())
+                .map(|at| packets.iter().filter(|p| p.0 <= *at).count() as f64 * 40.)
+                .collect();
+            // The first packets tell no speed yet.
+            let moving = 4..refreshes.len();
+            let (before, after) = (
+                unevenness(&direct[moving.clone()]),
+                unevenness(&shown[moving]),
+            );
+            println!(
+                "{name}: {} refreshes, {before:?} to {after:?}",
+                refreshes.len()
+            );
+            // Where no packet comes for 38 ms the page rests once it is half a packet ahead.
+            assert!(
+                after.0 * 6 <= before.0 && after.1 <= before.1 * 0.6,
+                "{name}: {before:?} to {after:?}"
+            );
+            assert!(shown.is_sorted(), "{name}: never back");
+            let over = shown.last().unwrap() - direct.last().unwrap();
+            assert!((0. ..=20.).contains(&over), "{name}: {over}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_precise_scroll_stops_and_turns_without_a_step_back(cx: &mut gpui::TestAppContext) {
+        let refreshes: Vec<u64> = (0..40).map(|n| n * 167).collect();
+        // Slow to the end: the page rests within a pixel of the packets' sum.
+        let slow: Vec<_> = (0..20)
+            .map(|n| (n * 167 + 60, if n < 10 { 20. } else { 2. }))
+            .collect();
+        let shown = shown_at(&slow, &refreshes, cx);
+        assert!(shown.is_sorted(), "{shown:?}");
+        assert!((shown.last().unwrap() - 220.).abs() <= 1., "{shown:?}");
+
+        let back: Vec<_> = (0..20)
+            .map(|n| (n * 167 + 60, if n < 10 { 20. } else { -20. }))
+            .collect();
+        let shown = shown_at(&back, &refreshes, cx);
+        let turn = shown
+            .iter()
+            .position(|top| *top == shown.iter().copied().fold(0., f64::max));
+        let (there, again) = shown.split_at(turn.unwrap());
+        assert!(
+            there.is_sorted() && again.is_sorted_by(|a, b| a >= b),
+            "{shown:?}"
+        );
+        assert!(unevenness(&shown[3..]).1 <= 50., "{shown:?}");
+        assert!(shown.last().unwrap().abs() <= 20., "{shown:?}");
+    }
+
     #[gpui::test]
     fn navigation_owns_the_landing_until_new_contact(cx: &mut gpui::TestAppContext) {
         use gpui::TouchPhase::{Moved, Started};
@@ -477,13 +753,17 @@ mod tests {
             viewer.hear(&packet(-35., Started), cx);
             viewer.jump(2);
             let landing = viewer.scroll;
-            viewer.hear(&packet(-30., Moved), cx);
+            let coast = |y| ScrollEvent {
+                source: ScrollSource::Touch,
+                ..packet(y, Moved)
+            };
+            viewer.hear(&coast(-30.), cx);
             assert_eq!(viewer.scroll, landing);
             viewer.hear(&packet(-20., Started), cx);
             assert!(viewer.scroll.top > landing.top);
             viewer.follow_link(1, cx);
             let landing = viewer.scroll;
-            viewer.hear(&packet(-16., Moved), cx);
+            viewer.hear(&coast(-16.), cx);
             assert_eq!(viewer.scroll, landing);
             viewer.turn(true);
             viewer.turn(true);
@@ -661,20 +941,17 @@ mod tests {
             )
         };
         assert!(scroll(&mut stream, Started, 30., 0));
-        stream.fence();
-        assert!(
-            !scroll(&mut stream, Moved, 15., 400),
-            "Direct Manipulation is still open"
-        );
+        stream.fence(&mut Scroll::default());
+        assert!(scroll(&mut stream, Moved, 15., 400));
         assert!(!scroll(&mut stream, Ended, 0., 420));
         assert!(scroll(&mut stream, Started, 12., 425));
         assert!(!scroll(&mut stream, Ended, 0., 450));
         assert!(!stream.motion(start + Duration::from_millis(451)).moving);
         assert!(scroll(&mut stream, Moved, 15., 480));
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(!scroll(&mut stream, Moved, 8., 500));
         assert!(scroll(&mut stream, Moved, -3., 510));
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(scroll(&mut stream, Moved, -3., 720));
         assert!(!stream.motion(start + Duration::from_millis(921)).moving);
     }
@@ -718,21 +995,84 @@ mod tests {
         assert!(!deliver(&mut stream, 10, Phase::Ended, Phase::None, 0.));
         assert!(deliver(&mut stream, 20, Phase::None, Phase::Began, 15.));
         assert!(stream.motion(start + Duration::from_millis(21)).coasting);
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(!deliver(&mut stream, 350, Phase::None, Phase::Changed, 13.));
         assert!(!deliver(&mut stream, 370, Phase::None, Phase::Ended, 0.));
         assert!(deliver(&mut stream, 380, Phase::Began, Phase::None, 20.));
         assert!(!stream.motion(start + Duration::from_millis(381)).coasting);
     }
 
+    /// What AppKit sends, as `MacPlatform::scroll_phase` hands it on, and a wheel without phases.
     #[test]
-    fn a_zero_delta_beginning_releases_a_fence_on_the_first_move() {
-        let now = Instant::now();
-        let mut stream = Stream::default();
-        assert!(stream.hear(TouchPhase::Started, false, (0., 3.), false, now));
-        stream.fence();
-        assert!(!stream.hear(TouchPhase::Started, false, (0., 0.), false, now));
-        assert!(stream.hear(TouchPhase::Moved, false, (0., 3.), false, now));
+    fn after_a_press_the_coasting_is_dead_and_the_finger_scrolls_on() {
+        use TouchPhase::{Ended, Moved, Started};
+        const FINGER: bool = false;
+        const COAST: bool = true;
+        // (ms, phase, momentum, pixels) up to the press, then the same and whether it scrolls.
+        let cases = [
+            (
+                "coasting after a flick",
+                &[
+                    (0, Started, FINGER, 18.),
+                    (16, Ended, FINGER, 0.),
+                    (24, Started, COAST, 15.),
+                ][..],
+                &[
+                    (400, Moved, COAST, 13., false),
+                    (416, Ended, COAST, 0., false),
+                ][..],
+            ),
+            (
+                "fingers rest, then lift",
+                &[(0, Started, FINGER, 0.), (16, Started, FINGER, 18.)],
+                &[
+                    (900, Moved, FINGER, 0., false),
+                    (916, Ended, FINGER, 0., false),
+                    (924, Started, COAST, 9., false),
+                ],
+            ),
+            (
+                "fingers rest, scroll on and flick",
+                &[(0, Started, FINGER, 0.), (16, Started, FINGER, 18.)],
+                &[
+                    (900, Moved, FINGER, 6., true),
+                    (916, Ended, FINGER, 0., false),
+                    (924, Started, COAST, 9., true),
+                ],
+            ),
+            (
+                "Magic Mouse, no rest announced and no pause",
+                &[(0, Started, FINGER, 18.)],
+                &[
+                    (16, Moved, FINGER, 6., true),
+                    (32, Moved, FINGER, 6., true),
+                    (48, Ended, FINGER, 0., false),
+                ],
+            ),
+            (
+                "a wheel that spins on, then a new turn",
+                &[(0, Moved, FINGER, 40.)],
+                &[
+                    (50, Moved, FINGER, 40., false),
+                    (300, Moved, FINGER, 40., true),
+                ],
+            ),
+        ];
+        for (at, (name, before, after)) in cases.into_iter().enumerate() {
+            let start = Instant::now() + Duration::from_secs(10 * at as u64);
+            let mut stream = Stream::default();
+            let mut hear = |ms, phase, momentum, dy| {
+                let now = start + Duration::from_millis(ms);
+                stream.hear(phase, momentum, (0., dy), false, now)
+            };
+            for &(ms, phase, momentum, dy) in before {
+                assert_eq!(hear(ms, phase, momentum, dy), dy != 0., "{name}, {ms} ms");
+            }
+            SCROLL_ENDED.set(true);
+            for &(ms, phase, momentum, dy, scrolls) in after {
+                assert_eq!(hear(ms, phase, momentum, dy), scrolls, "{name}, {ms} ms");
+            }
+        }
     }
 
     const BOUNDS: [f32; 2] = [1200., 800.];

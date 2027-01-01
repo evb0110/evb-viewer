@@ -1,12 +1,31 @@
 use super::{PdfStrategy, SourceText};
 use crate::{
-    render,
     render::{dimensions, mask_bytes},
-    DjVuPage, Error, Mode, Raster, RenderOptions, Result,
+    render_cancellable, DjVuPage, Error, Mode, Raster, RenderOptions, Result,
 };
 use djvu_rs::Bitmap;
 use jbig2_codec::{encode_pdf_generic, Bilevel};
 use jpeg_encoder::{ColorType, Encoder};
+use std::sync::Arc;
+
+pub(super) type CancelCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+fn check_cancelled(cancelled: &CancelCheck) -> Result<()> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn render_checked(
+    page: &DjVuPage,
+    options: &RenderOptions,
+    cancelled: &CancelCheck,
+) -> Result<Option<Raster>> {
+    let check = Arc::clone(cancelled);
+    render_cancellable(page, options, move || check())
+}
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Paint {
@@ -102,7 +121,7 @@ fn colored_ink(rgb: &[u8]) -> bool {
     max >= 80 && max - r.min(g).min(b) > 24
 }
 
-fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
+fn layer(page: &DjVuPage, mode: Mode, cancelled: &CancelCheck) -> Result<Option<Raster>> {
     let (w, h, _) = dimensions(page);
     let (id, default) = if mode == Mode::Background {
         (b"BG44", 1)
@@ -119,7 +138,7 @@ fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
             )
         })
         .unwrap_or((w.div_ceil(default), h.div_ceil(default)));
-    render(
+    render_checked(
         page,
         &RenderOptions {
             mode,
@@ -127,20 +146,28 @@ fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
             target_height: Some(height),
             ..Default::default()
         },
+        cancelled,
     )
 }
 
-fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
+fn compact_layers(
+    page: &DjVuPage,
+    quality: u8,
+    cancelled: &CancelCheck,
+) -> Result<Option<Vec<Image>>> {
+    check_cancelled(cancelled)?;
     if mask_bytes(page).unwrap_or(0) < 128 {
         return Ok(None);
     }
     let mut images = Vec::new();
-    if let Some(bg) = layer(page, Mode::Background)?.filter(|bg| !flat(&bg.bytes)) {
+    if let Some(bg) = layer(page, Mode::Background, cancelled)?.filter(|bg| !flat(&bg.bytes)) {
         images.push(jpeg(bg, quality)?);
     }
+    check_cancelled(cancelled)?;
     let Some(mask) = page.extract_mask()? else {
         return Ok(None);
     };
+    check_cancelled(cancelled)?;
     let (w, h) = (mask.width, mask.height);
     if (w, h) != (u32::from(page.width()), u32::from(page.height())) {
         return Ok(None);
@@ -153,10 +180,13 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
         images.push(stencil(&mask, Paint::Ink([0; 3], full))?);
         return Ok(Some(images));
     }
-    let mut rgb = render(page, &RenderOptions::default())?
+    let mut rgb = render_checked(page, &RenderOptions::default(), cancelled)?
         .ok_or(Error::Invalid("Missing DjVu page image"))?;
     let mut inks = std::collections::BTreeMap::<[u8; 3], Vec<[u32; 4]>>::new();
     for (i, color) in rgb.bytes.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if (i & 65535) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let (x, y) = (i as u32 % w, i as u32 / w);
         if !mask.get(x, y) {
             continue;
@@ -180,7 +210,9 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
             bands.push([x, y, x + 1, y + 1]);
             if inks.len() > 6 {
                 // Continuous-tone foregrounds keep the previous compact policy.
-                if layer(page, Mode::Foreground)?.is_some_and(|fg| colored_ink(&fg.bytes)) {
+                if layer(page, Mode::Foreground, cancelled)?
+                    .is_some_and(|fg| colored_ink(&fg.bytes))
+                {
                     return Ok(None);
                 }
                 images.push(stencil(&mask, Paint::Ink([0; 3], full))?);
@@ -193,6 +225,7 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
     images.push(stencil(&mask, Paint::Ink(base, full))?);
     for (color, bands) in inks {
         for [l, t, r, b] in bands {
+            check_cancelled(cancelled)?;
             let mut part = Bitmap::new(r - l, b - t);
             for y in t..b {
                 for x in l..r {
@@ -211,46 +244,47 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
     Ok(Some(images))
 }
 
-pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> Result<Page> {
+pub(super) fn encode(
+    page: &DjVuPage,
+    strategy: PdfStrategy,
+    subsample: u32,
+    cancelled: &CancelCheck,
+) -> Result<Page> {
+    check_cancelled(cancelled)?;
     let (w, h, rotation) = dimensions(page);
     let dpi = f64::from(page.dpi().max(1));
-    let points = |v: usize, d: f64| (v as f64 * 72. / d) as f32;
-    let (scale, quality, compact) = if strategy == PdfStrategy::CompactDjvuAware {
+    let points = [w, h].map(|v| ((v as f64 * 72. / dpi) as f32).max(1.));
+    let (scale, quality) = if strategy == PdfStrategy::CompactDjvuAware {
         let (cap, photo, background) = match subsample {
             1 => (1200., 95, 95),
             2 | 3 => (300., 85, 80),
             _ => (180., 75, 70),
         };
         if rotation == 0 {
-            if let Some(images) = compact_layers(page, background)? {
+            if let Some(images) = compact_layers(page, background, cancelled)? {
                 return Ok(Page {
-                    points: [points(w, dpi).max(1.), points(h, dpi).max(1.)],
+                    points,
                     images,
                     text: Default::default(),
                 });
             }
         }
-        ((dpi / cap).max(1.), photo, true)
+        ((dpi / cap).max(1.), photo)
     } else {
-        (f64::from(subsample), 92, false)
+        (f64::from(subsample), 92)
     };
     let size = |v: usize| ((v as f64 / scale).round() as usize).max(1);
     let (width, height) = (size(w), size(h));
-    let raster = render(
+    let raster = render_checked(
         page,
         &RenderOptions {
             target_width: Some(width),
             target_height: Some(height),
             ..Default::default()
         },
+        cancelled,
     )?
     .ok_or(Error::Invalid("Missing DjVu page image"))?;
-    let output_dpi = (dpi / scale).round().max(1.);
-    let points = if compact {
-        [points(w, dpi).max(1.), points(h, dpi).max(1.)]
-    } else {
-        [points(width, output_dpi), points(height, output_dpi)]
-    };
     Ok(Page {
         points,
         images: vec![jpeg(raster, quality)?],
@@ -299,5 +333,36 @@ impl Page {
             images,
             text,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Document;
+
+    #[test]
+    fn encode_honors_cancellation_during_page_rendering() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut doc = Document::open(include_bytes!(
+            "../../../../tests/fixtures/djvu/sources/layered.djvu"
+        ))
+        .unwrap();
+        let page = doc.page(1, |_| unreachable!()).unwrap();
+        for strategy in [PdfStrategy::Direct, PdfStrategy::CompactDjvuAware] {
+            for stop_after in [0usize, 3] {
+                let checks = Arc::new(AtomicUsize::new(0));
+                let cancelled: CancelCheck = {
+                    let checks = Arc::clone(&checks);
+                    Arc::new(move || checks.fetch_add(1, Ordering::Relaxed) >= stop_after)
+                };
+                assert!(matches!(
+                    encode(page, strategy, 1, &cancelled),
+                    Err(Error::Cancelled)
+                ));
+                assert!(checks.load(Ordering::Relaxed) > stop_after);
+            }
+        }
     }
 }

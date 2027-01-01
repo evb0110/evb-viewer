@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
+    self, HandoffManifest, HelperHandle, Image, Journal, MacVerifier, Placed, Recovery,
 };
 
 pub(super) struct Mac {
@@ -100,8 +100,7 @@ impl Installer for Mac {
     }
 
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
-        let place = macos::image_place(self.verifier.installed())?;
-        Some(Arc::new(successor::ByHand(place)))
+        Some(Arc::new(ByHand(Image::of(self.verifier.installed())?)))
     }
 
     fn has_own_copy(&self) -> bool {
@@ -121,20 +120,20 @@ impl Installer for Mac {
     }
 
     /// Both copies share the profile, so the other one starts after the quit.
-    fn start(&self, app: &Path, tag: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, tag: &ReleaseTag) -> Release {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
         let tag = tag.clone();
-        Ok(Box::new(move || {
+        Box::new(move || {
             macos::open_copy(&app, &running, &tag)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
-        }))
+        })
     }
 
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
         let bundle = self.verifier.installed();
         let image = macos::recover_image(bundle, running).map(|why| (Problem::NotOpened, why));
         let copy = macos::copy_not_opened(bundle).map(|why| (Problem::DidNotStart, why));
@@ -154,22 +153,20 @@ impl Installer for Mac {
         };
         if *settled && awaited() {
             *settled = false;
-            return Ok(Some((PreviousHandoff::Finalizing, None)));
+            return Ok(Settled::kept(PreviousHandoff::Finalizing, None));
         }
         // The person asked for either after whatever else is settled here.
         if *settled && let Some((problem, why)) = copy.or(image) {
-            return Ok(Some((PreviousHandoff::NotOpened(problem, why), None)));
+            return Ok(Settled::kept(
+                PreviousHandoff::NotOpened(problem, why),
+                None,
+            ));
         }
         let attempted = Journal::load(&self.dir)
             .ok()
             .flatten()
             .and_then(|journal| ReleaseTag::parse_version(&journal.new_version));
-        // Told once, as on the other systems.
-        if matches!(previous, Some(PreviousHandoff::Mac(_)))
-            && let Err(error) = macos::forget(&self.dir)
-        {
-            log::warn!("the last update will be reported again: {error}");
-        }
+        let told = matches!(previous, Some(PreviousHandoff::Mac(_)));
         // It is in place whatever became of that update, or a newer one came
         // another way since.
         let previous = previous.filter(|previous| {
@@ -177,7 +174,15 @@ impl Installer for Mac {
                 || previous.is_open()
                 || attempted.as_ref().is_none_or(|version| version > running)
         });
-        Ok(previous.map(|previous| (previous, attempted)))
+        Ok(Settled {
+            previous,
+            attempted,
+            told,
+        })
+    }
+
+    fn acknowledge(&self) -> Result<(), String> {
+        macos::forget(&self.dir).map_err(|error| error.to_string())
     }
 
     fn report(&self, running: &ReleaseTag) -> Result<(), String> {
@@ -247,5 +252,33 @@ impl Installer for Mac {
             }
             Ok(())
         }))
+    }
+}
+
+/// Opens the verified release after the quit, for a person to install. Its end
+/// is seen only when the new version starts.
+struct ByHand(Image);
+
+impl Installer for ByHand {
+    fn dir(&self) -> &Path {
+        self.0.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &self.0
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        _: CheckRequest<'_>,
+        _: &PublisherPolicy,
+        _: &Attempt,
+    ) -> Result<Release, Blocked> {
+        self.0.open(stage)
     }
 }

@@ -27,7 +27,7 @@ mod viewer_flatten;
 use evb_native_support::output::AtomicOutput;
 use print_annotations::*;
 pub(crate) use print_annotations::{
-    annotation_normal_appearance, write_print_appearances_to_source,
+    annotation_normal_appearance, has_valid_normal_appearance, write_print_appearances_to_source,
 };
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
@@ -113,6 +113,15 @@ impl PrintLayoutReport {
         reason: PrintAnnotationOmissionReason,
     ) {
         self.omitted_annotation_count = self.omitted_annotation_count.saturating_add(1);
+        self.record_warning(page_number, annotation_index, reason);
+    }
+
+    pub(super) fn record_warning(
+        &mut self,
+        page_number: u32,
+        annotation_index: u32,
+        reason: PrintAnnotationOmissionReason,
+    ) {
         if self.warnings.len() < MAX_PRINT_LAYOUT_WARNING_SAMPLES {
             self.warnings
                 .push(PrintLayoutWarning::AnnotationAppearanceOmitted {

@@ -9,20 +9,18 @@
 //! live preview updates, [`ColorCommitted`] for the single undoable commit, and
 //! [`ColorCancelled`] for Escape / Cancel dismissal.
 
+use super::Button;
 use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
-use crate::shell::{
-    settings::{Settings, normalize_recent_annotation_colors},
-    theme::{KeyboardControl as _, Theme},
-};
-use crate::ui::ControlStates as _;
-use crate::ui::disclosure::Disclosure;
+use crate::shell::{settings::normalize_recent_annotation_colors, theme::Theme};
+use crate::ui::Disclosure;
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, slider_over_track};
 use crate::ui::tokens::{
     ANNOTATION_COLOR_CONTROL_SIZE, CONTROL_RADIUS, RADIUS_SM, SPACE_2XL, SPACE_3XL, SPACE_3XS,
-    SPACE_9XL, SPACE_SM, SPACE_XL, TEXT_SIZE_BODY, TEXT_SIZE_CAPTION,
+    SPACE_9XL, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_CAPTION,
 };
 use crate::ui::tooltip::TooltipExt as _;
+use evb_ui::Look;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
@@ -261,7 +259,7 @@ impl ColorPicker {
 
             let mut subscriptions = vec![
                 cx.observe_in(&hex_field, window, |this: &mut Self, field, window, cx| {
-                    if this.syncing_field {
+                    if this.syncing_field || field.read(cx).is_composing() {
                         return;
                     }
                     let text = field.read(cx).text().to_owned();
@@ -680,11 +678,8 @@ pub fn color_picker(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let (dark, scale) = cx
-        .try_global::<Settings>()
-        .map_or((false, 1.0), |settings| {
-            (settings.active.dark, settings.active.scale())
-        });
+    let look = Look::of(cx);
+    let (dark, scale) = (look.dark, look.scale(window));
     let theme = Theme::new(dark);
 
     let read = picker.read(cx);
@@ -758,6 +753,7 @@ pub fn color_picker(
                     .role(Role::RadioButton)
                     .aria_label(color_name.clone())
                     .aria_selected(chosen)
+                    .aria_toggled(gpui::Toggled::from(chosen))
                     .app_tooltip(color_name, "")
                     .when(highlighted, |swatch| {
                         swatch
@@ -809,6 +805,7 @@ pub fn color_picker(
                     .role(Role::RadioButton)
                     .aria_label(color_label.clone())
                     .aria_selected(chosen)
+                    .aria_toggled(gpui::Toggled::from(chosen))
                     .app_tooltip(color_label, "")
                     .when(highlighted, |swatch| {
                         swatch
@@ -931,7 +928,7 @@ pub fn color_picker(
         .rounded(px(CONTROL_RADIUS * scale))
         .bg(theme.overlay)
         .text_color(theme.text)
-        .text_size(super::font_px(cx, super::tokens::FONT_SIZE_SM))
+        .text_size(look.font_px(super::tokens::FONT_SIZE_SM))
         // Title + line below saying what the colour applies to
         .child(
             div()
@@ -983,46 +980,16 @@ pub fn color_picker(
                         .child(hex_field),
                 )
                 .child(
-                    div()
-                        .id("color-picker-cancel")
-                        .debug_selector(|| "color-picker-cancel".into())
-                        .role(Role::Button)
-                        .aria_label(labels.cancel.clone())
-                        .keyboard_control(theme)
-                        .rounded(px(CONTROL_RADIUS * scale))
-                        .px(px(SPACE_XL * scale))
-                        .py(px(SPACE_SM * scale))
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            picker_cancel.update(cx, |p, cx| p.cancel(cx));
-                        })
-                        .child(labels.cancel.clone()),
+                    Button::quiet("color-picker-cancel", labels.cancel.clone(), theme, scale)
+                        .small()
+                        .on_click(move |_, _, cx| picker_cancel.update(cx, |p, cx| p.cancel(cx))),
                 )
                 .child(
-                    div()
-                        .id("color-picker-apply")
-                        .debug_selector(|| "color-picker-apply".into())
-                        .role(Role::Button)
-                        .aria_label(labels.apply.clone())
-                        .keyboard_control(theme)
-                        .rounded(px(CONTROL_RADIUS * scale))
-                        .px(px(SPACE_XL * scale))
-                        .py(px(SPACE_SM * scale))
-                        .border_1()
-                        .border_color(theme.border)
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            picker_apply.update(cx, |p, cx| {
-                                p.commit_hex_input(window, cx);
-                            });
-                        })
-                        .child(labels.apply.clone()),
+                    Button::outline("color-picker-apply", labels.apply.clone(), theme, scale)
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            picker_apply.update(cx, |p, cx| p.commit_hex_input(window, cx));
+                        }),
                 ),
         )
         // Fixed palette swatch grid (24×24 squares; never moves) + optional "Used lately" row
@@ -1719,6 +1686,7 @@ mod tests {
             let p = picker.read(cx);
             assert!(p.hex_field.read(cx).is_composing());
             assert_eq!(p.typed(cx), None, "IME composition must not report typed()");
+            assert_eq!(p.preview.as_deref(), Some("#3b82f6"), "nor be shown");
         });
         cx.update(|window, cx| {
             assert!(!picker.update(cx, |p, cx| p.commit_hex_input(window, cx)));

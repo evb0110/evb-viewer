@@ -742,9 +742,9 @@ dependencies = [
 
 [[package]]
 name = "blocking"
-version = "1.7.0"
+version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a70e4329df6cb94385eed412ec92375c3cdd8a6e502493d1229b6414e4036dfa"
+checksum = "e83f8d02be6967315521be875afa792a316e28d57b5a2d401897e2a7921b7f21"
 dependencies = [
  "async-channel",
  "async-task",
@@ -1652,10 +1652,12 @@ dependencies = [
  "async-io",
  "base64",
  "block2 0.6.2",
+ "blocking",
  "dirs",
  "evb-pointer",
  "evb-test-choice",
  "evb-test-gpui",
+ "evb-ui",
  "evb-updater",
  "flate2",
  "futures",
@@ -1703,6 +1705,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zbus 6.7.0",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1719,6 +1722,21 @@ version = "0.1.0"
 dependencies = [
  "evb-test-choice",
  "gpui",
+]
+
+[[package]]
+name = "evb-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-base",
+ "gpui_platform",
+ "objc2-app-kit 0.3.2",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "windows-sys 0.61.2",
+ "zbus 6.7.0",
 ]
 
 [[package]]

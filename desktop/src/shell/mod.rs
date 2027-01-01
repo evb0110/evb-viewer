@@ -8,7 +8,7 @@ pub mod placement;
 pub mod reveal;
 pub mod settings;
 pub mod status;
-pub mod theme;
+pub use evb_ui::theme;
 pub(crate) mod unprotected_notice;
 
 use crate::{application::update, workspace::session};

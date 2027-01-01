@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, effectScope, nextTick, ref, type EffectScope } from 'vue';
 import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { cast } from '@tests/helpers/cast';
 import type { TTranslateFn } from '@i18n-app';
 
@@ -44,7 +44,7 @@ vi.mock('@vueuse/core', () => ({
         stop: timeoutStopMock,
     }),
 }));
-const platformApi = createElectronPlatformApiFixture({ settings: { getDebugLogs: getDebugLogsMock } });
+const platformApi = createPlatformApiFixture({ overrides: { settings: { getDebugLogs: getDebugLogsMock } } });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
 }));
@@ -146,7 +146,6 @@ function createOcrMock() {
         results,
         error,
         lastRunReport,
-        isExporting: ref(false),
         hasResults: computed(() => results.value.searchablePdfResult !== null),
         progressPercent: computed(() => 0),
         loadLanguages: vi.fn(async () => {}),
@@ -155,7 +154,6 @@ function createOcrMock() {
         clearResults,
         clearLastRunReport,
         clearRunSettingsHistory,
-        exportDocx: vi.fn(),
     };
 }
 
