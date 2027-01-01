@@ -73,6 +73,8 @@ reflink-copy = "0.1.34"
 # The usage count of released builds (M23); the updater links the same client.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
+# The JPEG decoder `image` links, for a large placed picture at the size of the screen.
+zune-jpeg = "0.5.17"
 
 [target.'cfg(unix)'.dependencies]
 # The exchange-in-place calls of the store's atomic replacement (renameat2, renamex_np).
