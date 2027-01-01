@@ -308,7 +308,7 @@ impl MacVerifier {
         image: &Path,
         mount: &Path,
         policy: &PublisherPolicy,
-        installed: Option<&str>,
+        installed: &str,
     ) -> Result<String, Error> {
         let trust = self.trust(policy)?;
         verify_code(image, trust.nested_requirement().as_deref(), false).map_err(|detail| {
@@ -325,8 +325,7 @@ impl MacVerifier {
         }
         let attached = Attached::at(image, mount)?;
         let app = bundle::app_in_image(mount)?;
-        let pinned = trust.app_requirement();
-        let info = self.verify_bundle(&app, trust, installed.unwrap_or(&pinned))?;
+        let info = self.verify_bundle(&app, trust, installed)?;
         drop(attached);
         let expected = archive_name(&info.version, trust).and_then(|name| disk_image_of(&name));
         if image.file_name() != expected.as_deref().map(OsStr::new) {

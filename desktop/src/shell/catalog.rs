@@ -676,7 +676,6 @@ mod tests {
                     "nextImport.sharedDescription",
                     "nextImport.linkedDescription",
                     "nextImport.unfinishedDescription",
-                    "updates.successorReadyDescription",
                 ] {
                     let text = strings.text(key);
                     let others = text.replacen(NEXT, "", 1);
