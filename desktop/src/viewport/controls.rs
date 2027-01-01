@@ -2349,7 +2349,10 @@ impl Viewer {
 
     pub(super) fn page_indicator(&self, page: usize) -> (String, String) {
         let ordinal = page.to_string();
-        if let Some(label) = self.document.as_ref().and_then(|doc| doc.labels.label(page))
+        if let Some(label) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.labels.label(page))
             && label != ordinal
         {
             return (label, format!(" ({ordinal})"));

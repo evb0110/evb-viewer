@@ -145,7 +145,12 @@ mod tests {
             window.activate_window();
             window.focus(&viewer.focus, cx);
         });
-        for (keys, page) in [("1 enter", 3), ("0 enter", 3), ("9 enter", 3), ("4 enter", 4)] {
+        for (keys, page) in [
+            ("1 enter", 3),
+            ("0 enter", 3),
+            ("9 enter", 3),
+            ("4 enter", 4),
+        ] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
             assert_eq!(cx.read(|cx| view.read(cx).page), page, "{keys}");
