@@ -26,6 +26,7 @@ use crate::{
     },
     ui::{IconButton, Press, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent, SharedString, canvas, div, font,
@@ -1011,10 +1012,11 @@ impl Viewer {
         &self,
         theme: &Theme,
         options: &Options,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let field_border: Hsla = theme.field_border;
         let entity = cx.entity();
@@ -1231,7 +1233,7 @@ impl Viewer {
     ) -> AnyElement {
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let amber: Hsla = theme.warning;
         let page = self.scan.page;
@@ -1280,7 +1282,7 @@ impl Viewer {
         };
         let theme_copy = *theme;
         let awaits_detection = self.scan_awaits_detection(cx);
-        let stage_controls = self.scan_stage_controls(theme, &options, cx);
+        let stage_controls = self.scan_stage_controls(theme, &options, window, cx);
         let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
 
         let mut shaded_crop = false;
@@ -1835,7 +1837,7 @@ impl Viewer {
             })
             .relative()
             .when(self.scan.settings_tab == super::SettingsTab::Page, |el| {
-                el.child(self.scan_fix_controls(theme, cx))
+                el.child(self.scan_fix_controls(theme, window, cx))
             })
             .child(stage)
             .into_any_element()

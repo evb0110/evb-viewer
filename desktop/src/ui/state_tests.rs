@@ -1,6 +1,6 @@
 //! The state colours on real parts of the app.
 use super::{
-    IconButton, StateColors,
+    IconButton, Press, StateColors,
     choice::{Badge, BadgeTone, BadgeVariant},
     contrast::{THEMES, over, ratio, set},
 };
@@ -66,7 +66,7 @@ impl Render for Host {
             IconButton::new("state", "ph:hand", "Hand")
                 .pressed(self.on)
                 .open(self.open)
-                .disabled(self.disabled)
+                .press(Press::when(!self.disabled, |_, _, _| {}))
                 .focus_handle(self.focus.clone()),
         )
     }

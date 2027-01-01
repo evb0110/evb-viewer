@@ -20,6 +20,7 @@ use crate::{
         session::Session,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, ScrollHandle,
     Subscription, Window, div, prelude::*, px,
@@ -968,7 +969,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let name = password
             .path
@@ -1112,7 +1113,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let title = text(cx, "errors.save.unencryptedTitle");
         let description = text(cx, "errors.save.unencryptedDescription");
