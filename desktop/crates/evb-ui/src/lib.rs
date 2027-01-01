@@ -18,12 +18,8 @@ pub mod tokens;
 
 pub use drag::RowDrag;
 pub use look::Look;
-<<<<<<< HEAD
 pub use panel::RowMark;
-||||||| cc6748d704
-=======
 pub use press::{Access, Press};
->>>>>>> t3/one-selection
 pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 pub use selection::{Pick, Selection};
 pub use state::{ControlStates, Held, StateColors};
