@@ -26,6 +26,8 @@ impl Column {
         } else {
             tokens::SPACE_12XL
         } * scale;
+        // A scrolling column keeps its bar in this space.
+        let inset = inset.max(crate::Scrollbar::width());
         Self {
             inset,
             inner: (width - 2. * inset).max(0.),

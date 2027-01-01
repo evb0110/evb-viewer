@@ -2,10 +2,10 @@ import type { FileOperation } from '@contracts/engine.generated';
 import {
     blobToUint8Array,
     createBrowserPageOpsFailure,
-    isBrowserQuotaExceededError,
     runBrowserPdfOperation,
     toBrowserPageOpsFailure,
 } from '@app/platform/browser-api/browserPdfOperation';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 import { canUseBrowserWorker } from '@app/platform/browser-api/browserWorkerClient';
 import {
@@ -145,7 +145,7 @@ async function runHostFileWriterRequest(
                 return assertNever(request);
         }
     } catch (error) {
-        if (isBrowserQuotaExceededError(error)) {
+        if (isStorageQuotaError(error)) {
             return { status: 'storage-full' };
         }
         const failure = toBrowserPageOpsFailure(error);

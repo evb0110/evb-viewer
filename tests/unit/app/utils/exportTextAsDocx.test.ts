@@ -231,4 +231,29 @@ describe('exportTextAsDocx reveal action', () => {
         ).toBe(true);
         expect(onExportStarted).toHaveBeenCalledOnce();
     });
+
+    it('routes unknown pageCount through prepareDocumentTextCatalogTextPages with textOptions intact', async () => {
+        const reviewPage = vi.fn((page) => page);
+        mocks.saveDocxAs.mockResolvedValueOnce(requireDocumentRef('/Users/tester/Documents/Report.docx'));
+        const exported = await exportTextAsDocx({
+            workingCopyPath: WORKING_COPY,
+            documentRevisionToken: REVISION,
+            pdfDocument: null,
+            textOptions: { reviewPage },
+            buildDocxChunks: () => singleChunk(),
+            t,
+            toast: { add: toastAdd } as never,
+            setError,
+            localizeError: String,
+        });
+        expect(exported).toBe(true);
+        expect(mocks.prepareDocumentTextCatalogTextPages).toHaveBeenCalledWith(
+            WORKING_COPY,
+            REVISION,
+            undefined,
+            undefined,
+            expect.any(Function),
+            expect.objectContaining({ reviewPage }),
+        );
+    });
 });

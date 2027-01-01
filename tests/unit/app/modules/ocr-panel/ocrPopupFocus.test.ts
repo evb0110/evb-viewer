@@ -174,7 +174,6 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
         results,
         error,
         lastRunReport: ref<IOcrRunReport | null>(null),
-        isExporting: ref(false),
         hasResults: computed(() => results.value.searchablePdfResult !== null),
         progressPercent: computed(() => 0),
         loadLanguages: vi.fn(async () => {}),
@@ -183,7 +182,6 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
         clearResults: vi.fn(),
         clearLastRunReport: vi.fn(),
         clearRunSettingsHistory: vi.fn(),
-        exportDocx: vi.fn(),
     });
 
     const workingCopyPath = ref(requireDocumentRef('/tmp/focus-test.pdf'));
