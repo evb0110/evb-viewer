@@ -2328,7 +2328,8 @@ impl Viewer {
                             }
                         }
                         if let Some(bar) = viewer.rail.bar() {
-                            bar.paint(viewer.rail.grip.is_some(), window, cx);
+                            let held = viewer.rail.grip.is_some();
+                            bar.paint(held, &theme, window.scale_factor(), window);
                         }
                         let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
                         for mut picture in fading {

@@ -93,6 +93,7 @@ pub struct Theme {
     pub strong_border: Hsla,
     /// `--app-primary`.
     pub primary: Hsla,
+    pub scrollbar_thumb: Hsla,
     /// The states of a control on the toolbar, in a panel or on a page (`ui::state`).
     pub bar: StateColors,
     /// The same on the strip of tabs.
@@ -198,6 +199,7 @@ impl Theme {
             swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
+            scrollbar_thumb: color(tokens.scrollbar_thumb),
             bar: StateColors::bar(&tokens),
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),

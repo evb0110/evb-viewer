@@ -229,12 +229,12 @@ impl Viewer {
         )
     }
 
-    pub(super) fn paint_scrollbar(&self, window: &mut Window, cx: &App) {
+    pub(super) fn paint_scrollbar(&self, window: &mut Window, theme: &Theme) {
         for axis in [Axis::Vertical, Axis::Horizontal] {
             if let Some(bar) = self.scrollbar(axis) {
                 let held =
                     matches!(self.drag, Some(Drag::Thumb(drag_axis, _)) if drag_axis == axis);
-                bar.paint(held, window, cx);
+                bar.paint(held, theme, window.scale_factor(), window);
             }
         }
     }

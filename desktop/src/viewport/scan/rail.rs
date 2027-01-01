@@ -731,7 +731,8 @@ impl Viewer {
                                     }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
-                                    bar.paint(viewer.scan.rail.grip.is_some(), window, cx);
+                                    let held = viewer.scan.rail.grip.is_some();
+                                    bar.paint(held, &theme_copy, window.scale_factor(), window);
                                 }
                             }
                         }

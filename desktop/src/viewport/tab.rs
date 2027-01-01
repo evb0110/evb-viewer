@@ -3217,7 +3217,7 @@ impl Viewer {
                                             .child(form),
                                     ),
                             )
-                            .child(ui::scrollbar::overlay(&scroll)),
+                            .child(ui::scrollbar::overlay(&scroll, theme)),
                     )
                 })
                 .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))

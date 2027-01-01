@@ -1,11 +1,10 @@
 //! A track in window coordinates and a position in content coordinates.
 //! Keep the latter in f64 even when one pixel of travel spans thousands of rows.
+use crate::shell::theme::Theme;
 use gpui::{
-    Along, App, Axis, Bounds, DispatchPhase, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window, canvas, fill,
-    point, px, size,
+    Along, Axis, Bounds, DispatchPhase, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window, canvas, fill, point, px, size,
 };
-use gpui_component::{ActiveTheme as _, Theme};
 
 const WIDTH: f32 = 14.;
 const INSET: f32 = 3.;
@@ -142,13 +141,7 @@ impl Scrollbar {
         Bounds::new(origin, size)
     }
 
-    pub fn paint(self, held: bool, window: &mut Window, cx: &App) {
-        let (track, thumb) = self.quads(held, cx.theme(), window.scale_factor());
-        window.paint_quad(track);
-        window.paint_quad(thumb);
-    }
-
-    fn quads(self, held: bool, theme: &Theme, scale: f32) -> (gpui::PaintQuad, gpui::PaintQuad) {
+    pub fn paint(self, held: bool, theme: &Theme, scale: f32, window: &mut Window) {
         let mut thumb = self.thumb();
         thumb.origin = thumb
             .origin
@@ -158,17 +151,15 @@ impl Scrollbar {
         } else {
             theme.scrollbar_thumb
         };
-        (
-            fill(self.track, theme.background.opacity(0.68)),
-            fill(thumb, color).corner_radii(px(WIDTH / 2. - INSET)),
-        )
+        window.paint_quad(fill(self.track, theme.chrome.opacity(0.68)));
+        window.paint_quad(fill(thumb, color).corner_radii(px(WIDTH / 2. - INSET)));
     }
 }
 
 /// A sibling after a tracked scrollport. It takes no layout space and only
 /// occludes the track while there is something to scroll.
 #[track_caller]
-pub fn overlay(handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
+pub fn overlay(handle: &gpui::ScrollHandle, theme: Theme) -> impl IntoElement + use<> {
     let id = gpui::ElementId::CodeLocation(*std::panic::Location::caller());
     let handle = handle.clone();
     canvas(
@@ -186,7 +177,8 @@ pub fn overlay(handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
                 return;
             };
             let grip = window.use_keyed_state(id, cx, |_, _| std::cell::Cell::new(None));
-            bar.paint(grip.read(cx).get().is_some(), window, cx);
+            let held = grip.read(cx).get().is_some();
+            bar.paint(held, &theme, window.scale_factor(), window);
             let set = move |to: f64| handle.set_offset(point(handle.offset().x, px(-to as f32)));
             let down = grip.clone();
             let page = set.clone();

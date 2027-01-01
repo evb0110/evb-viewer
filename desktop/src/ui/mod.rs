@@ -586,7 +586,7 @@ fn sync(cx: &mut App) {
         theme.tab_bar = colors.tab_bar;
         theme.sidebar = hsla(palette.sidebar_bg);
         theme.sidebar_border = hsla(palette.sidebar_border);
-        theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
+        theme.scrollbar_thumb = colors.scrollbar_thumb;
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
         // Keep scrollbars visible whenever a scrollable component (such as a tall
         // submenu) actually overflows so users have an immediate cue that more rows exist.
