@@ -68,9 +68,14 @@ impl Target {
         })
     }
 
-    /// Writes `text`. Each line is a paragraph in Word, with its own direction. `false`: stopped,
-    /// and nothing was written.
-    pub fn save(self, text: &str, stop: &Stop, strings: &Strings) -> Result<bool, OutputNotice> {
+    /// Writes `text`. Each line is a paragraph in Word, with its own direction. Returns whether replacement lost access rights,
+    /// or None if cancelled before writing.
+    pub fn save(
+        self,
+        text: &str,
+        stop: &Stop,
+        strings: &Strings,
+    ) -> Result<Option<bool>, OutputNotice> {
         let store = self.source.store.root();
         let check = || snapshot::check(stop);
         let result = self
@@ -87,8 +92,8 @@ impl Target {
                 }
             });
         match result {
-            Ok(_) => Ok(true),
-            Err(failure) if failure.cancelled(stop) => Ok(false),
+            Ok((_, lost)) => Ok(Some(lost)),
+            Err(failure) if failure.cancelled(stop) => Ok(None),
             Err(failure) => Err(failure.report(strings)),
         }
     }

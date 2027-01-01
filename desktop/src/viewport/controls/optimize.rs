@@ -1543,24 +1543,33 @@ impl Viewer {
             };
             let written = copy.and_then(|copy| copy.write(&candidate.output.path, &strings));
             (
-                written.map(|path| (path, candidate.original, candidate.optimized)),
+                written.map(|file| (file, candidate.original, candidate.optimized)),
                 source,
             )
         });
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
-            if let Ok((path, ..)) = &written
-                && let Some(receipt) = receipt.take()
-            {
-                receipt.finish(Ok(json!({"path": path.to_string_lossy()})));
+            if let Ok((file, ..)) = &written {
+                if file.lost_rights {
+                    cx.update(|cx| {
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                        let notice =
+                            format!("{name} · {}", strings.text("errors.save.savedLostRights"));
+                        crate::workspace::session::add_lasting_notice(notice, cx);
+                    });
+                }
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Ok(json!({"path": file.path.to_string_lossy()})));
+                }
             }
             let _ = this.update(cx, |viewer, cx| match written {
-                Ok((destination, original, optimized)) => {
+                Ok((file, original, optimized)) => {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.is_saving = false;
                         dialog.save_error = None;
                     }
-                    viewer.optimize_written((original, optimized), made, &source, destination, cx);
+                    viewer.optimize_written((original, optimized), made, &source, file.path, cx);
                 }
                 Err(error) => {
                     viewer.record(json!({"event": "optimize-save-failed", "code": error.code}));

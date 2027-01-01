@@ -2392,6 +2392,7 @@ mod extraction_limit {
         let written = Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             path: "pages.pdf".into(),
             content: "content-v2:9:".into(),
         };

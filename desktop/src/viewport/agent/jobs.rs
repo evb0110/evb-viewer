@@ -1623,6 +1623,7 @@ mod tests {
             let written = crate::output::pdf_copy::Written {
                 losses: Vec::new(),
                 signature_warning: false,
+                lost_rights: false,
                 path: saved,
                 content: String::new(),
             };

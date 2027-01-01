@@ -792,6 +792,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(
         result,
         Outcome::Saved {
+            lost_rights: false,
             unavailable: vec![],
             path: crate::store::fsio::resolve_destination(&path).unwrap(),
         }

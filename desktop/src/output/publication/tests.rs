@@ -24,7 +24,7 @@ impl Batch {
     fn select(&self, name: &str) -> Destination {
         Destination::select(&self.path(name), &[&self.output], &self.store).unwrap()
     }
-    fn publish(&self, check: &dyn Fn() -> io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
+    fn publish(&self, check: &dyn Fn() -> io::Result<()>) -> Result<(Vec<PathBuf>, bool), Failure> {
         self.select("out.png").publish(
             &self.store,
             &self.output,
@@ -125,7 +125,7 @@ fn partial_word_files_use_a_free_sibling_only_when_replacing() {
         }
         let taken = b.path("book (incomplete).docx");
         fs::write(&taken, b"other").unwrap();
-        let (_, saved) = b
+        let (_, saved, _) = b
             .select("book.docx")
             .write_document(&b.store, &|| Ok(()), |file| {
                 file.write_all(b"partial")?;
@@ -347,7 +347,7 @@ fn a_stream_accepts_cancel_only_before_replacement_starts() {
 fn skip_taken_names_and_keep_page_suffixes_even_on_long_unicode_stems() {
     let b = Batch::new();
     fs::write(b.path("out-001.png"), b"mine").unwrap();
-    let outputs = b.publish(&|| Ok(())).unwrap();
+    let (outputs, _) = b.publish(&|| Ok(())).unwrap();
     assert_eq!(outputs, [b.path("out-001-1.png"), b.path("out-002.png")]);
     assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
@@ -458,7 +458,7 @@ fn cancellation_on_either_side_of_commit_reports_the_bytes_left_on_disk() {
         );
         assert!(stop.stopped(), "missed {point}");
         if committed {
-            assert_eq!(result.unwrap(), std::slice::from_ref(&path));
+            assert_eq!(result.unwrap().0, std::slice::from_ref(&path));
             assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
         } else {
             assert!(
@@ -618,7 +618,7 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     assert!(publish(approved).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"external update");
     assert_eq!(
-        publish(b.select("photo.png")).unwrap(),
+        publish(b.select("photo.png")).unwrap().0,
         std::slice::from_ref(&path)
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
@@ -2500,7 +2500,7 @@ fn an_export_of_many_files_waits_once_for_the_clock() {
         }
         Ok(())
     });
-    let result = finish(&files, journal.path(), Ok(()));
+    let result = finish(&files, journal.path(), Ok(false));
     testing::clear();
     let Err(Failure::Kept(_, kept)) = result else {
         panic!("{result:?}");
@@ -2730,7 +2730,7 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     fs::remove_file(&first).unwrap();
 
     testing::full_sync_answers(testing::ENOTSUP);
-    let written = batch.publish(&|| Ok(())).unwrap();
+    let (written, _) = batch.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&written[0]).unwrap(), b"first");
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }
@@ -2752,7 +2752,7 @@ fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
     fs::remove_dir(state.join(COMMON)).unwrap();
 
     fs::write(state.join(FOLDER), b"in the way").unwrap();
-    let outputs = b.publish(&|| Ok(())).unwrap();
+    let (outputs, _) = b.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
     assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");

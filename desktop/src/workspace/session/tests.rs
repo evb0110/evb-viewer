@@ -6160,6 +6160,7 @@ fn open_extracted(
             lost: crate::pilot_edit::combine::Lost::Reset,
         }],
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6264,6 +6265,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         let written = crate::output::pdf_copy::Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -6328,6 +6330,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let written = crate::output::pdf_copy::Written {
         losses: Vec::new(),
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6384,6 +6387,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
         let written = is_written.then(|| Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });
