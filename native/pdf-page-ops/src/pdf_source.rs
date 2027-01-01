@@ -278,8 +278,8 @@ fn load_page_files<S: ByteSource + ?Sized>(target: &mut TargetedLoader<'_, '_, S
                 }
             }
             Object::Dictionary(dict) => {
-                let link = dict.get(b"S").and_then(Object::as_name) == Ok(b"GoToE");
-                if let Ok(file) = dict.get(if link { b"T" } else { b"FS".as_slice() }) {
+                let link = matches!(dict.get(b"S").and_then(Object::as_name), Ok(b"GoToE"));
+                if let Ok(file) = dict.get(if link { b"T".as_slice() } else { b"FS" }) {
                     collect_object_references(file, &mut files);
                 }
                 open.extend(dict.get(b"A").ok().cloned());

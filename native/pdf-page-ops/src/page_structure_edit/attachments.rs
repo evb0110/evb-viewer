@@ -264,7 +264,7 @@ fn embedded_target(source: &Document, link: &Dictionary) -> Option<String> {
     let target = action_dictionary(source, action, b"T")?;
     let name = |dict: &Dictionary, key: &[u8], name: &[u8]| {
         let value = dict.get(key).ok().and_then(|v| deref_local(source, v));
-        value.is_some_and(|value| value.as_name() == Ok(name))
+        value.is_some_and(|value| value.as_name().ok() == Some(name))
     };
     let here = name(action, b"S", b"GoToE") && name(target, b"R", b"C");
     let key = deref_local(source, target.get(b"N").ok()?)?;
