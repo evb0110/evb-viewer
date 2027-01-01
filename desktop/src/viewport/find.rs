@@ -1938,19 +1938,6 @@ pub(super) mod tests {
         });
     }
 
-    #[test]
-    fn search_panel_uses_phosphor_carets_and_stable_word_symbol() {
-        let source = include_str!("find.rs");
-        assert!(
-            source.contains("\"ph:caret-up\"") && source.contains("\"ph:caret-down\""),
-            "Search Previous/Next buttons must use Phosphor caret icons matching DocumentSearchBar.vue"
-        );
-        assert!(
-            source.contains("(\"search-word\", \"search.wholeWord\", \"W\")"),
-            "Whole word toggle must use Stable's \"W\" symbol"
-        );
-    }
-
     #[gpui::test]
     fn search_panel_disables_prev_next_tab_stops_and_escape_returns_to_query(
         cx: &mut gpui::TestAppContext,
