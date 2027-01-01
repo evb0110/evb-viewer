@@ -43,8 +43,12 @@ if options["op"] == "index":
     print(json.dumps({"type":"result","result":{"output":"index","report":{"op":"coverage"}}}))
     sys.exit(0)
 if options["query"]["query"] == "slow":
+    # The answer is in, but the child has not finished shutting down.
+    print(json.dumps({"type":"result","result":{"output":None,"report":{}}}), flush=True)
     (root / "active").write_text(str(os.getpid()))
-    time.sleep(300)
+    time.sleep(3)
+    (root / "not-stopped").touch()
+    sys.exit(0)
 else:
     try:
         os.kill(int((root / "active").read_text()), 0)
@@ -109,6 +113,7 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         matches!(answer, Some(Event::Results { generation: 2, .. })),
         "{answer:?}"
     );
+    assert!(!dir.path().join("not-stopped").exists());
     let (linked_answer, _second) = recv_within(second, Duration::from_secs(30));
     assert!(
         matches!(linked_answer, Some(Event::Results { generation: 1, .. })),
@@ -153,7 +158,6 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
         revision: engine::file_revision(&book).unwrap(),
         scratch,
         engine,
-        next_output: AtomicU64::new(0),
     };
     let (work, inbox) = mpsc::channel();
     let worker = thread::spawn(move || index.run(inbox));
@@ -839,7 +843,6 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         revision: "text-11:rev:parity".into(),
         scratch: crate::engine::Scratch::create().unwrap(),
         engine: engine.clone(),
-        next_output: std::sync::atomic::AtomicU64::new(0),
     };
     let work = Work {
         request: None,
@@ -1382,7 +1385,6 @@ fn cached_djvu_rejects_replaced_book_or_component() {
             revision,
             scratch: Scratch::create().unwrap(),
             engine: PathBuf::new(),
-            next_output: AtomicU64::new(0),
         };
         index.check_source().unwrap();
         let replaced = if replace_component { part } else { book };
