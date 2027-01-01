@@ -937,7 +937,7 @@ impl Viewer {
             page_count: self.pages().len(),
             ..Rail::default()
         };
-        let mut top = f64::from(self.rail.scroll);
+        let mut top = self.rail.scroll;
         if self.rail.followed != self.page {
             let content =
                 rail.row_top(rail.page_count - 1) + layout.row_h + f64::from(RAIL_PADDING);
@@ -2374,7 +2374,8 @@ impl Viewer {
                             }
                         }
                         if let Some(bar) = viewer.rail.bar() {
-                            bar.paint(viewer.rail.grip.is_some(), window, cx);
+                            let held = viewer.rail.grip.is_some();
+                            bar.paint(held, &theme, window.scale_factor(), window);
                         }
                         let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
                         for mut picture in fading {

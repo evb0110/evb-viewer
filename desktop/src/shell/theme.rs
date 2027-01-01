@@ -101,6 +101,7 @@ pub struct Theme {
     pub primary_hover: Hsla,
     /// The ink on a control filled with `primary`.
     pub on_primary: Hsla,
+    pub scrollbar_thumb: Hsla,
     /// The states of a control on the toolbar, in a panel or on a page (`ui::state`).
     pub bar: StateColors,
     /// The same on the strip of tabs.
@@ -208,6 +209,7 @@ impl Theme {
             primary: color(tokens.primary),
             primary_hover: color(tokens.primary_hover),
             on_primary: color(tokens.primary_fg),
+            scrollbar_thumb: color(tokens.scrollbar_thumb),
             bar: StateColors::bar(&tokens),
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),

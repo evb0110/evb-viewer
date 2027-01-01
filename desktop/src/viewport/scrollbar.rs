@@ -229,12 +229,12 @@ impl Viewer {
         )
     }
 
-    pub(super) fn paint_scrollbar(&self, window: &mut Window, cx: &App) {
+    pub(super) fn paint_scrollbar(&self, window: &mut Window, theme: &Theme) {
         for axis in [Axis::Vertical, Axis::Horizontal] {
             if let Some(bar) = self.scrollbar(axis) {
                 let held =
                     matches!(self.drag, Some(Drag::Thumb(drag_axis, _)) if drag_axis == axis);
-                bar.paint(held, window, cx);
+                bar.paint(held, theme, window.scale_factor(), window);
             }
         }
     }
@@ -565,11 +565,9 @@ mod tests {
                 let bar = viewer.scrollbar(Axis::Vertical).unwrap();
                 let row = viewer.geometry.as_ref().unwrap().content_height;
                 assert!((bar.offset() - (viewer.page - 1) as f64 * row).abs() < 1.);
-                let x = viewer.origin.0 + viewer.viewport.0 as f32 - WIDTH / 2.;
-                let y = f32::from(bar.thumb().center().y);
                 let step = (row * f64::from(bar.track().size.height - bar.thumb().size.height)
                     / bar.range()) as f32;
-                (point(px(x), px(y)), step)
+                (bar.thumb().center(), step)
             })
         };
         let at = |cx: &mut gpui::VisualTestContext| {

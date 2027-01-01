@@ -1,5 +1,6 @@
 //! A track in window coordinates and a position in content coordinates.
 //! Keep the latter in f64 even when one pixel of travel spans thousands of rows.
+use crate::shell::theme::Theme;
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
@@ -7,7 +8,6 @@ use gpui::{
     size,
 };
 use gpui_base::ScrollbarHandle;
-use gpui_component::{ActiveTheme as _, Theme};
 
 const WIDTH: f32 = 14.;
 const INSET: f32 = 3.;
@@ -144,13 +144,7 @@ impl Scrollbar {
         Bounds::new(origin, size)
     }
 
-    pub fn paint(self, held: bool, window: &mut Window, cx: &App) {
-        let (track, thumb) = self.quads(held, cx.theme(), window.scale_factor());
-        window.paint_quad(track);
-        window.paint_quad(thumb);
-    }
-
-    fn quads(self, held: bool, theme: &Theme, scale: f32) -> (gpui::PaintQuad, gpui::PaintQuad) {
+    pub fn paint(self, held: bool, theme: &Theme, scale: f32, window: &mut Window) {
         let mut thumb = self.thumb();
         thumb.origin = thumb
             .origin
@@ -160,10 +154,8 @@ impl Scrollbar {
         } else {
             theme.scrollbar_thumb
         };
-        (
-            fill(self.track, theme.background.opacity(0.68)),
-            fill(thumb, color).corner_radii(px(WIDTH / 2. - INSET)),
-        )
+        window.paint_quad(fill(self.track, theme.chrome.opacity(0.68)));
+        window.paint_quad(fill(thumb, color).corner_radii(px(WIDTH / 2. - INSET)));
     }
 }
 
@@ -245,7 +237,8 @@ pub(super) fn overlay<H: ScrollbarHandle + Clone>(
             };
             let grip =
                 window.use_keyed_state(id, cx, |_, _| std::cell::RefCell::new(None::<Drag<H>>));
-            bar.paint(grip.read(cx).borrow().is_some(), window, cx);
+            let held = grip.read(cx).borrow().is_some();
+            bar.paint(held, &super::colors(cx), window.scale_factor(), window);
             let set = move |h: &H, to: f64| {
                 h.set_offset(h.offset().apply_along(axis, |_| px(-to as f32)))
             };

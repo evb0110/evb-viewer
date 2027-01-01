@@ -6935,7 +6935,7 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if viewer.document.is_some() {
-                            viewer.paint_scrollbar(window, cx);
+                            viewer.paint_scrollbar(window, &theme);
                         }
                         if viewer.capture.active() {
                             viewer.paint_capture(_area, theme, dark, window);

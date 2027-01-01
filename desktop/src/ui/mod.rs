@@ -122,6 +122,10 @@ pub(crate) fn nested_vertical_wheel(
     gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
 }
 
+fn colors(cx: &App) -> Colors {
+    Colors::new(cx.try_global::<Settings>().is_some_and(|s| s.active.dark))
+}
+
 /// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
 pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
     px(size * text_scale(cx))
@@ -577,7 +581,7 @@ fn sync(cx: &mut App) {
         theme.tab_bar = colors.tab_bar;
         theme.sidebar = hsla(palette.sidebar_bg);
         theme.sidebar_border = hsla(palette.sidebar_border);
-        theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
+        theme.scrollbar_thumb = colors.scrollbar_thumb;
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
         theme.link = colors.primary;
         theme.window_border = colors.border;
