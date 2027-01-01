@@ -223,7 +223,7 @@ describe('the document activity projection', () => {
         pageOperation.inProgress.value = true;
         await nextTick();
         await vi.advanceTimersByTimeAsync(3_000);
-        expect(context.documentActivity.value[0]!.detail).toBe('pageOps.elapsed:{"time":"0:03"}');
+        expect(context.documentActivity.value[0]!.detail).toBe('scanCleanup.activity.elapsed:{"time":"0:03"}');
     });
 
     it('tells a canceled page operation once it ends, only when the person canceled it', async () => {

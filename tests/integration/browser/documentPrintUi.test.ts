@@ -315,7 +315,7 @@ describe('browser document lifecycle UI', () => {
                     messages.print.layoutSingle,
                     messages.print.layoutFacing,
                     messages.print.layoutFacingFirstSingle,
-                    messages.print.orientationAuto,
+                    messages.settings.uiScaleAuto,
                     messages.print.orientationPortrait,
                     messages.print.orientationLandscape,
                 ];

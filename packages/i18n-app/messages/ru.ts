@@ -3288,7 +3288,7 @@ export default {
         loweredDpi:
             'Страниц с уменьшенным разрешением: {count} (наибольшее запрошенное: {requested} DPI, наименьшее использованное: {used} DPI)',
         tiffSplit: 'Разделено на файлы ({count}), потому что классический файл TIFF не может быть больше 4 ГиБ',
-        statusDocx: 'Идет экспорт DOCX…',
+        statusDocx: 'Идёт экспорт DOCX…',
         savingBeforeExport: 'Сохранение перед экспортом…',
         successImages: 'Изображения экспортированы',
         successTiff: 'TIFF экспортирован',
