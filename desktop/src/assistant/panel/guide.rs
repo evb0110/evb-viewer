@@ -250,15 +250,15 @@ pub(super) fn guide(window_id: u64, window: &Window, cx: &App) -> Option<AnyElem
         .child(note(t("settings.agentMcpSetupDescription")))
         .child(details_card);
 
-    let spin_checking = runtime::checking_indicator_shown(cx);
-    let checking_icon = if spin_checking {
-        "ph:circle-notch"
-    } else {
-        "ph:dots-three"
-    };
     let running = assistant.external.is_some();
-    let (status_icon, status_color, status) =
-        guide_status(g, running, checking_icon, warning_color, theme, &t);
+    let (status_icon, status_color, status) = guide_status(
+        g,
+        running,
+        runtime::checking_icon(cx),
+        warning_color,
+        theme,
+        &t,
+    );
     let automatic_setup = div()
         .flex()
         .flex_col()

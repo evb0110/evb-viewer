@@ -12,7 +12,10 @@ use super::{
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::swatch;
-use crate::ui::{Access, Button, ButtonLook, Press};
+use crate::ui::{
+    Access, Button, ButtonLook, Press, RadioCard, RadioCardGroup, RadioCardVariant, RadioIndicator,
+    radio::GroupFocus,
+};
 use crate::{
     assistant::{
         self,
@@ -191,14 +194,9 @@ pub(super) fn provider_status(
                 message: None,
             };
         }
-        let headline = if catalog.is_missing() {
-            "assistant.statusNotFound"
-        } else {
-            "assistant.statusUnavailable"
-        };
         return ProviderStatus {
             tone: ProviderTone::Error,
-            headline: strings.text(headline).to_owned(),
+            headline: strings.text(catalog.failure_key()).to_owned(),
             message: catalog.reason(instance, strings),
         };
     }
@@ -392,7 +390,8 @@ struct McpPresentation {
     icon: &'static str,
     icon_color: Hsla,
     label: String,
-    hint: String,
+    /// None where the callout below says what to do.
+    hint: Option<String>,
     needs_repair: bool,
     codex_missing: bool,
     busy: bool,
@@ -451,33 +450,25 @@ fn mcp_presentation(enabled: bool, theme: Theme, cx: &App) -> McpPresentation {
     .to_owned();
 
     let hint = if let Some(err) = error {
-        err
-    } else if !enabled {
-        strings.text("settings.agentMcpDescription").to_owned()
-    } else if !codex_installed && !busy {
-        strings.text("settings.agentMcpInstallHint").to_owned()
-    } else if !running {
-        strings
-            .text("settings.agentMcpStatusServerStopped")
-            .to_owned()
-    } else if registration != Some(Registration::Configured) {
-        strings
-            .text("settings.agentMcpStatusMismatchedHint")
-            .to_owned()
+        Some(err)
     } else {
-        strings.text("settings.agentMcpStatusReadyHint").to_owned()
+        let key = if !enabled {
+            Some("settings.agentMcpDescription")
+        } else if !codex_installed && !busy {
+            None
+        } else if !running {
+            Some("settings.agentMcpStatusServerStopped")
+        } else if registration != Some(Registration::Configured) {
+            Some("settings.agentMcpStatusMismatchedHint")
+        } else {
+            Some("settings.agentMcpStatusReadyHint")
+        };
+        key.map(|key| strings.text(key).to_owned())
     };
 
     let (icon, icon_color) = match kind {
         McpStatusKind::Configured => ("ph:check-circle", theme.success),
-        McpStatusKind::Starting => (
-            if assistant.is_some_and(|a| a.checking_delay.is_shown()) {
-                "ph:circle-notch"
-            } else {
-                "ph:dots-three"
-            },
-            theme.dimmed,
-        ),
+        McpStatusKind::Starting => (runtime::checking_icon(cx), theme.dimmed),
         McpStatusKind::Disabled => ("ph:chat-circle-dots", theme.dimmed),
         McpStatusKind::Error => ("ph:warning-circle", theme.error),
         McpStatusKind::Missing | McpStatusKind::Mismatched | McpStatusKind::CodexMissing => {
@@ -2452,63 +2443,26 @@ fn render_add_form(
             .gap(px(tokens::SPACE_6XL * scale))
     };
 
-    let mut drivers = div()
-        .id("settings-add-driver")
-        .role(Role::RadioGroup)
-        .aria_label(strings.text("assistant.driver").to_owned())
-        .flex()
-        .gap(px(tokens::SPACE_3XL * scale));
-    for (index, driver) in Driver::ALL.into_iter().enumerate() {
-        let selected = driver == form.driver;
-        let choose = act(state, move |s, window, cx| s.set_driver(driver, window, cx));
-        let step = state.clone();
-        #[expect(clippy::disallowed_methods, reason = "to move: state")]
-        let child = div()
-            .id(("settings-add-driver", index))
-            .debug_selector(move || format!("settings-add-driver-{}", driver.id()))
-            .role(Role::RadioButton)
-            .aria_label(driver.label())
-            .aria_toggled(Toggled::from(selected))
-            .track_focus(&form.drivers[index].clone().tab_stop(selected))
-            .focus_visible(move |s| s.border_color(theme.primary))
-            .flex()
-            .flex_1()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_6XL * scale))
-            .rounded(px(tokens::RADIUS_2XL))
-            .border_1()
-            .border_color(if selected {
-                theme.primary
-            } else {
-                theme.border
+    let choose = state.clone();
+    let drivers = RadioCardGroup::new(
+        "settings-add-driver",
+        strings.text("assistant.driver").to_owned(),
+        Driver::ALL
+            .map(|driver| {
+                RadioCard::new(driver, driver.label())
+                    .icon(provider_icon::icon_path(driver))
+                    .icon_ink(provider_icon::icon_color(driver, theme))
             })
-            .bg(theme.chrome)
-            .control_states(theme.raised, selected)
-            .on_click(move |_, window, cx| choose(window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                let count = Driver::ALL.len();
-                let next = match event.keystroke.key.as_str() {
-                    "right" | "down" => (index + 1) % count,
-                    "left" | "up" => (index + count - 1) % count,
-                    "home" => 0,
-                    "end" => count - 1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                step.update(cx, |s, cx| s.set_driver(Driver::ALL[next], window, cx));
-            })
-            .child(provider_icon::render_provider_icon(
-                driver,
-                "",
-                None,
-                tokens::TEXT_SIZE_TITLE_MD * scale,
-                theme,
-            ))
-            .child(label(driver.label()));
-        drivers = drivers.child(child);
-    }
+            .into(),
+        Some(form.driver),
+    )
+    .variant(RadioCardVariant::Card)
+    .horizontal()
+    .compact(true)
+    .indicator(RadioIndicator::Hidden)
+    .hide_legend(true)
+    .focus(GroupFocus::Given(form.drivers.clone()))
+    .on_change(move |driver, _, cx| choose.update(cx, |s, cx| s.set_driver(driver, cx)));
 
     let input = |setting: Setting| {
         ui::text_field(
@@ -2811,13 +2765,13 @@ fn render_mcp_band(
                                 .child(mcp.label),
                         ),
                 )
-                .child(
+                .children(mcp.hint.map(|hint| {
                     div()
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.muted)
                         .whitespace_normal()
-                        .child(mcp.hint),
-                ),
+                        .child(hint)
+                })),
         )
         .child(
             div()
@@ -3765,7 +3719,8 @@ mod tests {
         click("settings-providers-add-row", cx);
         assert!(has("Dialog", "Add provider", cx));
         assert!(names("RadioButton", cx).len() == 3);
-        click("settings-add-driver-pi", cx);
+        assert_eq!(Driver::ALL[2], Driver::Pi);
+        click("settings-add-driver-2", cx);
         click("settings-add-display-name", cx);
         cx.simulate_input("Work Account");
         cx.simulate_keystrokes("enter");

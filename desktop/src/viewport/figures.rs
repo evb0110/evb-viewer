@@ -362,6 +362,7 @@ fn saved_pixels(
         width: columns as u32,
         height: rows as u32,
         exact_placement: false,
+        exact_scans: false,
         preview: false,
         view: None,
         opaque: false,

@@ -2016,6 +2016,39 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
 }
 
 #[gpui::test]
+fn the_picker_names_the_model_a_question_goes_to_while_the_provider_is_checked(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::runtime::Catalog;
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "saved-model");
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| {
+        let mut claude = Instance::slot(Driver::Claude, "claude");
+        claude.custom_models = vec![("mine".into(), None)];
+        cx.global_mut::<Assistant>().instances = Some(vec![claude.clone()]);
+        runtime::select_instance(&owner, "claude".into(), cx);
+        runtime::update_choice(&owner, "claude", cx, |choice| {
+            choice.model = Some("saved".into());
+        });
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("claude".into(), Catalog::Checking);
+        window.draw(cx).clear(cx);
+        let sent = runtime::settings_for(&owner, &claude, cx).model;
+        assert_eq!(sent.as_deref(), Some("saved"));
+        let nodes = crate::ui::a11y_nodes(window);
+        let label = |part: &str| {
+            nodes.values().any(|node| {
+                let label = node["aria"]["label"].as_str();
+                node["aria"]["role"] == "Button" && label.is_some_and(|l| l.contains(part))
+            })
+        };
+        assert!(label("· saved"));
+        assert!(!label("· mine"));
+    });
+}
+
+#[gpui::test]
 fn chooser_without_providers_can_leave_search(cx: &mut gpui::TestAppContext) {
     let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "empty-rail");
     open_test_picker(&owner, visual, false);
@@ -4486,11 +4519,10 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
     visual.simulate_click(picker_idle.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
-    let speed = visual
-        .debug_bounds("assistant-picker-speed")
+    let fast = visual
+        .debug_bounds("assistant-picker-speed-1")
         .expect("Standard/Fast control must stay in place when Fast is unavailable");
-    let fast_half = gpui::point(speed.right() - gpui::px(8.), speed.center().y);
-    visual.simulate_click(fast_half, gpui::Modifiers::none());
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|_, cx| {
         let choice = crate::assistant::runtime::choice_for(&owner, "codex", cx);
@@ -4498,5 +4530,22 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
             !choice.fast,
             "clicking disabled Fast must not enable fast mode"
         );
+    });
+
+    // The same model with Fast: the control sits where it was, and now it answers.
+    visual.update(|window, cx| {
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        let Some(Catalog::Ready(models)) = catalogs.get_mut("codex") else {
+            panic!("the models are ready");
+        };
+        models[0].tiers = vec!["priority".into()];
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(visual.debug_bounds("assistant-picker-speed-1"), Some(fast));
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(crate::assistant::runtime::choice_for(&owner, "codex", cx).fast);
     });
 }

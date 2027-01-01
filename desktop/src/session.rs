@@ -27,7 +27,10 @@ pub struct TileRequest {
     pub height: u32,
     /// A thumbnail: the engine keeps the pages it has prepared instead.
     pub preview: bool,
+    /// Text and scans at their exact places, or the scans alone: fitted to the pixels of an
+    /// ordinary screen, text is sharper.
     pub exact_placement: bool,
+    pub exact_scans: bool,
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
@@ -257,6 +260,7 @@ impl Session {
             opaque: tile.opaque,
             preview: tile.preview,
             exact_placement: tile.exact_placement,
+            exact_scans: tile.exact_scans,
             view: tile.view,
             slice: tile.slice,
         };
@@ -306,6 +310,7 @@ impl Session {
             opaque: tile.opaque,
             preview: tile.preview,
             exact_placement: tile.exact_placement,
+            exact_scans: tile.exact_scans,
             view: tile.view,
             slice: tile.slice,
         };

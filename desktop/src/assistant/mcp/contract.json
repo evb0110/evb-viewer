@@ -4890,7 +4890,7 @@
       "id": "document.inspect_text",
       "domain": "document",
       "title": "Inspect PDF text coverage",
-      "summary": "Build or reuse EVB Viewer search index and report searchable text/OCR coverage by page. On very large PDFs this can be expensive; prefer document.read_pages for bounded probes unless global coverage is required.",
+      "summary": "Read every page again and report searchable text/OCR coverage by page. On very large PDFs this can be expensive; prefer document.read_pages for bounded probes unless global coverage is required.",
       "risk": "read",
       "inputSchema": {
         "type": "object",
