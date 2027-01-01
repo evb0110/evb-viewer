@@ -744,7 +744,7 @@ impl Updates {
                     .as_ref()
                     .is_some_and(|legacy| legacy.installation_applied)
             });
-            std::thread::spawn(move || {
+            let _ = crate::worker::builder("evb-old-updater").spawn(move || {
                 #[cfg(windows)]
                 let keeps_setup = evb_updater::windows::setup_unfinished();
                 #[cfg(not(windows))]
