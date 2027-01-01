@@ -1,6 +1,6 @@
 name: CI Nightly
 
-# The nightly run: slow or heavy checks, cache warming, and watchdog jobs.
+# The nightly run: slow or heavy checks and cache warming.
 # It reports; nothing here gates a commit or a release (ci.yml's gates_ok is
 # the one required verdict).
 
@@ -806,33 +806,3 @@ jobs:
           else
             gh issue create --title 'CI Nightly is failing' --label "$label" --body "$body"
           fi
-
-  landing_health_watchdog:
-    name: Landing health watchdog
-    if: ${{ inputs.warm_caches_only != true }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-      pull-requests: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          install-dependencies: 'false'
-
-      - name: Report landing targets and sync the ci-regression issue
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: node scripts/ci/ci-health.mjs --landing --days 7 --sync-issue | tee "$GITHUB_STEP_SUMMARY"
