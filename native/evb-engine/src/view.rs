@@ -76,6 +76,8 @@ enum Request {
         preview: bool,
         #[serde(default)]
         exact_placement: bool,
+        #[serde(default)]
+        exact_scans: bool,
         /// `[x, y, width, height]` around the tiles of this view still to be
         /// requested, in pixels from this tile's corner. A page that costs as
         /// much for a tile as for all of them draws them together.
@@ -200,6 +202,7 @@ struct TilePayload<'a> {
     revision: &'a str,
     preview: bool,
     exact_placement: bool,
+    exact_scans: bool,
     prepare: bool,
     view: Option<[i32; 4]>,
     slice: &'a RawValue,
@@ -450,6 +453,7 @@ impl View {
                 opaque,
                 preview,
                 exact_placement,
+                exact_scans,
                 view,
                 slice,
             } => {
@@ -464,6 +468,7 @@ impl View {
                     revision: &host.document.revision,
                     preview,
                     exact_placement,
+                    exact_scans,
                     prepare: false,
                     view,
                     slice: &slice,
@@ -502,6 +507,7 @@ impl View {
                     revision: &host.document.revision,
                     preview: false,
                     exact_placement: false,
+                    exact_scans: false,
                     prepare: true,
                     view: None,
                     slice: &slice,

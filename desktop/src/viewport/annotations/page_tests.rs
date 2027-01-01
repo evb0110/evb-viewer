@@ -231,6 +231,7 @@ fn tile(engine: &mut Session, doc: &Document, key: &crate::tiles::TileKey) -> im
             width: key.rect[2],
             height: key.rect[3],
             exact_placement: false,
+            exact_scans: false,
             preview: false,
             view: None,
             opaque: true,

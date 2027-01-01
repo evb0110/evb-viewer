@@ -293,6 +293,7 @@ impl Viewer {
                 width: region.pixels[0],
                 height: region.pixels[1],
                 exact_placement: false,
+                exact_scans: false,
                 preview: false,
                 view: None,
                 opaque: false,
