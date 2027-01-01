@@ -1652,6 +1652,7 @@ dependencies = [
  "async-io",
  "base64",
  "block2 0.6.2",
+ "blocking",
  "dirs",
  "evb-pointer",
  "evb-test-choice",
