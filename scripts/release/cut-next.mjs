@@ -713,13 +713,11 @@ export async function waitForNightlyValidationGate({
 }
 
 /**
- * Polls `release.yml` until `Verify and draft EVB Viewer Nightly` (`draft_nightly`)
- * succeeds, failing fast if any required job fails or cancels. Used as Phase 2
- * of the two-phase Nightly freeze so `.github/` changes stay frozen until the
- * draft release is created and verified.
+ * Signal draft readiness immediately, then watch the same run through signed smoke.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   releaseRunId: number,
+ *   draftReadyMessage: string,
  *   releaseUrl?: string | undefined,
  *   pollIntervalMs?: number | undefined,
  *   timeoutMs?: number | undefined,
@@ -731,6 +729,7 @@ export async function waitForNightlyValidationGate({
 export async function waitForNightlyDraft({
     runCommand = run,
     releaseRunId,
+    draftReadyMessage,
     releaseUrl = '',
     pollIntervalMs = DEFAULT_WAIT_POLL_MS,
     timeoutMs = DEFAULT_DRAFT_TIMEOUT_MS,
@@ -742,73 +741,59 @@ export async function waitForNightlyDraft({
     const draftJobName = 'Verify and draft EVB Viewer Nightly';
     const runLabel = `Native Nightly release run ${releaseRunId}${releaseUrl ? ` (${releaseUrl})` : ''}`;
 
+    let draftReady = false;
     while (true) {
-        /** @type {Array<{name: string, status: string, conclusion: string | null}>} */
-        let jobs = [];
-        let pollFailed = false;
         try {
-            const jobsPayload = runCommand('gh', [
-                'api',
-                '-H',
-                'Accept: application/vnd.github+json',
-                `${API}/actions/runs/${releaseRunId}/jobs?per_page=100`,
-            ]);
-            jobs = parseWorkflowJobs(jobsPayload, 'Nightly release jobs');
+            const jobs = draftReady ? [] : readWorkflowJobs(releaseRunId, runCommand);
+            const draftJob = jobs.find((item) => item.name === draftJobName);
+            if (draftJob?.status === 'completed') {
+                if (draftJob.conclusion !== 'success') {
+                    throw new Error(`${runLabel} draft job (${draftJobName}) concluded '${draftJob.conclusion ?? 'unknown'}'.`);
+                }
+                stderr.write(draftReadyMessage);
+                draftReady = true;
+            } else {
+                const failedJob = jobs.find(
+                    (item) =>
+                        item.status === 'completed' &&
+                        item.conclusion != null &&
+                        item.conclusion !== 'success' &&
+                        item.conclusion !== 'skipped',
+                );
+                if (failedJob) {
+                    throw new Error(`${runLabel} job '${failedJob.name}' concluded '${failedJob.conclusion}' before draft.`);
+                }
+            }
+
+            if (draftReady || (jobs.length > 0 && !draftJob && jobs.every((item) => item.status === 'completed'))) {
+                const runPayload = runCommand('gh', [
+                    'api',
+                    '-H',
+                    'Accept: application/vnd.github+json',
+                    `${API}/actions/runs/${releaseRunId}`,
+                ]);
+                const runInfo = parseJson(runPayload, 'Nightly release run status');
+                if (isPlainObject(runInfo) && runInfo.status === 'completed') {
+                    if (draftReady) {
+                        if (runInfo.conclusion !== 'success') {
+                            throw new Error(`${runLabel} concluded '${String(runInfo.conclusion ?? 'unknown')}'.`);
+                        }
+                        return { draftConclusion: 'success', draftReady };
+                    }
+                    throw new Error(
+                        `${runLabel} completed with conclusion '${String(runInfo.conclusion ?? 'unknown')}' without running ${draftJobName}.`,
+                    );
+                }
+            }
         } catch (error) {
             if (!isTransientGitHubCliError(error)) {
                 throw error;
             }
-            pollFailed = true;
             stderr.write(`Transient GitHub API error polling ${runLabel}; retrying...\n`);
         }
 
-        if (!pollFailed) {
-            const draftJob = jobs.find((item) => item.name === draftJobName);
-            if (draftJob?.status === 'completed') {
-                if (draftJob.conclusion === 'success') {
-                    return {
-                        draftConclusion: 'success',
-                        draftReady: true,
-                    };
-                }
-                throw new Error(`${runLabel} draft job (${draftJobName}) concluded '${draftJob.conclusion ?? 'unknown'}'.`);
-            }
-
-            const failedJob = jobs.find(
-                (item) =>
-                    item.status === 'completed' &&
-                    item.conclusion != null &&
-                    item.conclusion !== 'success' &&
-                    item.conclusion !== 'skipped',
-            );
-            if (failedJob) {
-                throw new Error(`${runLabel} job '${failedJob.name}' concluded '${failedJob.conclusion}' before draft.`);
-            }
-
-            if (jobs.length > 0 && !draftJob && jobs.every((item) => item.status === 'completed')) {
-                try {
-                    const runPayload = runCommand('gh', [
-                        'api',
-                        '-H',
-                        'Accept: application/vnd.github+json',
-                        `${API}/actions/runs/${releaseRunId}`,
-                    ]);
-                    const runInfo = parseJson(runPayload, 'Nightly release run status');
-                    if (isPlainObject(runInfo) && runInfo.status === 'completed') {
-                        throw new Error(
-                            `${runLabel} completed with conclusion '${String(runInfo.conclusion ?? 'unknown')}' without running ${draftJobName}.`,
-                        );
-                    }
-                } catch (error) {
-                    if (!isTransientGitHubCliError(error)) {
-                        throw error;
-                    }
-                }
-            }
-        }
-
         if (nowFn() - startedAt >= timeoutMs) {
-            throw new Error(`${runLabel} draft job (${draftJobName}) did not complete within ${Math.round(timeoutMs / 60_000)}m.`);
+            throw new Error(`${runLabel} did not complete within ${Math.round(timeoutMs / 60_000)}m.`);
         }
         await sleepFn(pollIntervalMs);
     }
@@ -819,7 +804,7 @@ export async function waitForNightlyDraft({
  * - Phase 1: once `Validate release target and credentials` and `Reserve EVB Viewer Nightly tag`
  *   succeed, prints `APP MERGES OK: ... .github/ changes stay frozen until the draft is ready.`
  * - Phase 2: waits until `Verify and draft EVB Viewer Nightly` (`draft_nightly`)
- *   succeeds, then prints `FREEZE OVER` (or throws non-zero on failure).
+ *   succeeds, prints `FREEZE OVER`, then waits for the release run to succeed.
  * @param {{
  *   execute?: typeof run | undefined,
  *   date?: Date | undefined,
@@ -919,13 +904,13 @@ export async function buildNightly({
         runCommand: execute,
         releaseRunId: gate.releaseRunId,
         releaseUrl: gate.releaseUrl,
+        draftReadyMessage: `FREEZE OVER: ${plan.tag} draft ready on ${plan.sha} (release run ${gate.releaseRunId}).\n`,
         pollIntervalMs,
         timeoutMs: draftTimeoutMs,
         nowFn,
         sleepFn,
         stderr,
     });
-    stderr.write(`FREEZE OVER: ${plan.tag} draft ready on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
     return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...draft };
 }
 
