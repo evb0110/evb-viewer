@@ -11,8 +11,8 @@ const MAX_DECODED_BYTES: usize = 80_000_000 * 4;
 /// highly compressed PNGs must not bypass the mutation's memory ceiling.
 pub(crate) fn placed_raster_decoded_bytes(bytes: &[u8], mime_type: &str) -> Result<u64> {
     if mime_type.eq_ignore_ascii_case("image/jpeg") {
-        let info = parse_jpeg_info(bytes)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
+        // Its bytes are written as they are, so its size costs nothing here.
+        parse_jpeg_info(bytes)?;
         return Ok(0);
     }
     let mut decoder = png::Decoder::new_with_limits(
@@ -69,7 +69,6 @@ pub(crate) fn build_placed_raster_streams(
 ) -> Result<(Stream, Option<Stream>)> {
     if image.mime_type.eq_ignore_ascii_case("image/jpeg") {
         let info = parse_jpeg_info(&bytes)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
         return Ok((build_jpeg_image_stream(bytes, &info), None));
     }
     if !image.mime_type.eq_ignore_ascii_case("image/png") {
@@ -328,7 +327,6 @@ pub(crate) fn placed_raster_source_identity(
             return Err("Unsupported JPEG sample interpretation".into());
         }
         let info = parse_jpeg_info(&stream.content)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
         if stream.dict.get(b"Subtype")?.as_name()? != b"Image"
             || stream.dict.get(b"Width")?.as_i64()? != i64::from(info.width)
             || stream.dict.get(b"Height")?.as_i64()? != i64::from(info.height)

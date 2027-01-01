@@ -275,7 +275,7 @@ impl Rasters {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(encoded)
                     .ok()?;
-                let mut pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                let mut pixels = draft_pixels(&bytes)?;
                 super::rgba_to_bgra(&mut pixels);
                 pixels
             }
@@ -313,6 +313,43 @@ fn read_size(width: f64, height: f64, pixels: f64) -> (f64, f64) {
         .min(1.);
     let fit = |edge: f64| (edge * scale).round().max(1.);
     (fit(width), fit(height))
+}
+
+/// The pixels of a new picture, no more than are read of a saved one.
+fn draft_pixels(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+    let (w, h) = reader.ok()?.into_dimensions().ok()?;
+    let (cols, rows) = read_size(w.into(), h.into(), MAX_READ_PIXELS);
+    if cols >= f64::from(w) {
+        return Some(image::load_from_memory(bytes).ok()?.into_rgba8());
+    }
+    small_jpeg(bytes, cols / f64::from(w)).or_else(|| {
+        let image = image::load_from_memory(bytes).ok()?;
+        Some(image.thumbnail_exact(cols as u32, rows as u32).into_rgba8())
+    })
+}
+
+/// A JPEG decoded at an eighth of its size or more, up to `scale`, without its full pixels.
+fn small_jpeg(bytes: &[u8], scale: f64) -> Option<image::RgbaImage> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    use zune_jpeg::{JpegDecoder, JpegScale::*, zune_core};
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let scales = [
+        Eighth,
+        Quarter,
+        ThreeEighths,
+        Half,
+        FiveEighths,
+        ThreeQuarters,
+        SevenEighths,
+    ];
+    let scale = scales[((scale * 8.) as usize).clamp(1, 7) - 1];
+    let (w, h) = decoder.scaled_dimensions(scale)?;
+    let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
+    decoder.decode_scaled_into(scale, &mut pixels).ok()?;
+    image::RgbaImage::from_raw(w as u32, h as u32, pixels)
 }
 
 /// The pixels of a saved picture, from its file in an engine process of its own; blocks.
