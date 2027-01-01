@@ -2618,6 +2618,7 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent} %',
         readyNotice: 'La version {version} est prête',
         waitsForSave: 'Redémarrage dès que vos modifications seront enregistrées.',
+        waitsForNumbering: 'Redémarrage dès que vous aurez appliqué ou effacé la saisie dans « Numéroter les pages ».',
         waitsForWork: 'Redémarrage dès que le travail en cours sera terminé.',
         waitsForDialog: 'Redémarrage dès que la boîte de dialogue ou le menu sera fermé.',
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',

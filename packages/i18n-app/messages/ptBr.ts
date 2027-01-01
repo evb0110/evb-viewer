@@ -2601,6 +2601,7 @@ export default {
         downloadingDescription: 'Baixando {version}: {percent}%',
         readyNotice: 'A versão {version} está pronta',
         waitsForSave: 'Reinicia quando as alterações forem salvas.',
+        waitsForNumbering: 'Reinicia quando você aplicar ou limpar o que inseriu em “Numerar páginas”.',
         waitsForWork: 'Reinicia quando o trabalho em andamento terminar.',
         waitsForDialog: 'Reinicia quando a caixa de diálogo ou o menu for fechado.',
         waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',

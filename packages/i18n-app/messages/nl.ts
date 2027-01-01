@@ -2606,6 +2606,7 @@ export default {
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyNotice: 'Versie {version} staat klaar',
         waitsForSave: 'Start opnieuw op zodra je wijzigingen zijn opgeslagen.',
+        waitsForNumbering: 'Start opnieuw op zodra je de invoer bij ‘Pagina’s nummeren’ toepast of wist.',
         waitsForWork: 'Start opnieuw op zodra het lopende werk klaar is.',
         waitsForDialog: 'Start opnieuw op zodra het dialoogvenster of menu is gesloten.',
         waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',

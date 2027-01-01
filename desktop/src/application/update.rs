@@ -3121,6 +3121,7 @@ mod tests {
                 "updates.githubBusyStatus",
                 "errors.settings.save",
                 "updates.waitsForSave",
+                "updates.waitsForNumbering",
                 "updates.waitsForWork",
                 "updates.waitsForDialog",
                 "updates.waitsForDraft",

@@ -1347,7 +1347,7 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
-    let mut full = false;
+    let (mut full, mut numbering) = (false, false);
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
@@ -1359,12 +1359,15 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
                         && (workspace.active_viewer())
                             .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
             for (_, viewer) in workspace.owned_tabs() {
-                unsaved |= viewer.read(cx).has_unsaved_work(cx);
+                unsaved |= viewer.read(cx).shows_unsaved(cx);
+                numbering |= viewer.read(cx).has_unapplied_numbering(cx);
             }
         });
     }
     if unsaved {
         Some("updates.waitsForSave")
+    } else if numbering {
+        Some("updates.waitsForNumbering")
     } else if dialog {
         Some("updates.waitsForDialog")
     } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {

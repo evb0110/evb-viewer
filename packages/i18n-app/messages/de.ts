@@ -2626,6 +2626,7 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent} %',
         readyNotice: 'Version {version} ist bereit',
         waitsForSave: 'Neustart, sobald Ihre Änderungen gespeichert sind.',
+        waitsForNumbering: 'Neustart, sobald Sie die Eingaben unter „Seiten nummerieren“ anwenden oder löschen.',
         waitsForWork: 'Neustart, sobald die laufende Arbeit beendet ist.',
         waitsForDialog: 'Neustart, sobald der Dialog oder das Menü geschlossen ist.',
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',

@@ -2605,6 +2605,7 @@ export default {
         downloadingDescription: 'Download di {version}: {percent}%',
         readyNotice: 'La versione {version} è pronta',
         waitsForSave: 'Riavvio dopo il salvataggio delle modifiche.',
+        waitsForNumbering: 'Riavvio dopo che avrai applicato o cancellato quanto inserito in “Numera pagine”.',
         waitsForWork: 'Riavvio al termine del lavoro in corso.',
         waitsForDialog: 'Riavvio alla chiusura della finestra di dialogo o del menu.',
         waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',

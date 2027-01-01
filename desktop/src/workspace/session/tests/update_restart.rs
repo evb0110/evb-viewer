@@ -2336,7 +2336,7 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
     bookmark_title_survives_update_restart(false, cx);
 }
 
-/// The title is typed, its field still has the keyboard, and another app is in front.
+/// The title is typed and then another app comes to the front: leaving commits it at once.
 #[gpui::test]
 fn bookmark_title_typed_before_leaving_the_app_survives_update_restart(
     cx: &mut gpui::TestAppContext,
@@ -2411,7 +2411,7 @@ fn bookmark_title_survives_update_restart(in_background: bool, cx: &mut gpui::Te
 
     view.read(|cx| {
         assert_eq!(field.read(cx).is_composing(), !in_background);
-        assert!(viewer.read(cx).is_typing_bookmark_title());
+        assert_eq!(viewer.read(cx).is_typing_bookmark_title(), !in_background);
         assert_eq!(field.read(cx).text(), "第１章");
     });
     assert!(!gpui::TestAppContext::update(&view, is_changing));

@@ -2569,6 +2569,7 @@ export default {
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyNotice: 'Version {version} is ready',
         waitsForSave: 'Restarts once your changes are saved.',
+        waitsForNumbering: 'Restarts once you apply or clear the page numbers you entered under “Number Pages”.',
         waitsForWork: 'Restarts when the current work is finished.',
         waitsForDialog: 'Restarts when the open dialog or menu is closed.',
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
