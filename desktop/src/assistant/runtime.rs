@@ -63,7 +63,6 @@ pub struct PendingSend {
 }
 
 pub struct Panel {
-    pub open: bool,
     pub field: Entity<Field>,
     pub scroll: ScrollHandle,
     pub buttons: Vec<FocusHandle>,
@@ -806,7 +805,6 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
         }
         assistant.embedded.lock().unwrap().take();
         for panel in assistant.panels.values_mut() {
-            panel.open = false;
             panel.pending_send = None;
             panel.checking_requested = false;
             panel.timer_task = None;
@@ -1186,7 +1184,6 @@ pub fn trace(cx: &App) {
     let composers: Vec<serde_json::Value> = assistant
         .panels
         .iter()
-        .filter(|(_, p)| p.open)
         .map(|(owner, p)| serde_json::json!({"tab": owner.tab, "images": p.images.iter().map(|i| &i.attachment.name).collect::<Vec<_>>(),
             "error": p.error.is_some(), "picker": p.popover.read(cx).is_open()}))
         .collect();
@@ -1247,9 +1244,8 @@ fn retire_documents(cx: &mut App) {
         }
     }
     let assistant = cx.global_mut::<Assistant>();
-    // When a document opens inside an empty tab whose assistant panel is already
-    // open, carry the open panel over to the new document owner before retiring
-    // the empty-tab entry.
+    // When a document opens inside an empty tab, what was typed to the assistant there goes
+    // with it before the empty tab's entry retires.
     for owner in &live {
         if owner.document.is_none() || assistant.panels.contains_key(owner) {
             continue;
@@ -1260,7 +1256,6 @@ fn retire_documents(cx: &mut App) {
         };
         if !live.contains(&empty)
             && let Some(panel) = assistant.panels.remove(&empty)
-            && panel.open
         {
             assistant.panels.insert(owner.clone(), panel);
         }

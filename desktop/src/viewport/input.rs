@@ -128,7 +128,7 @@ impl Viewer {
             return false;
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
-        let mut view = self.capture_view(cx);
+        let mut view = self.capture_view();
         let number = anchor.page;
         view.go_to(anchor.anchor);
         self.input("link", json!({"page": number, "newTab": true}));
@@ -1115,7 +1115,7 @@ mod pointer_tests {
                 let v = view.read(cx);
                 (
                     v.page_hitbox.as_ref().unwrap().bounds,
-                    v.side.is_open(),
+                    v.sides.sidebar_open(),
                     v.sidebar_panel(),
                 )
             })

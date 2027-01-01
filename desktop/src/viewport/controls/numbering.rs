@@ -419,9 +419,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.open_panel(crate::viewport::tab::Panel::Pages, window, cx);
-        if let Some(sidebar) = self.tab.sidebar.as_mut() {
-            sidebar.numbering_open = true;
-        }
+        self.sidebar_mut(cx).numbering_open = true;
         if let Some(handle) = self.ensure_sidebar_numbering(cx) {
             window.focus(&handle, cx);
         }

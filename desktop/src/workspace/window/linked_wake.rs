@@ -188,6 +188,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             active_tab_id: Some(front.into()),
             layout: None,
             sidebar_open: None,
+            assistant_open: None,
             panes: vec![PaneState {
                 pane_id: "pane".into(),
                 tab_ids: vec!["a".into(), "b".into()],

@@ -55,7 +55,7 @@ pub use tab::{
     LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
     WorkspaceContext, resolve_tab_lifecycle,
 };
-pub(crate) use tab::{Panels, RestoreGroup, SidebarSide, opening_state};
+pub(crate) use tab::{Panels, RestoreGroup, Sides, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
@@ -1081,9 +1081,8 @@ pub struct Viewer {
     inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
-    /// The one sidebar of the window this view is in.
-    pub(crate) side: tab::SidebarSide,
-    pub(crate) panel_widths: tab::PanelWidths,
+    /// What is open in the window this view is in.
+    pub(crate) sides: tab::Sides,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
@@ -1354,8 +1353,7 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
-            side: Default::default(),
-            panel_widths: Default::default(),
+            sides: Default::default(),
             pane_visible: true,
             ahead: Vec::new(),
             near_ahead: 0,
@@ -4258,7 +4256,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
         }
-        if self.page != page_before && (self.side.is_open() || self.review_open()) {
+        if self.page != page_before && (self.sides.sidebar_open() || self.review_open()) {
             cx.notify();
         }
         let now = cx.background_executor().now();
@@ -7343,7 +7341,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn view_zoom_and_sidebar_for_test(&self) -> (Zoom, bool) {
-        (self.zoom, self.side.is_open())
+        (self.zoom, self.sides.sidebar_open())
     }
 
     #[cfg(test)]
@@ -13617,7 +13615,7 @@ mod tests {
                     settings.active.set_scale_override_for_test(Some(scale));
                 });
                 view.update(cx, |viewer, cx| {
-                    if !viewer.side.is_open() {
+                    if !viewer.sides.sidebar_open() {
                         viewer.toggle_sidebar(window, cx);
                     }
                     viewer.show_sidebar_panel(tab::Panel::Annotations, window, cx);

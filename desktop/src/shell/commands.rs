@@ -974,7 +974,7 @@ impl Action {
             SplitRight | SplitDown => (open, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
-                focus.assistant_enabled && open && !composing,
+                focus.assistant_enabled && (open || focus.assistant_open) && !composing,
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).

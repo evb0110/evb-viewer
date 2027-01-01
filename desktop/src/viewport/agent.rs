@@ -725,7 +725,7 @@ impl Viewer {
     }
 
     fn agent_sidebar_open(&self) -> bool {
-        self.side.is_open()
+        self.sides.sidebar_open()
     }
 
     fn agent_sidebar_name(&self) -> &'static str {

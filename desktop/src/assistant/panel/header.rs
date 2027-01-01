@@ -267,7 +267,7 @@ pub(super) fn render_header(
                 .states(theme.bar)
                 .focus_handle(close_focus)
                 .on_click(move |_, window, cx| {
-                    set_open(&close_target, Some(&close_viewer), false, window, cx)
+                    set_open(&close_target, &close_viewer, false, window, cx)
                 }),
         )
         .into_any_element()

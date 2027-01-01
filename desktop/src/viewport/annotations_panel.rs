@@ -1462,7 +1462,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.activate_window();
                 view.update(cx, |viewer, cx| {
-                    if !viewer.side.is_open() {
+                    if !viewer.sides.sidebar_open() {
                         viewer.toggle_sidebar(window, cx);
                     }
                     viewer.show_sidebar_panel(Panel::Annotations, window, cx);

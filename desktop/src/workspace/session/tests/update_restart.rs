@@ -208,7 +208,6 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
         let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
         assert_eq!(panel.images.len(), 1);
         panel.images.clear();
-        panel.open = false;
     });
     let hidden_text = cx.read(can_restart);
     cx.update(|cx| {

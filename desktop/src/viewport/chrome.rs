@@ -312,7 +312,7 @@ impl Viewer {
             has_next_page: next.is_some(),
             area: self.area,
             assistant_enabled: crate::assistant::runtime::enabled(cx),
-            assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
+            assistant_open: self.assistant_shown(cx),
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             back: self.can_navigate(Step::Back, cx),
             forward: self.can_navigate(Step::Forward, cx),

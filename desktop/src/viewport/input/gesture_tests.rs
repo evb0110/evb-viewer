@@ -2415,7 +2415,7 @@ fn open_annotations_panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
         window.activate_window();
         view.update(cx, |viewer, cx| {
             if !viewer.annotations_panel_open() {
-                if !viewer.side.is_open() {
+                if !viewer.sides.sidebar_open() {
                     viewer.toggle_sidebar(window, cx);
                 }
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Annotations, window, cx);

@@ -96,17 +96,6 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     if cx.global::<Assistant>().panels.contains_key(owner) {
         return;
     }
-    let inherited_open = if owner.document.is_some() {
-        cx.global_mut::<Assistant>()
-            .panels
-            .get_mut(&DocumentTab {
-                tab: owner.tab.clone(),
-                document: None,
-            })
-            .is_some_and(|panel| std::mem::take(&mut panel.open))
-    } else {
-        false
-    };
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
     let watch_owner = owner.clone();
@@ -130,7 +119,6 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
-        open: inherited_open,
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..5).map(|_| cx.focus_handle().tab_stop(true)).collect(),
@@ -171,44 +159,6 @@ pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
         })
 }
 
-pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
-    if !runtime::enabled(cx) {
-        return false;
-    }
-    let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
-    let Some(assistant) = cx.try_global::<Assistant>() else {
-        return false;
-    };
-    if let Some(panel) = assistant.panels.get(&owner) {
-        return panel.open;
-    }
-    owner.document.is_some()
-        && assistant
-            .panels
-            .get(&DocumentTab {
-                tab: owner.tab,
-                document: None,
-            })
-            .is_some_and(|panel| panel.open)
-}
-
-/// Keeps the panel open for `tab` without moving keyboard focus, e.g. when
-/// splitting a pane or opening a document into an empty tab while the panel is open.
-pub fn inherit_open(tab: &str, viewer: &Viewer, cx: &mut App) {
-    if !runtime::enabled(cx) {
-        return;
-    }
-    let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
-    ensure(&owner, cx);
-    // A move keeps the live panel, including any pending provider check.
-    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner)
-        && !panel.open
-    {
-        panel.open = true;
-        runtime::recheck_on_return(cx);
-    }
-}
-
 pub(super) fn complete_pending_send(
     owner: DocumentTab,
     pending: runtime::PendingSend,
@@ -219,7 +169,7 @@ pub(super) fn complete_pending_send(
 
 pub(super) fn set_open(
     owner: &DocumentTab,
-    viewer: Option<&Entity<Viewer>>,
+    viewer: &Entity<Viewer>,
     open: bool,
     window: &mut Window,
     cx: &mut App,
@@ -227,13 +177,13 @@ pub(super) fn set_open(
     if open {
         runtime::recheck_on_return(cx);
     }
+    viewer.read(cx).sides.open_assistant(open);
     let want_chooser_focus = open && header::chooser_candidates(owner, cx).1;
     let Some((field, popover)) = cx
         .global_mut::<Assistant>()
         .panels
         .get_mut(owner)
         .map(|panel| {
-            panel.open = open;
             panel.focus_chooser = want_chooser_focus;
             if !open {
                 panel.expanded_image = None;
@@ -248,20 +198,16 @@ pub(super) fn set_open(
     else {
         return;
     };
-    if let Some(viewer) = viewer {
-        cx.notify(viewer.entity_id());
-    }
+    cx.notify(viewer.entity_id());
     if !open {
         popover.update(cx, |p, cx| p.close(false, window, cx));
     }
     let focus = if open {
-        Some(field.read(cx).focus_handle(cx))
+        field.read(cx).focus_handle(cx)
     } else {
-        viewer.map(|viewer| viewer.read(cx).focus_handle(cx))
+        viewer.read(cx).focus_handle(cx)
     };
-    if let Some(focus) = focus {
-        window.focus(&focus, cx);
-    }
+    window.focus(&focus, cx);
     cx.refresh_windows();
 }
 
@@ -425,12 +371,8 @@ pub fn toggle(
     };
     let owner = DocumentTab::of(tab, viewer.read(cx), cx);
     ensure(&owner, cx);
-    let open = cx
-        .global::<Assistant>()
-        .panels
-        .get(&owner)
-        .is_some_and(|panel| panel.open);
-    set_open(&owner, Some(&viewer), !open, window, cx);
+    let open = !viewer.read(cx).sides.assistant_open();
+    set_open(&owner, &viewer, open, window, cx);
 }
 
 /// Opens the External MCP setup guide over the active pane.
@@ -461,8 +403,7 @@ pub(crate) fn guide_dialog(window: &Window, cx: &App) -> Option<AnyElement> {
     guide::guide(window.window_handle().window_id().as_u64(), cx)
 }
 
-/// The panel for the window being rendered when open, or `None` when closed or
-/// disabled (matching Stable, where the toolbar button is the sole toggle).
+/// The panel for the window being rendered. The window asks for it only while it is open.
 pub fn mount(
     tab: Option<String>,
     viewer: Option<Entity<Viewer>>,
@@ -484,22 +425,15 @@ fn mount_with_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(AnyElement, gpui::Pixels)> {
-    if !runtime::enabled(cx) {
-        return None;
-    }
     ensure(&owner, cx);
     let (candidates, _) = header::chooser_candidates(&owner, cx);
-    let (missing_ids, composer_focus) = match cx.global::<Assistant>().panels.get(&owner) {
-        Some(p) if p.open => (
-            candidates
-                .iter()
-                .filter(|i| !p.chooser_focus.contains_key(&i.id))
-                .map(|i| i.id.clone())
-                .collect::<Vec<_>>(),
-            p.field.read(cx).focus_handle(cx),
-        ),
-        _ => return None,
-    };
+    let p = cx.global::<Assistant>().panels.get(&owner)?;
+    let missing_ids: Vec<_> = candidates
+        .iter()
+        .filter(|i| !p.chooser_focus.contains_key(&i.id))
+        .map(|i| i.id.clone())
+        .collect();
+    let composer_focus = p.field.read(cx).focus_handle(cx);
     let assistant = cx.global::<Assistant>();
     let first_found = candidates.first().is_some_and(|i| assistant.is_found(i));
     let empty = composer::empty_message(assistant.panels.get(&owner)?.field.read(cx));
@@ -636,12 +570,7 @@ fn mount_with_state(
     let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
     let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
-    let persisted_width = viewer
-        .read(cx)
-        .panel_widths
-        .assistant
-        .map(f32::from)
-        .unwrap_or_else(|| cx.global::<Settings>().active.assistant_width as f32);
+    let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
     let id = sash_id(window);
     let limits = width_limits(window);
     let panel_width = ui::Sash::live_size(id.clone(), cx)
@@ -685,10 +614,6 @@ fn mount_with_state(
         ASSISTANT_WIDTH_DEFAULT as f32,
         move |next, change, _, cx| {
             if change == ui::SashChange::Finished {
-                viewer.update(cx, |viewer, cx| {
-                    viewer.panel_widths.assistant = Some(next.round() as u16);
-                    cx.notify();
-                });
                 Settings::set_preference(
                     PreferenceEdit::AssistantWidth(f64::from(next.round())),
                     cx,
@@ -739,7 +664,7 @@ fn mount_with_state(
                             picker::close_picker(&owner, true, window, cx);
                             return;
                         }
-                        set_open(&owner, Some(&action_viewer), false, window, cx)
+                        set_open(&owner, &action_viewer, false, window, cx)
                     })
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))

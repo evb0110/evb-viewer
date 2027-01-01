@@ -181,6 +181,9 @@ pub struct Workspace {
     /// its own answer in `panels`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_open: Option<bool>,
+    /// Native: the same for the Assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_open: Option<bool>,
     pub panes: Vec<PaneState>,
     pub tabs: Vec<TabState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,14 +193,20 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn sidebar_open(&self) -> bool {
-        self.sidebar_open.unwrap_or_else(|| {
-            self.tabs
-                .iter()
-                .find(|tab| Some(&tab.tab_id) == self.active_tab_id.as_ref())
-                .and_then(|tab| tab.panels)
-                .is_some_and(|panels| panels.sidebar_open())
-        })
+    /// Whether the sidebar and the Assistant are open.
+    pub fn sides(&self) -> (bool, bool) {
+        let active = self
+            .tabs
+            .iter()
+            .find(|tab| Some(&tab.tab_id) == self.active_tab_id.as_ref())
+            .and_then(|tab| tab.panels);
+        let kept = |side: fn(&crate::viewport::Panels) -> bool| active.as_ref().is_some_and(side);
+        (
+            self.sidebar_open
+                .unwrap_or_else(|| kept(crate::viewport::Panels::sidebar_open)),
+            self.assistant_open
+                .unwrap_or_else(|| kept(crate::viewport::Panels::assistant_open)),
+        )
     }
 
     fn single_pane(mut tabs: Vec<TabState>) -> Self {
@@ -214,6 +223,7 @@ impl Workspace {
             active_tab_id: active_tab_id.clone(),
             layout: Some(Node::leaf(&pane)),
             sidebar_open: None,
+            assistant_open: None,
             panes: vec![PaneState {
                 pane_id: pane,
                 tab_ids: tabs.iter().map(|tab| tab.tab_id.clone()).collect(),
@@ -1240,6 +1250,7 @@ mod tests {
                 .collect(),
             workspace: Workspace {
                 sidebar_open: None,
+                assistant_open: None,
                 native_placement: None,
                 version: 1,
                 captured_at,
