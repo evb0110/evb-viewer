@@ -5,7 +5,7 @@ import type { TTranslateFn } from '@i18n-app';
 import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
 import { retainDocumentOpenWorkingCopyForRetry } from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
         readFileRange: vi.fn(),
         statFile: vi.fn(),
         writeFile: vi.fn(),
-        getPdfOpeningGeometry: vi.fn(),
         getDocumentRevision: vi.fn(),
     },
     documentOpen: {
@@ -34,12 +33,14 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-const platformApi = createElectronPlatformApiFixture({
-    documentFiles: mocks.documentFiles,
-    documentOpen: mocks.documentOpen,
-    documentPdf: mocks.documentPdf,
-    documentPicker: mocks.documentPicker,
-    documentRecentFiles: mocks.documentRecentFiles,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        documentFiles: mocks.documentFiles,
+        documentOpen: mocks.documentOpen,
+        documentPdf: mocks.documentPdf,
+        documentPicker: mocks.documentPicker,
+        documentRecentFiles: mocks.documentRecentFiles,
+    },
 });
 vi.mock('@app/composables/useFailureToast', () => ({
     useFailureToast: () => ({
@@ -110,7 +111,6 @@ describe('createDocumentOpenFlow restore ownership', () => {
             warnings: [],
         });
         mocks.documentRecentFiles.recentFiles.get.mockResolvedValue([]);
-        mocks.documentFiles.getPdfOpeningGeometry.mockResolvedValue(undefined);
         mocks.documentFiles.getDocumentRevision.mockResolvedValue(undefined);
     });
 

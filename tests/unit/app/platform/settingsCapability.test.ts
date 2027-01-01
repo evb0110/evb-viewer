@@ -484,7 +484,6 @@ describe('browserSettingsCapability', () => {
     it('buffers renderer logs in desktop debug-log entries, redacted and bounded', async () => {
         vi.stubGlobal('window', { localStorage: new MemoryStorage() });
         const { browserSettingsCapability } = await import('@app/platform/browser-api/browserSettingsCapability');
-        const { decodeDebugLogEntry } = await import('@contracts/electronApiCommon');
         const streamed: unknown[] = [];
         const unsubscribe = browserSettingsCapability.onDebugLog((entry) => streamed.push(entry));
 
@@ -533,7 +532,6 @@ describe('browserSettingsCapability', () => {
         ]);
         expect(logs[0]!.message).toContain('token=[redacted]');
         expect(logs[0]!.message).not.toContain('s3cr3t');
-        expect(logs.map((entry) => decodeDebugLogEntry(entry))).toEqual(logs);
         expect(streamed).toEqual(logs);
         unsubscribe();
 

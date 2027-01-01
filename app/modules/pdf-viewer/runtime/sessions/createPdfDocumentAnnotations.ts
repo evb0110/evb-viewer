@@ -352,20 +352,6 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 if (isCurrent()) {
                     await recordPdfDocumentOriginalAnnotations(document, result, async () => {
                         const workingCopies = getDocumentWorkingCopyCapability();
-                        const { pinDocumentRevision, releasePinnedDocumentRevision } = workingCopies;
-                        if (pinDocumentRevision && releasePinnedDocumentRevision) {
-                            // Desktop pins the parsed revision; its bytes are copied only if the document changes.
-                            const pinnedRef = await pinDocumentRevision(parsePath, result.documentRevisionToken);
-                            const release = () => releasePinnedDocumentRevision(pinnedRef);
-                            if (!isCurrent()) {
-                                await release();
-                                throw new DOMException('Original annotation source changed during capture', 'AbortError');
-                            }
-                            return {
-                                ref: pinnedRef,
-                                release,
-                            };
-                        }
                         const snapshot = await workingCopies.createWorkingCopyFromPath(parsePath);
                         try {
                             const capturedRevision = await getDocumentFilesCapability().getDocumentRevision(parsePath);

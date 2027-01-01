@@ -6,7 +6,6 @@ import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TSplitPayload } from '@contracts/windowTabs';
 import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
 import type { IWorkspaceReaderFollow } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {
     IAnnotationCommentSummary,
     IAnnotationInventoryCompleteness,
@@ -311,7 +310,7 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleSelectAll: () => void;
     handleOpenFileFromUi: () => Promise<boolean>;
     handleCombineImages: () => Promise<boolean>;
-    handleOpenFileDirectWithPersist: (path: TDocumentRef, pageShape?: IPdfPageShapeRead | null) => Promise<boolean>;
+    handleOpenFileDirectWithPersist: (path: TDocumentRef) => Promise<boolean>;
     handleOpenFileDirectBatchWithPersist: (paths: TDocumentRef[]) => Promise<boolean>;
     handleOpenFileWithResult: (result: TOpenFileResult) => Promise<boolean>;
     handleCloseFileFromUi: (options?: {

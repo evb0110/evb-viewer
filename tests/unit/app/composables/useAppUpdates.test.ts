@@ -4,7 +4,7 @@ import { LOCALE_MESSAGES, type TLocale } from '@i18n-app';
 import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import type { IPlatformApi } from '@contracts/platformApi';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const locale = ref<TLocale>('en');
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -16,7 +16,7 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 
 const browserLoggerErrorMock = vi.hoisted(() => vi.fn());
 
-let platformApi: IPlatformApi = createElectronPlatformApiFixture();
+let platformApi: IPlatformApi = createPlatformApiFixture();
 
 vi.mock(import('@app/utils/platform'), async (original) => ({ ...(await original()), getPlatformAPI: () => platformApi }));
 
@@ -40,7 +40,7 @@ describe('useAppUpdates', () => {
         vi.resetModules();
         vi.clearAllMocks();
         locale.value = 'en';
-        platformApi = createElectronPlatformApiFixture();
+        platformApi = createPlatformApiFixture();
     });
 
     it('keeps the running build separate from the selected channel and refreshes the choice in other windows', async () => {
@@ -50,13 +50,15 @@ describe('useAppUpdates', () => {
         let publish!: (status: IAppUpdateStatus) => void;
         const getChannel = vi.fn().mockResolvedValueOnce(current).mockResolvedValue(selected);
         const setChannel = vi.fn().mockResolvedValue(selected);
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                getChannel,
-                setChannel,
-                onStatus: (callback: (status: IAppUpdateStatus) => void) => {
-                    publish = callback;
-                    return () => {};
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getChannel,
+                    setChannel,
+                    onStatus: (callback: (status: IAppUpdateStatus) => void) => {
+                        publish = callback;
+                        return () => {};
+                    },
                 },
             },
         });
@@ -80,10 +82,12 @@ describe('useAppUpdates', () => {
     it('keeps Stable checked until a valid Nightly opt-in and surfaces an unavailable channel', async () => {
         const stable = { supported: true, channel: 'stable', buildChannel: 'stable' } as const;
         const response = Promise.withResolvers<typeof stable>();
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                getChannel: async () => stable,
-                setChannel: async () => response.promise,
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getChannel: async () => stable,
+                    setChannel: async () => response.promise,
+                },
             },
         });
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
@@ -107,25 +111,27 @@ describe('useAppUpdates', () => {
             percent: null,
             message: null,
         };
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                getState: vi.fn(async () => idleStatus),
-                check: vi.fn(async () => {
-                    statusListener?.({
-                        ...idleStatus,
-                        phase: 'unsupported',
-                        origin: 'manual',
-                        requestedHere: true,
-                    });
-                    return { started: false };
-                }),
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getState: vi.fn(async () => idleStatus),
+                    check: vi.fn(async () => {
+                        statusListener?.({
+                            ...idleStatus,
+                            phase: 'unsupported',
+                            origin: 'manual',
+                            requestedHere: true,
+                        });
+                        return { started: false };
+                    }),
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -166,16 +172,18 @@ describe('useAppUpdates', () => {
             percent: 100,
             message: null,
         };
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                getState: vi.fn(() => initialState.promise),
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getState: vi.fn(() => initialState.promise),
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -201,15 +209,17 @@ describe('useAppUpdates', () => {
 
     it('keeps downloads non-blocking and closes any open dialog while downloading', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -291,16 +301,18 @@ describe('useAppUpdates', () => {
     it('opens an automatic offer only on request and starts the download only on request', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
         const download = vi.fn(async () => ({ started: true }));
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                download,
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    download,
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -331,15 +343,17 @@ describe('useAppUpdates', () => {
 
     it('keeps the dialog closed after Later or Skip publish a manual idle status', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -369,15 +383,17 @@ describe('useAppUpdates', () => {
 
     it('opens a failure dialog only for a check the user asked for', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return () => {};
-                }),
+        const updatesCapability = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -427,8 +443,8 @@ describe('useAppUpdates', () => {
             message: null,
         };
         const getState = vi.fn().mockRejectedValueOnce(new Error('first failure')).mockResolvedValueOnce(unsupportedStatus);
-        const updatesCapability = createElectronPlatformApiFixture({ updates: { getState } }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        const updatesCapability = createPlatformApiFixture({ overrides: { updates: { getState } } }).updates;
+        platformApi = createPlatformApiFixture({ overrides: { updates: updatesCapability } });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -445,12 +461,14 @@ describe('useAppUpdates', () => {
     it('presents an unreceived startup failure even when a newer push precedes its hydration reply', async () => {
         const hydration = Promise.withResolvers<IAppUpdateStatus>();
         let listener: ((status: IAppUpdateStatus) => void) | null = null;
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                getState: () => hydration.promise,
-                onStatus: (callback) => {
-                    listener = callback;
-                    return () => {};
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getState: () => hydration.promise,
+                    onStatus: (callback) => {
+                        listener = callback;
+                        return () => {};
+                    },
                 },
             },
         });
@@ -491,28 +509,30 @@ describe('useAppUpdates', () => {
         const pendingGetState = Promise.withResolvers<IAppUpdateStatus>();
         let getStateCallCount = 0;
         let onStatusCallCount = 0;
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                getState: vi.fn((): Promise<IAppUpdateStatus> => {
-                    const index = getStateCallCount;
-                    getStateCallCount += 1;
-                    if (index === 0) {
-                        return pendingGetState.promise;
-                    }
-                    return Promise.resolve({
-                        phase: 'idle',
-                        origin: 'auto',
-                        version: null,
-                        percent: null,
-                        message: null,
-                    });
-                }),
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    listeners.push(callback);
-                    const unsubscribe = unsubscribers[onStatusCallCount] ?? vi.fn();
-                    onStatusCallCount += 1;
-                    return unsubscribe;
-                }),
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getState: vi.fn((): Promise<IAppUpdateStatus> => {
+                        const index = getStateCallCount;
+                        getStateCallCount += 1;
+                        if (index === 0) {
+                            return pendingGetState.promise;
+                        }
+                        return Promise.resolve({
+                            phase: 'idle',
+                            origin: 'auto',
+                            version: null,
+                            percent: null,
+                            message: null,
+                        });
+                    }),
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        listeners.push(callback);
+                        const unsubscribe = unsubscribers[onStatusCallCount] ?? vi.fn();
+                        onStatusCallCount += 1;
+                        return unsubscribe;
+                    }),
+                },
             },
         });
 
@@ -586,13 +606,15 @@ describe('useAppUpdates', () => {
         const deferDeferred = Promise.withResolvers<void>();
         const unsubscribe = vi.fn();
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
-                    statusListener = callback;
-                    return unsubscribe;
-                }),
-                defer: vi.fn(() => deferDeferred.promise),
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return unsubscribe;
+                    }),
+                    defer: vi.fn(() => deferDeferred.promise),
+                },
             },
         });
 
@@ -617,9 +639,11 @@ describe('useAppUpdates', () => {
         expect(browserLoggerErrorMock).not.toHaveBeenCalled();
 
         const standaloneUnsubscribe = vi.fn();
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn(() => standaloneUnsubscribe),
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    onStatus: vi.fn(() => standaloneUnsubscribe),
+                },
             },
         });
         const onUnmountCleanups: Array<() => void> = [];

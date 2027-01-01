@@ -4,7 +4,7 @@ import { combinePdfFiles } from '@app/modules/combine/combinePdfFiles';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 import { SerializableError } from '@contracts/serializableError';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { setBrowserPlatformApi } from '@app/utils/platform';
 
 const mocks = vi.hoisted(() => {
@@ -25,9 +25,11 @@ const failure: IFailureReceipt = {
     occurredAt: requireEpochMs(1),
     severity: 'error',
 };
-const platformApi = createElectronPlatformApiFixture({
-    documentPicker: mocks.documentPicker,
-    documentWorkingCopy: mocks.documentWorkingCopy,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        documentPicker: mocks.documentPicker,
+        documentWorkingCopy: mocks.documentWorkingCopy,
+    },
 });
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { error: mocks.logError } }));
 

@@ -125,7 +125,6 @@ import {
     type TPdfViewMode,
     type TPdfViewRotation,
 } from '@contracts/shared';
-import { getHostCapability } from '@app/utils/getHostCapability';
 import { createDocumentViewerExposeForwarder } from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
 import {
     injectDocumentOpenSurfaceSession,
@@ -362,15 +361,9 @@ watch(
         immediate: true,
     },
 );
-// The host knows when a wheel scroll sequence is live. Without it the write
-// port infers that from packet timing, which a busy main thread distorts.
-const unsubscribeWheelScrollSequenceChange = getHostCapability().onWheelScrollSequenceChange((boundary) => {
-    chassisAuthority.viewportWritePort.observeWheelScrollSequence(boundary);
-});
 onBeforeUnmount(() => {
     // The view is gone. A pane relocation moves it under Teleport instead.
     chassisAuthority.viewportWritePort.retire();
-    unsubscribeWheelScrollSequenceChange();
 });
 const isOpening = computed(() => isDocumentOpenEmptySurfaceTransition(chassisAuthority.openSurface.snapshot.value));
 
