@@ -5,7 +5,8 @@
 //! indeterminate preparation to counted progress never shifts layout.
 
 use super::tokens::{self, DROP_INDICATOR_HEIGHT, RADIUS_FULL, RANGE_TRACK_HEIGHT};
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
+use evb_ui::Look;
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -57,11 +58,8 @@ impl ProgressBar {
 
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -151,6 +149,7 @@ impl RenderOnce for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
 
     struct ProgressHarness {

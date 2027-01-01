@@ -14,10 +14,8 @@ use super::{
         RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
     },
 };
-use crate::shell::{
-    settings::Settings,
-    theme::{KeyboardControl as _, Theme},
-};
+use crate::shell::theme::{KeyboardControl as _, Theme};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, BoxShadow, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
@@ -108,11 +106,8 @@ impl Disclosure {
 
 impl RenderOnce for Disclosure {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let s = |v: f32| px(v * scale);
 
@@ -257,6 +252,7 @@ impl RenderOnce for Disclosure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use crate::ui::choice::{BadgeTone, BadgeVariant};
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 

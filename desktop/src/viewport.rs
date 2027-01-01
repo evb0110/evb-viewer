@@ -7113,7 +7113,7 @@ impl Render for Viewer {
             .children(modal)
             .children(self.crop_hint(theme, cx))
             .children(conversion)
-            .children(self.review_menu_layer(cx))
+            .children(self.review_menu_layer(window, cx))
     }
 }
 
@@ -7202,7 +7202,7 @@ impl Viewer {
         }
         if self.scan_open() && self.shared().is_some() {
             let bar = self.scan_toolbar_element(toolbar_width, window, cx);
-            let menu = self.controls.menu_layer(cx);
+            let menu = self.controls.menu_layer(window, cx);
             return (bar, None, menu);
         }
         self.fit_before_toolbar(window, cx);
@@ -7215,7 +7215,7 @@ impl Viewer {
         }
         let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
-        let menu = self.controls.menu_layer(cx);
+        let menu = self.controls.menu_layer(window, cx);
         (bar, zoom_popover, menu)
     }
 

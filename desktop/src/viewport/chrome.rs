@@ -488,7 +488,7 @@ impl Render for SharedToolbar {
             return self
                 .viewer
                 .as_ref()
-                .and_then(|viewer| viewer.read(cx).controls.menu_layer(cx))
+                .and_then(|viewer| viewer.read(cx).controls.menu_layer(window, cx))
                 .unwrap_or_else(|| gpui::Empty.into_any_element());
         }
         let Some(viewer) = self.viewer.clone() else {

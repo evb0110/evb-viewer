@@ -12,8 +12,9 @@ use super::{
         LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
     },
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
+use evb_ui::Look;
 use gpui::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -129,11 +130,8 @@ pub(super) fn key_target(key: &str, current: usize, refused: &[bool]) -> Option<
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
@@ -346,6 +344,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{
         Context, Edges, Render, Rgba, ScaledPixels, TestAppContext, VisualTestContext, size,
     };
