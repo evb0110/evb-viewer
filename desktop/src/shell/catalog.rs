@@ -290,8 +290,6 @@ impl NoticeText {
                 Self::Path("errors.save.otherUnknown", folder.clone())
             }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
-            UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
-            UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
         }
     }
 }
@@ -818,8 +816,6 @@ mod tests {
             UserReason::TemporaryDiskFull("/tmp".into()),
             UserReason::SaveUnknown("/app/data".into()),
             UserReason::ChangeUncertain,
-            UserReason::CapturePixels(4096),
-            UserReason::CaptureMiB(16),
         ];
         let mut pages = crate::selection::copy::ProblemPages::default();
         for page in [1, 3, 4] {

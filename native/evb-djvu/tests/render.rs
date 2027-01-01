@@ -457,15 +457,19 @@ fn minimal_djvu(width: u16, height: u16, extra_chunk: Option<(&[u8; 4], &[u8])>)
 }
 
 #[test]
-fn oversized_page_without_fast_path_returns_error_instead_of_panicking() {
+fn a_color_page_too_large_for_one_pixmap_is_drawn() {
     let input = minimal_djvu(10_000, 8_001, None);
     let mut doc = Document::open(&input).unwrap();
     let page = doc.page(1, |_| unreachable!()).unwrap();
-    let err = render(page, &RenderOptions::default()).err().unwrap();
-    assert!(
-        matches!(err, Error::Invalid(msg) if msg.contains("dimensions exceed limit")),
-        "unexpected error: {err:?}"
-    );
+    let whole = render(page, &RenderOptions::default()).unwrap().unwrap();
+    assert_eq!((whole.width, whole.height), (10_000, 8_001));
+    assert!(whole.bytes.iter().all(|&byte| byte == 255));
+    // Its layers in one pixmap would be refused.
+    let options = RenderOptions {
+        mode: Mode::Foreground,
+        ..Default::default()
+    };
+    assert!(!matches!(render(page, &options), Ok(Some(_))));
 }
 
 #[test]

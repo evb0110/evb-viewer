@@ -2753,8 +2753,6 @@ export default {
             temporaryFull: 'Le disque des fichiers temporaires est plein. Libérez de l’espace et réessayez.',
         },
         capture: {
-            smallerPixels: 'Sélectionnez une zone plus petite ({limit} pixels maximum par côté).',
-            smallerFile: 'Sélectionnez une zone plus petite ({limit} Mio maximum au format PNG).',
             failed: 'La capture d’écran n’a pas pu être copiée. Réessayez.',
         },
         copy: {

@@ -102,8 +102,6 @@ pub enum UserReason {
     SaveUnknown(PathBuf),
     /// Nobody can say whether the working copy took the change.
     ChangeUncertain,
-    CapturePixels(usize),
-    CaptureMiB(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
