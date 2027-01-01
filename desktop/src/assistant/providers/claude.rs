@@ -249,24 +249,13 @@ fn pump(
     };
     let mut retrying = false;
     let reason = loop {
-        let line = match received.recv() {
-            Ok(Line::Text(line)) => line,
-            Ok(Line::Oversized) => break kill("Claude sent an oversized message.".into()),
-            Ok(Line::Closed) | Err(_) => {
-                let detail = last_words(&provider);
-                if !checked && names_lost_session(&detail) {
-                    let _ = events.send(Event::SessionLost);
-                    return;
-                }
-                break if detail.is_empty() {
-                    "Claude exited.".into()
-                } else {
-                    format!("Claude exited: {detail}")
-                };
+        let message = match crate::assistant::process::message(&received, &provider, "Claude") {
+            Ok(message) => message,
+            Err(reason) if !checked && names_lost_session(&reason) => {
+                let _ = events.send(Event::SessionLost);
+                return;
             }
-        };
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
-            break kill("Claude sent malformed output.".into());
+            Err(reason) => break kill(reason),
         };
         let event = match message["type"].as_str().unwrap_or_default() {
             "system" if message["subtype"] == "init" => {
@@ -398,15 +387,7 @@ fn pump(
                         .as_str()
                         .or_else(|| message["subtype"].as_str())
                         .unwrap_or("The Claude turn failed.");
-                    let lower = text.to_lowercase();
-                    if lower.contains("login")
-                        || lower.contains("authenticat")
-                        || lower.contains("api key")
-                    {
-                        Event::Failed("Claude needs you to sign in. Run `claude` once to log in, then try again.".into())
-                    } else {
-                        Event::Failed(text.to_owned())
-                    }
+                    Event::Failed(text.to_owned())
                 } else {
                     Event::Done
                 }
