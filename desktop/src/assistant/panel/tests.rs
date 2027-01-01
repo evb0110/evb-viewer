@@ -2989,7 +2989,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("cl1"));

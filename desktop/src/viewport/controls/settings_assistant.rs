@@ -3387,7 +3387,7 @@ mod tests {
         assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
 
         // Enter can reopen the guide only when focus returns to Setup guide.
-        cx.simulate_keystrokes("enter");
+        crate::ui::switch::tests::activate_key(&mut cx, "enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("mcp-guide-copy-codex").is_some());
 
