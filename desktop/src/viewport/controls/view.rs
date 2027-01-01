@@ -1245,12 +1245,7 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = self.page_text();
-        let ordinal = if page != self.page.to_string() {
-            format!(" ({})", self.page)
-        } else {
-            String::new()
-        };
+        let (page, ordinal) = self.page_indicator(self.page);
         let description = self
             .document
             .as_ref()
