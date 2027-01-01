@@ -22,6 +22,7 @@ pub mod swatch;
 pub mod text_layout;
 pub mod theme;
 pub mod tokens;
+pub mod tooltip;
 
 pub use drag::RowDrag;
 pub use look::Look;
@@ -32,3 +33,7 @@ pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 pub use selection::{Pick, Selection};
 pub use state::{ControlStates, Held, StateColors};
 pub use theme::{KeyboardControl, Theme};
+pub use tooltip::{
+    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
+    note_tooltip_overlay,
+};
