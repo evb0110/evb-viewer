@@ -179,6 +179,7 @@ impl Viewer {
     pub(in crate::viewport) fn status_save(
         &self,
         pane: gpui::EntityId,
+        focus: Focus,
         visual_pending: bool,
         cx: &gpui::App,
     ) -> SaveStatus {
@@ -187,7 +188,6 @@ impl Viewer {
             .filter(|failed| document.is_some_and(|id| failed.owner == Some((pane, id))))
             .map(|failed| failed.kind);
         let action = status_save_action(failure);
-        let focus = self.visual_chrome_focus(self.page, cx);
         let state = action.state(focus);
         SaveStatus {
             target,
@@ -343,7 +343,8 @@ impl Viewer {
         if has_metric {
             metrics = metrics.child(divider(theme, scale));
         }
-        let save = self.status_save(cx.entity_id(), visual_pending, cx);
+        let focus = self.visual_focus_state(window, cx);
+        let save = self.status_save(cx.entity_id(), focus, visual_pending, cx);
         let target @ (_, document, failed) = save.target;
         let tint = save_dot_tint(save.dot, theme);
         let (icon_name, label, aria_label, tooltip) =

@@ -1015,7 +1015,11 @@ impl Viewer {
 
     /// Hide transient busy and saving states for the first 300 ms.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
-        let mut focus = self.focus_state(window, cx);
+        self.visual(self.focus_state(window, cx), cx)
+    }
+
+    /// `focus` as the controls look: short work does not grey them.
+    pub(super) fn visual(&self, mut focus: Focus, cx: &App) -> Focus {
         if self.tab.context.switching && !self.opening_indicator_shown(cx) {
             focus.loading = false;
         }
@@ -1060,78 +1064,49 @@ impl Viewer {
         }
     }
 
-    pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
+    /// The part of `focus_state` that needs no window, with the view at `page`.
+    pub(super) fn view_focus(&self, page: usize, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
         let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
         let (dirty, annotation) =
             self.with_local_edits(cx, crate::workspace::document::SharedDocument::dirty);
-        let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+        let (previous, next) = self.view_mode.turn_targets(page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             whiteboard: document.is_some() && self.is_whiteboard(cx),
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
-            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
-            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
-            annotation: self.editor.selected().is_some(),
             tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty,
             undo: annotation || edits.is_some_and(PilotEdit::can_undo),
             redo: !annotation && edits.is_some_and(PilotEdit::can_redo),
-            composition: if self.review_typing(window, cx) {
-                Some(Composition::Review)
-            } else if self
-                .editor
-                .draft_focus(cx)
-                .is_some_and(|focus| focus.is_focused(window))
-            {
-                Some(Composition::Note)
-            } else {
-                None
-            },
             review: self.review_open(),
             scan: self.scan_open(),
             exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
-            opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
-            here: self.page.saturating_sub(1) as u32,
-            labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
+            here: page.saturating_sub(1) as u32,
             busy: self.editor.busy_non_save() || self.controls.picker,
             loading: self.tab.context.switching
                 || (!kept && matches!(self.status, Status::Opening)),
             modal: self.modal_open(cx),
-            fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
-            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(self.page)),
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
             actual_size: self.at_actual_size(),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
-            hide_margins: self.margins.on,
             view_mode: self.view_mode,
-            right_to_left: self.view_mode != crate::layout::ViewMode::Single
-                && self.right_to_left(),
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
             has_previous_page: previous.is_some(),
             has_next_page: next.is_some(),
             area: self.area,
-            tabs: self.tab.context.tabs,
-            can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
-            other_windows: crate::workspace::session::workspaces(cx)
-                .into_iter()
-                .filter(|other| other.window_id() != window.window_handle().window_id())
-                .count(),
-            can_split: self.tab.context.can_split,
-            can_maximize_pane: self.tab.context.can_maximize_pane,
-            pane_maximized: self.tab.context.pane_maximized,
             assistant_enabled: crate::assistant::runtime::enabled(cx),
             assistant_open: self.assistant_shown(cx),
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
-            moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
             sidebar: self.sidebar_shown(cx),
@@ -1145,8 +1120,48 @@ impl Viewer {
             save_needs_name: !kept && self.save_picks_a_file(cx),
             recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
             exporting_docx: self.exporting_docx(),
-            target_pages: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
+            ..Focus::default()
+        }
+    }
+
+    pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
+        let focus = self.view_focus(self.page, cx);
+        let document = self.document.as_ref().filter(|_| focus.document.is_some());
+        let edits = document.and_then(|doc| doc.edits.as_ref());
+        Focus {
+            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
+            annotation: self.editor.selected().is_some(),
+            composition: if self.review_typing(window, cx) {
+                Some(Composition::Review)
+            } else if self
+                .editor
+                .draft_focus(cx)
+                .is_some_and(|focus| focus.is_focused(window))
+            {
+                Some(Composition::Note)
+            } else {
+                None
+            },
+            opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
+            labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
+            fullscreen: shell::fullscreen(window),
+            hide_margins: self.margins.on,
+            right_to_left: self.view_mode != crate::layout::ViewMode::Single
+                && self.right_to_left(),
+            tabs: self.tab.context.tabs,
+            can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
+            other_windows: crate::workspace::session::workspaces(cx)
+                .into_iter()
+                .filter(|other| other.window_id() != window.window_handle().window_id())
+                .count(),
+            can_split: self.tab.context.can_split,
+            can_maximize_pane: self.tab.context.can_maximize_pane,
+            pane_maximized: self.tab.context.pane_maximized,
+            moving: self.tab.context.moving,
+            target_pages: self.rail.selection.pages.len(),
+            ..focus
         }
     }
 
