@@ -3110,6 +3110,7 @@ fn the_count_and_reading_order_follow_a_hand_cut_a_kept_half_and_a_left_out_page
     use crate::scan::settings::{PageLayout, ReadingOrder};
     let (dir, view, cx) = open("foot-output-halves", 3, cx);
     cx.simulate_resize(size(px(1280.), px(3000.)));
+    view.update(cx, |viewer, _| viewer.scan.advanced_open = true);
     scan(&view, cx, |review, generation| {
         let serial = review.begin(basis(generation), 3).serial;
         let mut spread = record(3, false);
