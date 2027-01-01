@@ -6,7 +6,7 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{Heading as _, bidi_text, tokens, tooltip::tooltip_body};
+use crate::ui::{Heading as _, bidi_text, tokens, tooltip::tooltip_view};
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
@@ -18,7 +18,6 @@ use gpui_component::{
     highlighter::HighlightTheme,
     scroll::ScrollableMask,
     text::{MarkdownExtensions, MarkdownNode, TextView, TextViewStyle, markdown_ast},
-    tooltip::Tooltip,
 };
 use std::{
     borrow::Cow,
@@ -1533,10 +1532,9 @@ pub fn markdown(
                 }
                 approved_url(link.url.as_str()).map(|_| link.clone())
             })
-            .link_tooltip(move |url, window, cx| {
+            .link_tooltip(move |url, _, cx| {
                 let label = link_label(url, label_links.as_ref(), cx);
-                Tooltip::element(move |_, cx| tooltip_body(label.clone(), "".into(), "".into(), cx))
-                    .build(window, cx)
+                tooltip_view(label, "", "", cx)
             })
             .on_link_click(move |url, _, window, cx| {
                 open_link(url, click_links.as_ref(), window, cx)

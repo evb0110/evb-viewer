@@ -551,6 +551,7 @@ impl Viewer {
     pub(super) fn toggle_annotation(
         &mut self,
         position: Point<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.can_annotate()
@@ -575,7 +576,7 @@ impl Viewer {
             return false;
         };
         if kind == Kind::Note {
-            self.suppress_note_tooltip(&id, cx);
+            self.suppress_note_tooltip(&id, window, cx);
         }
         self.editor.toggle(id);
         self.document.as_mut().unwrap().text.clear();
@@ -647,7 +648,7 @@ impl Viewer {
         let movable = kinds::movable(entity) || (member && kind == Kind::TextMarkup);
         self.record(json!({"event":"annotation-selected","kind":kind,"page":page_index + 1}));
         if is_note {
-            self.suppress_note_tooltip(&id, cx);
+            self.suppress_note_tooltip(&id, window, cx);
         }
         if !member || clicks == 2 {
             self.editor.select(Some(id.clone()));
@@ -1068,6 +1069,7 @@ impl Viewer {
         &mut self,
         reverse: bool,
         bounds: gpui::Bounds<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let visible: Vec<String> = {
@@ -1118,7 +1120,7 @@ impl Viewer {
         if let Some(index) = next {
             let id = visible[index].clone();
             self.editor.select(Some(id.clone()));
-            self.focus_note_marker_keyboard(id, cx);
+            self.focus_note_marker_keyboard(id, window, cx);
             true
         } else {
             self.editor.note_tooltip.clear_keyboard();
@@ -1141,7 +1143,7 @@ impl Viewer {
         }
         self.editor.select(Some(id.to_owned()));
         window.focus(&self.focus, cx);
-        self.focus_note_marker_keyboard(id.to_owned(), cx);
+        self.focus_note_marker_keyboard(id.to_owned(), window, cx);
     }
 
     /// Keyboard focus moves to one link, as Tab moves it.
@@ -1149,16 +1151,16 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.focus_link(key);
         }
-        self.release_annotation_focus(cx);
+        self.release_annotation_focus(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     /// Delete and the arrow keys act on the selected annotation, so none stays selected when focus
     /// moves to a link or a passage.
-    pub(super) fn release_annotation_focus(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn release_annotation_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.link_tip_leave(cx);
-        crate::ui::arm_tooltips(cx);
+        crate::ui::WindowOverlays::arm_tooltips(window, cx);
         self.editor.note_tooltip.clear_keyboard();
         self.editor.select(None);
     }
@@ -1185,7 +1187,7 @@ impl Viewer {
             "delete" | "backspace" => self.delete_annotation(cx),
             "escape" => {
                 self.editor.select(None);
-                self.dismiss_note_tooltip(cx);
+                self.dismiss_note_tooltip(window, cx);
             }
             "enter" => {
                 self.edit_selected(window, cx);

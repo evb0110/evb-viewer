@@ -1,23 +1,19 @@
-//! Stable's `AppTooltip` on the library's tooltip: the label, then the
-//! shortcut in the muted colour, with an optional muted second line for
-//! disabled reasons.
+//! Hover, keyboard-focus, and note tooltips owned by `evb-ui`.
 //!
-//! Hover tooltips use Stable's 400 ms delay (`TOOLTIP_DELAY`), suppress
-//! themselves while any menu is open or dismissed by Escape, cancel on click,
-//! and close automatically when their owning element disappears or changes its
-//! tooltip content (for example, a closed tab, a removed recent-files row
-//! whose slot another row shifts into, or a renamed status-bar path).
+//! Hover tooltips use a 400 ms delay (`TOOLTIP_DELAY`), suppress themselves while
+//! a menu or select is open in the same window or tooltips are dismissed by Escape,
+//! cancel on click, and close automatically when their owning element disappears
+//! or changes its tooltip content.
 //! Keyboard-focused controls can additionally render `focus_tooltip_overlay` so
 //! tooltips appear on keyboard focus as well.
 
-use evb_ui::{Look, WindowOverlays};
+use crate::{Look, WindowOverlays, motion, tokens};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Edges,
     ElementId, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px, size,
+    Role, SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas,
+    deferred, div, point, prelude::FluentBuilder as _, px, size,
 };
-use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -32,21 +28,6 @@ const MAX_WIDTH: f32 = 352.;
 
 /// Paint priority for keyboard-focus tooltips (below menus at 100).
 const FOCUS_TOOLTIP_PRIORITY: usize = 95;
-
-/// Hides active tooltips in `cx` (called on Escape, press, or scroll).
-pub fn dismiss_active_tooltips(cx: &mut App) {
-    WindowOverlays::dismiss_all_tooltips(cx);
-}
-
-/// Re-arms tooltips in `cx` when pointer hover or keyboard focus moves to a new target.
-pub fn arm_tooltips(cx: &mut App) {
-    WindowOverlays::arm_all_tooltips(cx);
-}
-
-/// Whether tooltips are currently suppressed by Escape/press dismissal in `cx`.
-pub fn is_dismissed(cx: &App) -> bool {
-    WindowOverlays::any_tooltips_dismissed(cx)
-}
 
 #[derive(Clone, PartialEq, Eq)]
 struct TooltipSpec {
@@ -81,11 +62,85 @@ struct TooltipAnchor {
     live: Rc<RefCell<TooltipLive>>,
 }
 
+/// Styled hover tooltip surface matching Stable's popover/tooltip tokens.
+fn tooltip_box(
+    label: SharedString,
+    shortcut: SharedString,
+    detail: SharedString,
+    cx: &App,
+) -> AnyElement {
+    let look = Look::of(cx);
+    let theme = look.theme();
+    div()
+        .child(
+            // Wrap in a child so the outer margin stays outside the tooltip border.
+            div()
+                .id("tooltip-popup")
+                .role(Role::Tooltip)
+                .flex()
+                .items_center()
+                .font_family(tokens::FONT_UI[0])
+                .m_3()
+                .bg(theme.overlay)
+                .text_color(theme.text)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_md()
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .justify_between()
+                .py_0p5()
+                .px_2()
+                .text_size(look.font_px(tokens::FONT_SIZE_SM))
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(tooltip_body(label, shortcut, detail, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+struct StaticTooltipView {
+    label: SharedString,
+    shortcut: SharedString,
+    detail: SharedString,
+}
+
+impl Render for StaticTooltipView {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        tooltip_box(
+            self.label.clone(),
+            self.shortcut.clone(),
+            self.detail.clone(),
+            cx,
+        )
+    }
+}
+
+/// Builds a standalone tooltip view with the standard `evb-ui` tooltip box.
+pub fn tooltip_view(
+    label: impl Into<SharedString>,
+    shortcut: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    cx: &mut App,
+) -> AnyView {
+    let label = label.into();
+    let shortcut = shortcut.into();
+    let detail = detail.into();
+    cx.new(|_| StaticTooltipView {
+        label,
+        shortcut,
+        detail,
+    })
+    .into()
+}
+
 struct AppTooltipView {
     live: Weak<RefCell<TooltipLive>>,
     generation: u64,
     spec: TooltipSpec,
-    inner: AnyView,
 }
 
 impl Render for AppTooltipView {
@@ -105,17 +160,28 @@ impl Render for AppTooltipView {
             return div().into_any_element();
         }
         live.shown = true;
-        super::motion::menu_in(div().child(self.inner.clone()), "tooltip-in").into_any_element()
+        motion::menu_in(
+            div().child(tooltip_box(
+                self.spec.label.clone(),
+                self.spec.shortcut.clone(),
+                self.spec.detail.clone(),
+                cx,
+            )),
+            "tooltip-in",
+        )
+        .into_any_element()
     }
 }
 
-pub(crate) fn tooltip_body(
+/// Inner content of a tooltip: label, optional muted shortcut, and optional muted detail line.
+pub fn tooltip_body(
     label: SharedString,
     shortcut: SharedString,
     detail: SharedString,
     cx: &App,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
+    let look = Look::of(cx);
+    let muted = look.theme().muted;
     div()
         .debug_selector(|| "app-tooltip-body".into())
         .flex()
@@ -132,7 +198,7 @@ pub(crate) fn tooltip_body(
                     tip.child(
                         div()
                             .flex_none()
-                            .text_size(Look::of(cx).font_px(super::tokens::FONT_SIZE_XS))
+                            .text_size(look.font_px(tokens::FONT_SIZE_XS))
                             .text_color(muted)
                             .child(shortcut),
                     )
@@ -141,7 +207,7 @@ pub(crate) fn tooltip_body(
         .when(!detail.is_empty(), |tip| {
             tip.child(
                 div()
-                    .text_size(Look::of(cx).font_px(super::tokens::FONT_SIZE_XS))
+                    .text_size(look.font_px(tokens::FONT_SIZE_XS))
                     .text_color(muted)
                     .whitespace_normal()
                     .child(detail),
@@ -321,26 +387,10 @@ fn attach<E: TooltipExt>(
                 }
                 live.generation
             };
-            let inner = Tooltip::element({
-                let spec = build_spec.clone();
-                move |_, cx| {
-                    div()
-                        .text_size(Look::of(cx).font_px(super::tokens::FONT_SIZE_SM))
-                        .child(tooltip_body(
-                            spec.label.clone(),
-                            spec.shortcut.clone(),
-                            spec.detail.clone(),
-                            cx,
-                        ))
-                        .into_any_element()
-                }
-            })
-            .build(window, cx);
             cx.new(|_| AppTooltipView {
                 live: weak,
                 generation,
                 spec: build_spec.clone(),
-                inner,
             })
             .into()
         })
@@ -361,7 +411,8 @@ pub fn focus_tooltip_overlay(
     if WindowOverlays::menu_open(window, cx) || WindowOverlays::tooltips_dismissed(window, cx) {
         return None;
     }
-    let theme = cx.theme();
+    let look = Look::of(cx);
+    let theme = look.theme();
     let position = point(bounds.left(), bounds.bottom() + px(6.));
     Some(
         deferred(
@@ -373,12 +424,12 @@ pub fn focus_tooltip_overlay(
                         .id("focus-tooltip")
                         .px_2p5()
                         .py_1()
-                        .rounded(px(super::tokens::RADIUS_MD))
+                        .rounded(px(tokens::RADIUS_MD))
                         .border_1()
                         .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .text_size(Look::of(cx).font_px(super::tokens::FONT_SIZE_XS))
+                        .bg(theme.overlay)
+                        .text_color(theme.text)
+                        .text_size(look.font_px(tokens::FONT_SIZE_XS))
                         .shadow_md()
                         .child(tooltip_body(label, shortcut, detail, cx)),
                 ),
@@ -390,7 +441,7 @@ pub fn focus_tooltip_overlay(
 
 /// Renders Stable's `PdfNoteTooltip`, for a note's marker or a link on the page,
 /// under the name `id`, anchored 8 px below `marker_bounds`,
-/// wrapped and clamped inside the window, respecting per-App tooltip dismissal
+/// wrapped and clamped inside the window, respecting per-window tooltip dismissal
 /// and open menus.
 pub fn note_tooltip_overlay(
     id: &'static str,
@@ -399,10 +450,11 @@ pub fn note_tooltip_overlay(
     window_width: Pixels,
     cx: &App,
 ) -> Option<AnyElement> {
-    let theme = cx.theme();
+    let look = Look::of(cx);
+    let theme = look.theme();
     let border = theme.border;
-    let background = theme.popover;
-    let foreground = theme.popover_foreground;
+    let background = theme.overlay;
+    let foreground = theme.text;
     Some(
         deferred(canvas(
             move |_, window, cx| {
@@ -417,19 +469,19 @@ pub fn note_tooltip_overlay(
                 let mut card = div()
                     .id(id)
                     .debug_selector(move || id.into())
-                    .role(gpui::Role::Tooltip)
+                    .role(Role::Tooltip)
                     .aria_label(label.clone())
                     .max_w((window_width - margin * 2.).clamp(px(0.), px(MAX_WIDTH)))
                     .max_h((height - margin * 2.).max(px(0.)))
                     .overflow_hidden()
                     .px_2p5()
                     .py_1()
-                    .rounded(px(super::tokens::RADIUS_MD))
+                    .rounded(px(tokens::RADIUS_MD))
                     .border_1()
                     .border_color(border)
                     .bg(background)
                     .text_color(foreground)
-                    .text_size(Look::of(cx).font_px(super::tokens::FONT_SIZE_XS))
+                    .text_size(Look::of(cx).font_px(tokens::FONT_SIZE_XS))
                     .shadow_md()
                     .child(div().min_w_0().whitespace_normal().child(label))
                     .into_any_element();
@@ -492,10 +544,7 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
-            cx.set_global(crate::shell::settings::Settings::load(None));
-            crate::ui::install(cx);
-        });
+        cx.update(|cx| cx.set_global(Look::default()));
         for (x, y) in [(400., 200.), (12., 200.), (788., 200.), (400., 588.)] {
             let marker = Bounds::centered_at(point(px(x), px(y)), size(px(16.), px(16.)));
             let window = cx.open_window(size(px(800.), px(600.)), |_, _| NoteProbe(marker));
@@ -557,7 +606,7 @@ mod tests {
     fn tooltip_quads_painted(cx: &mut VisualTestContext) -> usize {
         draw(cx);
         cx.update(|window, cx| {
-            let popover: gpui::Background = cx.theme().tokens.popover.into();
+            let popover: gpui::Background = Look::of(cx).theme().overlay.into();
             window
                 .painted_quads()
                 .iter()
@@ -572,19 +621,15 @@ mod tests {
         unique_ids: bool,
     ) -> (VisualTestContext, gpui::Entity<RowListProbe>) {
         cx.update(|cx| {
-            cx.set_global(crate::shell::settings::Settings::load(None));
-            crate::ui::install(cx);
+            cx.set_global(Look::default());
             // Judges the finished tooltip, not its fade.
             cx.set_reduce_motion(true);
         });
-        let probe = cx.new(|_| RowListProbe { rows, unique_ids });
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), {
-                let probe = probe.clone();
-                move |window, cx| cx.new(|cx| crate::ui::Root::new(probe.clone(), window, cx))
-            })
+        let window = cx.open_window(size(px(400.), px(300.)), |_, _| RowListProbe {
+            rows,
+            unique_ids,
         });
-        let window = cx.foreground_executor().block_test(window).unwrap();
+        let probe = window.entity(cx).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -692,13 +737,13 @@ mod tests {
             "hovered row should show its tooltip"
         );
 
-        cx.update(|_, cx| dismiss_active_tooltips(cx));
+        cx.update(|window, cx| WindowOverlays::dismiss_tooltips(window, cx));
         assert_eq!(
             tooltip_quads_painted(&mut cx),
             0,
             "an already-visible tooltip must hide immediately on dismiss"
         );
-        cx.update(|_, cx| arm_tooltips(cx));
+        cx.update(|window, cx| WindowOverlays::arm_tooltips(window, cx));
     }
 
     #[gpui::test]
@@ -737,12 +782,18 @@ mod tests {
         first: &mut TestAppContext,
         second: &mut TestAppContext,
     ) {
-        first.update(dismiss_active_tooltips);
-        assert!(first.read(is_dismissed));
-        assert!(
-            !second.read(is_dismissed),
-            "dismissing tooltips in one App must not hide tooltips in another App"
-        );
+        let (mut first, _) = open_probe(first, vec!["One.pdf"], true);
+        let (mut second, _) = open_probe(second, vec!["Two.pdf"], true);
+        first.update(|window, cx| {
+            WindowOverlays::dismiss_tooltips(window, cx);
+            assert!(WindowOverlays::tooltips_dismissed(window, cx));
+        });
+        second.update(|window, cx| {
+            assert!(
+                !WindowOverlays::tooltips_dismissed(window, cx),
+                "dismissing tooltips in one window must not hide tooltips in another"
+            );
+        });
     }
 
     #[gpui::test]
