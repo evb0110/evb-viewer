@@ -1859,7 +1859,9 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
 
     // A scrollbar-only drag in the thumbnail rail must NOT hold restart, and sealing cancels it.
     view.update(|_, cx| {
-        viewer.update(cx, |v, _| v.set_rail_thumb_drag_for_test(Some(4.0)));
+        viewer.update(cx, |v, _| {
+            v.set_rail_thumb_drag_for_test(Some(Default::default()))
+        });
     });
     assert!(
         !gpui::TestAppContext::update(&view, is_changing),

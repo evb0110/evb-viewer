@@ -616,7 +616,7 @@ fn the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag(cx: &mut gpui::Tes
     assert_eq!(pointer(&view, cx), "Arrow");
 
     // The release can be lost outside the window: the first move without a button ends the drag.
-    let thumb = crate::viewport::Drag::Thumb(crate::viewport::scrollbar::Axis::Vertical, 1.);
+    let thumb = crate::viewport::Drag::Thumb(gpui::Axis::Vertical, Default::default());
     let area = crate::viewport::Drag::Area(p, p);
     for drag in [thumb, area] {
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.drag = Some(drag)));

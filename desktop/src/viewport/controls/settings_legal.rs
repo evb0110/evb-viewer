@@ -167,7 +167,7 @@ pub(super) fn element(legal: &LegalText, back: AnyElement, scale: f32) -> AnyEle
                 .min_h_0()
                 .child(rows.size_full())
                 .child(gpui::canvas(guess, |_, _, _, _| {}).absolute())
-                .vertical_scrollbar(&legal.list),
+                .child(ui::list_bar(&legal.list)),
         )
         .into_any_element()
 }

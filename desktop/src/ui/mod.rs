@@ -22,6 +22,7 @@ pub(crate) mod panel;
 pub mod popover;
 pub mod progress_bar;
 pub mod sash;
+pub mod scrollbar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -73,6 +74,7 @@ pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverS
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
+pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
@@ -141,15 +143,12 @@ pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
     px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
 }
 
-/// Vertical scroll container that preserves focus-ring clearance on its left, right,
+/// Column that preserves focus-ring clearance on its left, right,
 /// and bottom edges by bleeding outward into its parent's padding by
 /// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
 /// controls aligned with siblings outside the scroll region.
-pub fn focus_ring_scroll_y(
-    id: impl Into<gpui::ElementId>,
-    scale: f32,
-) -> gpui::Stateful<gpui::Div> {
-    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+pub fn focus_ring_column(id: impl Into<gpui::ElementId>, scale: f32) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement as _, Styled as _};
     let bleed = focus_ring_bleed(scale);
     gpui::div()
         .id(id)
@@ -161,7 +160,6 @@ pub fn focus_ring_scroll_y(
         .px(bleed)
         .pb(bleed)
         .overflow_hidden()
-        .overflow_y_scroll()
 }
 
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
@@ -432,13 +430,6 @@ pub fn mono_font(cx: &App) -> &'static str {
     startup_fonts(cx).mono
 }
 
-/// Attaches an always-visible vertical scrollbar to a `relative()` parent
-/// whose child tracks `handle` (D32 wrapper around `gpui_component::scroll`).
-pub fn vertical_scrollbar(parent: gpui::Div, handle: &gpui::ScrollHandle) -> gpui::Div {
-    use gpui_component::scroll::ScrollableElement as _;
-    parent.vertical_scrollbar(handle)
-}
-
 fn fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
@@ -586,9 +577,6 @@ fn sync(cx: &mut App) {
         theme.sidebar_border = hsla(palette.sidebar_border);
         theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
-        // Keep scrollbars visible whenever a scrollable component (such as a tall
-        // submenu) actually overflows so users have an immediate cue that more rows exist.
-        theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
         theme.link = colors.primary;
         theme.window_border = colors.border;
         theme.font_family = FONT.into();

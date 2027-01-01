@@ -1530,12 +1530,12 @@ impl Viewer {
                                     .flex_1()
                                     .min_w_0()
                                     .max_h(pad(180.0))
-                                    .overflow_y_scroll()
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                     .text_color(theme.text)
                                     .whitespace_normal()
-                                    .child(details),
+                                    .child(details)
+                                    .map(ui::scroll_y),
                             )
                             .child(self.copy_logs_button(
                                 ocr.logs_copied,
@@ -1940,8 +1940,7 @@ impl Viewer {
                     {
                         ocr.selected_scroll.scroll_to_item(index);
                     }
-                    let mut slots = ui::focus_ring_scroll_y("ocr-selected-slots", scale)
-                        .track_scroll(&ocr.selected_scroll)
+                    let mut slots = ui::focus_ring_column("ocr-selected-slots", scale)
                         .h(pad(
                             tokens::CONTROL_HEIGHT_MD * registry::MAX_LANGUAGES_PER_PAGE as f32
                         ))
@@ -2067,11 +2066,12 @@ impl Viewer {
                         }
                         slots = slots.child(row.flex_none());
                     }
-                    body = body.child(selected_section.child(slots));
+                    body = body.child(
+                        selected_section.child(ui::scroll_area(slots, &ocr.selected_scroll)),
+                    );
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
-                    let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
-                        .track_scroll(&dialog.scroll)
+                    let mut available = ui::focus_ring_column("ocr-language-available", scale)
                         .debug_selector(|| "ocr-language-available".into())
                         .h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
                         .min_h(pad(tokens::CONTROL_HEIGHT_MD * 2.));
@@ -2199,7 +2199,7 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.multiLanguageNote")),
                         );
                     }
-                    body = body.child(available);
+                    body = body.child(ui::scroll_area(available, &dialog.scroll));
                     footer_buttons.push(
                         FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
                             .leading(),
@@ -2270,8 +2270,7 @@ impl Viewer {
             body = body
                 .flex_auto()
                 .px(pad(tokens::SPACE_12XL))
-                .track_scroll(&ocr.language_scroll)
-                .overflow_y_scroll();
+                .map(|body| ui::scroll_area(body, &ocr.language_scroll));
         }
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .when(languages, ui::Dialog::flush_body)

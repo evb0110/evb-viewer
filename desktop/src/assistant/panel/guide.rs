@@ -16,7 +16,6 @@ use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
     Role as A11y, SharedString, Window, div, prelude::*, px, relative, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 
 const COPY_BUTTON_WIDTH: f32 = 116.0;
 
@@ -475,7 +474,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
                                 .child(snippet.clone())
-                                .overflow_x_scrollbar(),
+                                .map(crate::ui::scroll_x),
                         ),
                 )
                 .child(copy_btn),
