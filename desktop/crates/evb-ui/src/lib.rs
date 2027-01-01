@@ -18,6 +18,7 @@ pub mod selection;
 pub mod state;
 pub mod stop_place;
 pub mod swatch;
+pub mod switch;
 pub mod text_layout;
 pub mod theme;
 pub mod tokens;
