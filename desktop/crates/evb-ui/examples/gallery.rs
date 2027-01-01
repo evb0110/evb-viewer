@@ -132,7 +132,7 @@ fn buttons(theme: Theme) -> Div {
                 button("refused").icon("ph:check"),
             ]
         }))
-        .children((0..3).map(|at| {
+        .children((0..3_usize).map(|at| {
             let button = IconButton::new(("icon", at), "ph:check", "Icon button").pressed(at == 1);
             button.press(Press::when(at < 2, |_, _, _| ()))
         }))

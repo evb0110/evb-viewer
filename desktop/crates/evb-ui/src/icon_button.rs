@@ -546,7 +546,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("icon-button:scroll-toggle")
             .expect("scroll-toggle bounds");
-        cx.update(|window, cx| {
+        cx.update(|window, _| {
             let scaled = bounds.scale(window.scale_factor());
             let fill: gpui::Background = Theme::new(true).bar.on.into();
             assert!(
