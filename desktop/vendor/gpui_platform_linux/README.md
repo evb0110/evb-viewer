@@ -72,8 +72,8 @@ waits for a picture and a picture is found beside its text. Run the command abov
 **X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
 after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
 
-**X11 text copied with its picture (EVB Viewer).** `src/linux/x11/clipboard.rs` returns the text and
-the picture when the owner offers both, as spreadsheets do. Run
+**X11 text copied with its picture (EVB Viewer).** `src/linux/x11/clipboard.rs` asks for one
+kind only, by the rule given for Wayland above. Run
 `xvfb-run -a cargo test --locked -p gpui_platform_linux -p evb-desktop --lib -- --ignored text_copied`
 from `desktop/` on Linux.
 

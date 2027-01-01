@@ -438,14 +438,9 @@ fn align_page_words<'a>(
 ) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
     let mut cursor = 0;
     let mut spans = Vec::with_capacity(paragraphs.len());
-    for (index, paragraph) in stored_order(map, paragraphs)? {
+    for (_, paragraph) in stored_order(map, paragraphs)? {
         let ws = words(&paragraph.source);
-        if map.is_some_and(|map| {
-            !map[index]
-                .iter()
-                .copied()
-                .eq((cursor..cursor + ws.len()).map(Some))
-        }) || cursor + ws.len() > tokens.len()
+        if cursor + ws.len() > tokens.len()
             || ws
                 .iter()
                 .enumerate()
@@ -1288,6 +1283,25 @@ Per"
             panic!("expected a non-empty OCR page");
         };
         page
+    }
+
+    #[test]
+    fn copy_lines_keeps_the_breaks_of_a_page_with_a_word_broken_at_a_line_end() {
+        let page = ocr_page(&[
+            ocr_line(0, "An old exam-", 100.0, 400.0, 700.0),
+            ocr_line(0, "ple of tvpe", 100.0, 400.0, 686.0),
+            ocr_line(0, "set by hand", 100.0, 400.0, 672.0),
+        ]);
+        let mut draft = Draft::new(&page);
+        assert_eq!(
+            draft.paragraphs[0].source,
+            "An old example of tvpe set by hand"
+        );
+        draft.edit(0, "An old example of type set by hand".into(), Choice::Auto);
+        assert_eq!(
+            lines(&page, &draft.paragraphs),
+            "An old example of type\nset by hand"
+        );
     }
 
     /// Identical amounts, LTR endpoints. Correcting the sole Latin letter

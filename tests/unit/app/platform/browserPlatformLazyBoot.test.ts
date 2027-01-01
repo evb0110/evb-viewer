@@ -381,4 +381,55 @@ describe('browserPlatformApi lazy capability loading', () => {
             query,
         });
     });
+
+    it('pins picked documents with withPendingOpen during openDocumentDialog', async () => {
+        const lockedRef = requireDocumentRef('browser://documents/a/locked.pdf');
+        const withPendingOpen = vi.fn(
+            async (_paths: string[], run: () => Promise<unknown>, _keepOpen?: (result: { kind?: string } | null) => boolean) => run(),
+        );
+        vi.doMock('@app/platform/browser-api/browserFilePickerAdapter', () => ({
+            configureBrowserFilePickerMessages: vi.fn(),
+            pickFiles: vi.fn(async () => [{ file: new File(['%PDF'], 'locked.pdf', { type: 'application/pdf' }), handle: null }]),
+            pickSingleFile: vi.fn(),
+            pickSaveTarget: vi.fn(),
+            saveBytesToPickerOrDownload: vi.fn(),
+            writeBytesToHandle: vi.fn(),
+        }));
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                onDocumentRecordRemoved: vi.fn(),
+                registerFileWithOwnership: vi.fn(async () => ({ ref: lockedRef, created: true })),
+                withPendingOpen,
+                remove: vi.fn(async () => undefined),
+            },
+            getBrowserDocumentFileName: () => 'locked.pdf',
+        }));
+        vi.doMock('@app/platform/browser-api/browserWorkingCopyService', () => ({
+            openDocumentPaths: vi.fn(async () => ({ kind: 'pdf-needs-password', originalPath: lockedRef })),
+        }));
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
+        await expect(browserPlatformApi.documentPicker.openDocumentDialog()).resolves.toMatchObject({ kind: 'pdf-needs-password' });
+        expect(withPendingOpen).toHaveBeenCalledWith([lockedRef], expect.any(Function), expect.any(Function));
+        const keepOpen = withPendingOpen.mock.calls[0]?.[2];
+        expect([keepOpen?.({ kind: 'pdf-needs-password' }), keepOpen?.({ kind: 'djvu' }), keepOpen?.({ kind: 'pdf' })]).toEqual([
+            true,
+            true,
+            false,
+        ]);
+    });
+
+    it('reports Scan Cleanup support without OffscreenCanvas or createImageBitmap', async () => {
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('Worker', class {});
+        vi.stubGlobal('WebAssembly', {});
+        vi.stubGlobal('OffscreenCanvas', undefined);
+        vi.stubGlobal('createImageBitmap', undefined);
+        const [{ browserPlatformApi }, { browserScanCleanupCapability }] = await Promise.all([
+            import('@app/platform/browserPlatformApi'),
+            import('@app/platform/browser-api/browserScanCleanupCapability'),
+        ]);
+        const expected = { preview: true, detection: true, calibration: true, conversion: true };
+        expect(browserPlatformApi.scanCleanup.getSupport()).toEqual(expected);
+        expect(browserScanCleanupCapability.getSupport()).toEqual(expected);
+    });
 });

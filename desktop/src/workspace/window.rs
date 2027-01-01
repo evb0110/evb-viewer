@@ -722,6 +722,16 @@ fn lower_strip_height(window: &Window, cx: &App) -> Pixels {
     window.pixel_snap(px((chrome::ROW * scale).round()))
 }
 
+/// Whether the document of `viewer` stays open in another window after a close of `scope`. `here`
+/// counts the tabs of this window that show each document.
+fn survives(viewer: &Viewer, scope: Scope, here: &HashMap<u64, usize>, cx: &App) -> bool {
+    !matches!(scope, Scope::Quit | Scope::UpdateRestart)
+        && viewer.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            shared.views() > here.get(&shared.key).copied().unwrap_or(0)
+        })
+}
+
 fn window_options(
     frame: Frame,
     display_id: Option<gpui::DisplayId>,
@@ -3661,6 +3671,33 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Shows a page of the app: where it is open, else in an empty tab, the active one first.
+    fn show_page(
+        &mut self,
+        is_open: fn(&Viewer) -> bool,
+        open: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.model.tabs();
+        let active = self.model.active_tab().into_iter();
+        let tab = tabs
+            .iter()
+            .find(|tab| is_open(self.tabs[*tab].read(cx)))
+            .or_else(|| {
+                active.chain(&tabs).find(|tab| {
+                    self.interactive_viewer(tab)
+                        .is_some_and(|viewer| viewer.read(cx).vacant())
+                })
+            })
+            .cloned()
+            .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+        self.activate(&tab, window, cx);
+        if let Some(viewer) = self.tabs.get(&tab).cloned() {
+            viewer.update(cx, |viewer, cx| open(viewer, window, cx));
+        }
+    }
+
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if crate::application::update::sealed(cx) {
             return;
@@ -3685,71 +3722,21 @@ impl WorkspaceWindow {
                 };
                 self.new_whiteboard(target, window, cx);
             }
-            Action::TaskManager => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_task_manager_page())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    }
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    return;
-                }
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).vacant())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                    }
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
-                }
-            }
+            Action::TaskManager => self.show_page(
+                Viewer::is_task_manager_page,
+                Viewer::open_task_manager_page,
+                window,
+                cx,
+            ),
             Action::CombineFiles => {
                 self.show_combine_page(false, window, cx);
             }
-            Action::Reader(crate::shell::catalog::Command::Settings) => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_settings_page())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                    }
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
-                }
-            }
+            Action::Reader(crate::shell::catalog::Command::Settings) => self.show_page(
+                Viewer::is_settings_page,
+                Viewer::open_settings_page,
+                window,
+                cx,
+            ),
             Action::NextTab | Action::PreviousTab => {
                 let delta = if action == Action::NextTab { 1 } else { -1 };
                 if let Some(tab) = self.model.cycle(self.chosen_tab(), delta) {
@@ -4709,16 +4696,17 @@ impl WorkspaceWindow {
     /// Whether a restored document is still opening. One that waits for its password is not: it
     /// did not stop the app, and the reader may leave the question open for days.
     fn restore_pending(&self, cx: &App) -> bool {
-        self.restore_blocks_close(Scope::UpdateRestart, cx)
+        self.restore_that_blocks_close(Scope::UpdateRestart, cx)
+            .is_some()
     }
 
-    /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
+    /// The restored tab, still opening, that holds the close. A tab that only waits for its
     /// file has nothing to lose, and that file may never answer. The work of one that recovers work
     /// stays in the store for the next start, so it only holds a window that closes while the app goes
     /// on. An update restart brings every tab back and waits for all.
-    fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
-        self.restoring.iter().any(|tab| {
-            self.tabs.get(tab).is_some_and(|viewer| {
+    fn restore_that_blocks_close(&self, scope: Scope, cx: &App) -> Option<&String> {
+        self.restoring.iter().find(|tab| {
+            self.tabs.get(*tab).is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
                     && (scope == Scope::UpdateRestart
@@ -4727,26 +4715,26 @@ impl WorkspaceWindow {
         })
     }
 
-    /// Takes a tab out; its view closes and lets its document go.
-    fn remove_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = self.tabs.remove(tab) else {
-            return;
-        };
-        self.opening.retain(|o| o.id != tab);
-        let was_settings = viewer.read(cx).is_settings_page();
+    /// Forgets `tab`, which closes or goes to another window. The layout still names it.
+    fn detach(&mut self, tab: &str) -> Option<Entity<Viewer>> {
+        let viewer = self.tabs.remove(tab)?;
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
         self.shortened_tabs.borrow_mut().remove(tab);
         self.tab_focuses.remove(tab);
-        if self
-            .middle_press
-            .as_ref()
-            .is_some_and(|(pressed, _)| pressed == tab)
-        {
-            self.middle_press = None;
-        }
+        self.middle_press.take_if(|(pressed, _)| pressed == tab);
+        Some(viewer)
+    }
+
+    /// Takes a tab out; its view closes and lets its document go.
+    fn remove_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.detach(tab) else {
+            return;
+        };
+        self.opening.retain(|o| o.id != tab);
+        let was_settings = viewer.read(cx).is_settings_page();
         let removed = self.model.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = removed {
@@ -4784,7 +4772,9 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if self.restore_blocks_close(Scope::UpdateRestart, cx)
+        if self
+            .restore_that_blocks_close(Scope::UpdateRestart, cx)
+            .is_some()
             || !self.incoming.is_empty()
             || !self.outgoing.is_empty()
         {
@@ -5107,41 +5097,32 @@ impl WorkspaceWindow {
             attention::present(window, reason, cx);
             return;
         }
-        if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
-            self.restoring.contains(tab)
-                && self.tabs.get(tab).is_some_and(|viewer| {
-                    let viewer = viewer.read(cx);
-                    !viewer.waiting_for_password()
-                        && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+        let blocking = self
+            .restore_that_blocks_close(scope, cx)
+            .cloned()
+            .or_else(|| {
+                let here = self.views_here(cx);
+                self.model.tabs().into_iter().find(|tab| {
+                    let viewer = self.tabs[tab].read(cx);
+                    viewer.is_close_blocked(scope, survives(viewer, scope, &here, cx), cx)
                 })
-        }) {
+            });
+        if let Some(tab) = blocking {
             self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-            attention::present(window, reason, cx);
-            return;
         }
-        let mut here: HashMap<u64, usize> = HashMap::new();
+        self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
+        attention::present(window, reason, cx);
+    }
+
+    /// How many tabs of this window show each document.
+    fn views_here(&self, cx: &App) -> HashMap<u64, usize> {
+        let mut here = HashMap::new();
         for viewer in self.tabs.values() {
             if let Some(shared) = viewer.read(cx).shared() {
                 *here.entry(shared.read(cx).key).or_default() += 1;
             }
         }
-        if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
-            let viewer = self.tabs[tab].read(cx);
-            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart)
-                && viewer.shared().is_some_and(|shared| {
-                    let shared = shared.read(cx);
-                    shared.views() > here.get(&shared.key).copied().unwrap_or(0)
-                });
-            viewer.is_close_blocked(scope, survives, cx)
-        }) {
-            self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-            attention::present(window, reason, cx);
-            return;
-        }
-        self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
-        attention::present(window, reason, cx);
+        here
     }
 
     pub(super) fn prepare_close(
@@ -5153,23 +5134,14 @@ impl WorkspaceWindow {
     ) -> Decision {
         if !self.outgoing.is_empty()
             || !self.incoming.is_empty()
-            || self.restore_blocks_close(scope, cx)
+            || self.restore_that_blocks_close(scope, cx).is_some()
         {
             return Decision::Blocked;
         }
-        let mut here: HashMap<u64, usize> = HashMap::new();
-        for viewer in self.tabs.values() {
-            if let Some(shared) = viewer.read(cx).shared() {
-                *here.entry(shared.read(cx).key).or_default() += 1;
-            }
-        }
+        let here = self.views_here(cx);
         for tab in self.model.tabs() {
             let viewer = self.tabs[&tab].clone();
-            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart)
-                && viewer.read(cx).shared().is_some_and(|shared| {
-                    let shared = shared.read(cx);
-                    shared.views() > here.get(&shared.key).copied().unwrap_or(0)
-                });
+            let survives = survives(viewer.read(cx), scope, &here, cx);
             let decision = viewer.update(cx, |viewer, cx| {
                 viewer.may_close(scope, survives, answers, window, cx)
             });
@@ -5466,10 +5438,7 @@ impl WorkspaceWindow {
             return false;
         };
         let last = self.tabs.len() <= 1;
-        if let Some(viewer) = self.tabs.remove(tab) {
-            self.activation_order.retain(|id| id != tab);
-            self.subscriptions.remove(tab);
-            self.checked_kept_notices.remove(tab);
+        if let Some(viewer) = self.detach(tab) {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
             crate::assistant::runtime::schedule_retire_documents(cx);
@@ -5498,10 +5467,7 @@ impl WorkspaceWindow {
             return;
         };
         session::add_held_to_combine(tab, cx);
-        if let Some(viewer) = self.tabs.remove(tab) {
-            self.activation_order.retain(|id| id != tab);
-            self.subscriptions.remove(tab);
-            self.checked_kept_notices.remove(tab);
+        if let Some(viewer) = self.detach(tab) {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
             crate::assistant::runtime::schedule_retire_documents(cx);
@@ -7598,6 +7564,16 @@ mod tests {
                     decision
                 );
             }
+            // So the message about a stopped quit names the tab that does hold it.
+            let busy = workspace.add(Seed::blank(), false, window, cx);
+            workspace.tabs[&busy].update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
+            assert_eq!(
+                workspace.prepare_close(Scope::Quit, &Confirmations::default(), window, cx),
+                Decision::Blocked
+            );
+            workspace.present_blocked_close(Scope::Quit, window, cx);
+            assert_eq!(workspace.model.active_tab(), Some(&busy));
+            workspace.remove_tab(&busy, window, cx);
             workspace.remove_tab(&unsaved, window, cx);
 
             workspace.close_tab("opening", window, cx);
