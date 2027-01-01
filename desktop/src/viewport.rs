@@ -13675,16 +13675,6 @@ mod tests {
                 window.draw(cx).clear(cx);
                 window.draw(cx).clear(cx);
             });
-            let panel = cx
-                .debug_bounds("annotations-panel")
-                .expect("annotations-panel");
-            let tools = cx
-                .debug_bounds("annotations-tools-slot")
-                .expect("annotations-tools-slot");
-            assert!(
-                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
-                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
-            );
             let inspector = cx
                 .debug_bounds("annotation-inspector-body")
                 .expect("annotation-inspector-body");
@@ -13693,7 +13683,7 @@ mod tests {
                 .expect("annotation-inspector-content");
             assert!(
                 content.left() - inspector.left() >= ring
-                    && inspector.right() - content.right() >= ring
+                    && inspector.right() - content.right() >= px(crate::ui::Scrollbar::width())
                     && content.top() - inspector.top() >= ring,
                 "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
             );

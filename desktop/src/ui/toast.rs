@@ -1168,12 +1168,14 @@ impl Render for ToastHost {
         let shadows = popup_shadows(dark);
         let labels = self.labels.clone();
         let show_dismiss_all = self.dismissible_count() >= 2;
-        let scale = look.scale(window);
-        let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
+        let window_scale = look.scale(window);
+        let bottom =
+            (tokens::STATUSBAR_HEIGHT * window_scale).round() + tokens::TOAST_STATUSBAR_GAP;
         let gap = tokens::TOAST_DISMISS_ALL_GAP;
         let available =
             f32::from(window.viewport_size().height) - bottom - tokens::TOAST_DISMISS_ALL_HEIGHT;
-        self.transient_slots = ((available / (FAILURE_CARD_HEIGHT * scale.max(1.) + gap)) as usize)
+        self.transient_slots = ((available / (FAILURE_CARD_HEIGHT * window_scale.max(1.) + gap))
+            as usize)
             .clamp(1, MAX_TRANSIENT_CARDS);
 
         // The clock only decides when a toast ends. Its bar shrinks with every frame.
@@ -1309,9 +1311,12 @@ impl Render for ToastHost {
                     };
                     div()
                         .id(SharedString::from(format!("toast-details-toggle-{id}")))
+                        .debug_selector(|| format!("toast-details-toggle-{id}"))
                         .role(Role::Button)
                         .keyboard_control(theme)
+                        .keeps_press_keys()
                         .aria_label(toggle_label.clone())
+                        .aria_expanded(expanded)
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_SM))
@@ -1337,7 +1342,8 @@ impl Render for ToastHost {
                         .id(SharedString::from(format!("toast-details-body-{id}")))
                         .w_full()
                         .max_h(px(140.))
-                        .px(px(tokens::SPACE_3XL))
+                        .pl(px(tokens::SPACE_3XL))
+                        .pr(px(super::Scrollbar::width()))
                         .py(px(tokens::SPACE_LG))
                         .rounded(px(tokens::RADIUS_XS))
                         .border_1()
@@ -1493,11 +1499,20 @@ impl Render for ToastHost {
                     .children(dismiss_button)
                     .children(progress.map(|fraction| {
                         div()
+                            .id(SharedString::from(format!("toast-progress-{id}")))
+                            .debug_selector(|| format!("toast-progress-{id}"))
+                            .when_some(item.progress_percent, |bar, pct| {
+                                bar.role(Role::ProgressIndicator)
+                                    .aria_label(item.title.clone())
+                                    .aria_min_numeric_value(0.)
+                                    .aria_max_numeric_value(100.)
+                                    .aria_numeric_value(f64::from(pct))
+                            })
                             .absolute()
                             .bottom_0()
                             .left_0()
                             .right_0()
-                            .h(px(tokens::SPACE_SM))
+                            .h(px(tokens::SPACE_SM * window_scale))
                             .rounded_full()
                             .bg(rgba(palette.bg_accented))
                             .child({
@@ -2510,5 +2525,102 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert!(!cx.read(|cx| host.read(cx).contains("external-failure")));
+    }
+
+    #[gpui::test]
+    fn error_details_toggle_is_keyboard_accessible_and_progress_bar_is_scaled_with_role(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| window.activate_window());
+        toasts.update(visual, |host, cx| {
+            host.push(
+                ToastItem::new("err", ToastTone::Error, "Save failed")
+                    .details("Disk full on /tmp/out.pdf"),
+                cx,
+            );
+            let mut progress = ToastItem::new("prog", ToastTone::Info, "Exporting")
+                .lifetime(ToastLifetime::Persistent);
+            progress.progress_percent = Some(42);
+            host.push(progress, cx);
+        });
+        draw(visual);
+
+        let expanded_aria = |visual: &mut VisualTestContext| {
+            visual.update(|window, _| {
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .find(|n| {
+                        n["aria"]["role"] == "Button" && n["aria"]["label"] == "Technical details"
+                    })
+                    .and_then(|n| n["aria"]["expanded"].as_bool())
+            })
+        };
+        assert_eq!(expanded_aria(visual), Some(false));
+
+        // Focus toast stack (F8), Tab to Details toggle, press Space to open and Enter to close.
+        assert!(visual.update(|window, cx| toasts.update(cx, |host, cx| host.focus(window, cx))));
+        draw(visual);
+        visual.update(|window, cx| window.focus_next(cx));
+        draw(visual);
+        let press_key = |visual: &mut VisualTestContext, key: &'static str| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            visual.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            visual.simulate_event(gpui::KeyUpEvent { keystroke });
+            draw(visual);
+        };
+        press_key(visual, "space");
+        assert!(
+            visual.read(|cx| toasts.read(cx).is_expanded("err")),
+            "Space on Tab-focused Details toggle must expand details"
+        );
+        assert_eq!(expanded_aria(visual), Some(true));
+        press_key(visual, "enter");
+        assert!(
+            !visual.read(|cx| toasts.read(cx).is_expanded("err")),
+            "Enter on Tab-focused Details toggle must collapse details"
+        );
+        assert_eq!(expanded_aria(visual), Some(false));
+
+        // Determinate progress bar exposes ProgressIndicator role and scales with text scale.
+        visual.update(|window, _| {
+            let nodes = crate::ui::a11y_nodes(window);
+            let prog = nodes
+                .values()
+                .find(|n| {
+                    n["aria"]["role"] == "ProgressIndicator" && n["aria"]["label"] == "Exporting"
+                })
+                .expect("progress toast must expose ProgressIndicator");
+            assert_eq!(prog["aria"]["numeric_value"].as_f64(), Some(42.0));
+        });
+        let h_base = f32::from(
+            visual
+                .debug_bounds("toast-progress-prog")
+                .unwrap()
+                .size
+                .height,
+        );
+        visual.update(|_, cx| {
+            let mut look = Look::of(cx);
+            look.size = evb_ui::look::Size::Fixed(1.5);
+            cx.set_global(look);
+        });
+        draw(visual);
+        let h_large = f32::from(
+            visual
+                .debug_bounds("toast-progress-prog")
+                .unwrap()
+                .size
+                .height,
+        );
+        assert!(
+            h_large > h_base,
+            "toast progress bar height must scale with interface size ({h_base} -> {h_large})"
+        );
     }
 }
