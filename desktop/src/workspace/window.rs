@@ -1944,7 +1944,9 @@ impl WorkspaceWindow {
         };
         let m = stroke.modifiers;
         let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
-        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+        // Coming back with Alt+Tab ends in a lone "alt" too, before the window counts as active.
+        let tapped_alt = stroke.key == "alt" && window.is_window_active();
+        if plain && (stroke.key == "f10" || tapped_alt) {
             viewer.update(cx, |viewer, cx| {
                 viewer.toggle_app_menu_from(anchor, window, cx);
             });
