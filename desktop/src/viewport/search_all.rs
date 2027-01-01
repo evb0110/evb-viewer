@@ -1009,9 +1009,7 @@ impl AllSearch {
                     });
                     self.entries[idx].state = DocState::Searching;
                     let asks = Self::ask_drive(self.entries[idx].key, path, cx);
-                    let task = cx.spawn(async move |_, _| {
-                        futures::join!(task, asks);
-                    });
+                    let task = cx.spawn(async move |_, _| _ = futures::join!(task, asks));
                     self.entries[idx].worker = Some((worker, task));
                     running += 1;
                 }
@@ -1068,25 +1066,27 @@ impl AllSearch {
     }
 
     /// Keeps the rows a reader looks at in place when those of the document `idx` were `before` high.
+    /// The first results of a search start at the top.
     fn hold_rows(&self, idx: usize, before: f32, cx: &mut Context<Self>) {
         let (above, rest) = self.entries.split_at(idx);
         let grown = rest[0].rows_height() - before;
-        let end = above.iter().map(DocEntry::rows_height).sum::<f32>() + before;
-        let has_more = rest[1..].iter().any(|entry| !entry.results.is_empty());
-        let is_late = rest[0].waited.is_some() && has_more;
+        let high = |entries: &[DocEntry]| entries.iter().map(DocEntry::rows_height).sum::<f32>();
+        let (end, below) = (high(above) + before, high(&rest[1..]));
+        let is_late = rest[0].waited.is_some() && below > 0.;
         cx.defer(move |cx| {
             let views = session::workspaces(cx).into_iter();
             let views = views.filter_map(|handle| Some(handle.read(cx).ok()?.agent_tabs().1));
-            for viewer in views.flatten().map(|(_, _, _, viewer)| viewer.read(cx)) {
-                let Some(sidebar) = &viewer.tab.sidebar else {
-                    continue;
-                };
+            let views = views.flatten().map(|(_, _, _, viewer)| viewer.read(cx));
+            let lists = views.filter(|viewer| viewer.in_all_search());
+            for sidebar in lists.filter_map(|viewer| viewer.tab.sidebar.as_ref()) {
                 let (scale, scroll) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
-                let offset = scroll.offset();
-                let is_above = end * scale <= -f32::from(offset.y);
-                if viewer.in_all_search() && is_above && (offset.y < px(0.) || is_late) {
-                    scroll.set_offset(gpui::point(offset.x, offset.y - px(grown * scale)));
+                let mut offset = scroll.offset();
+                if end + below == 0. {
+                    offset.y = px(0.);
+                } else if end * scale <= -f32::from(offset.y) && (offset.y < px(0.) || is_late) {
+                    offset.y -= px(grown * scale);
                 }
+                scroll.set_offset(offset);
             }
         });
     }
@@ -4138,6 +4138,15 @@ mod tests {
         })
         .unwrap();
         assert!(stop.load(Ordering::Relaxed));
+
+        // The next search starts at the top of its list.
+        win.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.run_search("other", cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        deliver_results(local, hits(20), true, cx);
+        assert_eq!(f32::from(scroll.offset().y), 0.);
     }
 
     #[gpui::test]
