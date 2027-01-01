@@ -7416,9 +7416,9 @@ mod tests {
         );
         assert_eq!(tiles.len(), before - page2.len());
 
-        // A tab behind another one keeps its page and the thumbnails on screen, without textures.
+        // A tab behind another one keeps its page and the thumbnail on screen, without textures.
         tiles.release_non_visible(&mut ledger, true, |_| false);
-        assert_eq!(tiles.len(), page1.len() + 2);
+        assert_eq!(tiles.len(), page1.len() + 1);
         assert!(!tiles.release_textures(&mut ledger).is_empty());
         assert_eq!(ledger.gpu(), 0);
         for key in &page1 {
