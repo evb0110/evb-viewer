@@ -199,11 +199,15 @@ pub(crate) struct OpenedCache {
 /// of compressed JPEG previews so fast scrubbing decodes on Frame 1 without disk I/O.
 pub(crate) fn open_document(
     root: &Path,
-    path: &Path,
+    grant: &crate::application::grant::Grant,
     page_count: usize,
     now: u64,
 ) -> io::Result<OpenedCache> {
-    let hash = hash_file(path)?;
+    let hash = hash_file(&grant.path)?;
+    // The name may now point at a different book than the one supplying the pixels.
+    grant
+        .recheck()
+        .map_err(|error| io::Error::other(error.to_string()))?;
     open_document_with_hash(root, &hash, page_count, now)
 }
 
@@ -649,7 +653,8 @@ mod tests {
         let doc_a = tmp.path().join("book_a.pdf");
         fs::write(&doc_a, b"%PDF-1.4 synthetic book A").unwrap();
 
-        let opened = open_document(&root, &doc_a, 200, 1_000_000).unwrap();
+        let grant = crate::application::grant::Grant::acquire(doc_a.clone()).unwrap();
+        let opened = open_document(&root, &grant, 200, 1_000_000).unwrap();
         let cache_a = opened.cache;
         assert!(opened.pages.is_empty());
         assert!(opened.jpegs.is_empty());
@@ -671,12 +676,20 @@ mod tests {
         assert_eq!(bgra.len(), (128 * 166 * 4) as usize);
 
         // Re-opening the same content discovers and preloads page 42 immediately.
-        let reopened = open_document(&root, &doc_a, 200, 1_000_500).unwrap();
+        let reopened = open_document(&root, &grant, 200, 1_000_500).unwrap();
         assert!(reopened.pages.contains(&42));
         assert_eq!(
             reopened.jpegs.get(&42).map(|b| b.len()),
             Some(written.len())
         );
+
+        let aside = tmp.path().join("original.pdf");
+        fs::rename(&doc_a, &aside).unwrap();
+        fs::write(&doc_a, b"%PDF-1.4 synthetic book B").unwrap();
+        assert!(open_document(&root, &grant, 200, 1_000_600).is_err());
+        assert!(!root.join(hash_file(&doc_a).unwrap()).exists());
+        fs::remove_file(&doc_a).unwrap();
+        fs::rename(aside, &doc_a).unwrap();
 
         // Seed an expired doc, an older doc, and a newer doc to test pruning.
         let h_old = format!("{:064x}", 1u64);
