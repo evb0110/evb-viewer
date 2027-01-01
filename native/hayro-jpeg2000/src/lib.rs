@@ -114,8 +114,6 @@ pub struct DecodeSettings {
     pub strict: bool,
     /// A hint for the target resolution that the image should be decoded at.
     pub target_resolution: Option<(u32, u32)>,
-    /// The rows of the decoded picture that are wanted. The others may hold anything.
-    pub rows: Option<core::ops::Range<u32>>,
     /// A check for cancelling decoding.
     pub cancel: Option<CancelHandle>,
 }
@@ -126,7 +124,6 @@ impl Default for DecodeSettings {
             resolve_palette_indices: true,
             strict: false,
             target_resolution: None,
-            rows: None,
             cancel: None,
         }
     }
@@ -191,6 +188,21 @@ impl<'a> Image<'a> {
     pub fn original_bit_depth(&self) -> u8 {
         // Assumes all components share the same precision.
         self.header.component_infos[0].size_info.precision
+    }
+
+    /// Decode only these rows of the picture, if its layout allows it. Returns
+    /// the rows that [`Self::decode`] will give, which are then all it gives.
+    pub fn want_rows(&mut self, rows: core::ops::Range<u32>) -> core::ops::Range<u32> {
+        let size = &self.header.size_data;
+        let plain = size.image_y_offset() == 0
+            && (size.component_sizes.iter())
+                .all(|c| (c.horizontal_resolution, c.vertical_resolution) == (1, 1));
+        let all = 0..self.height();
+        if !plain || rows.is_empty() || rows.end > all.end {
+            return all;
+        }
+        self.header.rows = rows.clone();
+        rows
     }
 
     /// Decode the image and return its decoded components.
@@ -355,11 +367,7 @@ impl<'a> Image<'a> {
         )?;
 
         let n = expected_width as usize * expected_height as usize;
-        let mut picture = vec![0_u8; n * components];
-        let rows = self.header.rows.clone();
-        let wanted = rows.start.min(expected_height) as usize * expected_width as usize
-            ..rows.end.min(expected_height) as usize * expected_width as usize;
-        let out = &mut picture[wanted.start * components..wanted.end * components];
+        let mut out = vec![0_u8; n * components];
 
         #[inline(always)]
         fn to_poppler_byte(v: f32, prec: u8, sgnd: bool, irreversible: bool) -> u8 {
@@ -397,12 +405,12 @@ impl<'a> Image<'a> {
             let prec = info.size_info.precision;
             let sgnd = info.size_info.is_signed;
             let irrev = info.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
-            let s0 = &ctx.channel_data[c0].samples()[wanted.clone()];
+            let s0 = ctx.channel_data[c0].samples();
             let start = if prec == 8 {
                 if irrev {
-                    math::pack_poppler_8bit_gray_simd::<true>(s0, out)
+                    math::pack_poppler_8bit_gray_simd::<true>(s0, &mut out)
                 } else {
-                    math::pack_poppler_8bit_gray_simd::<false>(s0, out)
+                    math::pack_poppler_8bit_gray_simd::<false>(s0, &mut out)
                 }
             } else {
                 0
@@ -426,24 +434,24 @@ impl<'a> Image<'a> {
             let ir0 = i0.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
             let ir1 = i1.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
             let ir2 = i2.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
-            let s0 = &ctx.channel_data[c0].samples()[wanted.clone()];
-            let s1 = &ctx.channel_data[c1].samples()[wanted.clone()];
-            let s2 = &ctx.channel_data[c2].samples()[wanted.clone()];
+            let s0 = ctx.channel_data[c0].samples();
+            let s1 = ctx.channel_data[c1].samples();
+            let s2 = ctx.channel_data[c2].samples();
             if let Some(mct_transform) = deferred_mct {
                 match mct_transform {
                     j2c::WaveletTransform::Irreversible97 => {
-                        math::pack_poppler_8bit_rgb_mct_simd::<true>(s0, s1, s2, out);
+                        math::pack_poppler_8bit_rgb_mct_simd::<true>(s0, s1, s2, &mut out);
                     }
                     j2c::WaveletTransform::Reversible53 => {
-                        math::pack_poppler_8bit_rgb_mct_simd::<false>(s0, s1, s2, out);
+                        math::pack_poppler_8bit_rgb_mct_simd::<false>(s0, s1, s2, &mut out);
                     }
                 }
             } else {
                 let start = if p0 == 8 && p1 == 8 && p2 == 8 && ir0 == ir1 && ir1 == ir2 {
                     if ir0 {
-                        math::pack_poppler_8bit_rgb_simd::<true>(s0, s1, s2, out)
+                        math::pack_poppler_8bit_rgb_simd::<true>(s0, s1, s2, &mut out)
                     } else {
-                        math::pack_poppler_8bit_rgb_simd::<false>(s0, s1, s2, out)
+                        math::pack_poppler_8bit_rgb_simd::<false>(s0, s1, s2, &mut out)
                     }
                 } else {
                     0
@@ -461,7 +469,7 @@ impl<'a> Image<'a> {
             }
         }
 
-        Ok(Some(picture))
+        Ok(Some(out))
     }
 }
 

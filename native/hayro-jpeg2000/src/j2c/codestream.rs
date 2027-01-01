@@ -19,7 +19,7 @@ pub(crate) struct Header {
     pub(crate) ppm_packets: Vec<PpmPacket>,
     pub(crate) progression_changes: Vec<ProgressionChange>,
     pub(crate) skipped_resolution_levels: u8,
-    /// The rows of the decoded picture that are wanted.
+    /// The rows of the decoded picture that are wanted, see [`crate::Image::want_rows`].
     pub(crate) rows: core::ops::Range<u32>,
     pub(crate) strict: bool,
 }
@@ -187,7 +187,7 @@ pub(crate) fn read_header<'a>(
         ppm_packets,
         progression_changes,
         skipped_resolution_levels,
-        rows: settings.rows.clone().unwrap_or(0..u32::MAX),
+        rows: 0..u32::MAX,
         strict: settings.strict,
     };
 

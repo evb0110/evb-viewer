@@ -68,6 +68,13 @@ pub(crate) fn decode_raw<'a>(
         )?;
     }
 
+    let width = header.size_data.image_width() as usize;
+    for channel in &mut ctx.channel_data {
+        channel.container.keep(
+            header.rows.start as usize * width..(header.rows.end as usize).saturating_mul(width),
+        );
+    }
+
     // Assumes either all tiles or none use MCT.
     if tiles[0].mct {
         if defer_mct {
