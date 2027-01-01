@@ -1139,7 +1139,7 @@ impl Viewer {
                 .items_start()
                 .justify_center()
                 .size_full()
-                .child(shell.h_auto().flex_none())
+                .child(shell.h_auto().min_h_full().flex_none())
                 .map(crate::ui::scroll_y)
                 .into_any_element()
         } else {
