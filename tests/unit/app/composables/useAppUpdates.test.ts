@@ -662,4 +662,41 @@ describe('useAppUpdates', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('uses the running appVersion in waitForStable when status.version is null', async () => {
+        let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
+        platformApi = createPlatformApiFixture({
+            overrides: {
+                updates: {
+                    getChannel: vi.fn(async () => ({
+                        channel: 'stable' as const,
+                        buildChannel: 'nightly' as const,
+                        supported: true,
+                    })),
+                    onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
+                        statusListener = callback;
+                        return () => {};
+                    }),
+                },
+            },
+        });
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '0.2.8-nightly.1' } }));
+        try {
+            const { useAppUpdates } = await import('@app/composables/useAppUpdates');
+            const updates = useAppUpdates();
+            await updates.ensureInitialized();
+            requireStatusListener(statusListener)({
+                phase: 'no-update',
+                origin: 'manual',
+                version: null,
+                percent: null,
+                message: null,
+                requestedHere: true,
+            });
+            expect(updates.dialog.value.message).toContain('0.2.8-nightly.1');
+            expect(updates.dialog.value.message).not.toContain('Unknown version');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
 });

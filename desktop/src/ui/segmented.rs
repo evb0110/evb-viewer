@@ -7,6 +7,7 @@
 //! in [`SegmentedControl::on_change`].
 use super::{
     Press,
+    press::refuse,
     tokens::{
         self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
         LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
@@ -174,10 +175,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .border_0()
                     .bg(gpui::transparent_black())
             })
-            .when(group_refused, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
+            .when(group_refused, |el| refuse(el.opacity(OPACITY_DISABLED)));
 
         let option_count = self.options.len();
         let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
@@ -212,9 +210,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 } else {
                     gpui::Toggled::False
                 })
-                .when(item_disabled, |el| {
-                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .when(item_disabled, refuse)
                 .track_focus(&handle)
                 .relative()
                 .flex()
