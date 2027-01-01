@@ -7,8 +7,7 @@
 //! Optimize runs with `ui::ProgressBar` and Cancel. Unsaved edits are saved first
 //! (`saveIfDirty`). A ready copy shows localized sizes, reduction badge, diagnostic
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
-//! and fixed-height stage; Save Copy… writes it to a new file that this tab then
-//! opens, leaving the source unchanged.
+//! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -1546,7 +1545,7 @@ impl Viewer {
         );
     }
 
-    /// Save Copy…: a new file the reader names, then this tab opens it.
+    /// Save Copy… writes a new file. `optimize_written` decides whether to open it.
     fn optimize_save_copy(&mut self, cx: &mut Context<Self>) {
         let Some(shared) = self.shared() else {
             return;
@@ -2816,7 +2815,6 @@ impl Viewer {
 
         // Compare Presets horizontal segmented strip
         let field_border: Hsla = rgba(palette.field_border).into();
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let mut compare_strip = div()
             .id("optimize-compare-strip")
             .role(Role::Group)
@@ -2896,7 +2894,7 @@ impl Viewer {
                         .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if is_current { primary_fg } else { theme.muted })
+                        .when(!is_current, |el| el.text_color(theme.muted))
                         .child(tag),
                 );
             }

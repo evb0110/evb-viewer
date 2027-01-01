@@ -2001,7 +2001,7 @@ export default {
             title: 'Copia optimizada lista',
             sizes: '{original} → {optimized}',
             reduction: '{percent} menos',
-            switchNote: 'Al guardar la copia, se abre en esta pestaña. El archivo original no cambia.',
+            switchNote: 'El archivo original no cambia.',
             pagesOptimized: plural({
                 one: '{count} página optimizada',
                 other: '{count} páginas optimizadas',

@@ -2015,7 +2015,7 @@ export default {
             title: 'Copie optimisée prête',
             sizes: '{original} → {optimized}',
             reduction: '{percent} plus petit',
-            switchNote: 'Enregistrer la copie l’ouvre dans cet onglet. Le fichier d’origine reste inchangé.',
+            switchNote: 'Le fichier d’origine reste inchangé.',
             pagesOptimized: plural({
                 one: '{count} page optimisée',
                 other: '{count} pages optimisées',

@@ -2046,7 +2046,7 @@ export default {
             title: 'Оптимизированная копия готова',
             sizes: '{original} → {optimized}',
             reduction: 'меньше на {percent}',
-            switchNote: 'После сохранения копия откроется в этой вкладке. Исходный файл не изменится.',
+            switchNote: 'Исходный файл не изменится.',
             pagesOptimized: plural({
                 one: 'Оптимизирована {count} страница',
                 few: 'Оптимизировано {count} страницы',
