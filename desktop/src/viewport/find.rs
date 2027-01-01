@@ -3536,7 +3536,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(column.toolbar(&theme).child(controls).child(scope))
+                .child(column.toolbar(&theme, |bar| bar.child(controls).child(scope)))
                 .children(body)
                 .into_any_element(),
         )

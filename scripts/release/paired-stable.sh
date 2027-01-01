@@ -28,15 +28,16 @@ esac
 
 # Reconstruct the same statement from immutable artifact metadata on both runs.
 # The run-scoped listing supplies IDs. Only this attempt's exact leg names qualify.
-trap 'echo "::error::Incomplete or mismatched Stable evidence. Re-run all jobs in the paired rehearsal." >&2' ERR
+trap 'echo "::error::Incomplete or mismatched Stable evidence. Re-run all jobs in the paired rehearsal, or start a new one." >&2' ERR
 gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" > paired-artifacts.json
 jq -ceS \
   --arg sha "$EVB_RELEASE_TARGET_SHA" --arg version "$EVB_RELEASE_VERSION" \
   --arg team "$EVB_MACOS_DEVELOPER_TEAM_ID" --arg publisher "$EVB_WINDOWS_UPDATER_PUBLISHER" \
+  --arg certificate "$EVB_ANDROID_SIGNING_CERT_SHA256" --arg otaKeys "$EVB_ANDROID_TRUSTED_OTA_KEYS" \
   --arg run "$run" --arg attempt "$attempt" '
   def artifact($name):
     [.artifacts[] | select(.name == $name)]
-    | if length == 1 then .[0] else error("missing or duplicate package") end
+    | if length == 1 then .[0] else error("missing or duplicate package: "+$name) end
     | select(.expired == false and (.id|type) == "number" and (.id|tostring|test("^[1-9][0-9]*$"))
       and (.digest|test("^sha256:[0-9a-f]{64}$")))
     | {id:(.id|tostring),digest};
@@ -47,14 +48,17 @@ jq -ceS \
           | map(. as $leg | $listing | artifact("stable-"+$leg+"-"+$prefix+$attempt).id)};
   select(.total_count == (.artifacts|length))
   | {run:$run,attempt:$attempt,commit:$sha,appleTeam:$team,windowsPublisher:$publisher,
-     outgoing:package("0.1.999";"low_"),incoming:package($version;"")}
-  | select(([.incoming.id,.outgoing.id,.incoming.legs[],.outgoing.legs[]] | unique | length) == 12)' paired-artifacts.json > paired-stable.json
+     outgoing:package("0.1.999";"low_"),incoming:package($version;""),
+     # Both pins are compiled into the APK. A changed one needs a new rehearsal.
+     android:(artifact("EVB-Viewer-"+$version+"-android-arm64-unsigned-"+$attempt+".apk") + {certificate:$certificate,otaKeys:$otaKeys})}
+  | select(([.android.id,.incoming.id,.outgoing.id,.incoming.legs[],.outgoing.legs[]] | unique | length) == 13)' paired-artifacts.json > paired-stable.json
 
 if [[ "$1" == seal ]]; then
   jq -e --arg low "$OUTGOING_ID" --arg high "$INCOMING_ID" \
     --arg lowLegs "$OUTGOING_LEGS" --arg highLegs "$INCOMING_LEGS" \
     --arg lowHash "sha256:${OUTGOING_DIGEST#sha256:}" --arg highHash "sha256:${INCOMING_DIGEST#sha256:}" \
-    '.outgoing.id == $low and .incoming.id == $high and
+    --arg android "$ANDROID_ID" --arg androidHash "sha256:$ANDROID_SHA256" \
+    '.android.id == $android and .android.digest == $androidHash and .outgoing.id == $low and .incoming.id == $high and
      .outgoing.legs == ($lowLegs|split(",")) and .incoming.legs == ($highLegs|split(",")) and
      .outgoing.digest == $lowHash and .incoming.digest == $highHash' paired-stable.json
   exit 0
@@ -123,3 +127,6 @@ for system in mac-arm64 win-x64 win-arm64 linux-x64 linux-arm64; do
     [[ "${actual%% *}" == "$digest" ]]
   done < <(jq -r '.incoming | ., (.zip // empty) | [.name,.sha256] | @tsv' installed-receipt.json)
 done
+
+# The signing job fetches this ID and checks these bytes before it signs.
+jq -r '.android | "android_id=\(.id)\nandroid_sha256=\(.digest | ltrimstr("sha256:"))"' paired-stable.json >> "$GITHUB_OUTPUT"

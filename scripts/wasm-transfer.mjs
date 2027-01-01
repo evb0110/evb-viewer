@@ -23,7 +23,7 @@ import {
  * @typedef {import('./wasm-transfer.d.mts').ITransferFile} ITransferFile
  * @typedef {import('./wasm-transfer.d.mts').IWasmStageRecord} IWasmStageRecord
  * @typedef {{
- *   schemaVersion: number, kind: TTransferKind, commit: string, tree: string, tag: string | null, version: string | null,
+ *   schemaVersion: number, kind: TTransferKind, commit: string, tree: string, tag: null, version: null,
  *   producer: ITransferProducer, toolchain: {rustc: string, cargo: string}, recipe: typeof WASM_ARTIFACTS,
  *   abi: typeof REQUIRED_WEB_WASM_ASSETS, buildIds: Record<string, IWasmStageRecord>,
  *   files: ITransferFile[]
@@ -32,18 +32,11 @@ import {
 
 export const TRANSFER_REPOSITORY = 'evb0110/evb-viewer';
 export const BROWSER_WASM_ARCHIVE = 'browser-wasm.tar';
-export const RELEASE_SHARED_ARCHIVE = 'release-shared-build.tar';
 const MANIFEST = 'transfer-manifest.json';
 const RECEIPT = '.tmp/wasm-build-ids.json';
 export const VERIFIED_WASM_RECEIPT = '.tmp/verified-wasm-transfer.json';
-const WASM_PATHS = [...BROWSER_WASM_PUBLIC_PATHS, RECEIPT];
-const BROWSER_ONLY_WASM_PATHS = [SCAN_PRIMITIVES_SIMD_ORACLE_PATH, EVB_ML_SIMD_ORACLE_PATH];
-
-/** @param {TTransferKind} kind */
-function transferWasmPaths(kind) {
-    return kind === 'browser' ? [...WASM_PATHS, ...BROWSER_ONLY_WASM_PATHS] : WASM_PATHS;
-}
-const WORKFLOWS = { browser: 'ci.yml', release: 'release.yml' };
+const WASM_PATHS = [...BROWSER_WASM_PUBLIC_PATHS, RECEIPT, SCAN_PRIMITIVES_SIMD_ORACLE_PATH, EVB_ML_SIMD_ORACLE_PATH];
+const WORKFLOWS = { browser: 'ci.yml' };
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/u;
@@ -94,7 +87,7 @@ function validProducer(producer, kind) {
 /** @param {string} root @param {ITransferManifest} manifest */
 function assertWasmFiles(root, manifest) {
     const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
-    for (const relative of transferWasmPaths(manifest.kind)) {
+    for (const relative of WASM_PATHS) {
         if (!isDeepStrictEqual(files.get(relative), fileEntry(root, relative))) {
             throw new Error(`Missing or stale transferred WASM member: ${relative}`);
         }
@@ -150,7 +143,7 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
 
 /** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected */
 function assertManifest(manifest, expected) {
-    const { kind, commit, tree, tag, producer, recipe, abi, files } = manifest;
+    const { kind, commit, tree, producer, recipe, abi, files } = manifest;
     if (
         manifest.schemaVersion !== 1 ||
         kind !== expected.kind ||
@@ -158,13 +151,13 @@ function assertManifest(manifest, expected) {
         (expected.commits && !expected.commits.includes(commit)) ||
         !SHA.test(tree) ||
         tree !== expected.tree ||
-        tag !== expected.tag ||
-        manifest.version !== (tag?.slice(1) ?? null) ||
+        manifest.tag !== null ||
+        manifest.version !== null ||
         !validProducer(producer, kind) ||
         (expected.runId && producer.runId !== expected.runId) ||
         (expected.attempt && producer.attempt !== expected.attempt)
     ) {
-        throw new Error('Transfer manifest does not match the expected checkout, release tag or producer run');
+        throw new Error('Transfer manifest does not match the expected checkout or producer run');
     }
     if (
         !isDeepStrictEqual(recipe, WASM_ARTIFACTS) ||
@@ -177,7 +170,7 @@ function assertManifest(manifest, expected) {
     if (!Array.isArray(files)) {
         throw new Error('Transfer manifest has no file list');
     }
-    const required = new Set(transferWasmPaths(kind));
+    const required = new Set(WASM_PATHS);
     const seen = new Set();
     for (const entry of files) {
         const relative = entry.path;
@@ -201,8 +194,8 @@ function assertManifest(manifest, expected) {
     }
 }
 
-/** @param {ITransferAttestation[]} attestations @param {ITransferManifest} manifest @param {string} archiveDigest @param {string[]} [requiredSourceRefs] */
-function assertAttestedProducer(attestations, manifest, archiveDigest, requiredSourceRefs) {
+/** @param {ITransferAttestation[]} attestations @param {ITransferManifest} manifest @param {string} archiveDigest */
+function assertAttestedProducer(attestations, manifest, archiveDigest) {
     const { repository, runId, attempt } = manifest.producer;
     // The run's last job attests, so its attempt can follow the producer's
     // after "Re-run failed jobs"; it can never precede it.
@@ -217,8 +210,7 @@ function assertAttestedProducer(attestations, manifest, archiveDigest, requiredS
         const certificate = signature.certificate;
         return (
             attestedByProducerRun(certificate.runInvocationURI) &&
-            (!requiredSourceRefs || requiredSourceRefs.includes(certificate.sourceRepositoryRef ?? '')) &&
-            (manifest.kind !== 'browser' || certificate.sourceRepositoryDigest === manifest.commit) &&
+            certificate.sourceRepositoryDigest === manifest.commit &&
             statement.subject.some(({ digest }) => digest.sha256 === archiveDigest)
         );
     });
@@ -227,8 +219,8 @@ function assertAttestedProducer(attestations, manifest, archiveDigest, requiredS
     }
 }
 
-/** @param {string} root @param {string} archive @param {TTransferKind} kind @param {string | null} tag */
-export async function packWasmTransfer(root, archive, kind, tag = null) {
+/** @param {string} root @param {string} archive @param {TTransferKind} kind */
+export async function packWasmTransfer(root, archive, kind) {
     const { assertWasmAsset } =
         /** @type {{assertWasmAsset: (root: string, label: string, asset: (typeof REQUIRED_WEB_WASM_ASSETS)[number]) => Promise<unknown>}} */ (
             await import(new URL('./check-web-deploy-assets.mjs', import.meta.url).href)
@@ -237,13 +229,13 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         await assertWasmAsset(path.join(root, 'public'), 'Transfer producer', asset);
     }
     const identity = checkoutIdentity(root);
-    const files = [...transferWasmPaths(kind)].sort().map((relative) => fileEntry(root, relative));
+    const files = [...WASM_PATHS].sort().map((relative) => fileEntry(root, relative));
     const manifest = /** @type {ITransferManifest} */ ({
         schemaVersion: 1,
         kind,
         ...identity,
-        tag,
-        version: tag?.slice(1) ?? null,
+        tag: null,
+        version: null,
         producer: {
             repository: process.env.GITHUB_REPOSITORY ?? '',
             workflow: WORKFLOWS[kind],
@@ -256,7 +248,7 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         buildIds: readJson(root, RECEIPT),
         files,
     });
-    assertManifest(manifest, { kind, commits: [identity.commit], tree: identity.tree, tag });
+    assertManifest(manifest, { kind, commits: [identity.commit], tree: identity.tree });
     assertWasmFiles(root, manifest);
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-pack-'));
     try {
@@ -338,7 +330,7 @@ export async function restoreWasmTransfer({
         command(scratch, 'tar', ['-xf', archiveName, '-C', 'extracted', '--no-same-owner', '--no-same-permissions']);
         const manifest = /** @type {ITransferManifest} */ (readJson(extracted, MANIFEST));
         if (attestations) {
-            assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
+            assertAttestedProducer(attestations, manifest, archiveDigest);
         }
         assertManifest(manifest, expected);
         const paths = manifest.files.map((entry) => entry.path);

@@ -109,10 +109,10 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
         }
     });
 
-    it('fails finalization if a new candidate has no complete producer and desktop matrix', () => {
-        const gate = step('finalize', 'Require verified shared build and complete desktop matrix');
+    it('fails finalization if a new candidate has no complete desktop matrix', () => {
+        const gate = step('finalize', 'Require complete desktop matrix');
         expect(gate.if).toContain("needs.gate.outputs.public_release != 'true'");
-        expect(gate.if).toContain("(needs.desktop_packages.result != 'success' || needs.prepare_shared.result != 'success')");
+        expect(gate.if).toContain("needs.desktop_packages.result != 'success'");
         const result = spawnSync('bash', ['-c', gate.run ?? ''], { encoding: 'utf8', env });
         expect(result.status).toBe(1);
         expect(result.stdout).toContain('before publication');

@@ -80,7 +80,7 @@ a release that users can already download.
 ## Desktop app of a stable release
 
 `release.yml` publishes the native app: nine desktop files, update files,
-Android files and the shared web build. Dispatch `store-appx.yml` on main with
+and Android files. Dispatch `store-appx.yml` on main with
 a published Stable tag to package the native Store edition for x64 and arm64.
 A branch dispatch builds and checks both AppX files without uploading or installing them.
 
@@ -88,7 +88,10 @@ A branch dispatch builds and checks both AppX files without uploading or install
   `dry_run=true`, the `version` to package and optionally an
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
-  no draft or tag and writes nothing to the mirror.
+  no draft or tag and writes nothing to the mirror. It also builds the unsigned
+  Android APK and keeps it as long. A paired rehearsal attests both, and its
+  promotion signs exactly that APK. After seven days, or when one of its jobs
+  was repeated alone, start a new rehearsal.
 - Release: `pnpm release` takes the next patch, `minor` the next minor.
 - When the web apps or the extension fail after the desktop release, never run
   `pnpm release -- minor` again: it would make a new minor. The failure prints

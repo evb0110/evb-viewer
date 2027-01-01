@@ -33,12 +33,7 @@ for (const name of required) {
     assertDesktopAssetSize(name, statSync(path.join(artifactsDir, name)).size);
 }
 const androidTag = `v${version}`;
-const allowed = new Set([
-    ...required,
-    ...(common ? [] : Object.values(androidAssetNames(androidTag))),
-    'release-shared-build.tar',
-    'SHA256SUMS',
-]);
+const allowed = new Set([...required, ...(common ? [] : Object.values(androidAssetNames(androidTag))), 'SHA256SUMS']);
 const unexpected = files.filter((name) => !allowed.has(name));
 if (unexpected.length) {
     throw new Error(`Unexpected final release asset: ${unexpected.join(', ')}`);

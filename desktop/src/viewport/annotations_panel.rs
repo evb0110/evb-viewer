@@ -587,45 +587,49 @@ impl Viewer {
         };
 
         column
-            .element()
+            .band(&theme, ui::panel::Divider::Top, |inner| {
+                inner
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+                    .pt(px(tokens::SPACE_3XL * scale))
+                    .pb(px(tokens::SPACE_SM * scale))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(heading.clone()),
+                    )
+                    .child(
+                        crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
+                            .debug_selector(|| "annotation-inspector-body".into())
+                            .flex_1()
+                            .pt(crate::ui::focus_ring_bleed(scale))
+                            .child(
+                                div()
+                                    .debug_selector(|| "annotation-inspector-content".into())
+                                    .child(body),
+                            ),
+                    )
+            })
             .id("annotation-inspector-region")
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
-            .aria_label(heading.clone())
+            .aria_label(heading)
             .flex_basis(px(INSPECTOR_HEIGHT * scale))
             .flex_shrink_1()
             .min_h(px(68. * scale))
             .flex()
             .flex_col()
-            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
-            .pt(px(tokens::SPACE_3XL * scale))
-            .pb(px(tokens::SPACE_SM * scale))
-            .border_t_1()
-            .border_color(theme.border)
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && viewer.cancel_tool_sliders(window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(heading),
-            )
-            .child(
-                crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
-                    .debug_selector(|| "annotation-inspector-body".into())
-                    .flex_1()
-                    .pt(crate::ui::focus_ring_bleed(scale))
-                    .child(
-                        div()
-                            .debug_selector(|| "annotation-inspector-content".into())
-                            .child(body),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -3255,6 +3259,42 @@ mod tests {
             custom.right() <= inspector.right() + px(1.0),
             "5th/custom swatch clipped past narrow overlay inspector: custom={custom:?}, inspector={inspector:?}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn wide_annotations_panel_separators_span_full_list_width(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("annotations-wide-separators", cx);
+        cx.simulate_resize(size(px(1960.0), px(900.0)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.sidebar_width = 1000.0;
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let list = cx
+            .debug_bounds("annotations-list-slot")
+            .expect("annotations-list-slot");
+        let above = cx.debug_bounds("notes-toolbar").expect("notes-toolbar");
+        let below = cx
+            .debug_bounds("annotation-inspector")
+            .expect("annotation-inspector");
+        let filter = cx
+            .debug_bounds("notes-filter-slot")
+            .expect("notes-filter-slot");
+        let body = cx
+            .debug_bounds("annotation-inspector-body")
+            .expect("annotation-inspector-body");
+
+        assert!(list.size.width > px(800.0), "wide sidebar list: {list:?}");
+        assert_eq!((above.left(), above.right()), (list.left(), list.right()));
+        assert_eq!((below.left(), below.right()), (list.left(), list.right()));
+        assert!(filter.right() <= list.left() + px(400.0));
+        assert!(body.right() <= list.left() + px(400.0));
         let _ = fs::remove_dir_all(dir);
     }
 }
