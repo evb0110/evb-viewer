@@ -8,6 +8,7 @@ import {
     createTextLayerRangesForSearchOccurrence,
     createTextLayerRangesForUniqueLiteralSearchTarget,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import { normalizeSearchText } from '@pdf-core';
 import { resolveBookmarkDestinationTarget } from '@app/utils/pdfOutlineHelpers';
 
 export interface IResolvedPdfNavigationTarget {
@@ -25,7 +26,7 @@ interface IClientRectBox {
 }
 
 function normalizeComparableSearchText(value: string, matchCase: boolean) {
-    const normalized = value.normalize('NFC').replace(/\p{White_Space}+/gu, ' ');
+    const normalized = normalizeSearchText(value).replace(/\p{White_Space}+/gu, ' ');
     return matchCase ? normalized : normalized.toLocaleLowerCase();
 }
 
