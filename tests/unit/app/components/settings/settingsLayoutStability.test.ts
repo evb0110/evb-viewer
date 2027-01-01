@@ -171,9 +171,9 @@ describe('UI-65 Updates keeps a two-row layout in every phase', () => {
         ['idle', { phase: 'idle' }, false, ['settings.checkForUpdates']],
         ['checking', { phase: 'checking' }, true, ['updates.checkingAction']],
         ['no-update', { phase: 'no-update' }, false, ['settings.checkForUpdates']],
-        ['available', { phase: 'available' }, false, ['updates.downloadAction', 'updates.skipAction']],
+        ['available', { phase: 'available' }, false, ['updates.downloadAction', 'settings.checkForUpdates']],
         ['downloading', { phase: 'downloading', percent: 40 }, false, []],
-        ['downloaded', { phase: 'downloaded' }, false, ['updates.installAction', 'updates.skipAction']],
+        ['downloaded', { phase: 'downloaded' }, false, ['updates.installAction', 'settings.checkForUpdates']],
         ['installing', { phase: 'installing' }, false, []],
     ])('renders the status line and the action row while %s', (_phase, patch, isCheckInProgress, actions) => {
         const host = mount(SettingsUpdatesPanel, { status: { ...base, ...patch }, isCheckInProgress });

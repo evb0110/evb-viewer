@@ -17,6 +17,29 @@ pub(super) fn identity() -> Identity {
     }
 }
 
+struct TestClient {
+    cancel: Cancel,
+    identity: Identity,
+}
+
+impl TestClient {
+    fn new() -> Self {
+        Self {
+            cancel: Cancel::default(),
+            identity: identity(),
+        }
+    }
+
+    fn context<'a>(&'a self, workspace: &'a dyn Workspace, caller: Caller) -> Context<'a> {
+        Context {
+            identity: &self.identity,
+            caller,
+            workspace,
+            cancel: &self.cancel,
+        }
+    }
+}
+
 fn call(cx: &Context, method: &str, params: Value) -> Value {
     process(
         &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
@@ -103,12 +126,8 @@ fn page_capture_accepts_reads_and_legacy_runs() {
 #[test]
 fn described_examples_supply_the_required_positions_labels_and_target() {
     let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r1")]);
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let example = |id: &str| {
         tool(
             &cx,
@@ -163,12 +182,8 @@ fn described_examples_supply_the_required_positions_labels_and_target() {
 #[test]
 fn action_corrections_preserve_legacy_targets_and_require_ambiguous_ones_to_be_fixed() {
     let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r2")]);
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     for alias in ["args", "params", "arguments"] {
         let result = tool(
             &cx,
@@ -402,14 +417,8 @@ fn strict_contract_matches_typescript_and_discovery_is_compact() {
 #[test]
 fn malformed_requests_get_the_typescript_errors() {
     let fake = Fake::new(vec![]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     assert_eq!(process(&json!([1]), &cx).unwrap()["error"]["code"], -32600);
     assert_eq!(
         process(&json!({"id": 1}), &cx).unwrap()["error"]["code"],
@@ -493,14 +502,8 @@ fn external_callers_see_the_window_and_navigate_by_page() {
         tab("tab-a", "a.pdf", "r1"),
         tab("tab-b", "b.pdf", "r1"),
     ]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let docs = tool(&cx, "evb_viewer_open_documents", json!({}))["structuredContent"].clone();
     assert_eq!(docs["documentCount"], 2);
     assert_eq!(docs["activeDocument"]["fileName"], "a.pdf");
@@ -579,12 +582,8 @@ fn an_admitted_write_cannot_follow_the_session_to_a_new_turn() {
     let first = bound(&scopes, guard.clone());
     let token = scopes.issue(&first.session).unwrap();
     let request = || Caller::Internal(scopes.authenticate(&token).unwrap());
-    let cx = Context {
-        identity: &identity(),
-        caller: request(),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, request());
     scopes.unbind(&first.session, first.turn);
     bound(&scopes, guard);
     let write = json!({"id":"annotation.create_note_at_point","input":{"pageX":0.5,"pageY":0.5}});
@@ -606,17 +605,11 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
         tab("tab-a", "a.pdf", "r1"),
         tab("tab-b", "b.pdf", "r1"),
     ]);
-    let cancel = Cancel::default();
-    let id = identity();
+    let client = TestClient::new();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let binding = bound(&scopes, guard);
-    let cx = Context {
-        identity: &id,
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     // The user brings tab B to the front; the turn still sees only A.
     fake.view.lock().unwrap().active_tab = Some("tab-b".into());
     let snapshot = tool(&cx, "evb_workspace_snapshot", json!({}))["structuredContent"].clone();
@@ -809,17 +802,11 @@ fn go_to_page_without_a_tab_moves_only_the_linked_view_it_was_planned_for() {
 #[test]
 fn a_late_effect_after_the_user_switches_documents_is_denied() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
+    let client = TestClient::new();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let binding = bound(&scopes, guard);
-    let cx = Context {
-        identity: &id,
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     // Planned against a.pdf; the user opens another book in the tab before it lands.
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
         let a = view.tabs.iter_mut().find(|t| t.tab_id == "tab-a").unwrap();
@@ -859,17 +846,11 @@ fn a_late_effect_after_the_user_switches_documents_is_denied() {
 #[test]
 fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
+    let client = TestClient::new();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let binding = bound(&scopes, guard);
-    let cx = Context {
-        identity: &id,
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     let saved = tool(&cx, "evb_run_action", json!({"id": "file.save"}));
     assert_eq!(saved["structuredContent"]["saved"], true, "{saved}");
     // The user edits: the turn reads the document as it is now.
@@ -903,12 +884,8 @@ fn a_document_read_finishing_after_its_turn_returns_no_text() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let scopes = Scopes::default();
     let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
         scopes.unbind(&binding.session, binding.turn);
     }));
@@ -941,17 +918,11 @@ fn a_cancelled_request_applies_nothing() {
 #[test]
 fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
+    let client = TestClient::new();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let binding = bound(&scopes, guard);
-    let cx = Context {
-        identity: &id,
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     // Every server tool that is not an assistant tool, as --disallowedTools names them.
     for name in crate::assistant::providers::claude::disallowed_tools() {
         let tool_name = name.trim_start_matches("mcp__evb__");
@@ -997,14 +968,8 @@ pub(super) fn applied_actions(fake: &Fake) -> Vec<(String, Value, bool)> {
 #[test]
 fn every_capability_this_build_runs_is_advertised_available() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let listed = tool(&cx, "evb_list_capabilities", json!({}));
     let capabilities = listed["structuredContent"]["capabilities"]
         .as_array()
@@ -1027,14 +992,8 @@ fn view_capabilities_run_in_their_tab_with_their_input_and_dry_runs_change_nothi
         tab("tab-a", "a.pdf", "r1"),
         tab("tab-b", "b.pdf", "r1"),
     ]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let update = json!({"path": [0], "title": "Chapter 1", "revision": 7});
     let done = tool(
         &cx,
@@ -1081,17 +1040,11 @@ fn view_capabilities_run_in_their_tab_with_their_input_and_dry_runs_change_nothi
 #[test]
 fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
+    let client = TestClient::new();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let binding = bound(&scopes, guard);
-    let cx = Context {
-        identity: &id,
-        caller: Caller::Internal(Turn::of(&scopes, &binding)),
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let cx = client.context(&fake, Caller::Internal(Turn::of(&scopes, &binding)));
     let created = tool(
         &cx,
         "evb_run_action",
@@ -1158,12 +1111,8 @@ fn reads_keep_picture_identity_without_advertising_a_pdf_file() {
         let mut source = tab("a", name, "r1");
         source.picture_source = picture;
         let fake = Fake::new(vec![source]);
-        let cx = Context {
-            identity: &identity(),
-            caller: Caller::External,
-            workspace: &fake,
-            cancel: &Cancel::default(),
-        };
+        let client = TestClient::new();
+        let cx = client.context(&fake, Caller::External);
         for (tool_name, args) in [
             ("evb_inspect_document_text", json!({})),
             ("evb_search_document", json!({"query":"page"})),
@@ -1183,14 +1132,8 @@ fn reads_keep_picture_identity_without_advertising_a_pdf_file() {
 #[test]
 fn document_resources_read_through_the_view_and_inspect_text_reports_coverage() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let toc = call(
         &cx,
         "resources/read",
@@ -1223,14 +1166,8 @@ fn a_text_markup_is_placed_over_the_quads_of_its_match() {
     let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
     *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
     fake.page_texts.lock().unwrap().insert(2, "office".into());
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let missing = tool(
         &cx,
         "evb_run_action",
@@ -1269,12 +1206,8 @@ fn text_markup_uses_the_tab_it_read_even_if_the_active_tab_changes() {
                 view.tabs.remove(0);
             }
         }));
-        let cx = Context {
-            identity: &identity(),
-            caller: Caller::External,
-            workspace: &fake,
-            cancel: &Cancel::default(),
-        };
+        let client = TestClient::new();
+        let cx = client.context(&fake, Caller::External);
         let result = tool(
             &cx,
             "evb_run_action",
@@ -1305,14 +1238,8 @@ fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars
         .lock()
         .unwrap()
         .insert(2, "   \n\nhello".into());
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let res = tool(
         &cx,
         "evb_read_document_pages",
@@ -1365,14 +1292,8 @@ fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars
 #[test]
 fn page_resource_refuses_pages_outside_the_document() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
 
     let last = call(
         &cx,
@@ -1410,14 +1331,8 @@ fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
         .collect::<Vec<_>>()
         .join(" ");
     fake.page_texts.lock().unwrap().insert(1, many_hits);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
 
     // Default limit is 25; regex is supported and returns structured hit fields.
     let default_res = tool(
@@ -1490,14 +1405,8 @@ fn read_pages_and_search_paginate_completely_with_offsets() {
         .lock()
         .unwrap()
         .insert(2, "hit-1 hit-2 hit-3 hit-4 hit-5".into());
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
 
     // Page text continuation with charOffset reconstructs full multibyte page verbatim.
     let mut assembled = String::new();
@@ -1643,14 +1552,8 @@ fn unreadable_and_incomplete_pages_report_honest_search_and_read_status() {
         .unwrap()
         .insert(4, "partial math".into());
     fake.incomplete_pages.lock().unwrap().insert(4);
-    let cancel = Cancel::default();
-    let id = identity();
-    let cx = Context {
-        identity: &id,
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &cancel,
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
 
     let search = tool(
         &cx,
@@ -1781,12 +1684,8 @@ fn printed_bookmarks_check_the_heading_on_preview_and_write() {
         (14, "3. Tídal Tables".into()),
         (21, "FIE-LD NOTES".into()),
     ]);
-    let cx = Context {
-        identity: &identity(),
-        caller: internal(&scopes, &binding.session),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, internal(&scopes, &binding.session));
     let apply = |id: &str, items: Value| {
         tool(
             &cx,
@@ -1850,12 +1749,8 @@ fn reject_child(child: Value) {
         json!({"title":"P","pageIndex":0,"items":[{"title":"C","pageIndex":2,"items":[{"title":"G","pageIndex":3,"items":[]}]}]}),
     ];
     *fake.bookmarks.lock().unwrap() = items.clone();
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let before = fake.view.lock().unwrap().clone();
     let update = |child: Value| {
         tool(
@@ -1893,12 +1788,8 @@ fn scoped_bookmark_depth_requires_the_current_parent_revision() {
     let stale = bookmarks::revision(&items);
     items.swap(0, 1);
     *fake.bookmarks.lock().unwrap() = items.clone();
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let style = |input: Value| {
         tool(
             &cx,
@@ -1970,12 +1861,8 @@ fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
     ] {
         let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
         *fake.bookmarks.lock().unwrap() = items.clone();
-        let cx = Context {
-            identity: &identity(),
-            caller: Caller::External,
-            workspace: &fake,
-            cancel: &Cancel::default(),
-        };
+        let client = TestClient::new();
+        let cx = client.context(&fake, Caller::External);
         let before = fake.view.lock().unwrap().clone();
         let result = tool(&cx, "evb_run_action", json!({"id":id,"input":input}));
         assert_eq!(*fake.bookmarks.lock().unwrap(), items);
@@ -2000,12 +1887,8 @@ fn refused_markup(input: Value, expected: &str) {
     let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
     *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
     fake.page_texts.lock().unwrap().insert(1, "office".into());
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let before = fake.view.lock().unwrap().clone();
     let result = tool(
         &cx,
@@ -2021,12 +1904,8 @@ fn refused_markup(input: Value, expected: &str) {
 #[test]
 fn external_page_and_occurrence_are_positive_whole_numbers() {
     let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     for n in [json!(2.7), json!(0), json!(-3), json!("2.7")] {
         for (name, args) in [
             ("evb_go_to_page", json!({"page":n})),
@@ -2115,12 +1994,8 @@ fn external_markup_refuses_positions_from_before_a_page_removal() {
     after.tabs[0].total_pages = Some(3);
     let changed = after.clone();
     *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| *view = changed));
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let result = tool(
         &cx,
         "evb_run_action",
@@ -2135,12 +2010,8 @@ fn external_markup_refuses_positions_from_before_a_page_removal() {
 #[test]
 fn external_read_and_search_refuse_invalid_scopes_before_serving_pages() {
     let fake = Fake::new(vec![tab("a", "sample.pdf", "before")]);
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     for name in ["evb_read_document_pages", "evb_search_document"] {
         let call = |mut input: Value| {
             if name == "evb_search_document" {
@@ -2183,12 +2054,8 @@ fn external_aliases_must_agree_before_changing_the_document() {
         refused_markup(input, "conflicts");
     }
     let fake = Fake::new(vec![tab("a", "one.pdf", "r1"), tab("b", "two.pdf", "r2")]);
-    let cx = Context {
-        identity: &identity(),
-        caller: Caller::External,
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
     let before = fake.view.lock().unwrap().clone();
     for call in [
         json!({"id":"view.go_to_page","tabId":"a","input":{"tabId":"b","page":2}}),
@@ -2217,12 +2084,8 @@ fn stop_save_markup_cannot_borrow_the_following_turn() {
     fake.page_texts.lock().unwrap().insert(2, "office".into());
     let scopes = Scopes::default();
     let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
-    let cx = Context {
-        identity: &identity(),
-        caller: internal(&scopes, "chat-a"),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, internal(&scopes, "chat-a"));
     *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
         scopes.unbind("chat-a", binding.turn);
         bound(&scopes, binding.guard);
@@ -2242,12 +2105,8 @@ fn stop_save_read_cannot_return_after_stop() {
     let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
     let scopes = Scopes::default();
     let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
-    let cx = Context {
-        identity: &identity(),
-        caller: internal(&scopes, "chat-a"),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, internal(&scopes, "chat-a"));
     *fake.interleave.lock().unwrap() =
         Some(Box::new(move |_| scopes.unbind("chat-a", binding.turn)));
     let result = tool(&cx, "evb_read_action", json!({"id":"annotation.list"}));
@@ -2279,12 +2138,8 @@ fn save_after_switch(linked: bool) {
     let fake = Fake::new(vec![left, right]);
     let scopes = Scopes::default();
     bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
-    let cx = Context {
-        identity: &identity(),
-        caller: internal(&scopes, "chat-a"),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, internal(&scopes, "chat-a"));
     *fake.interleave.lock().unwrap() =
         Some(Box::new(|view| view.active_tab = Some("right".into())));
     let result = tool(&cx, "evb_run_action", json!({"id":"file.save"}));
@@ -2310,12 +2165,8 @@ fn receipt_markup_cannot_borrow_a_concurrent_writes_revision() {
     fake.page_texts.lock().unwrap().insert(2, "office".into());
     let scopes = Scopes::default();
     let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
-    let cx = Context {
-        identity: &identity(),
-        caller: internal(&scopes, "chat-a"),
-        workspace: &fake,
-        cancel: &Cancel::default(),
-    };
+    let client = TestClient::new();
+    let cx = client.context(&fake, internal(&scopes, "chat-a"));
     *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| {
         view.tabs[0].content = Some("other-write".into());
         assert!(Turn::of(&scopes, &binding).adopt(&binding, &view.tabs[0].guard()));

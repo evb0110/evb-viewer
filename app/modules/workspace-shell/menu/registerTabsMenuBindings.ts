@@ -4,7 +4,6 @@ import type { TPaneDirection } from '@contracts/editorPanes';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type { IDocumentsMenuCapability } from '@contracts/electronApiDocuments';
 import type { ISettingsCapability } from '@contracts/settingsPlatformFeature';
-import type { IUpdatesCapability } from '@contracts/updatesPlatformFeature';
 import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
 import { isMacClientPlatform } from '@app/utils/clientPlatform';
@@ -60,7 +59,6 @@ const WORKSPACE_MENU_COMMANDS: ReadonlyArray<readonly [string, keyof IWorkspaceE
 export interface ITabsMenuBindingApi {
     documentMenu: IDocumentsMenuCapability;
     settings: ISettingsCapability;
-    updates?: IUpdatesCapability | undefined;
     djvu: IDjvuCapability;
     windowTabs: IWindowTabsCapability;
 }
@@ -76,7 +74,6 @@ export interface ITabsMenuBindingDeps {
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
     clearRecentFiles: () => Promise<void>;
     loadRecentFiles: () => Promise<void>;
-    checkForUpdates: () => Promise<void> | void;
     /** The View menu's New Pane Right/Down: an empty pane (Split is the tab menu's linked view). */
     openNewPane: (direction: TPaneDirection) => Promise<void> | void;
     /** The View menu's Maximize Pane: the active pane alone, or every pane again. */
@@ -284,9 +281,6 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         }),
         documentMenu?.onMenuNewWhiteboard?.(() => {
             runMenuAction('new-whiteboard', () => deps.openNewWhiteboard());
-        }),
-        api.updates?.onMenuCheckForUpdates?.(() => {
-            runMenuAction('check-for-updates', () => deps.checkForUpdates());
         }),
         api.windowTabs?.onMenuNewTab?.(() => {
             runMenuAction('new-tab', () => deps.createTab());

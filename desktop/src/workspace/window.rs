@@ -2781,7 +2781,7 @@ impl WorkspaceWindow {
         (has_rested_document, has_other_notice_or_dialog)
     }
 
-    fn has_dialog(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn has_dialog(&self, window: &Window, cx: &App) -> bool {
         self.tabs
             .values()
             .any(|viewer| viewer.read(cx).modal_open(cx))

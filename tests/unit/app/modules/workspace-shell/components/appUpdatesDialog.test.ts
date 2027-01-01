@@ -339,7 +339,6 @@ describe('useAppShellUpdatesDialog toasts', () => {
             failure: null,
         });
         const updatesDialogVersion = ref<string | null>('2.0.0');
-        const checkForUpdates = vi.fn(async () => {});
         const downloadUpdate = vi.fn(async () => {});
         const installUpdateNow = vi.fn(async () => {});
         const scope = effectScope();
@@ -349,7 +348,6 @@ describe('useAppShellUpdatesDialog toasts', () => {
             useAppShellUpdatesDialog({
                 updatesStatus,
                 updatesDialog,
-                checkForUpdates,
                 updatesDialogVersion: updatesDialogVersion as never,
                 closeUpdatesDialog: () => {
                     updatesDialog.value = {
@@ -359,7 +357,6 @@ describe('useAppShellUpdatesDialog toasts', () => {
                 },
                 deferUpdate: async () => {},
                 downloadUpdate,
-                skipUpdateVersion: async () => {},
                 installUpdateNow,
             }),
         );
@@ -369,7 +366,6 @@ describe('useAppShellUpdatesDialog toasts', () => {
         expect(availableToast?.actions?.[0]?.label).toBe('updates.downloadAction');
         availableToast?.actions?.[0]?.onClick();
         expect(downloadUpdate).toHaveBeenCalledTimes(1);
-        expect(checkForUpdates).not.toHaveBeenCalled();
 
         updatesStatus.value = {
             phase: 'downloading',

@@ -216,6 +216,7 @@ struct MockUpdates {
     obstacle: Option<Blocked>,
     way: Way,
     performed: Vec<Command>,
+    idle: Option<f64>,
 }
 
 enum Source {
@@ -270,6 +271,9 @@ enum Notice {
 
 struct Owner {
     notice: Notice,
+    waiting: Option<gpui::Task<()>>,
+    attempted: Option<ReleaseTag>,
+    background: bool,
     source: Source,
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
@@ -374,6 +378,28 @@ impl Owner {
             )
     }
 
+    fn automatic_restart(&self) -> Option<bool> {
+        (self.check_origin == Origin::Auto).then_some(self.background)
+    }
+
+    fn idle_seconds(&self) -> Option<f64> {
+        #[cfg(test)]
+        if let Source::Mock(mock) = &self.source {
+            return mock.idle;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "CoreGraphics", kind = "framework")]
+            unsafe extern "C" {
+                fn CGEventSourceSecondsSinceLastEventType(source: i32, event: u32) -> f64;
+            }
+            // SAFETY: combined session state, any input event. No event tap.
+            Some(unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) })
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     fn accepts_mutations(&self) -> bool {
         if self.health == LaunchHealth::Quit {
             return false;
@@ -400,6 +426,7 @@ impl Owner {
 
     fn dismiss_offer(&mut self) {
         self.notice = Notice::Off;
+        self.waiting = None;
         match &mut self.source {
             Source::Live(updates) => updates.dismiss_offer(),
             #[cfg(test)]
@@ -666,6 +693,12 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     let check_now = updates.startup_report().is_some_and(wants_check) || updates.has_own_copy();
     let mut owner = Owner {
         notice: Notice::Off,
+        waiting: None,
+        background: false,
+        attempted: updates
+            .startup_report()
+            .and_then(|r| r.legacy.as_ref())
+            .and_then(|l| ReleaseTag::parse_version(&l.marker.pending_version)),
         source: Source::Live(updates),
         check_origin: Origin::Auto,
         check_result: None,
@@ -726,6 +759,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                         _ => false,
                     }
                 {
+                    if owner.waiting.is_some() && owner.notice == Notice::Off {
+                        cx.global_mut::<Owner>().notice = Notice::Pending;
+                    }
                     check(Origin::Auto, cx);
                 }
                 true
@@ -1565,6 +1601,7 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
+    owner.waiting = None;
     if origin != Origin::Auto || skipped {
         owner.notice = Notice::Off;
     } else if owner.notice == Notice::Off && matches!(event, Event::Available | Event::Ready) {
@@ -1596,6 +1633,7 @@ fn handle_event(
             };
             if owner.automatic(&offered) {
                 let follow = installing
+                    && origin != Origin::Auto
                     && version.as_deref().is_some_and(|previous| {
                         !successor(Identity::THIS_BUILD, previous)
                             && ReleaseTag::parse_version(&offered)
@@ -1618,6 +1656,22 @@ fn handle_event(
             {
                 perform(Command::Install, cx);
                 cx.global_mut::<Owner>().check_origin = Origin::Continue;
+            } else if !skipped
+                && let StateSummary::Ready { version } = state
+                && owner.automatic(&version)
+                && owner.idle_seconds().is_some()
+                && ReleaseTag::parse_version(&version) > owner.attempted
+            {
+                owner.notice = Notice::Off;
+                let wait = cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(60))
+                            .await;
+                        cx.update(restart_when_idle);
+                    }
+                });
+                cx.global_mut::<Owner>().waiting = Some(wait);
             }
         }
         Event::Refused(_) if download && origin == Origin::Auto => {
@@ -1822,6 +1876,9 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
+    if command == Command::Install {
+        cx.global_mut::<Owner>().check_origin = Origin::Manual;
+    }
     if command == Command::Check
         && matches!(cx.global::<Owner>().summary(), StateSummary::RateLimited(_))
     {
@@ -1976,10 +2033,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 run(job, cx);
             }
         }
-        Command::Install => {
-            cx.global_mut::<Owner>().check_origin = Origin::Manual;
-            begin_install(cx);
-        }
+        Command::Install => begin_install(cx),
         Command::Cancel => {
             let owner = cx.global_mut::<Owner>();
             if let Some(updates) = owner.source.live_mut() {
@@ -2106,11 +2160,9 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
             if owner.recheck_choice || (committed && next == Some(Command::Check)) {
                 choice_changed(cx);
             } else if committed && next == Some(Command::Install) {
-                let continuing = owner.check_origin == Origin::Continue;
+                let origin = owner.check_origin;
                 perform_shown(Command::Install, &shown, cx);
-                if continuing {
-                    cx.global_mut::<Owner>().check_origin = Origin::Continue;
-                }
+                cx.global_mut::<Owner>().check_origin = origin;
             } else if committed {
                 cx.global_mut::<Owner>().dismiss_offer();
             } else {
@@ -2170,6 +2222,23 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
+fn restart_when_idle(cx: &mut App) {
+    const QUIET_SECONDS: f64 = 300.;
+    let owner = cx.global::<Owner>();
+    if owner.health == LaunchHealth::Page
+        && matches!(owner.summary(), StateSummary::Ready { .. })
+        && Command::Install.enabled(cx)
+        && owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS)
+        && workspace_settled(cx)
+        && let Some(background) = session::idle_restart_background(cx)
+    {
+        perform(Command::Install, cx);
+        let owner = cx.global_mut::<Owner>();
+        owner.check_origin = Origin::Auto;
+        owner.background = background;
+    }
+}
+
 fn begin_install(cx: &mut App) {
     let ticket = {
         let owner = cx.global_mut::<Owner>();
@@ -2200,7 +2269,7 @@ fn begin_install(cx: &mut App) {
 }
 
 fn finish_preservation(
-    ticket: updates::PreservationTicket,
+    mut ticket: updates::PreservationTicket,
     written: Result<(), &'static str>,
     cx: &mut App,
 ) {
@@ -2211,16 +2280,24 @@ fn finish_preservation(
         Ok(()) => Err(session::restart_hold_key(cx)),
     };
     let owner = cx.global_mut::<Owner>();
+    let automatic = owner.automatic_restart();
     let Some(updates) = owner.source.live_mut() else {
         return;
     };
+    ticket.automatic = automatic;
     match updates.preservation_finished(ticket, result) {
         InstallStep::Stale => return,
         InstallStep::Held => {
             session::clear_update_restart(cx);
-            session::present_restart_held(cx);
+            if automatic.is_none() {
+                session::present_restart_held(cx);
+            }
         }
         InstallStep::Recheck(job) => {
+            owner.waiting = None;
+            if let State::Rechecking(tag) = updates.state() {
+                owner.attempted = Some(tag.clone());
+            }
             session::seal_for_update_restart(cx);
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {
@@ -2410,7 +2487,11 @@ pub(crate) mod test_support {
     pub(crate) fn install_mock(state: StateSummary, cx: &mut App) {
         cx.set_global(Owner {
             notice: Notice::Off,
+            waiting: None,
+            background: false,
+            attempted: None,
             source: Source::Mock(MockUpdates {
+                idle: None,
                 native_build: None,
                 state,
                 obstacle: None,
@@ -2434,6 +2515,18 @@ pub(crate) mod test_support {
             engine_failed: false,
             painted: false,
         });
+    }
+
+    pub(crate) fn idle(seconds: f64, tried: &str, cx: &mut App) {
+        let owner = cx.global_mut::<Owner>();
+        if let Source::Mock(mock) = &mut owner.source {
+            mock.idle = Some(seconds);
+        }
+        owner.attempted = ReleaseTag::parse_version(tried);
+    }
+
+    pub(crate) fn background(cx: &App) -> Option<bool> {
+        cx.global::<Owner>().automatic_restart()
     }
 
     pub(crate) fn native_build(nightly: bool, cx: &mut App) {

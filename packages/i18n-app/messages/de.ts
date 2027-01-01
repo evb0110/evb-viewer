@@ -2781,8 +2781,6 @@ export default {
             'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         installFailed:
             'Das Update konnte nicht installiert werden, Ihre aktuelle Version funktioniert aber weiter. Suchen Sie nach Updates und versuchen Sie es erneut. Klappt es wieder nicht, installieren Sie die Version selbst von der Website.',
-        installNotConfirmed:
-            'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',
         installPasswordReason: 'Zum Aktualisieren von {name} wird das Administratorpasswort benötigt.',

@@ -14,7 +14,6 @@
                 @keyup.stop
             />
             <span
-                v-show="comments.length > 0 || normalizedQuery"
                 class="notes-count"
                 role="status"
                 >({{ filteredComments.length }})</span

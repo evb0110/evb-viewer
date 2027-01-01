@@ -43,7 +43,6 @@
                 <span class="status-bar-zoom-value">{{ zoomLabel }}</span>
             </span>
             <AppTooltip
-                v-if="saveState !== 'idle'"
                 :text="saveDotTooltip"
                 :delay-duration="800"
             >
@@ -61,7 +60,11 @@
                         :class="{ 'app-spin': saveState === 'saving' }"
                         aria-hidden="true"
                     />
-                    <span class="status-save-label">{{ saveState === 'clean' ? t('status.saved') : saveDotAriaLabel }}</span>
+                    <span
+                        v-if="saveState !== 'idle'"
+                        class="status-save-label"
+                        >{{ saveState === 'clean' ? t('status.saved') : saveDotAriaLabel }}</span
+                    >
                 </button>
             </AppTooltip>
         </div>
@@ -73,11 +76,12 @@ import { ZOOM } from '@app/constants/pdfLayout';
 import type { TSaveDotState } from '@app/types/workspaceExpose';
 
 const saveIcons = {
+    idle: 'i-ph-floppy-disk',
     clean: 'i-ph-check',
     dirty: 'i-ph-floppy-disk',
     failed: 'i-ph-warning-circle',
     saving: 'i-ph-circle-notch',
-} as const satisfies Readonly<Record<Exclude<TSaveDotState, 'idle'>, string>>;
+} as const satisfies Readonly<Record<TSaveDotState, string>>;
 
 defineProps<{
     filePath: string;
@@ -258,6 +262,10 @@ function onSave() {
 
 .status-save-dot-button.is-actionable:hover {
     background: var(--app-chrome-hover);
+}
+
+.status-save-dot-button.is-idle {
+    opacity: var(--app-opacity-disabled);
 }
 
 .status-save-dot-button.is-failed {

@@ -99,6 +99,7 @@ describe('Start tab Settings presentation', () => {
             return host.querySelector<HTMLElement>('.start-tool-page .tool-page-body')!;
         }
 
+        expect(host.querySelector<HTMLButtonElement>('.recent-clear')?.disabled).toBe(true);
         clickRail('toolbar.settings');
         await nextTick();
         await vi.dynamicImportSettled();
