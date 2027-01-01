@@ -52,7 +52,6 @@ function savedResult(): IPdfOptimizeResult {
 function installDocumentFiles(files: Record<string, unknown>) {
     setBrowserPlatformApi(
         createPlatformApiFixture({
-            backend: 'browser',
             overrides: { documentFiles: files },
         }),
     );
@@ -217,7 +216,6 @@ describe('optimized copy adoption', () => {
         const workingPath = requireDocumentRef('browser://documents/work.pdf');
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: {
                     documentWorkingCopy: {
                         createWorkingCopyFromPath: vi.fn(async () => {

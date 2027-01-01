@@ -224,7 +224,6 @@ describe('DjvuConvertDialog', () => {
         const pageSizes = Promise.withResolvers<IDjvuPageSize[]>();
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: { djvu: { getInfo: () => info.promise, getPageSizes: () => pageSizes.promise } },
             }),
         );
@@ -287,7 +286,6 @@ describe('DjvuConvertDialog', () => {
         const getPageSizes = vi.fn<() => Promise<IDjvuPageSize[]>>().mockResolvedValue([]);
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: { djvu: { getInfo, getPageSizes } },
             }),
         );

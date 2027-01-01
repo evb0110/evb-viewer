@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { _android as android } from 'playwright';
+import { attachAndroidWebViewPage } from './shellSmoke.mjs';
 
 /** @param {import('playwright').Page} page */
 export async function captureDocumentPages(page) {
@@ -69,7 +70,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         const emulator = devices.find((candidate) => candidate.serial() === serial);
         assert.ok(emulator, 'Camera emulator was not found');
         const webview = await emulator.webView({ pkg: 'com.evbviewer.app' }, { timeout: 90_000 });
-        const page = await webview.page();
+        const page = await attachAndroidWebViewPage(webview, serial, 60_000);
         assert.equal(new URL(page.url()).origin, 'https://localhost');
         console.log('Virtual camera pages previewed in Scan Cleanup:', await captureDocumentPages(page));
     } finally {

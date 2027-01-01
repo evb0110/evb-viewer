@@ -1,10 +1,5 @@
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
-
-const SCRATCH = 'scratch';
-
-async function scratchDirectory() {
-    return (await navigator.storage.getDirectory()).getDirectoryHandle(SCRATCH, { create: true });
-}
+import { encodeBase64, readScratchFileState, resetScratchDirectory, SCRATCH, scratchDirectory } from './acceptanceHelpers';
 
 async function fixture(name: string) {
     const response = await fetch(`/fixtures/${name}`);
@@ -14,46 +9,12 @@ async function fixture(name: string) {
     return new Uint8Array(await response.arrayBuffer());
 }
 
-function toBase64(bytes: Uint8Array) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return btoa(binary);
-}
-
 async function storeFile(name: string) {
     return (await (await scratchDirectory()).getFileHandle(name)).getFile();
 }
 
-/** Whether another context may open the file: a held sync access handle refuses a writable. */
-async function isUnlocked(name: string) {
-    const handle = await (await scratchDirectory()).getFileHandle(name);
-    try {
-        const writable = await handle.createWritable({ keepExistingData: true });
-        await writable.abort();
-        return true;
-    } catch (error) {
-        return `${(error as Error).name}: ${(error as Error).message}`;
-    }
-}
-
-/** The store file's size and whether it is free, or null for a file the combine never created. */
-async function storeFileState(name: string) {
-    const exists = await (
-        await scratchDirectory()
-    )
-        .getFileHandle(name)
-        .then(() => true)
-        .catch(() => false);
-    return exists ? { size: (await storeFile(name)).size, unlocked: await isUnlocked(name) } : null;
-}
-
 Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
-    async reset() {
-        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, { recursive: true }).catch(() => undefined);
-        await scratchDirectory();
-    },
+    reset: resetScratchDirectory,
     async combineFixtures(names: string[], output: string) {
         const inputs = await Promise.all(names.map(async (name) => new Blob([await fixture(name)])));
         const progress: Array<[number, number]> = [];
@@ -66,11 +27,11 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             return {
                 pageCount: result.report.pageCount,
                 progress,
-                output: await storeFileState(output),
-                base64: toBase64(new Uint8Array(await file.arrayBuffer())),
+                output: await readScratchFileState(output),
+                base64: encodeBase64(new Uint8Array(await file.arrayBuffer())),
             };
         } catch (error) {
-            return { error: error instanceof Error ? error.name : String(error), output: await storeFileState(output) };
+            return { error: error instanceof Error ? error.name : String(error), output: await readScratchFileState(output) };
         }
     },
     async combineFixturesInMemory(names: string[], imagePageWidthPoints?: number) {
@@ -79,6 +40,6 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             { kind: 'images-to-pdf', options: { names, ...(imagePageWidthPoints ? { imagePageWidthPoints } : {}) } },
             inputs,
         );
-        return { base64: toBase64(new Uint8Array(await output!.arrayBuffer())) };
+        return { base64: encodeBase64(new Uint8Array(await output!.arrayBuffer())) };
     },
 });
