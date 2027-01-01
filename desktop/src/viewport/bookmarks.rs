@@ -3526,7 +3526,7 @@ impl Viewer {
             return;
         };
         let editing = !is_djvu && self.editable();
-        if !is_djvu && super::context_menu::is_context_menu_key(event) {
+        if super::context_menu::is_context_menu_key(event) {
             if let Some(path) = self.selected_bookmark() {
                 let anchor = self.bookmark_keyboard_anchor(window);
                 self.bookmark_context_menu(path, anchor, window, cx);
@@ -4332,9 +4332,6 @@ impl Viewer {
                                         let target = right_target.clone();
                                         let position = event.position;
                                         entity_right.update(cx, |viewer, cx| {
-                                            if is_djvu {
-                                                return;
-                                            }
                                             window.prevent_default();
                                             cx.stop_propagation();
                                             let Some(path) =
@@ -6939,7 +6936,31 @@ mod tests {
         for _ in 0..3 {
             undo(&view, cx);
         }
-        assert_eq!(styles(&view, 2, cx), [plain.clone(), plain]);
+        assert_eq!(styles(&view, 2, cx), [plain.clone(), plain.clone()]);
+
+        // A DjVu keeps the same menu, with its style controls disabled.
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.close_menu(window, cx)));
+        view.update(cx, |viewer, cx| {
+            viewer.become_djvu_for_test(cx);
+            let Source::Djvu(book) = &mut viewer.document.as_mut().unwrap().source else {
+                unreachable!()
+            };
+            book.outline = Some(Arc::new(vec![new_entry("Chapter", 0)]));
+        });
+        cx.run_until_parked();
+        assert!(!menu_is_open(&view, cx));
+        let row = cx.debug_bounds("bookmark-row-0").unwrap();
+        cx.simulate_mouse_down(row.center(), MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(menu_is_open(&view, cx));
+        assert!(cx.read(|cx| {
+            view.read(cx)
+                .controls
+                .choice("bookmark-toggle-bold", cx)
+                .is_none()
+        }));
+        press_on("menu-bookmark-toggle-0", cx);
+        assert_eq!(styles(&view, 1, cx), [plain]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
