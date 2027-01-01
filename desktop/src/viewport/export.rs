@@ -3,7 +3,7 @@
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::Button;
 use crate::{
     engine::Error,
     jobs::{Stop, eta::Estimate, files},
@@ -18,14 +18,13 @@ use crate::{
         catalog::{Command, Strings},
         commands::Action,
         settings::Settings,
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
     workspace::close::{Job, JobKind},
 };
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
-    Window, div, point, prelude::*, px, rgba, svg,
+    AnyElement, BoxShadow, ClickEvent, Context, Task, Window, div, point, prelude::*, px, rgba, svg,
 };
 use std::{
     path::{Path, PathBuf},
@@ -692,7 +691,6 @@ impl Viewer {
                             let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
-                    .soft()
                     .icon("ph:arrow-square-out"),
                 );
             }
@@ -920,28 +918,11 @@ impl Viewer {
                 }
             })
             .child(
-                div()
-                    .id("djvu-banner-convert")
-                    .debug_selector(|| "djvu-banner-convert".into())
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .flex_none()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .h(px(tokens::CONTROL_HEIGHT_XS * scale))
-                    .flex()
-                    .items_center()
-                    .text_size(px(tokens::FONT_SIZE_XS * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.primary)
-                    .whitespace_nowrap()
-                    .control_states(theme.bar, true)
-                    .aria_label(SharedString::from(action_label.clone()))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                Button::outline("djvu-banner-convert", action_label, theme, scale)
+                    .small()
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
-                    }))
-                    .child(action_label),
+                    })),
             );
 
         let dismiss_btn = div()

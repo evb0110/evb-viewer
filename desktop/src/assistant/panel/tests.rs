@@ -13,6 +13,7 @@ use crate::assistant::{
     providers::{Driver, Instance},
     runtime::CopiedTarget,
 };
+use crate::ui::Button;
 use gpui::{EntityInputHandler, FocusHandle};
 
 fn plain_options() -> crate::viewport::Options {
@@ -712,22 +713,8 @@ fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(control(
-                    "preset-a",
-                    "Preset A".into(),
-                    &self.first,
-                    theme,
-                    div().child("Preset A").into_any_element(),
-                    |_, _| {},
-                ))
-                .child(control(
-                    "preset-b",
-                    "Preset B".into(),
-                    &self.second,
-                    theme,
-                    div().child("Preset B").into_any_element(),
-                    |_, _| {},
-                ))
+                .child(Button::outline("preset-a", "A", theme, 1.).focus_handle(&self.first))
+                .child(Button::outline("preset-b", "B", theme, 1.).focus_handle(&self.second))
                 .on_children_prepainted(move |children, _, _| {
                     *bounds.borrow_mut() = children;
                 })

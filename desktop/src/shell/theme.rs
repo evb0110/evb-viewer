@@ -1,7 +1,7 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
-use crate::ui::state::StateColors;
-use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
+use crate::ui::state::{StateColors, focus_ring};
+use gpui::{Hsla, StatefulInteractiveElement, Styled, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
 /// leaves the control's size, its neighbours' hit targets and the look of its
@@ -39,25 +39,17 @@ pub trait KeyboardControl: StatefulInteractiveElement {
     }
 
     fn keyboard_control(self, theme: Theme) -> Self {
-        self.focusable().tab_stop(true).focus_visible(move |style| {
-            style.shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.primary)
-                    .spread_radius(px(2.))
-                    .inset(),
-            ])
-        })
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(move |style| style.shadow(focus_ring(theme, None)))
     }
 
     /// Keyboard focus ring paired with a soft background fill for quiet editable
     /// numbers (page, zoom) so keyboard users see that the value can be typed into.
     fn keyboard_control_fill(self, theme: Theme, fill: Hsla) -> Self {
-        self.focusable().tab_stop(true).focus_visible(move |style| {
-            style.bg(fill).shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.primary)
-                    .spread_radius(px(2.))
-                    .inset(),
-            ])
-        })
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(move |style| style.bg(fill).shadow(focus_ring(theme, None)))
     }
 }
 
@@ -93,6 +85,9 @@ pub struct Theme {
     pub strong_border: Hsla,
     /// `--app-primary`.
     pub primary: Hsla,
+    pub primary_hover: Hsla,
+    /// The ink on a control filled with `primary`.
+    pub on_primary: Hsla,
     /// The states of a control on the toolbar, in a panel or on a page (`ui::state`).
     pub bar: StateColors,
     /// The same on the strip of tabs.
@@ -198,6 +193,8 @@ impl Theme {
             swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
+            primary_hover: color(tokens.primary_hover),
+            on_primary: color(tokens.primary_fg),
             bar: StateColors::bar(&tokens),
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),

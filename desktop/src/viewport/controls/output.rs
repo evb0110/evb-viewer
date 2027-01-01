@@ -2,6 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -22,8 +23,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use std::collections::BTreeSet;
 
@@ -2000,27 +2001,12 @@ impl Viewer {
                                 .child(error_text),
                         )
                         .child(
-                            div()
-                                .id("djvu-convert-info-retry")
-                                .debug_selector(|| "djvu-convert-info-retry".into())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(retry_label.clone()))
-                                .flex_none()
-                                .px(pad(tokens::SPACE_MD))
-                                .py(pad(tokens::SPACE_XS))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.chrome)
-                                .text_color(theme.text)
-                                .control_states(theme.raised, active_row == Some(Row::Retry))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
+                            Button::outline("djvu-convert-info-retry", retry_label, theme, scale)
+                                .small()
+                                .hosted(active_row == Some(Row::Retry))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_row(Row::Retry, 1, window, cx);
-                                }))
-                                .child(retry_label),
+                                })),
                         ),
                 );
             }
@@ -2532,21 +2518,11 @@ impl Viewer {
                             .child(message),
                     )
                     .child(
-                        div()
-                            .id("pdf-preview-retry")
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(retry.clone()))
-                            .px(pad(12.))
-                            .py(pad(5.))
-                            .rounded(pad(tokens::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.chrome)
-                            .control_states(theme.raised, active_row == Some(Row::Retry))
+                        Button::outline("pdf-preview-retry", retry, theme, scale)
+                            .hosted(active_row == Some(Row::Retry))
                             .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
                                 v.choose_row(Row::Retry, 1, w, cx)
-                            }))
-                            .child(retry),
+                            })),
                     );
             } else if let Some(Ok((_, _, size, Some(image)))) = d.picture.shown() {
                 let width = if narrow {

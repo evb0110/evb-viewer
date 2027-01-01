@@ -10,6 +10,7 @@
 //! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
@@ -34,8 +35,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
-    Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, Subscription, Toggled, Window,
+    div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
@@ -3482,37 +3483,12 @@ fn render_alert(
 
     if let Some(action) = action {
         let on_click = action.on_click;
-        let disabled = action.disabled;
-        let label = SharedString::from(action.label);
         content = content.child(
             div().flex().pt(s(tokens::SPACE_SM)).child(
-                div()
-                    .id(action.id)
-                    .debug_selector(move || action.id.into())
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(s(tokens::CONTROL_HEIGHT_XS))
-                    .px(s(tokens::SPACE_3XL))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.strong_border)
-                    .bg(theme.overlay)
-                    .text_color(theme.text)
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                    .when(!disabled, |el| {
-                        el.keyboard_control(theme)
-                            .control_states(theme.raised, false)
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(move |_, window, cx| on_click(window, cx))
-                    })
-                    .child(label),
+                Button::outline(action.id, action.label, theme, scale)
+                    .small()
+                    .disabled(action.disabled)
+                    .on_click(move |_, window, cx| on_click(window, cx)),
             ),
         );
     }

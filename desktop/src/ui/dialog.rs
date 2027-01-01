@@ -10,14 +10,16 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::{Heading as _, tokens, tooltip::TooltipExt as _};
+use super::{
+    Button, ButtonLook, Heading as _, state::focus_ring, tokens, tooltip::TooltipExt as _,
+};
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px, rgba, svg,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
+    px, rgba, svg,
 };
 use gpui_component::{InteractiveElementExt as _, scroll::ScrollableElement as _};
 use std::rc::Rc;
@@ -26,25 +28,11 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut App)>;
 
-/// A footer button's look and role.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ButtonKind {
-    /// The action the dialog is for; Enter presses it when nothing else is selected.
-    Primary,
-    /// Cancel and other neutral choices.
-    Secondary,
-    /// Neutral text on the dialog surface, with a fill on hover only.
-    Ghost,
-    /// A choice that loses work or data, such as Discard.
-    Danger,
-    DangerGhost,
-}
-
-/// One footer button.
+/// One footer button: what it does and where it stands. [`Button`] draws it.
 pub struct DialogButton {
     label: SharedString,
-    icon: Option<SharedString>,
-    kind: ButtonKind,
+    icon: Option<&'static str>,
+    look: ButtonLook,
     disabled: bool,
     leading: bool,
     stops: bool,
@@ -53,14 +41,14 @@ pub struct DialogButton {
 
 impl DialogButton {
     pub fn new(
-        kind: ButtonKind,
+        look: ButtonLook,
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             label: label.into(),
             icon: None,
-            kind,
+            look,
             disabled: false,
             leading: false,
             stops: false,
@@ -72,26 +60,26 @@ impl DialogButton {
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(ButtonKind::Primary, label, on_press)
+        Self::new(ButtonLook::Primary, label, on_press)
     }
 
     pub fn secondary(
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(ButtonKind::Secondary, label, on_press)
+        Self::new(ButtonLook::Outline, label, on_press)
     }
 
     pub fn ghost(
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(ButtonKind::Ghost, label, on_press)
+        Self::new(ButtonLook::Quiet, label, on_press)
     }
 
     /// Leading Phosphor icon. The label remains the button's accessible name.
-    pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
-        self.icon = Some(path.into());
+    pub fn icon(mut self, icon: impl Into<Option<&'static str>>) -> Self {
+        self.icon = icon.into();
         self
     }
 
@@ -99,7 +87,7 @@ impl DialogButton {
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(ButtonKind::Danger, label, on_press)
+        Self::new(ButtonLook::Danger, label, on_press)
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -340,7 +328,7 @@ fn default_button(buttons: &[DialogButton], selected: Option<usize>) -> Option<u
         .or_else(|| {
             buttons
                 .iter()
-                .position(|button| button.kind == ButtonKind::Primary && !button.disabled)
+                .position(|button| button.look == ButtonLook::Primary && !button.disabled)
         })
 }
 
@@ -504,7 +492,6 @@ impl Dialog {
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let color = |value: u32| -> Hsla { rgba(value).into() };
 
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
         let width = (self.width * scale)
@@ -634,17 +621,7 @@ impl Dialog {
                         tokens::CONTROL_HEIGHT_SM
                     }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
-                    .when(ring, |button| {
-                        // An outer shadow also paints behind a transparent centre.
-                        button.bg(theme.overlay).shadow(vec![
-                            BoxShadow::new(
-                                px(0.),
-                                px(0.),
-                                color(palette.border_inverted).opacity(0.25),
-                            )
-                            .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
-                        ])
-                    })
+                    .when(ring, |button| button.shadow(focus_ring(theme, None)))
                     .when(back, crate::ui::navigation_cursor)
                     .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -712,100 +689,14 @@ impl Dialog {
         let has_leading =
             self.footer_leading.is_some() || buttons.iter().any(|button| button.leading);
         let render_button = |(index, button): (usize, &DialogButton)| {
-            let (bg, fg, border, hover) = match button.kind {
-                ButtonKind::Primary => (
-                    theme.primary,
-                    color(palette.primary_fg),
-                    theme.primary,
-                    color(palette.primary_hover),
-                ),
-                ButtonKind::Danger => (
-                    theme.error,
-                    color(palette.text_inverted),
-                    theme.error,
-                    theme.error.opacity(0.9),
-                ),
-                ButtonKind::Secondary => (
-                    theme.overlay,
-                    theme.text,
-                    theme.strong_border,
-                    theme.raised.hover,
-                ),
-                ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.raised.hover),
-                ButtonKind::DangerGhost => (
-                    theme.overlay,
-                    theme.error,
-                    theme.overlay,
-                    theme.error.opacity(0.1),
-                ),
-            };
             let press = button.on_press.clone();
-            let ring = Some(index) == selected;
-            div()
-                .id(("dialog-button", index))
-                .debug_selector(|| format!("dialog-button-{index}"))
-                .role(Role::Button)
-                .aria_label(button.label.clone())
-                // A selected state would make UIA offer SelectionItem
-                // instead of Invoke, so the ring reports focus instead.
-                .when(ring, |s| s.aria_active_descendant())
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(pad(tokens::CONTROL_HEIGHT_SM))
-                .rounded(pad(tokens::CONTROL_RADIUS))
-                .bg(bg)
-                .when(
-                    !matches!(button.kind, ButtonKind::Ghost | ButtonKind::DangerGhost),
-                    |s| s.border_1().border_color(border),
-                )
-                .px(pad(tokens::SPACE_6XL))
-                .font_weight(match button.kind {
-                    ButtonKind::Primary | ButtonKind::Danger => gpui::FontWeight::SEMIBOLD,
-                    ButtonKind::Secondary | ButtonKind::Ghost | ButtonKind::DangerGhost => {
-                        gpui::FontWeight::MEDIUM
-                    }
-                })
-                .text_color(fg)
-                .text_size(pad(tokens::FONT_SIZE_SM))
-                .when(ring, move |s| {
-                    s.shadow(vec![
-                        BoxShadow {
-                            color: theme.chrome,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: theme.primary,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(tokens::FOCUS_RING_WIDTH),
-                            inset: false,
-                        },
-                    ])
-                })
-                .when(button.disabled, |s| {
-                    s.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .when(!button.disabled, move |s| {
-                    s.hover(move |s| s.bg(hover))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
-                })
-                .when_some(button.icon.clone(), |s, path| {
-                    s.gap(pad(tokens::SPACE_3XL)).child(
-                        svg()
-                            .path(path)
-                            .flex_none()
-                            .size(pad(tokens::CONTROL_ICON_MD))
-                            .text_color(fg),
-                    )
-                })
-                .child(button.label.clone())
-                .children(button.stops.then_some(super::stop_place::StopPlace))
+            let id = ("dialog-button", index);
+            Button::new(button.look, id, button.label.clone(), theme, scale)
+                .icon(button.icon)
+                .disabled(button.disabled)
+                .stops(button.stops)
+                .hosted(Some(index) == selected)
+                .on_click(move |_, window, cx| press(window, cx))
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
             let mut row = div()

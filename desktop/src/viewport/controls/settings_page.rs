@@ -13,7 +13,8 @@ mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::ControlStates as _;
+use crate::ui::{Button, ButtonLook};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -631,39 +632,6 @@ fn shortcuts_content(
         )
         .child(list)
         .into_any_element()
-}
-
-/// Secondary action button styled for the Settings page (32 px tall, `strong_border`).
-fn settings_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    // None: it cannot be pressed.
-    enabled: Option<Held>,
-    theme: Theme,
-    palette: &tokens::Palette,
-    scale: f32,
-) -> gpui::Stateful<gpui::Div> {
-    let label: SharedString = label.into();
-    let btn = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .gap(px(tokens::SPACE_LG * scale))
-        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .px(px(tokens::SPACE_9XL * scale))
-        .py(px(tokens::SPACE_XS * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .bg(rgba(palette.bg))
-        .border_1()
-        .border_color(theme.strong_border)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text);
-    btn.keyboard_button(theme, theme.raised, enabled)
 }
 
 impl Viewer {
@@ -1334,23 +1302,15 @@ impl Viewer {
                                 .child(error_message),
                         )
                         .child(
-                            settings_button(
-                                "settings-page-retry",
-                                retry_label.clone(),
-                                Some(Held::Off),
-                                theme,
-                                &palette,
-                                scale,
-                            )
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                Settings::reload(cx);
-                                if let Some(page) = viewer.settings_page()
-                                    && cx.global::<Settings>().error.is_none()
-                                {
-                                    window.focus(&page.search.focus_handle(cx), cx);
-                                }
-                            }))
-                            .child(retry_label),
+                            Button::outline("settings-page-retry", retry_label, theme, scale)
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    Settings::reload(cx);
+                                    if let Some(page) = viewer.settings_page()
+                                        && cx.global::<Settings>().error.is_none()
+                                    {
+                                        window.focus(&page.search.focus_handle(cx), cx);
+                                    }
+                                })),
                         ),
                 )
                 .into_any_element();
@@ -1368,7 +1328,6 @@ impl Viewer {
             }
         };
 
-        let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let link = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -1381,34 +1340,20 @@ impl Viewer {
                 .text_color(theme.primary)
                 .underline()
                 .map(crate::ui::navigation_cursor)
-                .hover(move |s| s.text_color(primary_hover))
+                .hover(move |s| s.text_color(theme.primary_hover))
                 .child(label)
         };
 
         let back = |name: String| {
             let label = t("about.backTo").replace("{name}", &name);
-            settings_button(
-                "settings-about-back",
-                label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .map(crate::ui::navigation_cursor)
-            .max_w_full()
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.leave_about(window, cx);
-            }))
-            .child(
-                svg()
-                    .path("ph:arrow-left")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            )
-            .child(div().min_w_0().truncate().child(label))
-            .into_any_element()
+            Button::outline("settings-about-back", label, theme, scale)
+                .icon("ph:arrow-left")
+                .truncated()
+                .navigates()
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.leave_about(window, cx);
+                }))
+                .into_any_element()
         };
         let legal_link = |id, label, title| {
             link(id, label).on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1818,18 +1763,10 @@ impl Viewer {
                 }
                 crate::default_app::Status::NotDefault => {
                     let busy = crate::default_app::is_setting(cx);
-                    let btn = settings_button(
-                        "settings-default-app-set",
-                        default_app_set.clone(),
-                        Some(if busy { Held::Open } else { Held::Off }),
-                        theme,
-                        &palette,
-                        scale,
-                    )
-                    .on_click(|_: &ClickEvent, _, cx| {
-                        crate::default_app::request_make_default(cx);
-                    })
-                    .child(default_app_set);
+                    let btn =
+                        Button::outline("settings-default-app-set", default_app_set, theme, scale)
+                            .disabled(busy)
+                            .on_click(|_, _, cx| crate::default_app::request_make_default(cx));
                     let button_control = div().flex().items_center().child(btn).into_any_element();
                     general_rows.push(form_row(
                         default_app_label,
@@ -2354,57 +2291,22 @@ impl Viewer {
                 status_detail = status.detail;
             }
             update_rows.push(status_row.into_any_element());
-            let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
                               enabled: bool,
                               command: update::Command| {
-                let mut btn = if primary {
-                    let b = div()
-                        .id(id)
-                        .debug_selector(move || id.to_owned())
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .flex()
-                        .items_center()
-                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_XS * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .bg(theme.primary)
-                        .border_1()
-                        .border_color(theme.primary)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg);
-                    if enabled {
-                        b.keyboard_control(theme)
-                            .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                    } else {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    }
+                let look = if primary {
+                    ButtonLook::Primary
                 } else {
-                    {
-                        let state = enabled.then_some(Held::Off);
-                        settings_button(id, label.clone(), state, theme, &palette, scale)
-                    }
-                }
-                .child(label);
-                if enabled {
-                    let shown = update::offer_frame(cx);
-                    btn = btn.on_click(move |_: &ClickEvent, _, cx| {
+                    ButtonLook::Outline
+                };
+                let shown = update::offer_frame(cx);
+                Button::new(look, id, label, theme, scale)
+                    .disabled(!enabled)
+                    .on_click(move |_, _, cx| {
                         update::perform_shown(command, &shown, cx);
-                    });
-                }
-                btn.into_any_element()
+                    })
             };
 
             let mut actions = div()
@@ -2551,25 +2453,12 @@ impl Viewer {
                             ),
                     )
                 });
-            let open_about_btn = settings_button(
-                "settings-open-about",
-                open_about_label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                viewer.show_acknowledgements(AboutFrom::Settings, cx);
-            }))
-            .child(open_about_label)
-            .child(
-                svg()
-                    .path("ph:arrow-right")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            );
+            let open_about_btn =
+                Button::outline("settings-open-about", open_about_label, theme, scale)
+                    .trailing("ph:arrow-right")
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.show_acknowledgements(AboutFrom::Settings, cx);
+                    }));
             sections.push(section_band(
                 "settings-section-about",
                 about_title,

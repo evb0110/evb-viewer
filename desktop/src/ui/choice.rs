@@ -676,11 +676,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         .text_color(theme.text)
                 })
                 .when(focused && !item_disabled, |el| {
-                    el.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), theme.primary)
-                            .spread_radius(s(tokens::DROP_INDICATOR_HEIGHT))
-                            .inset(),
-                    ])
+                    el.shadow(super::state::focus_ring(theme, None))
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
