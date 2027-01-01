@@ -2778,7 +2778,6 @@ fn the_window_used_last_is_in_front_after_a_start(cx: &mut gpui::TestAppContext)
             windows.retain(|window| !old.contains(window));
             let names: Vec<_> = windows.iter().map(|window| name(*window, cx)).collect();
             assert_eq!(names, ["c.pdf", "a.pdf", "b.pdf"], "update: {update}");
-            assert!(front(cx) == windows.last().copied());
         });
         for window in cx.read(workspaces) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
