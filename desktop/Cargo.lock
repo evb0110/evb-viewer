@@ -1728,10 +1728,14 @@ dependencies = [
 name = "evb-ui"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "evb-pointer",
  "gpui",
  "gpui-base",
  "gpui_platform",
+ "log",
  "objc2-app-kit 0.3.2",
+ "serde_json",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
