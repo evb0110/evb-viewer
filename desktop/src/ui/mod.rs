@@ -31,8 +31,8 @@ pub mod toast;
 pub mod tooltip;
 
 pub use evb_ui::{
-    Pick, RowDrag, Selection, drag, handle, motion, panel, scrollbar, state, stop_place, swatch,
-    tokens,
+    Pick, RowDrag, RowMark, Selection, drag, handle, motion, panel, scrollbar, state, stop_place,
+    swatch, tokens,
 };
 
 #[allow(unused_imports)]

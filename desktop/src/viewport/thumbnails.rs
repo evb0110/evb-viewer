@@ -1726,9 +1726,6 @@ impl Viewer {
                     if is_opening {
                         desc_parts.push(opening_badge_label.as_str());
                     }
-                    if is_selected {
-                        desc_parts.push(selected_word.as_str());
-                    }
                     let description = desc_parts.join(", ");
                     let label_tooltip = match (printed_detail, section_detail) {
                         (Some(printed), Some(section)) => Some(format!("{printed} - {section}")),
@@ -1755,7 +1752,12 @@ impl Viewer {
                         .id(("thumbnail", page))
                         .role(Role::ListItem)
                         .aria_label(name)
-                        .aria_selected(is_current)
+                        // What the page commands act on: the ticked pages, else the current one.
+                        .aria_selected(if any_selected {
+                            is_selected
+                        } else {
+                            is_current
+                        })
                         // AccessKit counts positions from 0 and reads the
                         // size from the list.
                         .aria_position_in_set(page - 1)
@@ -2230,7 +2232,6 @@ impl Viewer {
                             spread_radius: px(0.0),
                             inset: false,
                         }];
-                        let row_radius = Corners::all(px(crate::ui::tokens::CONTROL_RADIUS));
                         let thumb_radius = Corners::all(px(2.0));
                         for item in &viewer.rail.items {
                             if !item.visible {
@@ -2240,42 +2241,12 @@ impl Viewer {
                             let is_selected = viewer.rail.selection.contains(&item.page);
                             let hovered =
                                 viewer.rail.hovered == Some(item.page) && dropping.is_none();
-                            // Current page carries the soft "on" fill; selected pages carry a
-                            // crisp primary outline + checked box so both states stay distinct.
-                            theme.bar.paint(
-                                item.row_bounds,
-                                row_radius,
-                                is_current.into(),
-                                hovered,
-                                window,
-                            );
-                            if is_selected {
-                                // In high-contrast themes `theme.bar.paint` draws a 1 px solid
-                                // primary border on `row_bounds` for the current page, so selected
-                                // pages draw an inset 2 px dashed outline that stays distinct even
-                                // when a page is both current and selected.
-                                let (outline_bounds, outline_radius, border_style) =
-                                    if crate::ui::contrast::active() {
-                                        (
-                                            item.row_bounds.inset(px(2.0)),
-                                            Corners::all(px((crate::ui::tokens::CONTROL_RADIUS
-                                                - 2.0)
-                                                .max(0.0))),
-                                            gpui::BorderStyle::Dashed,
-                                        )
-                                    } else {
-                                        (item.row_bounds, row_radius, gpui::BorderStyle::Solid)
-                                    };
-                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
-                                window.paint_quad(gpui::quad(
-                                    outline_bounds,
-                                    outline_radius,
-                                    gpui::transparent_black(),
-                                    px(2.0),
-                                    theme.primary,
-                                    border_style,
-                                ));
-                            }
+                            let mark = crate::ui::RowMark {
+                                here: is_current,
+                                chosen: is_selected,
+                                keys: false,
+                            };
+                            mark.paint(item.row_bounds, &theme, hovered, window);
                             // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
                             // revealed; while loading, draw Stable's muted accented placeholder.
                             if show_set.contains(&item.page)
@@ -3388,11 +3359,11 @@ mod tests {
             viewer.rail.items[0].row_bounds.origin.y
         });
 
-        // Checking page 1 mounts the selection bar in the footer, below the rail,
+        // Ticking page 3 mounts the selection bar in the footer, below the rail,
         // so page 1's top coordinate must not shift downward.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
                 cx.notify();
             });
             window.refresh();
@@ -3409,6 +3380,13 @@ mod tests {
             );
             // The "1 selected" line is plain text; the bar's buttons are what the tree names.
             let nodes = crate::ui::a11y_nodes(window);
+            let chosen: Vec<_> = nodes
+                .values()
+                .map(|n| &n["aria"])
+                .filter(|aria| aria["role"] == "ListItem" && aria["selected"] == true)
+                .map(|aria| (aria["label"].as_str(), aria["description"].as_str()))
+                .collect();
+            assert_eq!(chosen, [(Some("Page 3"), Some("Appendix"))]);
             assert!(
                 nodes.values().any(|n| {
                     n["aria"]["role"] == "Button" && n["aria"]["label"] == "Deselect All"

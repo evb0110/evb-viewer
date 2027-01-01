@@ -3955,6 +3955,7 @@ impl Viewer {
                                 identity: None,
                                 preview: pending_new,
                             };
+                            let indent = px((15. + (16. * row.depth as f32).min(80.)) * scale);
                             if choosing_target {
                                 let button = div()
                                     .id(("bookmark-parent", index))
@@ -3964,7 +3965,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .h(row_height)
-                                    .pl(px((15. + 16. * row.depth as f32) * scale))
+                                    .pl(indent)
                                     .child(label);
                                 if choosing_parent && !edit::can_add_child(&row.path) {
                                     return Some(button.opacity(0.45).into_any_element());
@@ -4083,6 +4084,11 @@ impl Viewer {
                             } else {
                                 div().w(px(25.6 * scale)).flex_none().into_any_element()
                             };
+                            let mark = crate::ui::RowMark {
+                                here: is_current,
+                                chosen: multi_selected,
+                                keys: ringed,
+                            };
                             let mut entry = div()
                                 .id(("bookmark", index))
                                 .debug_selector(move || format!("bookmark-row-{index}"))
@@ -4092,7 +4098,6 @@ impl Viewer {
                                 .aria_selected(on)
                                 .when(row.children, |d| d.aria_expanded(!is_collapsed))
                                 .when(at_cursor, |d| d.aria_active_descendant())
-                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
@@ -4103,21 +4108,16 @@ impl Viewer {
                                 // Stable's 1 px border, 2 px at the start, then 4 px.
                                 .pl(px(5. * scale))
                                 .pr(px(4. * scale))
-                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(gpui::transparent_black())
                                 .text_size(row_font)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                .control_states(theme.bar, is_current || multi_selected)
-                                .when(multi_selected, |d| d.border_color(theme.strong_border))
+                                .map(|d| mark.show(d, &theme))
                                 .when(is_dragging, |d| d.opacity(drag::CARRIED))
                                 .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
                                     d.bg(theme.bar.on).border_color(theme.primary)
                                 })
-                                .when(ringed, |d| d.border_color(theme.primary))
                                 .when(row_drop == Some(DropPosition::Before), |d| {
                                     d.child(
                                         drag::line(&theme)
@@ -4364,13 +4364,12 @@ impl Viewer {
                                     );
                                 entry = entry.child(actions_btn);
                             }
-                            let indent = (16. * row.depth as f32).min(80.);
                             Some(
                                 div()
                                     .w_full()
                                     .h(row_height)
                                     .flex()
-                                    .pl(px((15. + indent) * scale))
+                                    .pl(indent)
                                     .pr(px(15. * scale))
                                     .child(entry)
                                     .when_some(
