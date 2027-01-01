@@ -3,10 +3,9 @@ name: Platform Breakpoint
 # Runs the cross-OS EVB Viewer Next gates (macOS clippy/tests, Windows
 # clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
 # dry-runs across Linux, macOS, and Windows) at breakpoints:
-#   1. Daily on main (skipped when main HEAD already passed a full breakpoint).
-#   2. In parallel with Nightly via `cut-next.mjs --native-nightly --build` (macOS only
+#   1. In parallel with Nightly via `cut-next.mjs --native-nightly --build` (macOS only
 #      for Mac-only Nightlies via `-f platform=mac`, full for all-platform cuts).
-#   3. On demand via `workflow_dispatch` on main or any pushed topic branch.
+#   2. On demand via `workflow_dispatch` on main or any pushed topic branch.
 # Lane selection and tier definitions live in scripts/ci/lanes.ts.
 
 concurrency:
@@ -14,8 +13,6 @@ concurrency:
   cancel-in-progress: false
 
 on:
-  schedule:
-    - cron: '30 5 * * *'
   workflow_dispatch:
     inputs:
       platform:
@@ -40,7 +37,6 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
-      should_run: ${{ steps.plan.outputs.should_run }}
       mode: ${{ steps.plan.outputs.mode }}
       jobs: ${{ steps.plan.outputs.jobs }}
       lanes: ${{ steps.plan.outputs.lanes }}
@@ -56,34 +52,15 @@ jobs:
       - name: Select breakpoint lanes from scripts/ci/lanes.ts
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BREAKPOINT_PLATFORM: ${{ inputs.platform || 'all' }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           node scripts/ci/lanes.ts --select-breakpoint "--platform=${BREAKPOINT_PLATFORM}"
-          should_run="true"
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            for existing_run_id in $(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=completed&per_page=20" \
-              --jq ".workflow_runs[] | select(.head_sha == \"${HEAD_SHA}\" and .conclusion == \"success\") | .id" || true); do
-              is_full="$(gh api "repos/${GH_REPO}/actions/runs/${existing_run_id}/jobs?per_page=100" \
-                --jq '([.jobs[] | select(.name == "breakpoint_ok" and .conclusion == "success")] | length) == 1 and ([.jobs[] | select(.conclusion == "skipped")] | length) == 0' || true)"
-              if [ "$is_full" = "true" ]; then
-                should_run="false"
-                echo "Skipping scheduled breakpoint: main HEAD ${HEAD_SHA:0:10} already proved green in full run ${existing_run_id}."
-                echo "Skipping scheduled breakpoint: \`main\` HEAD \`${HEAD_SHA:0:10}\` already passed in full run ${existing_run_id}." >> "$GITHUB_STEP_SUMMARY"
-                break
-              fi
-            done
-          fi
-          echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
 
   linux_package_dry_run:
     name: Linux Package Dry-Run
     needs: select
-    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'linux_package_dry_run') }}
+    if: ${{ contains(fromJSON(needs.select.outputs.jobs), 'linux_package_dry_run') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     env:
@@ -154,7 +131,7 @@ jobs:
   macos_desktop_native:
     name: Desktop Native & Package Dry-Run (macOS)
     needs: select
-    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'macos_desktop_native') }}
+    if: ${{ contains(fromJSON(needs.select.outputs.jobs), 'macos_desktop_native') }}
     runs-on: macos-15
     timeout-minutes: 50
     env:
@@ -255,7 +232,7 @@ jobs:
   windows_desktop_native:
     name: Desktop Native (Windows)
     needs: select
-    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_native') }}
+    if: ${{ contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_native') }}
     runs-on: windows-2025
     timeout-minutes: 50
     defaults:
@@ -341,7 +318,7 @@ jobs:
   windows_desktop_exe:
     name: Desktop Native Windows Exe & Package Dry-Run
     needs: select
-    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_exe') }}
+    if: ${{ contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_exe') }}
     runs-on: windows-2025
     timeout-minutes: 50
     env:
@@ -427,22 +404,11 @@ jobs:
       - windows_desktop_exe
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-      issues: write
 
     steps:
-      - name: Verify selected breakpoint jobs and sync scheduled issue
+      - name: Verify selected breakpoint jobs
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          HEAD_SHA: ${{ github.sha }}
           SELECT_RESULT: ${{ needs.select.result }}
-          SHOULD_RUN: ${{ needs.select.outputs.should_run }}
           REQUIRED_JOBS_JSON: ${{ needs.select.outputs.jobs }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         shell: bash
@@ -452,9 +418,6 @@ jobs:
             const selectResult = process.env.SELECT_RESULT;
             if (selectResult !== "success") {
               console.log("- select: " + (selectResult || "missing"));
-              process.exit(0);
-            }
-            if (process.env.SHOULD_RUN === "false") {
               process.exit(0);
             }
             const required = JSON.parse(process.env.REQUIRED_JOBS_JSON || "[]");
@@ -472,39 +435,8 @@ jobs:
           ')"
 
           if [ -z "$failed_summary" ]; then
-            if [ "$EVENT_NAME" = "schedule" ] && [ "$SHOULD_RUN" = "true" ]; then
-              open_issues="$(gh issue list --repo "$GH_REPO" --state open --label ci-breakpoint-failure --limit 20 --json number --jq '.[].number')"
-              for num in $open_issues; do
-                gh issue close "$num" --repo "$GH_REPO" \
-                  --comment "Platform breakpoint on \`main\` is green again: ${RUN_URL} (\`${HEAD_SHA:0:10}\`)."
-              done
-            fi
             echo "Platform breakpoint passed."
             exit 0
-          fi
-
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            last_green="$(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=success&per_page=1" \
-              --jq '.workflow_runs[0].head_sha // ""')"
-            if [ -n "$last_green" ]; then
-              commit_range="${last_green:0:10}..${HEAD_SHA:0:10} (${GITHUB_SERVER_URL}/${GH_REPO}/compare/${last_green}...${HEAD_SHA})"
-            else
-              commit_range="${HEAD_SHA:0:10} (no prior green breakpoint found)"
-            fi
-            body="$(printf '%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n' \
-              "The scheduled daily platform breakpoint on \`main\` failed. This blocks the next EVB Viewer Next Nightly cut." \
-              "- **Run:** ${RUN_URL}" \
-              "- **Commit range since last green breakpoint:** ${commit_range}" \
-              "### Failing jobs" \
-              "${failed_summary}" \
-              "Inspect the failing job(s) and widen platform-sensitive inputs in \`scripts/ci/lanes.ts\` if a neutral per-push commit broke macOS or Windows.")"
-            gh label create ci-breakpoint-failure --repo "$GH_REPO" --color B60205 --description "Scheduled platform breakpoint failure on main" 2>/dev/null || true
-            existing="$(gh issue list --repo "$GH_REPO" --state open --label ci-breakpoint-failure --limit 1 --json number --jq '.[0].number // ""')"
-            if [ -n "$existing" ]; then
-              gh issue comment "$existing" --repo "$GH_REPO" --body "$body"
-            else
-              gh issue create --repo "$GH_REPO" --title "Platform breakpoint failed on main (${HEAD_SHA:0:10})" --label ci-breakpoint-failure --body "$body"
-            fi
           fi
 
           echo "Platform breakpoint failed:"
