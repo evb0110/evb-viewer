@@ -104,7 +104,7 @@ pages: Array<number>, };
 
 export type OcrDiagnostic = { code: OcrDiagnosticCode, severity: OcrDiagnosticSeverity, message: string, pageNumber?: number, };
 
-export type OcrDiagnosticCode = "OCR_PREPROCESSING_UNAVAILABLE" | "OCR_PREPROCESSING_FAILED" | "OCR_PREPROCESSING_GEOMETRY_CHANGED" | "OCR_SOURCE_DPI_LIMITED" | "OCR_EXISTING_TEXT_SKIPPED" | "OCR_EARLY_PRINT_UNAVAILABLE" | "OCR_NO_TEXT_RECOGNIZED";
+export type OcrDiagnosticCode = "OCR_PREPROCESSING_UNAVAILABLE" | "OCR_PREPROCESSING_FAILED" | "OCR_PREPROCESSING_GEOMETRY_CHANGED" | "OCR_SOURCE_DPI_LIMITED" | "OCR_EXISTING_TEXT_SKIPPED" | "OCR_EARLY_PRINT_UNAVAILABLE" | "OCR_NO_TEXT_RECOGNIZED" | "OCR_LOW_CONFIDENCE";
 
 export type OcrDiagnosticSeverity = "info" | "warning";
 

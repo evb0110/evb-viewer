@@ -498,14 +498,28 @@ impl Outcome {
         })
     }
 
-    pub fn empty_pages(&self) -> std::collections::BTreeSet<u32> {
+    pub fn empty_pages(&self) -> BTreeSet<u32> {
+        self.pages_told("OCR_NO_TEXT_RECOGNIZED")
+    }
+
+    /// Pages that were read, but not with certainty.
+    pub fn doubtful_pages(&self) -> BTreeSet<u32> {
+        self.pages_told("OCR_LOW_CONFIDENCE")
+    }
+
+    pub fn doubtful_label(&self, strings: &Strings) -> String {
+        let count = strings.format_uint(self.doubtful_pages().len() as u64);
+        fill(strings.text("ocr.doubtfulPages"), &[("count", count)])
+    }
+
+    fn pages_told(&self, code: &str) -> BTreeSet<u32> {
         let Self::Applied { outline } = self else {
             return Default::default();
         };
         outline
             .diagnostics
             .iter()
-            .filter(|d| d.info && d.code == "OCR_NO_TEXT_RECOGNIZED")
+            .filter(|d| d.info && d.code == code)
             .filter_map(|d| d.page.filter(|p| *p > 0))
             .collect()
     }
