@@ -9,7 +9,6 @@ import { validateOcrLanguageSelection } from '@contracts/ocrLanguages';
 import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
-import { createDocxFromTextChunks } from '@app/utils/docxStreaming';
 import { OCR_TIMEOUT_MS } from '@app/constants/timeouts';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
@@ -648,7 +647,10 @@ export const useOcr = () => {
                 pdfDocument,
                 signal: abortController.signal,
                 hasRtl: hasRtlOcrLanguage(selectedLanguages),
-                buildDocxChunks: createDocxFromTextChunks,
+                buildDocxChunks: async (...args) => {
+                    const { createDocxFromTextChunks } = await import('@app/utils/docxStreaming');
+                    return createDocxFromTextChunks(...args);
+                },
                 t,
                 toast,
                 setError: (message) => {

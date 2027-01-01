@@ -1,5 +1,6 @@
 import type { IDocumentTextPageLayout, IDocumentTextRegion, IDocumentTextTable } from '@contracts/documentTextCatalog';
-import { LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE, strongTextDirection } from '@ocr-core/readOcrLayerLayout';
+import { LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE } from '@ocr-core/readOcrLayerLayout';
+import { resolveDocxParagraphDirection, type TDocxParagraphDirection } from '@app/utils/docxParagraphDirection';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
 function throwIfAborted(signal?: AbortSignal) {
@@ -24,34 +25,6 @@ export const DOCX_STREAM_CHUNK_BYTES = 64 * 1024;
 
 /** A single XML text run is bounded even when one OCR line is unexpectedly huge. */
 export const DOCX_MAX_TEXT_RUN_CHARACTERS = 64 * 1024;
-
-export type TDocxParagraphDirection = boolean | ((text: string) => boolean);
-
-/** Resolve each paragraph independently so one RTL paragraph does not relabel a mixed document. */
-export function resolveDocxParagraphDirection(text: string, fallbackRtl = false) {
-    // Short Latin sigla at the start of a Semitic paragraph are inline labels.
-    // Count letters, not marks or digits. Keep ordinary prose and citations
-    // in their initial direction when the evidence is mixed.
-    const direction = strongTextDirection(text);
-    if (direction === 'ltr' && /^\s*\p{Script=Latin}{1,3}\s+\p{Script=Syriac}/u.test(text)) {
-        const syriac = text.match(/(?=\p{L})\p{Script=Syriac}/gu)?.length ?? 0;
-        if (syriac >= 12 && syriac > 3 * (text.match(/\p{Script=Latin}/gu)?.length ?? 0)) {
-            return true;
-        }
-    }
-    if (direction === 'ltr' && RTL_STRONG_CHARACTER_RE.test(text) && /^\s*\p{Lu}{1,4}[.)\]:]?\s+/u.test(text)) {
-        let balance = 0;
-        for (const letter of text) {
-            if (RTL_STRONG_CHARACTER_RE.test(letter)) {
-                balance++;
-            } else if (LTR_STRONG_CHARACTER_RE.test(letter)) {
-                balance--;
-            }
-        }
-        return balance > 0;
-    }
-    return direction === null ? fallbackRtl && /\p{L}/u.test(text) : direction === 'rtl';
-}
 
 const ZIP32_MAX_VALUE = 0xffffffff;
 // A count or offset at or past these is written as ZIP64, which desktop's
