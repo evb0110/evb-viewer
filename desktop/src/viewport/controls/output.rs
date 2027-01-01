@@ -154,9 +154,6 @@ const ORIENTATIONS: [Orientation; 3] = [
     Orientation::Landscape,
 ];
 
-/// Linux prints through the system's own dialog, whose portal takes no such choice.
-const OFFERS_SCALE: bool = cfg!(any(target_os = "macos", windows, test));
-
 /// Whether a page keeps its size on paper, and the choice's name.
 const SCALES: [(bool, &str); 2] = [
     (false, "optimizePdf.preview.fit"),
@@ -322,6 +319,9 @@ pub(super) struct OutputDialog {
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
+    /// True when the system print dialog (e.g. Linux desktop portal) decides scaling.
+    scale_by_system: bool,
+    _scale_probe: Option<gpui::Task<()>>,
 }
 
 /// Parses a typed comma list of [`page_range::span`]s:
@@ -474,7 +474,7 @@ impl OutputDialog {
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(print) => {
                 rows.extend([Row::Layout, Row::Orientation]);
-                if OFFERS_SCALE && print.offers_actual_size() {
+                if self.offers_scale(print) {
                     rows.push(Row::Scale);
                 }
             }
@@ -585,8 +585,13 @@ impl OutputDialog {
         })
     }
 
+    fn offers_scale(&self, print: Print) -> bool {
+        !self.scale_by_system && print.offers_actual_size()
+    }
+
     fn print_options(
         options: Print,
+        scale_by_system: bool,
         active_row: Option<Row>,
         window: &Window,
         cx: &Context<Viewer>,
@@ -659,14 +664,15 @@ impl OutputDialog {
             .grid_cols(if wide { 3 } else { 1 })
             .gap_x(pad(tokens::SPACE_12XL))
             .gap_y(pad(tokens::SPACE_3XS));
+        let offers_scale = !scale_by_system && options.offers_actual_size();
         for (index, (actual, key)) in SCALES.into_iter().enumerate() {
             let entity = cx.entity();
-            let selected = options.at_actual_size() == actual;
+            let selected = !scale_by_system && options.at_actual_size() == actual;
             let choice = ui::ChoiceRow::new(
                 ("print-scale-option", index),
                 s.text(key).to_owned(),
                 selected,
-                Press::task(options.offers_actual_size(), move |_, cx| {
+                Press::task(offers_scale, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
                     })
@@ -699,12 +705,10 @@ impl OutputDialog {
                 "print.orientationLabel",
                 orientations,
             ))
-            .when(OFFERS_SCALE, |el| {
-                el.child(
-                    group("print-scale-group", "print.scaleLabel", scales)
-                        .when(wide, |el| el.col_span(3)),
-                )
-            })
+            .child(
+                group("print-scale-group", "print.scaleLabel", scales)
+                    .when(wide, |el| el.col_span(3)),
+            )
     }
 
     fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
@@ -952,6 +956,34 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
+        let scale_by_system = print && cfg!(all(target_os = "linux", not(test)));
+        let scale_probe = scale_by_system.then(|| {
+            cx.spawn(async move |viewer, cx| {
+                let by_system = cx
+                    .background_executor()
+                    .spawn(crate::print::scale_by_system())
+                    .await;
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if let Some(Dialog {
+                        panel: Panel::Output(dialog),
+                        selected,
+                        ..
+                    }) = &mut viewer.controls.dialog
+                        && matches!(dialog.target, Target::Print(_))
+                        && dialog.scale_by_system != by_system
+                    {
+                        let current = dialog.rows().get(*selected).copied();
+                        dialog.scale_by_system = by_system;
+                        if let Some(row) = current
+                            && let Some(index) = dialog.rows().iter().position(|r| *r == row)
+                        {
+                            *selected = index;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+        });
         let dialog = OutputDialog {
             selects: match target {
                 Target::ExportPdf => &[
@@ -1006,6 +1038,8 @@ impl Viewer {
             _range_focus: range_focus,
             _range_blur: range_blur,
             range_touched: false,
+            scale_by_system,
+            _scale_probe: scale_probe,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -1500,7 +1534,9 @@ impl Viewer {
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else if row == Row::Scale {
-                        options.actual_size ^= true;
+                        if !d.scale_by_system && options.offers_actual_size() {
+                            options.actual_size ^= true;
+                        }
                     } else {
                         options.orientation =
                             chooser::step(&ORIENTATIONS, options.orientation, delta);
@@ -1576,6 +1612,7 @@ impl Viewer {
                     }
                     let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
+                    let scale_by_system = d.scale_by_system;
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
@@ -1640,7 +1677,10 @@ impl Viewer {
                             window,
                             cx,
                         ),
-                        Target::Print(print) => {
+                        Target::Print(mut print) => {
+                            if scale_by_system {
+                                print.actual_size = false;
+                            }
                             self.start_print(print, pages, generation, window, cx)
                         }
                         Target::Split => {
@@ -2054,7 +2094,13 @@ impl Viewer {
         let mut summary = Some(summary);
         if let Target::Print(options) = d.target {
             body = body
-                .child(OutputDialog::print_options(options, active_row, window, cx))
+                .child(OutputDialog::print_options(
+                    options,
+                    d.scale_by_system,
+                    active_row,
+                    window,
+                    cx,
+                ))
                 .children(summary.take())
                 .child(
                     div()
@@ -3436,6 +3482,73 @@ mod tests {
         cx.simulate_click(cancel.center(), Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_scale_row_stays_grey_in_place_when_system_dialog_decides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-scale-system", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx)
+            });
+        });
+        cx.run_until_parked();
+
+        // Active (CUPS / macOS / Windows): Row::Scale is in Tab order and Actual Size toggles.
+        cx.read(|cx| {
+            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!("print")
+            };
+            assert!(output.rows().contains(&Row::Scale));
+        });
+        let actual_bounds = cx.debug_bounds("print-scale-option-1").unwrap();
+        cx.simulate_click(actual_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!("print")
+            };
+            assert!(matches!(
+                output.target,
+                Target::Print(Print {
+                    actual_size: true,
+                    ..
+                })
+            ));
+        });
+
+        // System dialog decides (Linux portal): Scale stays rendered in place, grey and disabled.
+        view.update(cx, |viewer, cx| {
+            let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel else {
+                panic!("print")
+            };
+            output.scale_by_system = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let fit_bounds = cx.debug_bounds("print-scale-option-0").unwrap();
+        assert!(cx.debug_bounds("print-scale-option-1").is_some());
+        cx.simulate_click(fit_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!("print")
+            };
+            assert!(!output.rows().contains(&Row::Scale));
+            assert!(matches!(
+                output.target,
+                Target::Print(Print {
+                    actual_size: true,
+                    ..
+                })
+            ));
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

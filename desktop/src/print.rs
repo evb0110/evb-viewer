@@ -23,8 +23,8 @@ const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--sav
 struct Request {
     #[cfg(not(windows))]
     layout: bool,
-    /// One inch of the page is one inch of paper. The portal has no such setting.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    /// One inch of the page is one inch of paper. Used on macOS, Windows, and Linux CUPS
+    /// (the Linux print portal decides scaling in its own dialog).
     actual_size: bool,
     file: PathBuf,
     printer: Option<String>,
@@ -222,6 +222,15 @@ pub(crate) async fn queues(
     Ok(Vec::new())
 }
 
+/// Whether the platform's own print dialog decides page scaling, leaving our
+/// Fit / Actual Size row grey in place.
+pub(crate) async fn scale_by_system() -> bool {
+    #[cfg(target_os = "linux")]
+    return platform::scale_by_system().await;
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Request;
@@ -331,6 +340,11 @@ mod platform {
         if request.layout {
             lp.args(["-o", "number-up=1", "-o", "page-set=all"]);
         }
+        if request.actual_size {
+            lp.args(["-o", "print-scaling=none", "-o", "nofit-to-page"]);
+        } else {
+            lp.args(["-o", "print-scaling=fit", "-o", "fit-to-page"]);
+        }
         if let Some(queue) = &request.printer {
             return cups(lp, path, title, Some(queue), stop, LP_LIMIT);
         }
@@ -359,6 +373,16 @@ mod platform {
             request.layout,
         ))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
+    }
+
+    pub(super) async fn scale_by_system() -> bool {
+        scale_by_system_through(Connection::session()).await
+    }
+
+    async fn scale_by_system_through(
+        session: impl Future<Output = zbus::Result<Connection>>,
+    ) -> bool {
+        matches!(available_portal(session).await, Ok(Some(_)))
     }
 
     pub(super) async fn queues(

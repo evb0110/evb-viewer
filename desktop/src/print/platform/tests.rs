@@ -323,16 +323,23 @@ fn fake_lp(script: &str) -> Command {
 }
 
 #[test]
-fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
+fn prepared_layout_and_scale_pass_cups_options() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("sheet.pdf");
     fs::write(&file, b"prepared").unwrap();
-    for (layout, named) in [(false, true), (true, true), (false, false), (true, false)] {
+    for (layout, actual_size, named) in [
+        (false, false, true),
+        (false, true, true),
+        (true, false, true),
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+    ] {
         let request = Request {
             file: file.clone(),
             printer: named.then(|| "office".into()),
             layout,
-            actual_size: false,
+            actual_size,
             save_to: None,
             dialog_parent: named.then(String::new),
             stop: Stop::default(),
@@ -343,16 +350,50 @@ fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
         let offline = async { Err(zbus::Error::Failure("offline".into())) };
         deliver_through(&file, "sheet.pdf", &request, offline, lp).unwrap();
         let queue = if named { "-d office " } else { "" };
-        let options = if layout {
+        let layout_opts = if layout {
             "-o number-up=1 -o page-set=all "
         } else {
             ""
         };
+        let scale_opts = if actual_size {
+            "-o print-scaling=none -o nofit-to-page "
+        } else {
+            "-o print-scaling=fit -o fit-to-page "
+        };
         assert_eq!(
             fs::read_to_string(args).unwrap(),
-            format!("{options}{queue}-t sheet.pdf -- {} ", file.display())
+            format!(
+                "{layout_opts}{scale_opts}{queue}-t sheet.pdf -- {} ",
+                file.display()
+            )
         );
     }
+}
+
+#[test]
+fn scale_by_system_reflects_portal_availability() {
+    let offline = async { Err(zbus::Error::Failure("offline".into())) };
+    assert!(!future::block_on(scale_by_system_through(offline)));
+
+    let bus = Bus::start();
+    let (calls, _seen) = channel();
+    let _service = future::block_on(async {
+        bus.connection()
+            .serve_at(
+                "/org/freedesktop/portal/desktop",
+                Portal {
+                    silent: Silent::Never,
+                    calls,
+                },
+            )
+            .name(PORTAL)
+            .build()
+            .await
+            .unwrap()
+    });
+    assert!(future::block_on(scale_by_system_through(
+        bus.connection().build()
+    )));
 }
 
 #[test]
