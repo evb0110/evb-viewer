@@ -679,15 +679,19 @@ fn position(found: &Found) -> Option<(usize, usize, bool)> {
 /// Opens OCR for the document, in line with the text above it.
 fn recognize_text_button(
     label: String,
+    enabled: bool,
     theme: Theme,
     scale: f32,
     cx: &mut Context<Viewer>,
 ) -> AnyElement {
-    let button = Button::outline("search-recognize-text", label, theme, scale).on_click(
-        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+    let button = Button::outline("search-recognize-text", label, theme, scale);
+    let button = if enabled {
+        button.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
             viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
-        }),
-    );
+        }))
+    } else {
+        button
+    };
     div()
         .flex()
         .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
@@ -759,13 +763,14 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let wordless = found.coverage.as_ref().is_some_and(|coverage| {
-                coverage.wordless && coverage.pages_scanned == coverage.page_count
-            }) && incomplete.is_none()
-                && Action::Reader(Command::Ocr)
-                    .state(self.focus_state(window, cx))
-                    .enabled;
-            let hint = if wordless {
+            let ocr = Action::Reader(Command::Ocr).state(self.focus_state(window, cx));
+            let offer = ocr.visible
+                && incomplete.is_none()
+                && found
+                    .coverage
+                    .as_ref()
+                    .is_some_and(|coverage| coverage.pages_scanned == coverage.page_count);
+            let hint = if offer && found.coverage.as_ref().is_some_and(|c| c.wordless) {
                 "searchResults.noTextHint"
             } else {
                 "searchResults.noResultsHint"
@@ -780,9 +785,9 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text(title),
                 incomplete.unwrap_or_else(|| strings.text(hint).to_owned()),
-                wordless.then(|| {
+                offer.then(|| {
                     let label = strings.text("toolbar.recognizeText").to_owned();
-                    recognize_text_button(label, theme, scale, cx)
+                    recognize_text_button(label, ocr.enabled, theme, scale, cx)
                 }),
             );
         }
@@ -1695,8 +1700,8 @@ mod tests {
             cx.debug_bounds("search-recognize-text")
         };
         assert!(
-            button(cx, 4, false, false, false).is_none(),
-            "the word is not there"
+            button(cx, 4, true, false, false).is_some(),
+            "a scan without text offers recognition"
         );
         assert!(
             button(cx, 4, true, true, false).is_none(),
@@ -1711,12 +1716,12 @@ mod tests {
             "a blank prefix does not establish that the whole document lacks text"
         );
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
-        assert!(
-            button(cx, 4, true, false, false).is_none(),
-            "a disabled OCR command cannot open the dialog"
-        );
+        let disabled = button(cx, 4, false, false, false).expect("keeps the place of OCR");
+        cx.simulate_click(disabled.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).ocr_dialog_open()));
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(false));
-        let shown = button(cx, 4, true, false, false).expect("the way to OCR");
+        let shown = button(cx, 4, false, false, false).expect("a cover with text still offers OCR");
         assert!(shown.top() >= cx.debug_bounds("search-status").unwrap().bottom());
         cx.simulate_click(shown.center(), gpui::Modifiers::none());
         cx.run_until_parked();
