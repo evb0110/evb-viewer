@@ -357,6 +357,13 @@ function getRenderedNoteCenter(pageContainer: HTMLElement, annotationId: string,
     return null;
 }
 
+function resolveClampedNoteMarkerAnchorFraction(markerRect: IAnnotationMarkerRect) {
+    return {
+        x: clamp(markerRect.left + markerRect.width, 0.01, 0.99),
+        y: clamp(markerRect.top, 0.01, 0.99),
+    };
+}
+
 function getMarkerAnchorInPage(pageRect: DOMRect | null, note: IAnnotationNoteWindowEntry, viewportBounds: TViewportBounds) {
     const markerRect = getNoteMarkerRect(note);
     if (!markerRect) {
@@ -365,8 +372,9 @@ function getMarkerAnchorInPage(pageRect: DOMRect | null, note: IAnnotationNoteWi
     if (!pageRect || pageRect.width <= 0 || pageRect.height <= 0 || !rectsIntersect(pageRect, viewportBounds)) {
         return null;
     }
-    const cx = pageRect.left + clamp(markerRect.left + markerRect.width, 0, 1) * pageRect.width;
-    const cy = pageRect.top + clamp(markerRect.top, 0, 1) * pageRect.height;
+    const anchor = resolveClampedNoteMarkerAnchorFraction(markerRect);
+    const cx = pageRect.left + anchor.x * pageRect.width;
+    const cy = pageRect.top + anchor.y * pageRect.height;
     if (!pointInRect(cx, cy, viewportBounds)) {
         return null;
     }
@@ -654,10 +662,11 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
         if (!markerRect) {
             return { display: 'none' };
         }
+        const anchor = resolveClampedNoteMarkerAnchorFraction(markerRect);
         return {
             '--annotation-note-color': note.color ?? 'var(--app-warning)',
-            left: `${clamp((markerRect.left + markerRect.width) * 100, 1, 99)}%`,
-            top: `${clamp(markerRect.top * 100, 1, 99)}%`,
+            left: `${anchor.x * 100}%`,
+            top: `${anchor.y * 100}%`,
             zIndex: String(resolveNoteWindowAnchorZIndex(note.order)),
         };
     }
