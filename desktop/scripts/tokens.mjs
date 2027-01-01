@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates desktop/src/ui/tokens.rs from Stable's design tokens in
+// Generates desktop/crates/evb-ui/src/tokens.rs from Stable's design tokens in
 // app/assets/css/main.css (its :root and .dark blocks).
 // node desktop/scripts/tokens.mjs [--check]
 // Colours are resolved to sRGB: oklch and color-mix (oklab or srgb, with
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const CSS_PATH = path.join(root, 'app/assets/css/main.css');
-export const TOKENS_PATH = path.join(root, 'desktop/src/ui/tokens.rs');
+export const TOKENS_PATH = path.join(root, 'desktop/crates/evb-ui/src/tokens.rs');
 const ROOT_FONT_PX = 16;
 const PREFIX = '--app-';
 
@@ -542,7 +542,7 @@ if (import.meta.main) {
     const output = renderTokens(readFileSync(CSS_PATH, 'utf8'));
     if (check) {
         if (readFileSync(TOKENS_PATH, 'utf8') !== output) {
-            console.error('desktop/src/ui/tokens.rs differs from app/assets/css/main.css; run node desktop/scripts/tokens.mjs');
+            console.error('desktop/crates/evb-ui/src/tokens.rs differs from app/assets/css/main.css; run node desktop/scripts/tokens.mjs');
             process.exit(1);
         }
     } else {

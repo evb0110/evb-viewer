@@ -605,7 +605,7 @@ mod tests {
         // Contrast themes keep their own active fill and inset frame (tested in ui::state).
         cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
         cx.update(|window, cx| {
-            contrast::set(Some(contrast::tests::AQUATIC), cx);
+            contrast::set(Some(contrast::AQUATIC), cx);
             window.refresh();
             window.draw(cx).clear(cx);
         });

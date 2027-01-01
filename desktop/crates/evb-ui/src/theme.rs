@@ -1,6 +1,6 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
-use crate::ui::state::{StateColors, focus_ring};
+use crate::state::{StateColors, focus_ring};
 use gpui::{Hsla, StatefulInteractiveElement, Styled, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
@@ -12,10 +12,10 @@ pub trait KeyboardControl: StatefulInteractiveElement {
         self,
         theme: Theme,
         colors: StateColors,
-        enabled: Option<crate::ui::Held>,
+        enabled: Option<crate::Held>,
     ) -> Self
     where
-        Self: crate::ui::ControlStates,
+        Self: crate::ControlStates,
     {
         let button = self.keyboard_control(theme);
         if let Some(held) = enabled {
@@ -27,7 +27,7 @@ pub trait KeyboardControl: StatefulInteractiveElement {
         } else {
             button
                 .tab_stop(false)
-                .opacity(crate::ui::tokens::OPACITY_DISABLED)
+                .opacity(crate::tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         }
     }
@@ -35,7 +35,7 @@ pub trait KeyboardControl: StatefulInteractiveElement {
     /// Leave the sample colour and its selected border visible.
     fn keyboard_swatch(self, focus: &gpui::FocusHandle, theme: Theme) -> Self {
         self.track_focus(focus)
-            .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
+            .focus_visible(move |style| style.shadow(crate::swatch::focus_ring(theme)))
     }
 
     /// Enter and Space belong to this control and not to the form or list around it. GPUI turns
@@ -188,7 +188,7 @@ fn tint_at_luminance(hue: f32, saturation: f32, target_lum: f32) -> u32 {
     for _ in 0..20 {
         let mid = 0.5 * (lo + hi);
         let packed = hsla_to_u32(gpui::hsla(hue, saturation, mid, 1.0));
-        if crate::ui::contrast::luminance(packed) < target_lum {
+        if crate::contrast::luminance(packed) < target_lum {
             lo = mid;
         } else {
             hi = mid;
@@ -199,7 +199,7 @@ fn tint_at_luminance(hue: f32, saturation: f32, target_lum: f32) -> u32 {
 
 impl Theme {
     pub fn new(dark: bool) -> Self {
-        let tokens = crate::ui::contrast::palette(dark);
+        let tokens = crate::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         Self {
             chrome: color(tokens.toolbar_bg),
@@ -226,7 +226,7 @@ impl Theme {
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),
             row: StateColors::row(&tokens),
-            tab_shown: color(if crate::ui::contrast::active() {
+            tab_shown: color(if crate::contrast::active() {
                 tokens.state_strip_on
             } else {
                 tokens.toolbar_bg
@@ -247,12 +247,12 @@ impl Theme {
     /// pins on white paper stay light with a dark icon in both modes, text stays
     /// near black or near white, and Windows contrast themes keep system colours.
     pub fn note(dark: bool, accent_rgb: Option<[u8; 3]>) -> NoteTheme {
-        let tokens = crate::ui::contrast::palette(dark);
+        let tokens = crate::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         let button_states = StateColors::note_header(dark, &tokens);
-        if crate::ui::contrast::active() {
+        if crate::contrast::active() {
             let (window, text) = (color(tokens.bg), color(tokens.text));
-            let dark_contrast = crate::ui::contrast::is_dark(dark);
+            let dark_contrast = crate::contrast::is_dark(dark);
             let paper_edge = if dark_contrast { window } else { text };
             return NoteTheme {
                 bg: window,
@@ -278,7 +278,7 @@ impl Theme {
         }
         // Pins sit on document paper, which stays white in dark mode, so pins
         // keep light tints with a dark icon in both modes.
-        let pin_accent = accent_rgb.map_or(crate::ui::tokens::LIGHT.warning, |[r, g, b]| {
+        let pin_accent = accent_rgb.map_or(crate::tokens::LIGHT.warning, |[r, g, b]| {
             u32::from_be_bytes([r, g, b, 0xff])
         });
         let (pin_h, pin_s, _) = rgb_to_hsl(pin_accent);
@@ -349,7 +349,7 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::Theme;
-    use crate::ui::contrast::{luminance, ratio};
+    use crate::contrast::{luminance, ratio};
     use gpui::{Hsla, Rgba, rgba};
 
     fn hex(value: u32) -> Hsla {

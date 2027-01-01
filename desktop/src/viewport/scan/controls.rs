@@ -2450,17 +2450,16 @@ impl Viewer {
             },
         ));
         let number = |field: &Entity<NumberField>, id: &'static str, key| {
-            column.number(
-                number_field(
-                    field,
-                    id,
-                    t(key),
-                    t("common.decrement"),
-                    t("common.increment"),
-                    cx,
-                )
-                .unit_suffix(t("crop.unitMillimeters")),
+            number_field(
+                field,
+                id,
+                t(key),
+                t("common.decrement"),
+                t("common.increment"),
+                cx,
             )
+            .unit_suffix(t("crop.unitMillimeters"))
+            .tight_steppers(!column.fits_number())
         };
         let block = if linked {
             let input = number(&fields.linked, all, "scanCleanup.margins.all");

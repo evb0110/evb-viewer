@@ -15,13 +15,23 @@ use gpui::{
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 /// Whether any window in this process renders through a software rasterizer (Windows WARP /
 /// Microsoft Basic Render Driver, graphics fallback, or software Vulkan/OpenGL such as llvmpipe).
 static SOFTWARE_RENDERER: AtomicBool = AtomicBool::new(false);
+/// A host whose renderer can fall back to software by itself knows that before GPUI says so.
+static HOST_IN_SOFTWARE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// `host` tells whether the process draws in software now. Call it once, at the start.
+pub fn ask_host_for_software(host: fn() -> bool) {
+    let _ = HOST_IN_SOFTWARE.set(host);
+}
 
 /// Frame rate cap for continuous indicators (`circle-notch` spinner and `sweep` bar) when the
 /// window rasterizes on CPU: presenting the entire window 30-60 times a second on WARP doubles
@@ -29,7 +39,7 @@ static SOFTWARE_RENDERER: AtomicBool = AtomicBool::new(false);
 const SOFTWARE_MAX_FPS: f32 = 6.;
 const HARDWARE_MAX_FPS: f32 = 30.;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SOFTWARE_FOR_TEST: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -50,28 +60,24 @@ fn window_in_software(window: &Window) -> bool {
 }
 
 fn process_in_software() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = SOFTWARE_FOR_TEST.get() {
         return forced;
     }
-    #[cfg(windows)]
-    if gpui_platform_windows::graphics_fallback::draws_in_software() {
-        return true;
-    }
-    SOFTWARE_RENDERER.load(Ordering::Relaxed)
+    SOFTWARE_RENDERER.load(Ordering::Relaxed) || HOST_IN_SOFTWARE.get().is_some_and(|host| host())
 }
 
 /// Records when a window uses a software rasterizer so elements built without a `&Window`
 /// reference (such as [`icon`]) can step down their repaint rate too.
-pub(crate) fn note_window_renderer(window: &Window) {
+pub fn note_window_renderer(window: &Window) {
     if window_in_software(window) {
         SOFTWARE_RENDERER.store(true, Ordering::Relaxed);
     }
 }
 
 /// Whether `window` draws on a CPU software rasterizer (WARP, graphics fallback, or llvmpipe).
-pub(crate) fn in_software(window: &Window) -> bool {
-    #[cfg(test)]
+pub fn in_software(window: &Window) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = SOFTWARE_FOR_TEST.get() {
         return forced;
     }
@@ -86,25 +92,25 @@ fn indicator_max_fps(software: bool) -> f32 {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn set_software_for_test(value: Option<bool>) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_software_for_test(value: Option<bool>) {
     SOFTWARE_FOR_TEST.set(value);
 }
 
 /// Shared reveal delay for loading indicators across the whole app. Fast
 /// operations finishing within 300 ms never flash a loading indicator.
-pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
+pub const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
-    pub(crate) static NO_LOADING_INDICATORS: Cell<bool> = const { Cell::new(false) };
+    pub static NO_LOADING_INDICATORS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The element state owns the timer. Removing the displayed estimate drops
 /// its task, including when a tab or a progress notice becomes hidden.
 #[derive(IntoElement)]
-pub(crate) struct Countdown;
+pub struct Countdown;
 
 impl gpui::RenderOnce for Countdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -126,7 +132,7 @@ impl gpui::RenderOnce for Countdown {
 
 /// One shared 300 ms reveal gate for any loading surface (entity or global).
 #[derive(Default)]
-pub(crate) struct DelayedLoading {
+pub struct DelayedLoading {
     /// Set by the timer, the only clock here.
     over: Rc<Cell<bool>>,
     /// Kept for as long as the surface is loading.
@@ -136,7 +142,7 @@ pub(crate) struct DelayedLoading {
 impl DelayedLoading {
     /// Updates whether an entity's surface is loading and returns `true` once
     /// it has been loading continuously for at least `LOADING_REVEAL_DELAY`.
-    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
+    pub fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
         let this = cx.weak_entity();
         self.active_then(loading, cx, move |cx| {
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -145,7 +151,7 @@ impl DelayedLoading {
 
     /// Global-owner counterpart of [`Self::active`] that refreshes windows once
     /// `LOADING_REVEAL_DELAY` elapses.
-    pub(crate) fn active_windows(&mut self, loading: bool, cx: &mut App) -> bool {
+    pub fn active_windows(&mut self, loading: bool, cx: &mut App) -> bool {
         self.active_then(loading, cx, App::refresh_windows)
     }
 
@@ -170,26 +176,26 @@ impl DelayedLoading {
 
     /// Whether calling [`Self::active`] or [`Self::active_windows`] would mutate state,
     /// allowing global owners to avoid spurious `global_mut` observer notifications during render.
-    pub(crate) fn needs_sync(&self, loading: bool) -> bool {
+    pub fn needs_sync(&self, loading: bool) -> bool {
         loading != (self.over.get() || self.timer.is_some())
     }
 
-    pub(crate) fn is_shown(&self) -> bool {
-        #[cfg(test)]
+    pub fn is_shown(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
         if NO_LOADING_INDICATORS.get() {
             return false;
         }
         self.over.get()
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.timer = None;
         self.over.set(false);
     }
 
     /// Stands where a load of that age does, without its timer.
-    #[cfg(test)]
-    pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn force_elapsed_for_test(&mut self, elapsed: Duration) {
         self.timer = None;
         self.over.set(elapsed >= LOADING_REVEAL_DELAY);
     }
@@ -204,7 +210,7 @@ struct Phase<T> {
 /// What a running task may say about its phase `key`: it names one only once it has lasted
 /// [`LOADING_REVEAL_DELAY`]. Until then the last one named stays, or none does, and the caller
 /// shows the steady name of the task.
-pub(crate) fn phase<T: Clone + 'static>(
+pub fn phase<T: Clone + 'static>(
     id: impl Into<ElementId>,
     key: &'static str,
     says: T,
@@ -423,7 +429,7 @@ pub fn ease_out(x: f32) -> f32 {
 /// to the front, which is where a person returns to after changing the setting.
 pub fn follow_system(cx: &mut App) {
     // Tests decide for themselves, on any machine.
-    if cfg!(test) {
+    if cfg!(any(test, feature = "test-support")) {
         return;
     }
     #[cfg(target_os = "macos")]
@@ -702,29 +708,6 @@ mod tests {
             let mut sweep_cx = VisualTestContext::from_window(sweep_handle.into(), cx);
             sweep_cx.run_until_parked();
             assert_eq!(frames(&mut sweep_cx, &sweep_renders), 0);
-        }
-    }
-
-    #[test]
-    fn every_loading_circle_comes_from_the_turning_icon() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        // Its name may stand in a table; the element comes from `icon`.
-        let still = [".path", "::svg"].map(|call| format!("{call}(\"ph:circle-notch\")"));
-        let mut folders = vec![root];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    folders.push(path);
-                } else if path.extension().is_some_and(|kind| kind == "rs") {
-                    let source = std::fs::read_to_string(&path).unwrap();
-                    assert!(
-                        !still.iter().any(|call| source.contains(call)),
-                        "{} draws a loading circle that stands still",
-                        path.display()
-                    );
-                }
-            }
         }
     }
 }

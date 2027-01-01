@@ -2,7 +2,7 @@
 //! the check of the chosen one, hover and keyboard focus. Nothing is drawn outside it except
 //! the keyboard's ring, so choosing never moves or grows anything.
 use super::tokens;
-use crate::shell::theme::Theme;
+use crate::theme::Theme;
 use gpui::{
     AnyElement, BoxShadow, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Pixels, Rgba, Stateful, Styled, canvas, div, point, prelude::FluentBuilder, px,
@@ -12,7 +12,7 @@ use gpui::{
 /// A swatch of `size`, round unless the caller says otherwise. `fill` is `None` for "no colour".
 /// The caller adds the role, the label and what a click does, and its focus handle if it has
 /// one: the ring then shows only while the keyboard is in use.
-pub(crate) fn swatch(
+pub fn swatch(
     id: impl Into<ElementId>,
     fill: Option<Hsla>,
     chosen: bool,
@@ -58,7 +58,7 @@ pub(crate) fn swatch(
 }
 
 /// The keyboard's ring, for a swatch highlighted without holding the focus itself.
-pub(crate) fn focus_ring(theme: Theme) -> Vec<BoxShadow> {
+pub fn focus_ring(theme: Theme) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), theme.chrome).spread_radius(px(1.)),
         BoxShadow::new(px(0.), px(0.), theme.primary).spread_radius(px(3.)),
