@@ -3182,9 +3182,22 @@ fn protect_rows(
             });
         if is_authored {
             authored[component.label as usize] = true;
-            near_print[component.top.saturating_sub(halo_pad)
-                ..=(component.bottom + halo_pad).min(height - 1)]
-                .fill(true);
+            let mut keep = |top: usize, bottom: usize| {
+                near_print[top.saturating_sub(halo_pad)..=(bottom + halo_pad).min(height - 1)]
+                    .fill(true);
+            };
+            if owned.is_bar && (component.bottom + 1 - component.top) as f64 >= dash {
+                // The edge of a leaf spans the whole bar but meets it only at the ends.
+                for run in &runs {
+                    let mut beside =
+                        run.left.saturating_sub(halo)..=(run.right + halo).min(raw.width() - 1);
+                    if beside.any(|x| components.label_at(x, run.y) == component.label) {
+                        keep(run.y, run.y);
+                    }
+                }
+            } else {
+                keep(component.top, component.bottom);
+            }
         }
     }
     // Authored ink anywhere the bridged envelope could reach.
@@ -3193,6 +3206,7 @@ fn protect_rows(
             authored[component.label as usize] = true;
         }
     }
+    let mut reserved = vec![false; height];
     for run in &runs {
         let (l, r) = shoulder(*run);
         let chromatic = search
@@ -3203,26 +3217,31 @@ fn protect_rows(
             (l.saturating_sub(halo)..(r + halo).min(m.width())).any(|x| m.get(x, run.y))
         });
         if chromatic || manual {
+            reserved[run.y.saturating_sub(halo_pad)..=(run.y + halo_pad).min(height - 1)]
+                .fill(true);
             protect(run.y, run.y, halo_pad);
             joined[run.y] = true;
         }
     }
+    // The bar itself is never print, even where a line or a glyph touches it.
+    let bar_at = |y: usize| {
+        let (left, right) = envelope_at(y).filter(|_| owned.is_bar && !reserved[y])?;
+        Some((left.ceil() as usize, right as usize + 1))
+    };
     let unambiguous = support_rows
         .iter()
         .filter_map(|run| {
             if !joined[run.y] {
                 return Some((run.y, run.left, run.right + 1));
             }
-            // A cut may follow the bar past a line or glyph that touches it.
-            let (left, right) = envelope_at(run.y).filter(|_| owned.is_bar)?;
-            Some((run.y, left.ceil() as usize, right as usize + 1))
+            bar_at(run.y).map(|(left, right)| (run.y, left, right))
         })
         .collect();
     let rows = runs
         .into_iter()
         .map(|run| {
             if protected[run.y] {
-                (run.y, None)
+                (run.y, bar_at(run.y))
             } else {
                 (run.y, Some(shoulder(run)))
             }
