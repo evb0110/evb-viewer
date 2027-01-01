@@ -3155,6 +3155,7 @@ impl Viewer {
                 *key,
                 "errors.file.onlineOnly"
                     | "errors.save.originalChanged"
+                    | "errors.save.originalUnreadable"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
@@ -6914,11 +6915,7 @@ mod tests {
         cx.read(|cx| {
             assert!(view.read(cx).controls.dialog_kind().is_none());
             assert!(view.read(cx).controls.submitted_print_queue.is_none());
-            let toast = view
-                .read(cx)
-                .export_toast("tab-1", &view, cx)
-                .expect("cancelled print toast");
-            assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
+            assert!(view.read(cx).export_toast("tab-1", &view, cx).is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

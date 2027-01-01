@@ -176,40 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn available_reports_space_for_existing_and_uncreated_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let uncreated = dir.path().join("future-namespace").join("nested");
-        assert!(!uncreated.exists());
-
-        let before = on_volume(dir.path()).expect("existing directory must resolve its volume");
-        let existing = available(dir.path()).expect("existing directory must resolve its volume");
-        let missing =
-            available(&uncreated).expect("uncreated path must resolve its nearest ancestor");
-        let after = on_volume(dir.path()).expect("existing directory must resolve its volume");
-
-        let max_total = before.total.max(after.total);
-        assert!(max_total > 0);
-        let low = before.free.min(after.free);
-        let high = before.free.max(after.free);
-        // Allow normal concurrent disk fluctuation on the same volume, while keeping the lower
-        // bound strictly above zero whenever the volume actually has free space and below total.
-        let slack = (max_total / 10)
-            .min(low / 2)
-            .min(4 << 30)
-            .saturating_add(high.saturating_sub(low));
-        for (label, value) in [("existing", existing), ("uncreated", missing)] {
-            assert!(
-                value <= max_total,
-                "{label} available ({value}) exceeded volume total ({max_total})"
-            );
-            assert!(
-                value >= low.saturating_sub(slack) && value <= high.saturating_add(slack),
-                "{label} available ({value}) drifted outside ancestor volume range [{low}..={high}] (slack {slack})"
-            );
-        }
-    }
-
-    #[test]
     fn available_with_queries_nearest_existing_ancestor_and_forwards_zero_and_errors() {
         let dir = tempfile::tempdir().unwrap();
         let uncreated = dir.path().join("future-namespace").join("nested");

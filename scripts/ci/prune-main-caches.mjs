@@ -50,16 +50,15 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
 
 // Daily/non-desktop intermediate caches paused ONLY while `CI_POLICY_MODE` in
 // `scripts/ci/lanes.ts` is `'desktop-focus'` so all active desktop families,
-// both Nightly `release-deps-v1` caches, the Gradle downloads AND the
-// timeout-sensitive `v0-rust-windows-native-ci-v2` fit under 10 GiB while every
-// paused job stays < 60% of its `timeout-minutes` when cold. Flipping
+// both Nightly `release-deps-v1` caches, the Gradle downloads,
+// `v0-rust-native-ci-linux-x64`, and `v0-rust-windows-native-ci-v2` fit under
+// 10 GiB while paused jobs stay < 60% of `timeout-minutes` when cold. Flipping
 // `CI_POLICY_MODE` back to `'full'` restores all paused caches in one line.
 const DESKTOP_FOCUS_PAUSED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^wasm-pr-v1-Linux-.+$/u,
     /^wasm-simd-oracle-pr-v1-Linux-.+$/u,
-    /^v0-rust-native-ci-linux-x64-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
 ]);
 

@@ -19,6 +19,9 @@ use gpui::{
     MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
 };
 
+/// The hover group of a caption button and its icon.
+const CAPTION: &str = "caption-button";
+
 enum Content {
     Icon(&'static str),
     Custom(AnyElement),
@@ -354,7 +357,7 @@ impl RenderOnce for IconButton {
             })
             .when_some(self.expanded, |el, open| el.aria_expanded(open))
             .when_some(self.window_control_area, |el, area| {
-                el.occlude().window_control_area(area)
+                el.group(CAPTION).occlude().window_control_area(area)
             })
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
@@ -459,21 +462,15 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon("ph:circle-notch") => {
-                motion::icon("ph:circle-notch", icon_size, ink).into_any_element()
-            }
-            Content::Icon(icon) => div()
+            // An icon does not take the ink of its button, and Close turns solid under the pointer.
+            Content::Icon(icon) if caption => svg()
+                .path(icon)
                 .size(icon_size)
                 .flex_none()
-                .child(
-                    svg()
-                        .path(icon)
-                        .size_full()
-                        .when(selected && self.icon_color.is_some(), |el| {
-                            el.text_color(ink)
-                        }),
-                )
+                .text_color(ink)
+                .group_hover(CAPTION, move |style| style.text_color(hover_fg))
                 .into_any_element(),
+            Content::Icon(icon) => motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);

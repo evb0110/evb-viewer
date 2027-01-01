@@ -33,6 +33,9 @@ while the total is unknown. Keep the ID stable across frames.
 
 - Buttons, icon buttons, switches, checkboxes, segmented controls, disclosure
   arrows, choice rows, radio groups and cards, badges, swatches and progress bars.
+- [Text fields](src/field.rs), [search and framed inputs](src/search_field.rs),
+  and [numeric stepper fields](src/number_field.rs) with locale-aware decimal
+  formatting and keyboard stepping.
 - Panel rows and columns, scrollbars, draggable rows, panel dividers
   (`Sash`), resize handles, selection, tooltips and overlay tracking.
 - [Look](src/look.rs), theme, contrast, design tokens, text layout, motion,
@@ -61,7 +64,6 @@ labels too. The [desktop workspace](../../Cargo.toml) patches platform crates.
 Another workspace does not inherit those patches.
 
 [Viewer UI](../../src/ui/) still owns dialogs, menus, popovers, sliders,
-selects, color pickers, search and number fields, and toasts. Their reusable
-parts can move here once they no longer depend on Viewer settings, text
-editing or window services. The crate alone cannot provide a complete
-Viewer window.
+selects, color pickers and toasts. Their reusable parts can move here once
+they no longer depend on Viewer settings or window services. The crate alone
+cannot provide a complete Viewer window.
