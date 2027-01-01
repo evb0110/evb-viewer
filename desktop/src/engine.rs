@@ -381,14 +381,15 @@ pub mod watch {
     }
 }
 
-/// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
+/// A search diagnostic can quote the query. Only report a lost engine or a panic, by code.
 pub(crate) fn log_failed_job(job: &Value, error: &Error) {
-    log::warn!(
-        "Engine job {} failed: {}: {}",
-        job_name(job),
-        error.code,
-        error.message
-    );
+    if job["kind"] == "search" {
+        if matches!(error.code.as_str(), "exited" | "panic") {
+            log::warn!("Engine job search failed: {}", error.code);
+        }
+    } else {
+        log::warn!("Engine job {} failed: {error}", job_name(job));
+    }
 }
 
 /// The kind of a job and its operation, both names of ours.
@@ -675,7 +676,7 @@ impl<S: RunScratch> RunProcess<S> {
         stopped: &dyn Fn() -> bool,
     ) -> Result<S, Error> {
         if let Err(error) = result {
-            self.engine.report_failure(&job_name(job), error);
+            self.engine.report_failure(&job_name(job), &error.code);
             return self.kill();
         }
         self.engine.finish(RUN_EXIT_TIMEOUT, stopped)?;
@@ -1031,18 +1032,18 @@ impl Engine {
         })
     }
 
-    /// Reports a crash if `error`, before anything ends the engine, comes from one.
+    /// Reports a crash if the failure came from one, before anything ends the engine.
     /// An engine that closed its pipe is given a moment to be gone.
-    fn report_failure(&mut self, work: &str, error: &Error) {
+    fn report_failure(&mut self, work: &str, code: &str) {
         let mut status = None;
-        if error.code == "exited" {
+        if code == "exited" {
             let deadline = Instant::now() + CRASH_TIMEOUT;
             while status.is_none() && Instant::now() < deadline {
                 status = self.child.try_wait().ok().flatten();
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        crate::crash_report::record_engine(work, error, status);
+        crate::crash_report::record_engine(work, code, status);
     }
 
     /// Ends the engine and returns once it is gone. On Windows the launcher
@@ -1552,13 +1553,13 @@ impl ViewProcess {
     }
 
     fn fail_inner(self, error: &Error, #[cfg(test)] before_end: impl FnOnce() + Send + 'static) {
-        let error = error.clone();
-        let exited = error.code == "exited";
+        let code = error.code.clone();
+        let exited = code == "exited";
         let end = move || {
             #[cfg(test)]
             before_end();
             let mut engine = self.engine;
-            engine.report_failure("view", &error);
+            engine.report_failure("view", &code);
             let _ = engine.kill();
         };
         if exited {
@@ -1767,6 +1768,36 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(error.code, "request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_search_failure_keeps_the_query_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine");
+        let query = "SEARCH_PRIVATE_MARKER";
+        let options = json!({"op":"lookup", "query":{"query":query}});
+        let exported = crate::app_log::capture_export(|| {
+            for code in ["invalid-request", "panic"] {
+                let reply = json!({"type":"error", "code":code, "message":query});
+                let script = format!("#!/bin/sh\nread -r job\necho '{reply}'\n");
+                crate::test_exec::write_script(&engine, &script);
+                let error = run_cancellable_typed::<Value>(
+                    &engine,
+                    &[],
+                    &Scratch::create().unwrap(),
+                    json!({"kind":"search", "options":options}),
+                    &|| false,
+                    |_| {},
+                )
+                .err()
+                .unwrap();
+                assert_eq!(error.message, query);
+            }
+        });
+        assert!(exported.contains("search failed: panic"), "{exported}");
+        assert!(!exported.contains("invalid-request"), "{exported}");
+        assert!(!exported.contains(query), "{exported}");
     }
 
     #[cfg(unix)]
