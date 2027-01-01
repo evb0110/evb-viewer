@@ -6,7 +6,7 @@
 //! button, and makes the free strip space move the window. On Linux, the
 //! outer `gpui_component::Root` already owns the client-decorated frame
 //! (`window_border()`), its shadow inset and its resize hit zones.
-use super::{tokens, tooltip::TooltipExt as _};
+use super::{IconButton, StateColors, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use gpui::{
@@ -241,52 +241,27 @@ pub fn caption_controls(
             };
             let danger = matches!(caption, Caption::Close);
             let close = close.clone();
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .occlude()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(px(CAPTION_BUTTON))
-                .h_full()
-                .text_color(theme.text)
-                .when(danger, |button| {
-                    button
-                        .group("caption-close")
-                        .hover(move |style| style.bg(theme.error))
+            // Windows answers these through its caption hit test (`HTCLOSE` and so on).
+            IconButton::new(id, icon, label.clone())
+                .width(px(CAPTION_BUTTON))
+                .height(px(ROW))
+                .round_sides(false, false)
+                .icon_size(px(tokens::CONTROL_ICON_XS))
+                .icon_color(theme.text)
+                .states(if danger {
+                    StateColors::danger(theme)
+                } else {
+                    theme.strip
                 })
-                .when(!danger, |button| button.control_states(theme.strip, false))
-                // Windows answers these through its caption hit test (`HTCLOSE` and so on).
+                .hover_fg(if danger { theme.on_error } else { theme.text })
                 .window_control_area(area)
                 .when(cfg!(target_os = "linux"), |button| {
-                    button
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            match caption {
-                                Caption::Minimize => window.minimize_window(),
-                                Caption::Maximize => window.zoom_window(),
-                                Caption::Close => close(window, cx),
-                            }
-                        })
+                    button.on_click(move |_, window, cx| match caption {
+                        Caption::Minimize => window.minimize_window(),
+                        Caption::Maximize => window.zoom_window(),
+                        Caption::Close => close(window, cx),
+                    })
                 })
-                .child(
-                    svg()
-                        .path(icon)
-                        .size(px(tokens::CONTROL_ICON_XS))
-                        .text_color(theme.text)
-                        .when(danger, |icon| {
-                            icon.group_hover("caption-close", move |style| {
-                                style.text_color(theme.on_error)
-                            })
-                        }),
-                )
         });
     Some(
         div()
