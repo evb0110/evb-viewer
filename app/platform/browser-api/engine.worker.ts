@@ -511,7 +511,7 @@ async function run({
         await runPersistent({ requestId, keepAlive, sourceCacheKey, preferBuffer, inputs, scratch, job });
         return;
     }
-    const files = createFiles(inputs, { requestId });
+    const files = createFiles(inputs, { requestId, blockCache: job.kind === 'optimize' ? persistentBlockCache : null });
     const cores = navigator.hardwareConcurrency || 1;
     const threaded =
         allowThreads !== false &&
