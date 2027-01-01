@@ -36,7 +36,8 @@ while the total is unknown. Keep the ID stable across frames.
 - Panel rows and columns, scrollbars, draggable rows, panel dividers
   (`Sash`), resize handles, selection, tooltips and overlay tracking.
 - [Look](src/look.rs), theme, contrast, design tokens, text layout, motion,
-  keyboard focus, [press actions](src/press.rs) and [control states](src/state.rs).
+  keyboard focus, [the step that stays inside a layer](src/step.rs),
+  [press actions](src/press.rs) and [control states](src/state.rs).
   A menu trigger stays gray while open. A selected tool stays blue.
 
 ## One component for one thing
