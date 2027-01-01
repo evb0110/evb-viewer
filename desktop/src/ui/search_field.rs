@@ -20,10 +20,8 @@ use super::{
     tooltip::TooltipExt as _,
 };
 use crate::ui::ControlStates as _;
-use crate::{
-    field::Field,
-    shell::{settings::Settings, theme::Theme},
-};
+use crate::{field::Field, shell::theme::Theme};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
@@ -289,11 +287,8 @@ impl FieldFrame {
 
 impl RenderOnce for FieldFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let (text_size, line_height) = if self.height <= CONTROL_HEIGHT_XS {
             (FONT_SIZE_XS, CONTROL_LINE_HEIGHT_XS)
@@ -487,6 +482,7 @@ impl RenderOnce for FieldFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Render, TestAppContext, VisualTestContext, size};
     use std::cell::RefCell;
 

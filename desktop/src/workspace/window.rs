@@ -7399,7 +7399,7 @@ impl Render for WorkspaceWindow {
         )
         .children(shared_status_bar)
         .children(overlays)
-        .children(ui::menu_layer(&self.split_menu, cx))
+        .children(ui::menu_layer(&self.split_menu, window, cx))
         .child(ui::toast_layer(&self.toasts, cx))
         .when(sealed, |root| {
             let can_cancel = can_cancel_seal;

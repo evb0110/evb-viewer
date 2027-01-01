@@ -758,14 +758,23 @@ impl Preferences {
         }
     }
 
-    pub fn scale(&self) -> f32 {
+    pub fn size(&self) -> evb_ui::look::Size {
+        use evb_ui::look::Size;
         #[cfg(test)]
         if let Some(scale) = self.scale_override {
-            return scale;
+            return Size::Fixed(scale);
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
-            (_, _, scale) => scale,
+            ("auto", ..) if self.follows_display => Size::PerDisplay(auto_scale),
+            (_, _, scale) => Size::Fixed(scale),
+        }
+    }
+
+    /// The size for the window drawn last. Code that has its window asks `evb_ui::Look::scale`.
+    pub fn scale(&self) -> f32 {
+        match self.size() {
+            evb_ui::look::Size::Fixed(scale) => scale,
+            evb_ui::look::Size::PerDisplay(scale) => scale(self.display_scale.get()),
         }
     }
 

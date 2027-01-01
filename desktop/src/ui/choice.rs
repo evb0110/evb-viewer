@@ -6,9 +6,10 @@
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
 use super::tokens;
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
 use accesskit::Toggled;
+use evb_ui::Look;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
@@ -172,12 +173,9 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let (bg, fg, border) = self.colors(dark);
         let s = |v: f32| px(v * scale);
 
@@ -475,11 +473,8 @@ fn edge_enabled_card<T>(
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -994,7 +989,7 @@ impl ChoiceRow {
 
 impl RenderOnce for ChoiceRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let states = Theme::new(theme.is_dark()).raised;
@@ -1086,7 +1081,7 @@ impl RadioGroup {
 
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let colors = crate::ui::contrast::palette(theme.is_dark());

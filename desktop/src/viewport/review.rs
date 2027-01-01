@@ -445,9 +445,9 @@ impl Viewer {
         (min_w, max_w)
     }
 
-    pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn review_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let (menu, _) = self.review.copy_menu.as_ref()?;
-        ui::menu_layer(menu, cx)
+        ui::menu_layer(menu, window, cx)
     }
 
     /// Emits transient Copy / Apply feedback into the workspace toast stack (no inline layout shift).

@@ -10,7 +10,8 @@ use super::{
     tokens::{RADIUS_MD, SPACE_3XL},
     tooltip::dismiss_active_tooltips,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
+use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -229,11 +230,8 @@ fn anchor_position_and_corner(
 
 impl RenderOnce for PopoverElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let offset = self
@@ -340,6 +338,7 @@ impl RenderOnce for PopoverElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct PopoverHarness {

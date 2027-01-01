@@ -11,8 +11,9 @@ use super::tokens::{
     SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
     TEXT_SIZE_BODY_SM,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
 use crate::ui::{ControlStates as _, Held};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -319,11 +320,8 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
 
         let read = self.entity.read(cx);
@@ -1064,6 +1062,7 @@ fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 

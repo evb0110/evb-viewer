@@ -12,10 +12,7 @@
 use super::Button;
 use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
-use crate::shell::{
-    settings::{Settings, normalize_recent_annotation_colors},
-    theme::Theme,
-};
+use crate::shell::{settings::normalize_recent_annotation_colors, theme::Theme};
 use crate::ui::disclosure::Disclosure;
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, slider_over_track};
 use crate::ui::tokens::{
@@ -23,6 +20,7 @@ use crate::ui::tokens::{
     SPACE_9XL, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_CAPTION,
 };
 use crate::ui::tooltip::TooltipExt as _;
+use evb_ui::Look;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
@@ -680,11 +678,8 @@ pub fn color_picker(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let (dark, scale) = cx
-        .try_global::<Settings>()
-        .map_or((false, 1.0), |settings| {
-            (settings.active.dark, settings.active.scale())
-        });
+    let look = Look::of(cx);
+    let (dark, scale) = (look.dark, look.scale(window));
     let theme = Theme::new(dark);
 
     let read = picker.read(cx);
@@ -931,7 +926,7 @@ pub fn color_picker(
         .rounded(px(CONTROL_RADIUS * scale))
         .bg(theme.overlay)
         .text_color(theme.text)
-        .text_size(super::font_px(cx, super::tokens::FONT_SIZE_SM))
+        .text_size(look.font_px(super::tokens::FONT_SIZE_SM))
         // Title + line below saying what the colour applies to
         .child(
             div()

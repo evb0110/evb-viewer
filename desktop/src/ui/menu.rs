@@ -13,7 +13,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
-    shell::{settings::Settings, theme::Theme as Colors},
+    shell::theme::Theme as Colors,
     ui::tokens::{
         self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_RADIUS,
         FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
@@ -21,6 +21,7 @@ use crate::{
         SPACE_4XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
     },
 };
+use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, Entity, EventEmitter,
     FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
@@ -925,9 +926,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         if focus_submenu {
             window.focus(&focus, cx);
         }
-        let scale = cx
-            .try_global::<Settings>()
-            .map_or(1.0, |settings| settings.active.scale());
+        let scale = Look::of(cx).scale(window);
         let viewport_w = window.viewport_size().width;
         let (anchor, corner) = match self.submenu_bounds.borrow().get(&ix) {
             Some(b) => {
@@ -989,11 +988,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
 impl<T: Clone + 'static> Render for RichMenuPanel<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keyboard_focus = window.last_input_was_keyboard();
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let colors = Colors::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -2357,11 +2353,13 @@ fn menu_max_height(window: &Window) -> gpui::Pixels {
 
 /// The open menu's layer, or nothing. Render it in the window whose
 /// coordinates its anchor uses; it paints above the window's content.
-pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
+pub fn menu_layer<T: Clone + 'static>(
+    menu: &Entity<Menu<T>>,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
     let open = menu.read(cx).open.as_ref()?;
-    let scale = cx
-        .try_global::<Settings>()
-        .map_or(1.0, |settings| settings.active.scale());
+    let scale = Look::of(cx).scale(window);
     let (position, corner) = open.anchor.placement(scale);
     let owner = menu.downgrade();
     let (child, opening) = (div().child(open.panel.clone()), open.panel.entity_id());
@@ -2391,6 +2389,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
 
@@ -2400,11 +2399,11 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .track_focus(&self.focus)
-                .children(menu_layer(&self.menu, cx))
+                .children(menu_layer(&self.menu, window, cx))
         }
     }
 
