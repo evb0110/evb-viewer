@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const STOP_SETTLES: Duration = Duration::from_millis(400);
 /// What takes the place of Stop waits for a pause in the presses, so that hammering Stop does
 /// nothing else.
-pub(crate) const START_SETTLES: Duration = Duration::from_millis(700);
+pub const START_SETTLES: Duration = Duration::from_millis(700);
 
 struct Place {
     stop: EntityId,
@@ -31,7 +31,7 @@ impl Global for Places {}
 
 /// Marks its parent as a Stop button.
 #[derive(IntoElement)]
-pub(crate) struct StopPlace;
+pub struct StopPlace;
 
 impl RenderOnce for StopPlace {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -67,7 +67,7 @@ impl RenderOnce for StopPlace {
 }
 
 /// Holds back the presses that are left over. Every view with a Stop button renders it once.
-pub(crate) fn watch() -> impl IntoElement {
+pub fn watch() -> impl IntoElement {
     let listen = |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {

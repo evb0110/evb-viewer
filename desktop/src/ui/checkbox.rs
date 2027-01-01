@@ -5,23 +5,22 @@
 //! and updates state in [`Checkbox::on_change`].
 //! Clicking or pressing Space on `Indeterminate` emits `true`, matching Stable.
 
-use super::tokens::{
-    CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, FOCUS_RING_WIDTH, FONT_SIZE_SM,
-    FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_XS,
-    SPACE_3XL, SPACE_3XS,
+use super::{
+    Press,
+    tokens::{
+        CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, FOCUS_RING_WIDTH, FONT_SIZE_SM,
+        FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_XS,
+        SPACE_3XL, SPACE_3XS,
+    },
 };
-use crate::shell::{
-    settings::Settings,
-    theme::{KeyboardControl as _, Theme},
-};
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use accesskit::Toggled;
+use evb_ui::Look;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, px, relative, rgba, svg,
 };
-use std::rc::Rc;
-
 /// Tri-state value for [`Checkbox`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckboxState {
@@ -103,18 +102,15 @@ impl CheckboxSize {
     }
 }
 
-type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
 /// Stable's `AppCheckbox`: tri-state box + label.
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
     state: CheckboxState,
     size: CheckboxSize,
-    disabled: bool,
     label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
-    on_change: Option<ChangeHandler>,
+    press: Press<bool>,
 }
 
 impl Checkbox {
@@ -123,10 +119,9 @@ impl Checkbox {
             id: id.into(),
             state: state.into(),
             size: CheckboxSize::Md,
-            disabled: false,
             label: None,
             focus_handle: None,
-            on_change: None,
+            press: Press::Refused(None),
         }
     }
 
@@ -145,24 +140,23 @@ impl Checkbox {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// What the new state does, or that it cannot be changed now.
+    pub fn press(mut self, press: Press<bool>) -> Self {
+        self.press = press;
         self
     }
 
-    pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
-        self
+    pub fn on_change(self, action: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(move |checked, window, cx| {
+            action(*checked, window, cx)
+        }))
     }
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -175,10 +169,10 @@ impl RenderOnce for Checkbox {
                     .read(cx)
                     .clone()
             })
-            .tab_stop(!self.disabled);
+            .tab_stop(!self.press.refused());
         let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let state = self.state;
-        let disabled = self.disabled;
+        let disabled = self.press.refused();
         let active_fill = state != CheckboxState::Unchecked;
 
         let (fill_bg, check_fg, focus_border): (Hsla, Hsla, Hsla) = (
@@ -228,7 +222,7 @@ impl RenderOnce for Checkbox {
             });
 
         let a11y_label = self.label.clone().unwrap_or_default();
-        let on_click = self.on_change.clone();
+        let press = self.press;
         let click_focus = handle.clone();
 
         let mut root = div()
@@ -251,9 +245,7 @@ impl RenderOnce for Checkbox {
                     return;
                 }
                 window.focus(&click_focus, cx);
-                if let Some(handler) = &on_click {
-                    handler(state.next_checked(), window, cx);
-                }
+                press.go(&state.next_checked(), window, cx);
             })
             .when(!disabled, |el| el.keeps_press_keys())
             .child(
@@ -293,6 +285,7 @@ impl RenderOnce for Checkbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct CheckboxHarness {

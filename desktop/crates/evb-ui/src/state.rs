@@ -5,7 +5,7 @@
 //! The current row of a list and the current page are "on" too: one soft blue shape in
 //! round corners with bold blue text, never a stripe.
 use super::{contrast, tokens::Palette};
-use crate::shell::theme::Theme;
+use crate::theme::Theme;
 use gpui::{
     BorderStyle, Bounds, BoxShadow, Corners, Hsla, Pixels, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, prelude::FluentBuilder, px, quad, rgba,
@@ -243,29 +243,7 @@ impl ControlStates for gpui::Stateful<gpui::Div> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        shell::{settings::Settings, theme::Theme},
-        ui::{
-            IconButton,
-            contrast::{ratio, set, tests::THEMES},
-        },
-    };
-    use gpui::{
-        Background, Context, IntoElement, Modifiers, MouseButton, ParentElement, Render, Rgba,
-        TestAppContext, div,
-    };
-
-    /// `top` as it shows over the opaque `under`, as 0xRRGGBBAA.
-    fn over(top: Hsla, under: Hsla) -> u32 {
-        let (top, under) = (Rgba::from(top), Rgba::from(under));
-        let mix = |t: f32, u: f32| ((t * top.a + u * (1. - top.a)) * 255.).round() as u8;
-        u32::from_be_bytes([
-            mix(top.r, under.r),
-            mix(top.g, under.g),
-            mix(top.b, under.b),
-            0xff,
-        ])
-    }
+    use crate::contrast::{THEMES, over, ratio, set};
 
     fn fills(states: StateColors) -> [(&'static str, Hsla); 4] {
         [
@@ -277,30 +255,24 @@ mod tests {
     }
 
     /// Every theme: light, dark and the system's contrast themes.
-    fn each_theme(cx: &mut TestAppContext, mut check: impl FnMut(Theme, bool, &str)) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            for colors in [None].into_iter().chain(THEMES.map(Some)) {
-                set(colors, cx);
-                for dark in [false, true] {
-                    check(
-                        Theme::new(dark),
-                        dark,
-                        &format!("dark: {dark}, {colors:x?}"),
-                    );
-                }
+    fn each_theme(mut check: impl FnMut(Theme, bool, &str)) {
+        for colors in [None].into_iter().chain(THEMES.map(Some)) {
+            set(colors);
+            for dark in [false, true] {
+                check(
+                    Theme::new(dark),
+                    dark,
+                    &format!("dark: {dark}, {colors:x?}"),
+                );
             }
-            set(None, cx);
-        });
+        }
+        set(None);
     }
 
-    #[gpui::test]
-    fn ink_and_ring_read_on_every_state_in_every_theme(cx: &mut TestAppContext) {
-        use crate::ui::choice::{Badge, BadgeTone, BadgeVariant};
-
+    #[test]
+    fn ink_and_ring_read_on_every_state_in_every_theme() {
         let mut failures = Vec::new();
-        each_theme(cx, |theme, dark, name| {
+        each_theme(|theme, dark, name| {
             let palette = contrast::palette(dark);
             let matched = contrast::search_match(dark);
             for (role, ink, fill) in [
@@ -313,13 +285,6 @@ mod tests {
                     failures.push(format!("{role}: {found:.3}, {name}"));
                 }
             }
-            let badges = [
-                Badge::new("Default").colors(dark),
-                Badge::new("Default")
-                    .variant(BadgeVariant::Soft)
-                    .colors(dark),
-                Badge::new("Size").tone(BadgeTone::Neutral).colors(dark),
-            ];
             // Note headers mix the chosen pigment into the window. Black and
             // white bound every channel, including for a custom note colour.
             for accent in [[0; 3], [255; 3]] {
@@ -376,9 +341,6 @@ mod tests {
                         check("radio dot", theme.chrome, theme.primary, 3.);
                         check("radio edge", theme.strong_border, bg, 3.);
                         check("field edge", rgba(palette.field_border).into(), bg, 3.);
-                        for (tint, ink, _) in badges {
-                            check("badge", ink, bg.blend(tint), 4.5);
-                        }
                     }
                     if surface == "bar" {
                         let highlight = matched.background_color.expect("matched text");
@@ -416,9 +378,9 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    #[gpui::test]
-    fn no_two_states_look_the_same(cx: &mut TestAppContext) {
-        each_theme(cx, |theme, _, name| {
+    #[test]
+    fn no_two_states_look_the_same() {
+        each_theme(|theme, _, name| {
             for (states, surface) in [
                 (theme.bar, theme.chrome),
                 (theme.strip, theme.tab_bar),
@@ -462,100 +424,5 @@ mod tests {
                 );
             }
         });
-    }
-
-    struct Host {
-        on: bool,
-        open: bool,
-        disabled: bool,
-        focus: gpui::FocusHandle,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(
-                IconButton::new("state", "ph:hand", "Hand")
-                    .pressed(self.on)
-                    .open(self.open)
-                    .disabled(self.disabled)
-                    .focus_handle(self.focus.clone()),
-            )
-        }
-    }
-
-    /// The states a person can bring a real button into, and the fill each one draws.
-    #[gpui::test]
-    fn a_button_draws_each_state_and_its_ring_over_all(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| Host {
-            on: false,
-            open: false,
-            disabled: false,
-            focus: cx.focus_handle(),
-        });
-        let theme = Theme::new(cx.read(|cx| cx.global::<Settings>().active.dark));
-        let bar = theme.bar;
-        let away = gpui::point(px(400.), px(400.));
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window
-                    .painted_quads()
-                    .iter()
-                    .map(|quad| quad.background)
-                    .collect::<Vec<Background>>()
-            })
-        };
-        let has = |found: &[Background], fill: Hsla| found.contains(&fill.into());
-        draw(cx);
-        let center = cx.debug_bounds("icon-button:state").unwrap().center();
-        for (on, open, rest, pointed) in [
-            (false, false, None, bar.hover),
-            (false, true, Some(bar.pressed), bar.pressed),
-            (true, false, Some(bar.on), bar.on_hover),
-        ] {
-            host.update(cx, |host, cx| {
-                (host.on, host.open) = (on, open);
-                cx.notify();
-            });
-            cx.simulate_mouse_move(away, None, Modifiers::none());
-            let found = draw(cx);
-            for (state, fill) in fills(bar) {
-                let wanted = rest == Some(fill);
-                assert_eq!(has(&found, fill), wanted, "{state} of {on} {open} at rest");
-            }
-            cx.simulate_mouse_move(center, None, Modifiers::none());
-            assert!(has(&draw(cx), pointed), "{on} {open} under the pointer");
-            cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
-            assert!(has(&draw(cx), bar.pressed), "{on} {open} pressed");
-            cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
-            // The keyboard's ring adds to the state and does not replace its fill.
-            cx.simulate_mouse_move(away, None, Modifiers::none());
-            cx.update(|window, cx| {
-                let focus = host.read(cx).focus.clone();
-                window.focus(&focus, cx);
-            });
-            cx.simulate_keystrokes("shift-f9");
-            let found = draw(cx);
-            for (state, fill) in fills(bar) {
-                let wanted = rest == Some(fill);
-                assert_eq!(
-                    has(&found, fill),
-                    wanted,
-                    "{state} of {on} {open} with the ring"
-                );
-            }
-            cx.update(|window, cx| window.blur(cx));
-        }
-        host.update(cx, |host, cx| {
-            (host.on, host.open, host.disabled) = (false, false, true);
-            cx.notify();
-        });
-        cx.simulate_mouse_move(center, None, Modifiers::none());
-        let found = draw(cx);
-        assert!(!has(&found, bar.hover), "a disabled button answers nothing");
     }
 }

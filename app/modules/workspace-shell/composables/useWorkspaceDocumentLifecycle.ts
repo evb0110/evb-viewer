@@ -14,17 +14,9 @@ import {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { admitOpenedDocument, didPresent, type TDocumentOpenOutcome, type TWorkspaceOpenFinish } from '@app/types/documentOpenOutcome';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
-import {
-    rememberReadingView,
-    seedOpeningPreflight,
-    seedOpeningView,
-} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {
-    beginOpenSurfaceWithPageShape,
-    readPdfPageShape,
-} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import { rememberReadingView, seedOpeningView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { beginOpenSurfaceWithPageShape } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type { IDocumentDirectOpenOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import type { IPdfOpeningGeometry } from '@contracts/electronApiDocuments';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -37,8 +29,8 @@ interface IUseWorkspaceDocumentLifecycleOptions {
     isStaged: () => boolean;
     /** False while another surface (such as Scan Cleanup) owns the tab and the reader presentation is unmounted. */
     isReaderPresentationMounted?: () => boolean;
-    /** The fit that shows the whole opening row of pages of this shape here, or null to keep the reader's default. */
-    resolveWholePageFit: (shape: IPdfOpeningGeometry | null) => 'fit-width' | 'fit-height' | null;
+    /** The fit that shows the whole opening row of pages here, or null to keep the reader's default. */
+    resolveWholePageFit: () => 'fit-width' | 'fit-height' | null;
     /** The same fit for the opening row the renderer measured, null until it is measured. */
     measuredWholePageFit: () => 'fit-width' | 'fit-height' | null;
     isDjvuMode: TReadableRef<boolean>;
@@ -172,104 +164,89 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         // only once its first page is painted, and opens whole.
         const staged = request.kind === 'open' && request.acceptDocumentWithoutVisual === true && options.isStaged();
         const path = request.target?.originalPath ?? null;
-        const shapeSource = request.pageShapeSource === undefined ? path : request.pageShapeSource;
-        const pageShape = request.pageShape?.path === shapeSource ? request.pageShape : readPdfPageShape(shapeSource);
         let transactionId = null as string | null;
         let stopMeasuredFit = () => {};
         let finish: TWorkspaceOpenFinish = { status: 'cancelled' };
         let vanished = false;
         try {
-            finish = await session.runOpen(
-                {
-                    ...request,
-                    pageShape,
-                },
-                async (shape, id) => {
-                    transactionId = id;
-                    let fit = staged ? options.resolveWholePageFit(shape) : null;
-                    const seedFit = (zoomMode: 'fit-width' | 'fit-height') =>
-                        seedOpeningView(
-                            session,
-                            {
-                                currentPage: null,
-                                zoom: null,
-                                zoomMode,
-                                continuousScroll: null,
-                                viewMode: null,
-                                viewRotation: null,
-                            },
-                            request.pageShapeSource ?? null,
-                        );
-                    if (fit && !isDisposed()) {
-                        seedFit(fit);
-                        // The rows the renderer measures, before it paints them
-                        // behind the page that made the document, correct a
-                        // guess from the preflight shape or from none.
-                        stopMeasuredFit = trackCleanup(
-                            watch(
-                                options.measuredWholePageFit,
-                                (measured) => {
-                                    if (measured && measured !== fit) {
-                                        fit = measured;
-                                        seedFit(measured);
-                                    }
-                                },
-                                { flush: 'sync' },
-                            ),
-                        );
-                    }
-                    const surface = options.openSurface.snapshot.value;
-                    if (surface.phase === 'idle' || surface.phase === 'ready' || surface.phase === 'failed') {
-                        beginOpenSurfaceWithPageShape(
-                            options.openSurface,
-                            {
-                                documentId: String(path ?? id),
-                                documentRevision: `open-intent:${id}`,
-                                provisional: true,
-                            },
-                            request.kind === 'restore' ? (view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1) : 1,
-                            shape ?? null,
-                            request.kind === 'open' && !request.carriesView
-                                ? {
-                                      seed: (view) => seedOpeningPreflight(session, view),
-                                      shown: !hadDocument,
-                                  }
-                                : null,
-                        );
-                        if (pendingPage !== null) {
-                            options.openSurface.requestNavigation(pendingPage);
-                            pendingPage = null;
-                        }
-                    }
-                    const outcome = await run();
-                    const admission = admitOpenedDocument(outcome, options.readOpenFailure);
-                    // A Recent file gone after the check above, before its open read it, is told as gone too.
-                    vanished =
-                        !admission &&
-                        outcome.status === 'failed' &&
-                        outcome.missing === true &&
-                        !hadDocument &&
-                        recentSource !== null &&
-                        activeOpen.value?.id === id &&
-                        (await recent.forgetRecentFileIfMissing(recentSource));
-                    if (!admission && activeOpen.value?.id === id) {
-                        session.markFailed(vanished ? null : options.readOpenFailure());
-                    }
-                    // A generated or recovered document needs no paint, only its
-                    // source job's load, unless it is staged to be shown painted.
-                    return (
-                        admission && {
-                            presentation: (admission.presentation ?? Promise.resolve({ status: 'presented' })).then((finish) =>
-                                finish.status !== 'presented'
-                                    ? finish
-                                    : request.acceptDocumentWithoutVisual && !staged
-                                      ? { status: 'accepted-without-visual' }
-                                      : presentInView(id),
-                            ),
-                        }
+            finish = await session.runOpen(request, async (id) => {
+                transactionId = id;
+                let fit = staged ? options.resolveWholePageFit() : null;
+                const seedFit = (zoomMode: 'fit-width' | 'fit-height') =>
+                    seedOpeningView(
+                        session,
+                        {
+                            currentPage: null,
+                            zoom: null,
+                            zoomMode,
+                            continuousScroll: null,
+                            viewMode: null,
+                            viewRotation: null,
+                        },
+                        request.pageShapeSource ?? null,
                     );
-                },
-            ).finished;
+                if (fit && !isDisposed()) {
+                    seedFit(fit);
+                    // The rows the renderer measures, before it paints them
+                    // behind the page that made the document, correct the
+                    // initial whole-page fit guess.
+                    stopMeasuredFit = trackCleanup(
+                        watch(
+                            options.measuredWholePageFit,
+                            (measured) => {
+                                if (measured && measured !== fit) {
+                                    fit = measured;
+                                    seedFit(measured);
+                                }
+                            },
+                            { flush: 'sync' },
+                        ),
+                    );
+                }
+                const surface = options.openSurface.snapshot.value;
+                if (surface.phase === 'idle' || surface.phase === 'ready' || surface.phase === 'failed') {
+                    beginOpenSurfaceWithPageShape(
+                        options.openSurface,
+                        {
+                            documentId: String(path ?? id),
+                            documentRevision: `open-intent:${id}`,
+                            provisional: true,
+                        },
+                        request.kind === 'restore' ? (view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1) : 1,
+                    );
+                    if (pendingPage !== null) {
+                        options.openSurface.requestNavigation(pendingPage);
+                        pendingPage = null;
+                    }
+                }
+                const outcome = await run();
+                const admission = admitOpenedDocument(outcome, options.readOpenFailure);
+                // A Recent file gone after the check above, before its open read it, is told as gone too.
+                vanished =
+                    !admission &&
+                    outcome.status === 'failed' &&
+                    outcome.missing === true &&
+                    !hadDocument &&
+                    recentSource !== null &&
+                    activeOpen.value?.id === id &&
+                    (await recent.forgetRecentFileIfMissing(recentSource));
+                if (!admission && activeOpen.value?.id === id) {
+                    session.markFailed(vanished ? null : options.readOpenFailure());
+                }
+                // A generated or recovered document needs no paint, only its
+                // source job's load, unless it is staged to be shown painted.
+                return (
+                    admission && {
+                        presentation: (admission.presentation ?? Promise.resolve({ status: 'presented' })).then((finish) =>
+                            finish.status !== 'presented'
+                                ? finish
+                                : request.acceptDocumentWithoutVisual && !staged
+                                  ? { status: 'accepted-without-visual' }
+                                  : presentInView(id),
+                        ),
+                    }
+                );
+            }).finished;
         } finally {
             stopMeasuredFit();
             // However the open ends (shown, failed, cancelled, superseded or
@@ -327,7 +304,6 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                     provisional: true,
                 },
                 view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1,
-                null,
             );
         }
     }

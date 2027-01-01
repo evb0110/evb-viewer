@@ -56,7 +56,6 @@
                 @save-settings-presentation="emit('save-settings-presentation', $event)"
                 @update:busy="emit('update:start-busy', $event)"
                 @open-file="openPicked(() => getDocumentPickerCapability().openDocumentDialog())"
-                @press-recent="pressRecentFile"
                 @open-recent="openRecentFile"
                 @remove-recent="removeRecentFile"
                 @clear-recent="clearRecentFiles"
@@ -115,10 +114,6 @@ import { useRecentFiles } from '@app/composables/useRecentFiles';
 import { getDocumentPickerCapability } from '@app/utils/platformDocuments';
 import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import { getErrorMessage } from '@app/utils/error';
-import {
-    readPdfPageShape,
-    type IPdfPageShapeRead,
-} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 
 const { documentSession, isRenderActive, tabId } = defineProps<{
     tabId: string;
@@ -224,7 +219,7 @@ if (activeExtensionLaunch.value) {
                 isDjvu: initial.isDjvu,
             },
         },
-        async (_shape, transactionId) => {
+        async (transactionId) => {
             launchTransactionId = transactionId;
             let documentRef: TDocumentRef | null;
             try {
@@ -328,29 +323,14 @@ function openCameraResult(result: TOpenFileResult) {
     });
 }
 
-// The page's shape is asked for when a Recent row is pressed; main answers a
-// file it has read before before the button is released, so the open claims
-// the tab with its page skeleton. Only the click of that press uses it.
-let pressedRecentShape: IPdfPageShapeRead | null = null;
-
-function pressRecentFile(file: IRecentFile) {
-    pressedRecentShape = file.unavailable ? null : readPdfPageShape(file.originalPath);
-}
-
-function openRecentFile(file: IRecentFile, pressed: boolean, follow: (opening: Promise<boolean>) => void) {
-    const pressedShape = pressed && pressedRecentShape?.path === file.originalPath ? pressedRecentShape : null;
-    pressedRecentShape = null;
-    // If a disconnected file has returned, the open reads its shape after
-    // the availability check instead of guessing on pointerdown.
-    const pageShape = file.unavailable ? null : (pressedShape ?? readPdfPageShape(file.originalPath));
+function openRecentFile(file: IRecentFile, follow: (opening: Promise<boolean>) => void) {
     follow(
         openInWorkspace(
             {
                 kind: 'open',
                 target: describeDocumentTarget(file.originalPath),
-                pageShape,
             },
-            (workspace) => workspace.handleOpenFileDirectWithPersist(file.originalPath, pageShape),
+            (workspace) => workspace.handleOpenFileDirectWithPersist(file.originalPath),
         ),
     );
 }

@@ -842,6 +842,7 @@ impl Viewer {
                     if let Some(to) = target
                         && page.move_file(row, to, &strings)
                     {
+                        page.scroll.scroll_to_item(to);
                         cx.notify();
                         return true;
                     }
@@ -855,6 +856,7 @@ impl Viewer {
                     Some(row) => (row + 1).min(len - 1),
                 };
                 page.selected = Some(next);
+                page.scroll.scroll_to_item(next);
                 cx.notify();
                 return true;
             }
@@ -1684,15 +1686,14 @@ impl Viewer {
                         .size(SwitchSize::Sm)
                         .label(t("combinePdf.matchImagePageWidths"))
                         .description(t("combinePdf.matchImagePageWidthsHint"))
-                        .disabled(running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!running, move |&checked, _, cx| {
                             entity.update(cx, |viewer, cx| {
                                 if let Some(page) = viewer.controls.combine_page.as_mut() {
                                     page.match_widths = checked;
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
 
             // Footer: output hint + Cancel (when running) + Primary Combine action.
@@ -2549,6 +2550,47 @@ mod tests {
                 .to_owned()),
             "Combine tab title must match Stable ('Combine Files')"
         );
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_keep_the_chosen_file_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-keys", cx);
+        let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i:02}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_resize(gpui::size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files, cx);
+            });
+        });
+        cx.run_until_parked();
+        // Down to the last file, carry it to the top, and down again.
+        for (keys, chosen) in [("down ", 29), ("alt-up ", 0), ("down ", 29)] {
+            cx.simulate_keystrokes(keys.repeat(29).trim());
+            cx.run_until_parked();
+            let list = cx.debug_bounds("combine-file-list").unwrap();
+            let row = cx
+                .debug_bounds(["combine-row-0", "combine-row-29"][chosen / 29])
+                .unwrap();
+            assert!(
+                row.top() >= list.top() && row.bottom() <= list.bottom(),
+                "{keys}: {row:?} outside {list:?}"
+            );
+            let selected = cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .unwrap()
+                    .selected
+            });
+            assert_eq!(selected, Some(chosen));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

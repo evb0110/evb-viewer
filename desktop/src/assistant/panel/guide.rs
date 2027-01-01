@@ -443,6 +443,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                                 .w_full()
                                 .min_w_0()
                                 .p(px(tokens::SPACE_6XL * scale))
+                                .pb(px(tokens::SPACE_12XL * scale))
                                 .font_family(mono)
                                 .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                 .text_color(theme.text)

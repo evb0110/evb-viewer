@@ -115,22 +115,6 @@ export function followOpeningReader(controller: IWorkspaceDocumentController, op
 }
 
 /**
- * Seeds a normal open, before its source exists, from where main found its
- * reader left these bytes; its admission checks it against the admitted
- * source. A reader who moved first keeps their view.
- */
-export function seedOpeningPreflight(controller: IWorkspaceDocumentController, view: IRecentReadingView) {
-    seedOpeningView(
-        controller,
-        {
-            ...view,
-            currentPage: null,
-        },
-        null,
-    );
-}
-
-/**
  * Seeds a normal open's view for `source` (null: the next source shown); the
  * open's end withdraws it unless shown. A reader who moved first keeps their view.
  */

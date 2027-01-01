@@ -1,37 +1,34 @@
-import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { launchChrome, touchDrag } from '../guides/browser.mjs';
 import { button, fixture, hash, label, openScan, session, swipe } from './session.mjs';
 
 async function draw(p, phone, box, snap) {
-    const c = phone ? await p.context().newCDPSession(p) : null;
-    try {
-        for (let i = 0; i <= 24; i++) {
-            const x = Math.round(box.x + box.width * (0.025 + (0.88 * i) / 24));
-            const y = Math.round(box.y + box.height * (0.051 + (0.895 * i) / 24));
-            if (c) {
-                await c.send('Input.dispatchTouchEvent', {
-                    type: i ? 'touchMove' : 'touchStart',
-                    touchPoints: [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 0.75 }],
-                });
-            } else {
-                await p.mouse.move(x, y);
-                if (!i) {
-                    await p.mouse.down();
-                }
-            }
-            await p.waitForTimeout(36);
-            await snap('drag-' + i, null, { pointer: [x, y] });
-        }
-        if (c) {
-            await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        } else {
-            await p.mouse.up();
-        }
-    } finally {
-        await c?.detach();
+    const points = Array.from({ length: 25 }, (_, i) => [
+        Math.round(box.x + box.width * (0.025 + (0.88 * i) / 24)),
+        Math.round(box.y + box.height * (0.051 + (0.895 * i) / 24)),
+    ]);
+    if (phone) {
+        await touchDrag(p, points, {
+            pointOptions: { id: 1, radiusX: 4, radiusY: 4, force: 0.75 },
+            onStep: async (i, pointer) => {
+                await p.waitForTimeout(36);
+                await snap('drag-' + i, null, { pointer });
+            },
+        });
+        return;
     }
+    for (let i = 0; i < points.length; i++) {
+        const [x, y] = points[i];
+        await p.mouse.move(x, y);
+        if (!i) {
+            await p.mouse.down();
+        }
+        await p.waitForTimeout(36);
+        await snap('drag-' + i, null, { pointer: [x, y] });
+    }
+    await p.mouse.up();
 }
 
 function info(file) {
@@ -46,9 +43,9 @@ async function take(browser, mode) {
     const phone = mode === 'phone';
     const dir = '.devkit/scans-v2/crop-pages/' + mode + '-en';
     const inputHash = await hash(fixture);
-    const { p, action, viewport } = await openScan(browser, mode, 'en');
+    const { p, action, viewport, t } = await openScan(browser, mode, 'en');
     const snap = await session(p, dir);
-    const more = button(p, 'More tools');
+    const more = button(p, t('toolbar.moreTools'));
     const canvas = p.locator('.page_container--rendered[data-page="1"] canvas').first();
     const copy = dir + '/cropped.pdf';
     try {
@@ -56,7 +53,7 @@ async function take(browser, mode) {
         await action(more);
         await p.waitForTimeout(480);
         if (!phone) {
-            const fit = label(p, 'Fit Height');
+            const fit = label(p, t('zoom.fitHeight'));
             await snap('fit', fit);
             await action(fit);
             await p.waitForTimeout(1200);
@@ -64,7 +61,8 @@ async function take(browser, mode) {
             await action(more);
             await p.waitForTimeout(480);
         }
-        const crop = phone ? p.getByRole('menuitem', { name: 'Crop Pages', exact: true }) : label(p, 'Crop Pages');
+        const cropLabel = t('toolbar.crop');
+        const crop = phone ? p.getByRole('menuitem', { name: cropLabel, exact: true }) : label(p, cropLabel);
         await snap('menu');
         if (phone) {
             for (let j = 0; j < 3 && (await crop.boundingBox()).y > viewport.height - 70; j++) {
@@ -81,7 +79,7 @@ async function take(browser, mode) {
         await snap('outline');
         await draw(p, phone, bounds, snap);
         await p.waitForTimeout(750);
-        const current = label(p, 'Current page (1)');
+        const current = label(p, t('print.scopeCurrent', { page: 1 }));
         if (phone) {
             await snap('scope');
             await swipe(p, (index, touch) => snap('scope-' + index, null, { touch }), 480, 210);
@@ -89,15 +87,17 @@ async function take(browser, mode) {
         }
         await snap('current', current);
         await action(current);
-        await snap('apply', button(p, 'Apply Crop'));
-        await action(button(p, 'Apply Crop'));
+        const apply = button(p, t('crop.apply'));
+        await snap('apply', apply);
+        await action(apply);
         await p.waitForTimeout(1450);
-        const options = phone ? more : button(p, 'Save options');
+        const options = phone ? more : button(p, t('toolbar.saveOptions'));
         await snap('cropped', options);
         await action(options);
         await p.waitForTimeout(570);
 
-        const save = phone ? p.getByRole('menuitem', { name: 'Save As…', exact: true }) : label(p, 'Save As…');
+        const saveLabel = t('toolbar.saveAs');
+        const save = phone ? p.getByRole('menuitem', { name: saveLabel, exact: true }) : label(p, saveLabel);
         await snap('save', save);
         const download = p.waitForEvent('download');
         await action(save);
@@ -122,15 +122,16 @@ async function take(browser, mode) {
     try {
         const check = await session(out, dir + '/result');
         if (!phone) {
-            await button(out, 'More tools').click();
-            await label(out, 'Fit Height').click();
+            await button(out, t('toolbar.moreTools')).click();
+            await label(out, t('zoom.fitHeight')).click();
             await out.waitForTimeout(950);
         }
-        await check('first', phone ? null : button(out, 'Next Page'));
+        const nextPage = button(out, t('pageDropdown.nextPage'));
+        await check('first', phone ? null : nextPage);
         if (phone) {
             await swipe(out, (index, touch) => check('scroll-' + index, null, { touch }), 533, 420);
         } else {
-            await button(out, 'Next Page').click();
+            await nextPage.click();
         }
         await out.waitForTimeout(970);
         await check('next');
@@ -139,7 +140,7 @@ async function take(browser, mode) {
     }
     await writeFile(dir + '/proof.json', JSON.stringify({ viewport, mode, locale: 'en', before, after, inputHash, copy }, null, 2));
 }
-const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', executablePath: process.env.CHROME_EXECUTABLE });
+const browser = await launchChrome();
 try {
     for (const mode of process.argv.slice(2)) {
         await take(browser, mode);

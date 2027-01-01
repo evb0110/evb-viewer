@@ -7,7 +7,7 @@
 //! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, Press};
+use crate::ui::{Access, Button, Press};
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
@@ -794,7 +794,7 @@ impl Viewer {
         )
         .compact()
         .invalid(numbering.refused())
-        .disabled(!numbering.numbers(self.page as u32));
+        .access(Access::when(numbering.numbers(self.page as u32)));
 
         let start_label = text(cx, "pageNumbering.startAt");
         let start_field = ui::number_field(
@@ -806,7 +806,7 @@ impl Viewer {
             cx,
         )
         .compact()
-        .disabled(prefix_only);
+        .access(Access::when(!prefix_only));
 
         let field_group = |label: String, control: AnyElement| {
             div()

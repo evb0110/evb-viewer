@@ -3,7 +3,7 @@
 use super::super::{Viewer, unit::Unit};
 use super::{SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, ButtonLook, Press};
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -1184,9 +1184,10 @@ fn auto_value_row(
                     .size(s(18.0))
                     .icon_size(s(11.0))
                     .icon_color(theme.primary)
-                    .disabled(wait.is_some())
-                    .disabled_reason(wait.unwrap_or_default())
-                    .on_click(move |event, window, cx| on_reset(event, window, cx)),
+                    .press(match wait {
+                        Some(wait) => Press::Refused(Some(wait)),
+                        None => Press::run(move |event, window, cx| on_reset(event, window, cx)),
+                    }),
                 )
                 .into_any_element()
         }
@@ -1477,7 +1478,7 @@ fn placement_picker(
     )
     .side(PopoverSide::Bottom)
     .align(PopoverAlign::End)
-    .disabled(disabled)
+    .shut(disabled)
     .into_any_element()
 }
 
@@ -2066,9 +2067,9 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn scan_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let ui = self.scan.controls_ui.as_ref()?;
-        menu_layer(&ui.apply_scope_menu, cx)
+        menu_layer(&ui.apply_scope_menu, window, cx)
     }
 
     /// Idempotent request to start/retry detection without stopping an active check
@@ -2450,17 +2451,16 @@ impl Viewer {
             },
         ));
         let number = |field: &Entity<NumberField>, id: &'static str, key| {
-            column.number(
-                number_field(
-                    field,
-                    id,
-                    t(key),
-                    t("common.decrement"),
-                    t("common.increment"),
-                    cx,
-                )
-                .unit_suffix(t("crop.unitMillimeters")),
+            number_field(
+                field,
+                id,
+                t(key),
+                t("common.decrement"),
+                t("common.increment"),
+                cx,
             )
+            .unit_suffix(t("crop.unitMillimeters"))
+            .tight_steppers(!column.fits_number())
         };
         let block = if linked {
             let input = number(&fields.linked, all, "scanCleanup.margins.all");
@@ -2684,12 +2684,11 @@ impl Viewer {
             doc_rotation,
         )
         .equal_widths(!stacked_rows)
-        .disabled(wait.is_some())
-        .on_change(move |deg, _, cx| {
+        .press(Press::when(wait.is_none(), move |&deg, _, cx| {
             viewer_doc_rot.update(cx, |viewer, cx| {
                 viewer.scan_edit(|o| o.edit_all_pages(|p| p.rotate_to(deg)), cx);
             });
-        });
+        }));
 
         let doc_rotation_row = setting_row(
             true,
@@ -3556,14 +3555,13 @@ impl Viewer {
             rotation_selected,
         )
         .equal_widths(!stacked_rows)
-        .disabled(wait.is_some())
-        .on_change(move |next, _, cx| {
+        .press(Press::when(wait.is_none(), move |&next, _, cx| {
             if let Some(deg) = next {
                 viewer_rot.update(cx, |viewer, cx| {
                     viewer.scan_edit_page(|p| p.rotate_to(deg), cx);
                 });
             }
-        });
+        }));
         let page_rotation_row = setting_row(
             true,
             div()
@@ -3644,7 +3642,7 @@ impl Viewer {
                 inc_label.clone(),
                 cx,
             )
-            .disabled(wait.is_some());
+            .access(Access::when(wait.is_none()));
             let skew_entry = div()
                 .id("scan-page-skew-entry")
                 .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))

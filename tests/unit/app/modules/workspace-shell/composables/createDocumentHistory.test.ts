@@ -184,7 +184,6 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
     };
     setBrowserPlatformApi(
         createPlatformApiFixture({
-            backend: 'browser',
             overrides: { documentFiles: files },
         }),
     );

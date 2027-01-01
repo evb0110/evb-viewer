@@ -104,24 +104,19 @@ export async function openScanCleanupGeneratedPdf(
 ) {
     const documentOpen = getDocumentOpenCapability();
     const requestId = createRequestId('scan-cleanup-open');
-    const cancelOpen = () => {
-        void documentOpen.cancelOpenDocumentDirectBatch?.(requestId).catch(() => undefined);
-    };
     if (signal.aborted) {
         return false;
     }
-    signal.addEventListener('abort', cancelOpen, { once: true });
-    // Both listeners are detached on every exit, including a synchronous throw
+    // The listener is detached on every exit, including a synchronous throw
     // from the open call: the signal outlives this open, so anything left
     // attached to it accumulates for the rest of the handoff.
     let abandonOpenHandler: (() => void) | null = null;
     try {
         const open = documentOpen.openDocumentDirectBatch([documentRef], requestId);
-        // Main-process cancellation is optional and a copy already in flight
-        // cannot be interrupted, so the abort is also raced locally. The open
-        // promise is still consumed either way, both to avoid an unhandled
-        // rejection and to release a working copy that arrives with no tab left
-        // to claim it.
+        // A copy already in flight cannot be interrupted, so the abort is raced
+        // locally. The open promise is still consumed either way, both to avoid
+        // an unhandled rejection and to release a working copy that arrives
+        // with no tab left to claim it.
         const abandoned = new Promise<typeof ABANDONED_OPEN>((resolve) => {
             abandonOpenHandler = () => resolve(ABANDONED_OPEN);
             signal.addEventListener('abort', abandonOpenHandler, { once: true });
@@ -189,7 +184,6 @@ export async function openScanCleanupGeneratedPdf(
         }
         return false;
     } finally {
-        signal.removeEventListener('abort', cancelOpen);
         if (abandonOpenHandler) {
             signal.removeEventListener('abort', abandonOpenHandler);
         }
@@ -203,7 +197,6 @@ export const useScanCleanupRunCoordinator = (
     t: TTranslateFn,
     documentSessionsByTabId: ComputedRef<Record<string, IWorkspaceDocumentController>>,
     activateTab: (tabId: string) => void,
-    persistCheckpointNow: () => Promise<void>,
     captureForeground: () => () => boolean,
 ) => {
     const toast = useToast();
@@ -211,38 +204,26 @@ export const useScanCleanupRunCoordinator = (
     const { waitForCondition } = useScopedConditionWait();
     const cleanup = installScanCleanupRunCoordinator({
         // An output reopened after a reload may be back in its tab from the
-        // workspace checkpoint already; that tab is the output. A replayed
-        // output keeps the reader's tab in front: it is placed behind it and
-        // opens when its tab is shown, reopened once its tab is checkpointed.
-        openGeneratedPdf: async (path, signal, foreground) => {
+        // workspace checkpoint already; that tab is the output.
+        openGeneratedPdf: async (path, signal) => {
             const ready = await waitForCondition(() => !isStartupOpenClaimPending.value, { signal });
             const documentRef = parseDocumentRef(path);
             if (!ready || signal.aborted || documentRef === null) {
                 return false;
             }
             const tabId = findDocumentTabId(path, documentSessionsByTabId.value);
-            if (foreground && tabId) {
+            if (tabId) {
                 activateTab(tabId);
                 return true;
             }
-            return foreground
-                ? openScanCleanupGeneratedPdf(
-                      documentRef,
-                      signal,
-                      handleOpenInNewTab,
-                      (ref) => isGeneratedDocumentOpenInTab(ref, documentSessionsByTabId.value),
-                      (workingPath) => isWorkingCopyOwnedByAnyTab(workingPath, documentSessionsByTabId.value),
-                      captureForeground(),
-                  )
-                : (tabId !== null ||
-                      (await handleOpenInNewTab(documentRef, undefined, {
-                          activate: false,
-                          signal,
-                      }))) &&
-                      persistCheckpointNow().then(
-                          () => true,
-                          () => false,
-                      );
+            return openScanCleanupGeneratedPdf(
+                documentRef,
+                signal,
+                handleOpenInNewTab,
+                (ref) => isGeneratedDocumentOpenInTab(ref, documentSessionsByTabId.value),
+                (workingPath) => isWorkingCopyOwnedByAnyTab(workingPath, documentSessionsByTabId.value),
+                captureForeground(),
+            );
         },
         createCompletedOutputSaveAs: (outputPath) =>
             createScanCleanupOutputSaveAs(outputPath, documentSessionsByTabId, activateTab, toast, t),

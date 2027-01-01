@@ -5,14 +5,16 @@
 //! subscribes to [`SelectChanged<T>`]. Pure GPUI + `ui::tokens` (no
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
+use super::Access;
 use super::tokens::{
     CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
     FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
     SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
     TEXT_SIZE_BODY_SM,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
 use crate::ui::{ControlStates as _, Held};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -311,19 +313,17 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the value may be changed now. What may not is grey and takes no focus.
+    pub fn access(mut self, access: Access) -> Self {
+        self.disabled = access == Access::ReadOnly;
         self
     }
 }
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
 
         let read = self.entity.read(cx);
@@ -1064,6 +1064,7 @@ fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 
@@ -1075,10 +1076,10 @@ mod tests {
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .p(px(16.))
-                .w(px(300.))
-                .child(select(&self.select, "lang-select", "Language", cx).disabled(self.disabled))
+            div().p(px(16.)).w(px(300.)).child(
+                select(&self.select, "lang-select", "Language", cx)
+                    .access(Access::when(!self.disabled)),
+            )
         }
     }
 

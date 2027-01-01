@@ -3,8 +3,7 @@
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { scanCleanupLosslessFixture } from '@tests/helpers/scanCleanupLosslessFixture';
-
-const SCRATCH = 'scratch';
+import { encodeBase64, readScratchFileState, resetScratchDirectory, SCRATCH, scratchDirectory } from './acceptanceHelpers';
 
 export interface ILosslessScenarioInput {
     fixture: 'small' | 'navigation' | 'padded' | 'multipage';
@@ -31,40 +30,6 @@ function defaultLosslessSettings(overrides?: Partial<IScanCleanupOptions>): ISca
     };
 }
 
-function toBase64(bytes: Uint8Array) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return binary.length === 0 ? '' : btoa(binary);
-}
-
-async function scratchDirectory() {
-    return (await navigator.storage.getDirectory()).getDirectoryHandle(SCRATCH, { create: true });
-}
-
-async function isUnlocked(name: string): Promise<true | string> {
-    const handle = await (await scratchDirectory()).getFileHandle(name);
-    try {
-        const writable = await handle.createWritable({ keepExistingData: true });
-        await writable.abort();
-        return true;
-    } catch (error) {
-        return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    }
-}
-
-async function storeFileState(name: string) {
-    const dir = await scratchDirectory();
-    try {
-        const handle = await dir.getFileHandle(name);
-        const file = await handle.getFile();
-        return { size: file.size, unlocked: await isUnlocked(name) };
-    } catch {
-        return null;
-    }
-}
-
 async function loadFixtureBlob(fixture: ILosslessScenarioInput['fixture']) {
     if (fixture === 'small') {
         const built = scanCleanupLosslessFixture();
@@ -81,10 +46,7 @@ async function loadFixtureBlob(fixture: ILosslessScenarioInput['fixture']) {
 }
 
 const scenarios = {
-    async reset() {
-        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, { recursive: true }).catch(() => undefined);
-        await scratchDirectory();
-    },
+    reset: resetScratchDirectory,
 
     async estimate() {
         return navigator.storage.estimate();
@@ -133,12 +95,12 @@ const scenarios = {
             const bytes = new Uint8Array(await originalArrayBuffer.call(outputBlob));
             return {
                 size: bytes.byteLength,
-                base64: toBase64(bytes),
+                base64: encodeBase64(bytes),
                 summary: report.summary ?? null,
                 resolvedPlanSha256: report.resolvedPlanSha256 ?? null,
                 progress,
                 wholeMainThreadReads,
-                outputFile: input.outputName === null ? null : await storeFileState(input.outputName),
+                outputFile: input.outputName === null ? null : await readScratchFileState(input.outputName),
             };
         } catch (error) {
             return {
@@ -148,7 +110,7 @@ const scenarios = {
                         : { name: 'Error', message: String(error) },
                 progress,
                 wholeMainThreadReads,
-                outputFile: input.outputName === null ? null : await storeFileState(input.outputName),
+                outputFile: input.outputName === null ? null : await readScratchFileState(input.outputName),
             };
         } finally {
             Blob.prototype.arrayBuffer = originalArrayBuffer;

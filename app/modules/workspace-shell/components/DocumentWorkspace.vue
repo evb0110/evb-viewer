@@ -696,24 +696,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     isShown: () => isActive || (isRenderActive ?? isActive),
     isStaged: () => isTabStaged(tabId),
     isReaderPresentationMounted: () => surfaceMode.value === 'reader',
-    resolveWholePageFit: (shape) =>
-        context.viewerDefaults.resolveWholePageFit(
-            shape && {
-                ...shape,
-                pageSize: (pageNumber) => {
-                    const entry = shape.pages?.[pageNumber - 1];
-                    if (entry) {
-                        const turned = entry.rotation === 90 || entry.rotation === 270;
-                        return {
-                            width: (turned ? entry.heightPoints : entry.widthPoints) * entry.userUnit,
-                            height: (turned ? entry.widthPoints : entry.heightPoints) * entry.userUnit,
-                        };
-                    }
-                    return shape;
-                },
-            },
-            readViewerViewport(),
-        ),
+    resolveWholePageFit: () => context.viewerDefaults.resolveWholePageFit(null, readViewerViewport()),
     measuredWholePageFit: () => {
         const viewer = context.view.pdfViewerRef.value;
         const pageCount = context.view.totalPages.value;

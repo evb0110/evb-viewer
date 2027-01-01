@@ -257,6 +257,10 @@ pub struct EditState {
     pub can_cut: bool,
     pub can_copy: bool,
     pub can_paste: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// The field passes on what it cannot undo itself to the page.
+    pub page_history: bool,
 }
 
 #[derive(Default)]
@@ -278,6 +282,9 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
         can_cut: writable && has_selection,
         can_copy: has_selection,
         can_paste: writable,
+        can_undo: writable && (field.is_composing() || !field.undo.is_empty()),
+        can_redo: writable && (field.is_composing() || !field.redo.is_empty()),
+        page_history: writable && field.passes_history(),
     })
 }
 
@@ -437,6 +444,14 @@ impl Field {
             return None;
         }
         Some(&self.text)
+    }
+
+    /// The text without the half-entered part of an input method: what a list filters by.
+    pub fn settled(&self) -> &str {
+        match &self.composition {
+            Some(composition) => &composition.before.text,
+            None => &self.text,
+        }
     }
 
     pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
@@ -1668,8 +1683,12 @@ impl Field {
     }
 
     /// Only an inline label can hand history back to the page.
+    fn passes_history(&self) -> bool {
+        self.mode == Mode::Draft && !self.local_history
+    }
+
     fn pass_history_on(&self, cx: &mut Context<Self>) {
-        if self.mode == Mode::Draft && !self.local_history {
+        if self.passes_history() {
             cx.propagate();
         }
     }

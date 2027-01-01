@@ -10,7 +10,8 @@ use super::{
     tokens::{RADIUS_MD, SPACE_3XL},
     tooltip::dismiss_active_tooltips,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
+use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -146,7 +147,7 @@ pub fn popover(
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
         offset: None,
-        disabled: false,
+        shut: false,
     }
 }
 
@@ -162,7 +163,7 @@ pub struct PopoverElement {
     side: PopoverSide,
     align: PopoverAlign,
     offset: Option<Pixels>,
-    disabled: bool,
+    shut: bool,
 }
 
 impl PopoverElement {
@@ -186,8 +187,9 @@ impl PopoverElement {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Shut while its trigger refuses a press.
+    pub fn shut(mut self, shut: bool) -> Self {
+        self.shut = shut;
         self
     }
 }
@@ -229,11 +231,8 @@ fn anchor_position_and_corner(
 
 impl RenderOnce for PopoverElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let offset = self
@@ -241,7 +240,7 @@ impl RenderOnce for PopoverElement {
             .unwrap_or_else(|| px(POPOVER_OFFSET_DEFAULT * scale));
 
         let read = self.entity.read(cx);
-        let is_open = read.open && !self.disabled;
+        let is_open = read.open && !self.shut;
         let content_focus = read.content_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
@@ -340,6 +339,7 @@ impl RenderOnce for PopoverElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct PopoverHarness {

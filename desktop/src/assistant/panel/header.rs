@@ -20,7 +20,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
-    ui::{IconButton, TooltipExt as _, tokens},
+    ui::{IconButton, Press, TooltipExt as _, tokens},
     viewport::Viewer,
 };
 use gpui::{
@@ -260,9 +260,10 @@ pub(super) fn render_header(
             .icon_size(px(tokens::ICON_SIZE_XS))
             .icon_color(theme.muted)
             .states(theme.bar)
-            .disabled(!has_document)
             .focus_handle(new_chat_focus)
-            .on_click(move |_, _, cx| new_chat(&new_target, cx)),
+            .press(Press::when(has_document, move |_, _, cx| {
+                new_chat(&new_target, cx)
+            })),
         )
         .child(
             IconButton::new("assistant-close", "ph:x", text(cx, "assistant.close"))

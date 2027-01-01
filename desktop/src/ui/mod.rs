@@ -9,33 +9,28 @@ pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
-pub mod contrast;
 pub mod dialog;
 pub mod disclosure;
-pub mod handle;
 pub mod icon_button;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
-pub mod motion;
 pub mod number_field;
-pub(crate) mod panel;
 pub mod popover;
 pub mod press;
 pub mod progress_bar;
 pub mod sash;
-pub mod scrollbar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
 pub mod slider;
-pub mod state;
-pub(crate) mod stop_place;
-pub(crate) mod swatch;
+#[cfg(test)]
+mod state_tests;
 pub mod switch;
 pub mod toast;
-pub mod tokens;
 pub mod tooltip;
+
+pub use evb_ui::{handle, motion, panel, scrollbar, state, stop_place, swatch, tokens};
 
 #[allow(unused_imports)]
 pub use button::{Button, ButtonLook};
@@ -124,20 +119,14 @@ pub(crate) fn nested_vertical_wheel(
     gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
 }
 
-fn colors(cx: &App) -> Colors {
-    Colors::new(cx.try_global::<Settings>().is_some_and(|s| s.active.dark))
-}
-
-/// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
+/// Text that follows only a size the reader chose: [`evb_ui::Look::font_px`].
 pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
-    px(size * text_scale(cx))
+    evb_ui::Look::of(cx).font_px(size)
 }
 
 /// The scale of [`font_px`], for a part that takes one.
 pub(crate) fn text_scale(cx: &App) -> f32 {
-    cx.try_global::<Settings>()
-        .filter(|s| !cfg!(windows) || s.active.scale_id() != "auto")
-        .map_or(1., |s| s.active.scale())
+    evb_ui::Look::of(cx).text_scale()
 }
 
 /// Give a control the hand cursor when it navigates to a destination.
@@ -467,6 +456,8 @@ impl gpui::AssetSource for Assets {
 
 /// Install once, before any window opens and before the app binds its keys.
 pub fn install(cx: &mut App) {
+    #[cfg(windows)]
+    motion::ask_host_for_software(gpui_platform_windows::graphics_fallback::draws_in_software);
     if let Err(error) = cx.text_system().add_fonts(fonts()) {
         log::warn!("cannot load the UI font: {error:#}");
     }
@@ -523,12 +514,48 @@ pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
     root.view().clone().downcast::<V>().ok()
 }
 
+/// [`evb_ui::contrast`] beside the component library, whose own colours come back only when it
+/// loads its theme again.
+pub mod contrast {
+    pub use evb_ui::contrast::*;
+    use gpui::App;
+
+    /// Draw with the colours of a contrast theme, or with the app's own again.
+    pub fn set(colors: Option<SystemColors>, cx: &mut App) {
+        if evb_ui::contrast::set(colors) {
+            if cx.has_global::<gpui_component::Theme>() {
+                let mode = gpui_component::Theme::global(cx).mode;
+                gpui_component::Theme::change(mode, None, cx);
+            }
+            super::sync(cx);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Follows the system. Call it at start, when the system reports new colours and when a window
+    /// comes to the front.
+    pub fn follow_system(cx: &mut App) {
+        // Tests decide for themselves, on any machine.
+        if !cfg!(test) {
+            set(system(), cx);
+        }
+    }
+}
+
 /// The library's mode, locale and colours follow Next's settings.
 fn sync(cx: &mut App) {
     let Some(settings) = cx.try_global::<Settings>() else {
         return;
     };
     let dark = settings.active.dark;
+    cx.set_global(evb_ui::Look {
+        dark,
+        size: settings.active.size(),
+        mono: mono_font(cx),
+        display: display_font(cx),
+        decimal: settings.active.strings.decimal_separator(),
+    });
+    let settings = cx.global::<Settings>();
     let locale = LANGUAGES[settings.active.strings.language].0;
     if *gpui_component::locale() != *locale {
         gpui_component::set_locale(locale);
@@ -718,6 +745,29 @@ mod tests {
             }
             assert!(!bound(cx, "escape", "Dialog").is_empty());
         });
+    }
+
+    #[test]
+    fn every_loading_circle_comes_from_the_turning_icon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Its name may stand in a table; the element comes from `icon`.
+        let still = [".path", "::svg"].map(|call| format!("{call}(\"ph:circle-notch\")"));
+        let mut folders = vec![root];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    assert!(
+                        !still.iter().any(|call| source.contains(call)),
+                        "{} draws a loading circle that stands still",
+                        path.display()
+                    );
+                }
+            }
+        }
     }
 
     /// Every icon name in the source paints from the asset source, the

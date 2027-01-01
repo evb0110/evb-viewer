@@ -4,11 +4,11 @@ import {
     crc32,
     createDocxFromTextChunks,
     encodeUtf8,
-    resolveDocxParagraphDirection,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
     type TDocxTextPage,
 } from '@app/utils/docxStreaming';
+import { resolveDocxParagraphDirection } from '@app/utils/docxParagraphDirection';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IDocumentTextCatalogWindow } from '@contracts/documentTextCatalog';

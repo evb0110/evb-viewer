@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, Press};
+use crate::ui::{Access, Button, Press};
 use crate::{
     field::Field,
     ocr::{
@@ -445,9 +445,9 @@ impl Viewer {
         (min_w, max_w)
     }
 
-    pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn review_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let (menu, _) = self.review.copy_menu.as_ref()?;
-        ui::menu_layer(menu, cx)
+        ui::menu_layer(menu, window, cx)
     }
 
     /// Emits transient Copy / Apply feedback into the workspace toast stack (no inline layout shift).
@@ -1176,7 +1176,7 @@ impl Viewer {
                 editable
                     && active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
             ));
-            tools.push((Tool::Copy, true));
+            tools.push((Tool::Copy, !self.review_controls_dimmed(cx)));
             if has_correction {
                 tools.push((Tool::Apply, editable && !locked));
             }
@@ -1702,21 +1702,23 @@ impl Viewer {
             "ph:trash",
             text(cx, "tabs.discardChanges"),
         )
-        .disabled(unavailable || self.review_locked(cx))
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
-                return;
-            };
-            if viewer.review_locked(cx) || (page, version) != (number, generation) {
-                return;
-            }
-            if let Some(shared) = viewer.shared() {
-                shared.update(cx, |doc, cx| {
-                    doc.discard_previous_review(number as u32, &expected, cx)
-                });
-            }
-            cx.notify();
-        }));
+        .press(Press::when(
+            !(unavailable || self.review_locked(cx)),
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
+                    return;
+                };
+                if viewer.review_locked(cx) || (page, version) != (number, generation) {
+                    return;
+                }
+                if let Some(shared) = viewer.shared() {
+                    shared.update(cx, |doc, cx| {
+                        doc.discard_previous_review(number as u32, &expected, cx)
+                    });
+                }
+                cx.notify();
+            }),
+        ));
         Some(
             div()
                 .flex()
@@ -1911,7 +1913,7 @@ impl Viewer {
                         )
                         .compact()
                         .fit_content()
-                        .disabled(!editable || active_paragraph.is_none()),
+                        .access(Access::when(editable && active_paragraph.is_some())),
                     ),
                 Tool::Direction,
             );
@@ -1929,11 +1931,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_undo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_undo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Undo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Undo,
@@ -1952,11 +1954,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_redo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_redo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Redo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Redo,
@@ -4900,6 +4902,8 @@ pub(super) mod tests {
                     .review_loading
                     .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
                 assert!(viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::Copy, window, cx);
+                assert!(viewer.review.copy_menu.is_none(), "a grey Copy opened");
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = false);
                 viewer.sync_loading_delays(cx);

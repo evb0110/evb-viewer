@@ -2680,7 +2680,7 @@ impl Viewer {
     ) -> Entity<Field> {
         let field = cx.new(|cx| Field::inline_search(text, label, cx));
         cx.observe(&field, |viewer, field, cx| {
-            let text = field.read(cx).text().to_owned();
+            let text = field.read(cx).settled().to_owned();
             let Some(sidebar) = &mut viewer.tab.sidebar else {
                 return;
             };
