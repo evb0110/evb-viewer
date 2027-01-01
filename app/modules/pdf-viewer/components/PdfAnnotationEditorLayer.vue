@@ -150,6 +150,7 @@
 </template>
 
 <script setup lang="ts">
+import { caretFromPoint } from '@app/utils/caretFromPoint';
 import type { ComponentPublicInstance } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { TooltipRoot } from 'reka-ui';
@@ -750,16 +751,6 @@ function capturePointer(event: PointerEvent) {
     }
 }
 
-function caretPositionAtPoint(doc: Document, x: number, y: number) {
-    const caret = doc.caretPositionFromPoint(x, y);
-    return caret
-        ? {
-              node: caret.offsetNode,
-              offset: caret.offset,
-          }
-        : null;
-}
-
 function selectTextFromPointer(
     start: {
         clientX: number;
@@ -772,8 +763,8 @@ function selectTextFromPointer(
     if (!doc || !selection) {
         return false;
     }
-    const anchor = caretPositionAtPoint(doc, start.clientX, start.clientY);
-    const focus = caretPositionAtPoint(doc, event.clientX, event.clientY);
+    const anchor = caretFromPoint(start.clientX, start.clientY);
+    const focus = caretFromPoint(event.clientX, event.clientY);
     if (!anchor || !focus) {
         return false;
     }
