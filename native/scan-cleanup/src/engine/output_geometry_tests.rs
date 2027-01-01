@@ -368,6 +368,41 @@ fn matched_canvas_uses_one_overflow_fit_across_an_off_center_spread_cutter() {
 }
 
 #[test]
+fn an_empty_half_fits_alone_and_leaves_its_neighbour_at_full_scale() {
+    let options = CleanupOptions {
+        dpi: 72.0,
+        margins_mm: None,
+        ..CleanupOptions::default()
+    };
+    let canvas = DocumentCanvas {
+        width_points: 400.0,
+        height_points: 500.0,
+        width_px: 400,
+        height_px: 500,
+    };
+    let leaf = |half, width, height, content_detected| GeometryOutput {
+        options: options.clone(),
+        width,
+        content_detected,
+        ..deferred_output(0, half, height, None)
+    };
+    let sizes = |right_has_content| {
+        plan_canvas_placements(
+            &[
+                leaf(PageHalf::Left, 400, 500, true),
+                leaf(PageHalf::Right, 500, 1_000, right_has_content),
+            ],
+            &canvas,
+        )
+        .iter()
+        .map(|p| (p.content_width, p.content_height))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(false), [(400, 500), (250, 500)]);
+    assert_eq!(sizes(true), [(200, 250), (250, 500)]);
+}
+
+#[test]
 fn fold_tail_with_pale_edge_glyph_is_never_trimmed() {
     let options = CleanupOptions {
         dpi: 150.0,

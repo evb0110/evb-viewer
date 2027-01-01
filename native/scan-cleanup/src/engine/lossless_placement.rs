@@ -644,6 +644,7 @@ pub(crate) fn plan_lossless_page(
             )
         }
     };
+    let any_content = outputs.iter().any(|output| output.content_box.is_some());
     let scales = outputs
         .iter()
         .zip(&crops)
@@ -662,9 +663,10 @@ pub(crate) fn plan_lossless_page(
                 UserPt(crop.height) * paper_scale,
             )
             .min(1.0);
-            let has_surplus =
-                options.has_size_voting_surplus(output.half, output.content_diagnostics.as_ref());
-            (paper_scale, leaf_fit, has_surplus)
+            let fits_alone = output.content_box.is_some() != any_content
+                || options
+                    .has_size_voting_surplus(output.half, output.content_diagnostics.as_ref());
+            (paper_scale, leaf_fit, fits_alone)
         })
         .collect::<Vec<_>>();
     let shared_spread_fit = (outputs.len() == 2
@@ -673,7 +675,7 @@ pub(crate) fn plan_lossless_page(
     .then(|| {
         scales
             .iter()
-            .filter(|(_, _, has_surplus)| !*has_surplus)
+            .filter(|(_, _, fits_alone)| !*fits_alone)
             .map(|(_, leaf_fit, _)| *leaf_fit)
             .reduce(f64::min)
             .unwrap_or(1.0)
@@ -1966,7 +1968,7 @@ mod tests {
     }
 
     #[test]
-    fn lossless_size_voting_surplus_half_fits_without_shrinking_sound_neighbour() {
+    fn lossless_surplus_or_empty_half_fits_without_shrinking_sound_neighbour() {
         use crate::protocol::manifest_v3::{
             ContentDiagnosticRect, ContentDiagnostics, ContentSideConfidence,
             ContentTextMaskSummary,
@@ -2029,35 +2031,41 @@ mod tests {
                 print_landmarks: None,
                 blank_verdict: Default::default(),
             };
-        // Left half overflows (360 > 300 pt) because of likely surplus; right half fits (280 <= 300 pt).
-        let mut outputs = vec![
-            make_output(PageHalf::Left, 20.0, 360.0, true),
-            make_output(PageHalf::Right, 460.0, 280.0, false),
-        ];
-        plan_lossless_page(
-            &mut outputs,
-            &geometry,
-            OrthogonalRotation::None,
-            &opts,
-            Some(canvas),
-            false,
-        );
-        let left = outputs[0].pdf_placement.as_ref().unwrap();
-        let right = outputs[1].pdf_placement.as_ref().unwrap();
-        assert!(left.content_scaled, "overflowing surplus half should fit");
-        let left_scale = left.content_transform.unwrap().scale;
-        assert!(
-            (left_scale - 300.0 / 360.0).abs() < 0.01,
-            "left half should fit to canvas width without cutting, got {left_scale}"
-        );
-        assert!(
-            !right.content_scaled,
-            "sound spread neighbour must never be shrunk by a surplus-overflowing partner"
-        );
-        let right_scale = right.content_transform.map_or(1.0, |ct| ct.scale);
-        assert!(
-            (right_scale - 1.0).abs() < 1e-6,
-            "sound spread neighbour must keep 1.0 scale, got {right_scale}"
-        );
+        // The left half overflows (360 > 300 pt) because of likely surplus or is
+        // empty; the right half fits (280 <= 300 pt).
+        for empty in [false, true] {
+            let mut outputs = vec![
+                make_output(PageHalf::Left, 20.0, 360.0, !empty),
+                make_output(PageHalf::Right, 460.0, 280.0, false),
+            ];
+            if empty {
+                outputs[0].content_box = None;
+            }
+            plan_lossless_page(
+                &mut outputs,
+                &geometry,
+                OrthogonalRotation::None,
+                &opts,
+                Some(canvas),
+                false,
+            );
+            let left = outputs[0].pdf_placement.as_ref().unwrap();
+            let right = outputs[1].pdf_placement.as_ref().unwrap();
+            assert!(left.content_scaled, "overflowing surplus half should fit");
+            let left_scale = left.content_transform.unwrap().scale;
+            assert!(
+                (left_scale - 300.0 / 360.0).abs() < 0.01,
+                "left half should fit to canvas width without cutting, got {left_scale}"
+            );
+            assert!(
+                !right.content_scaled,
+                "sound spread neighbour must never be shrunk by a surplus-overflowing partner"
+            );
+            let right_scale = right.content_transform.map_or(1.0, |ct| ct.scale);
+            assert!(
+                (right_scale - 1.0).abs() < 1e-6,
+                "sound spread neighbour must keep 1.0 scale, got {right_scale}"
+            );
+        }
     }
 }
