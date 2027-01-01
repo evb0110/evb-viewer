@@ -96,7 +96,7 @@ thread_local! {
 /// begin the next one; without phases a pause or the other direction does.
 fn place(event: &ScrollEvent, window: u64, now: Instant) -> Option<Point<Pixels>> {
     let mut gesture = GESTURE.get();
-    // Only the vendored Mac backend sends Touch, for AppKit's momentum.
+    // The vendored Mac and Windows backends send Touch for a scroll that coasts.
     let momentum = event.source == ScrollSource::Touch;
     let delta = pixel_delta(event.delta);
     let moves = delta != Point::default();
@@ -105,8 +105,7 @@ fn place(event: &ScrollEvent, window: u64, now: Instant) -> Option<Point<Pixels>
     let quiet = (gesture.last).is_none_or(|last| now.duration_since(last) >= QUIET);
     let started = event.touch_phase == TouchPhase::Started;
     let wheel = moves && !gesture.contact && (gesture.coasting || quiet);
-    // Windows keeps the contact open while it coasts.
-    let finger = moves && gesture.contact && !cfg!(windows);
+    let finger = moves && gesture.contact;
     if !momentum && (started || wheel || (finger || reversed) && SCROLL_ENDED.get()) {
         SCROLL_ENDED.set(false);
         gesture = Gesture {
@@ -668,8 +667,7 @@ mod tests {
         };
         assert!(scroll(&mut stream, Started, 30., 0));
         stream.fence();
-        // Direct Manipulation may be coasting here; anywhere else it is the finger.
-        assert_eq!(scroll(&mut stream, Moved, 15., 400), !cfg!(windows));
+        assert!(scroll(&mut stream, Moved, 15., 400));
         assert!(!scroll(&mut stream, Ended, 0., 420));
         assert!(scroll(&mut stream, Started, 12., 425));
         assert!(!scroll(&mut stream, Ended, 0., 450));
@@ -730,7 +728,6 @@ mod tests {
     }
 
     /// What AppKit sends, as `MacPlatform::scroll_phase` hands it on, and a wheel without phases.
-    #[cfg(not(windows))]
     #[test]
     fn after_a_press_the_coasting_is_dead_and_the_finger_scrolls_on() {
         use TouchPhase::{Ended, Moved, Started};

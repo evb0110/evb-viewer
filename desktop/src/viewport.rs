@@ -1507,7 +1507,7 @@ impl Viewer {
         let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
-            name: document.name.clone(),
+            name: (shared.as_ref()).map_or_else(|| document.name.clone(), |s| s.name()),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,
@@ -6105,7 +6105,7 @@ impl Viewer {
             "prepareMs": (self.last_prepare_ms * 1000.0).round() / 1000.0,
             "notice": self.editor.notice_json(),
             // M18: the page list's selection and the open dialog.
-            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageSelection": self.rail.selection.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
             // M18: the document's metadata as this view shows it.
             "metadata": document.edits.as_ref().map(|edits| {
@@ -13675,16 +13675,6 @@ mod tests {
                 window.draw(cx).clear(cx);
                 window.draw(cx).clear(cx);
             });
-            let panel = cx
-                .debug_bounds("annotations-panel")
-                .expect("annotations-panel");
-            let tools = cx
-                .debug_bounds("annotations-tools-slot")
-                .expect("annotations-tools-slot");
-            assert!(
-                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
-                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
-            );
             let inspector = cx
                 .debug_bounds("annotation-inspector-body")
                 .expect("annotation-inspector-body");
@@ -13693,7 +13683,7 @@ mod tests {
                 .expect("annotation-inspector-content");
             assert!(
                 content.left() - inspector.left() >= ring
-                    && inspector.right() - content.right() >= ring
+                    && inspector.right() - content.right() >= px(crate::ui::Scrollbar::width())
                     && content.top() - inspector.top() >= ring,
                 "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
             );

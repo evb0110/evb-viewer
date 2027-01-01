@@ -30,9 +30,6 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @Volatile private var operationToken = 0L
     @Volatile private var startupSignal: CancellationSignal? = null
     private val main = Handler(Looper.getMainLooper())
-    private val signed get() = !BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 &&
-        BuildConfig.TRUSTED_OTA_KEYS.isNotBlank() &&
-        BuildConfig.SIGNING_CERT_SHA256.matches(digestPattern)
     @Volatile private var candidate: UpdateOffer? = null
     @Volatile private var candidateSelection: ChannelSelection? = null
     @Volatile private var manual = false
@@ -77,7 +74,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     override fun load() {
         super.load()
         prefs.registerOnSharedPreferenceChangeListener(reportChanged)
-        if (signed) {
+        if (isSignedUpdateBuild()) {
             updater.clearStaleSessions()
             UpdateDownloads.attach(context, onDownload)
         }
@@ -163,11 +160,11 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
 
     @Synchronized private fun launch(call: PluginCall?, request: Operation, action: (Long, CancellationSignal?) -> Unit) {
         val takeover = request == Operation.CHECK && operation == Operation.STARTUP
-        val started = signed && !UpdateDownloads.busy(context) && !updater.hasPendingInstall() &&
+        val started = isSignedUpdateBuild() && !UpdateDownloads.busy(context) && !updater.hasPendingInstall() &&
             (operation == null || takeover)
         call?.resolve(JSObject().apply { put("started", started) })
         if (!started) {
-            if (!signed) publish(status("unsupported", "signed-build-required"))
+            if (!isSignedUpdateBuild()) publish(status("unsupported", "signed-build-required"))
             return
         }
         val token = ++operationToken
@@ -215,7 +212,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             call.resolve(report)
             return
         }
-        if (!signed) {
+        if (!isSignedUpdateBuild()) {
             call.resolve(status("unsupported", "signed-build-required"))
             return
         }
@@ -236,7 +233,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     }
 
     private fun channelState(selection: ChannelSelection) = JSObject()
-        .put("supported", signed).put("channel", selection.track.wire).put("buildChannel", UpdateTrack.installed.wire)
+        .put("supported", isSignedUpdateBuild()).put("channel", selection.track.wire).put("buildChannel", UpdateTrack.installed.wire)
 
     @PluginMethod
     fun getUpdateChannel(call: PluginCall) {
@@ -267,7 +264,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             try {
                 val store = Ota.store(context)
                 val previous = store.state()
-                if (!signed || previous.selection.track == track) {
+                if (!isSignedUpdateBuild() || previous.selection.track == track) {
                     call.resolve(channelState(previous.selection))
                     return@execute
                 }
@@ -354,7 +351,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         val downloadable = current.optString("phase") == "available" || current.optString("reason") == "download-failed"
         // Schedule in the tap's visible window, before any network round trip.
         val selection = candidateSelection
-        val started = signed && operation == null && downloadable && offer != null && selection != null &&
+        val started = isSignedUpdateBuild() && operation == null && downloadable && offer != null && selection != null &&
             !updater.hasPendingInstall() && UpdateDownloads.enqueue(activity, offer, selection)
         call.resolve(JSObject().put("started", started))
     }
@@ -372,33 +369,20 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         }
         launch(call, Operation.INSTALL) { token, _ ->
             val store = Ota.store(context)
-            val state = store.state()
-            require(state.selection == selection && selection.track.accepts(bundle.runtime.track))
-            require(eligibleRelease(bundle.runtime.releaseVersion, BuildConfig.VERSION_CODE, state.floor, UpdateTrack.installed))
-            require(current.getString("phase") == "downloaded")
-            publish(status("installing"), token)
             val feed = channelFeed(selection.track) { singleTrackFeed(it) }
-            val latest = feed.latest(allowMirror = false)
-            // A same-tag retry may not swap authenticated contents underneath the tap.
-            if (latest != bundle.runtime.version || !feed.manifest(latest).raw.contentEquals(bundle.raw)) {
-                store.cancelStaged(bundle.runtime.version)
-                candidate = null
-                candidateSelection = null
-                publish(status("no-update"), token)
-                return@launch
+            val verified = verifyInstallBundle(store, feed, selection, bundle, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, Ota.webView, offer.apk) {
+                require(current.getString("phase") == "downloaded")
+                publish(status("installing"), token)
+            } ?: run {
+                candidate = null; candidateSelection = null; publish(status("no-update"), token); return@launch
             }
-            require(store.state().selection == selection)
             if (offer.apk) {
                 if (!updater.permission()) {
                     publish(status("downloaded", DENIED, requestedHere = false), token)
                     return@launch
                 }
-                updater.install(bundle.apk) { store.state().selection == selection }
+                updater.install(verified.apk) { store.state().selection == selection }
             } else {
-                val staged = store.state()
-                require(bundle.runtime.track == UpdateTrack.installed &&
-                    store.runningTrack(staged, UpdateTrack.installed) == UpdateTrack.installed)
-                require(staged.candidate == bundle.runtime.version && staged.pending != null)
                 activity.runOnUiThread {
                     if (store.state().selection == selection) {
                         if (activity.canPrompt()) activity.recreate()

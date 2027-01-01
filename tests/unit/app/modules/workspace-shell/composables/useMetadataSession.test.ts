@@ -251,4 +251,27 @@ describe('useMetadataSession', () => {
         expect(session.bookmarkState.bookmarkItems.value).toEqual([]);
         expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
     });
+
+    it('records null as the written opening-page baseline even after a newer concurrent edit', async () => {
+        const session = useMetadataSession({
+            pdfDocument: shallowRef<IPdfDocument | null>(null),
+            preservesSavedSource: () => false,
+            totalPages: ref(5),
+            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
+            markDirty: vi.fn(),
+        });
+
+        session.openingPageState.handleOpeningPageUpdate(2);
+        session.openingPageState.markOpeningPageSaved(2);
+        session.openingPageState.handleOpeningPageUpdate(null);
+        // A newer edit lands while the save of `null` is still finishing.
+        session.openingPageState.handleOpeningPageUpdate(5);
+        session.openingPageState.markOpeningPageSaved(null);
+
+        expect(session.openingPageState.openingPageDirty.value).toBe(true);
+        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
+        expect(session.openingPageState.openingPage.value).toBeNull();
+        expect(session.openingPageState.openingPageDirty.value).toBe(false);
+        expect(session.captureRecovery().openingPage).toBeUndefined();
+    });
 });

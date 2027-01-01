@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -88,7 +89,7 @@ internal class ApkCache(context: Context) {
 
     @Suppress("DEPRECATION")
     fun inspect(apk: Apk): File {
-        check(!BuildConfig.DEBUG && apk.code > BuildConfig.VERSION_CODE)
+        check(isSignedUpdateBuild() && apk.code > BuildConfig.VERSION_CODE)
         val file = destination(apk)
         verifyArchive(pm, file, apk, BuildConfig.SIGNING_CERT_SHA256)
         return file
@@ -147,6 +148,17 @@ internal fun auditInstallSessions(
     return InstallSessionAudit(activePending != null, staleIds, clearTracking)
 }
 
+internal fun SharedPreferences.Editor.clearTrackedInstall(): SharedPreferences.Editor =
+    remove("installing").remove("sessionId").remove("installSelectionEpoch")
+internal fun SharedPreferences.recordUpdateResult(result: String, epoch: Long, version: String? = null, clearTracked: Boolean = false) {
+    edit().putString("result", result).putLong("resultSelectionEpoch", epoch).also {
+        if (version != null) it.putString("resultVersion", version) else it.remove("resultVersion")
+        if (clearTracked) it.clearTrackedInstall()
+    }.apply()
+}
+internal fun SharedPreferences.finishTrackedInstall(result: String, version: String? = null) =
+    recordUpdateResult(result, getLong("installSelectionEpoch", 0), version, clearTracked = true)
+
 internal class ApkUpdater(private val activity: Activity) {
     private val pm = activity.packageManager
     private val cache = ApkCache(activity)
@@ -167,9 +179,7 @@ internal class ApkUpdater(private val activity: Activity) {
             allowAwaitingPrompt = allowAwaitingPrompt,
         )
         for (id in audit.staleIds) runCatching { installer.abandonSession(id) }
-        if (audit.clearTracking) {
-            prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
-        }
+        if (audit.clearTracking) prefs.edit().clearTrackedInstall().apply()
         return audit.pending
     }
 
@@ -215,7 +225,7 @@ internal class ApkUpdater(private val activity: Activity) {
                 session.commit(target.intentSender)
             }
         } catch (failure: Exception) {
-            prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
+            prefs.edit().clearTrackedInstall().apply()
             installer.abandonSession(id)
             throw failure
         }
@@ -228,9 +238,7 @@ class InstallReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val installer = context.packageManager.packageInstaller
         val requestedIsRunning = prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE
-        fun reportApplied() = prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED)
-            .putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0))
-            .remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
+        fun reportApplied() = prefs.finishTrackedInstall(APPLIED, BuildConfig.VERSION_NAME)
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             if (requestedIsRunning) reportApplied()
             installer.mySessions.filter { it.appPackageName == PACKAGE }
@@ -255,7 +263,6 @@ class InstallReceiver : BroadcastReceiver() {
             reportApplied()
             return
         }
-        prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch")
-            .putString("result", "install-failed").putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0)).apply()
+        prefs.finishTrackedInstall("install-failed")
     }
 }
