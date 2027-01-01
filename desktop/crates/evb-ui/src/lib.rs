@@ -6,6 +6,7 @@ pub mod choice;
 pub mod contrast;
 pub mod disclosure;
 pub mod drag;
+pub mod field;
 pub mod handle;
 pub mod icon_button;
 pub mod look;

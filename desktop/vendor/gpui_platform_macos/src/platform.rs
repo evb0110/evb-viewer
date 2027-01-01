@@ -1394,7 +1394,11 @@ extern "C-unwind" fn did_finish_launching(this: &AnyObject, _: Sel, _: *mut AnyO
     unsafe {
         let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
         let policy = get_mac_platform(this).0.lock().activation_policy;
-        let _: Bool = msg_send![app, setActivationPolicy: native_activation_policy(policy)];
+        let desired = native_activation_policy(policy);
+        let current: NSApplicationActivationPolicy = msg_send![app, activationPolicy];
+        if current != desired {
+            let _: Bool = msg_send![app, setActivationPolicy: desired];
+        }
 
         let notification_center: *mut AnyObject =
             msg_send![class!(NSNotificationCenter), defaultCenter];

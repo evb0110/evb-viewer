@@ -283,7 +283,7 @@ struct Queued {
     number: u64,
     content: Drafting,
     /// Becomes `Drafts::partial` once it is written.
-    partial: bool,
+    partial: Option<Error>,
 }
 
 #[derive(Default)]
@@ -304,7 +304,7 @@ struct Drafts {
     /// Takes the answers to those writes, until the Save is over.
     receipts: Option<gpui::Task<()>>,
     /// The last write left out a picture being placed that no page can take. The rest is in `stored`.
-    partial: bool,
+    partial: Option<Error>,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -319,20 +319,19 @@ fn with_drafts(
     pictures: &[Annotation],
     review: &crate::ocr::review::Drafts,
     cx: &App,
-) -> (PilotEdit, bool) {
+) -> (PilotEdit, Option<Error>) {
     let mut edits = edits.clone();
     edits.review = review.snapshot();
-    let mut complete = true;
+    let mut partial = None;
     if !pictures.is_empty() {
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
         for picture in pictures {
             if let Err(error) = edits.accept_image(picture.clone()) {
-                complete = false;
-                stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
+                partial = Some(error);
             }
         }
     }
-    (edits, complete)
+    (edits, partial)
 }
 
 /// A Save that takes longer may wait for a drive that never answers.
@@ -475,7 +474,7 @@ impl SharedDocument {
     /// Whether the complete unsaved work as it is now, not a partial draft or an earlier `flush_drafts`, is
     /// on the disk beside the Save.
     pub fn is_kept_beside_save(&self) -> bool {
-        !self.drafts.partial
+        self.drafts.partial.is_none()
             && self.drafts.failure.is_none()
             && self.drafts.queued.is_none()
             && self.edits.as_ref().is_some_and(|edits| {
@@ -1584,6 +1583,7 @@ impl SharedDocument {
             .failure
             .as_ref()
             .filter(|error| !(settling && error.code == "drafts-superseded"))
+            .or(self.drafts.partial.as_ref())
     }
 
     #[cfg(test)]
@@ -1675,7 +1675,7 @@ impl SharedDocument {
         // the end of a Save.
         let settled = !self.saving && !self.paging() && !self.drafts.writing;
         let is_stored = settled
-            && !self.drafts.partial
+            && self.drafts.partial.is_none()
             && self
                 .edits
                 .as_ref()
@@ -1769,7 +1769,7 @@ impl SharedDocument {
         if deferred && self.importing.is_some() {
             return None;
         }
-        Some(!deferred && !self.drafts.partial && self.drafts.failure.is_none())
+        Some(!deferred && self.drafts.partial.is_none() && self.drafts.failure.is_none())
     }
 
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
@@ -1810,9 +1810,13 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let (mut edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+        let (mut edits, partial) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
-        self.drafts.partial = !complete;
+        let complete = partial.is_none();
+        if self.drafts.partial != partial {
+            self.drafts.partial = partial;
+            cx.emit(DraftReceiptChanged { refresh: true });
+        }
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1848,13 +1852,13 @@ impl SharedDocument {
         {
             return;
         }
-        let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+        let (edits, partial) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
         let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
             content: wanted,
-            partial: !complete,
+            partial,
         });
         if dropped_stored {
             cx.notify();
@@ -1877,7 +1881,8 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
-        let refresh = self.drafts.failure.as_ref() != result.as_ref().err();
+        let refresh = self.drafts.failure.as_ref() != result.as_ref().err()
+            || self.drafts.partial != queued.partial;
         match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
@@ -2132,21 +2137,21 @@ impl SharedDocument {
 
     pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
         let stored = self.drafts.stored.take();
-        let can_inherit = !self.drafts.partial && !self.drafts.writing;
+        let can_inherit = self.drafts.partial.is_none() && !self.drafts.writing;
         self.drafts.reset();
         if let Some(edits) = &self.edits {
             let wanted = self.drafting(edits);
             // The Save's worker writes it as soon as it has the directory.
-            let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+            let (edits, partial) = with_drafts(edits, &wanted.pictures, &self.review, cx);
             let (number, _) = during.update(edits, wanted.notes.clone());
-            if can_inherit && complete && stored.as_ref() == Some(&wanted) {
+            if can_inherit && partial.is_none() && stored.as_ref() == Some(&wanted) {
                 during.mark_stored();
                 self.drafts.stored = stored;
             } else {
                 self.drafts.queued = Some(Queued {
                     number,
                     content: wanted,
-                    partial: !complete,
+                    partial,
                 });
             }
             let mut receipts = during.receipts();

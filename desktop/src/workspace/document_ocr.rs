@@ -428,7 +428,9 @@ impl SharedDocument {
             }
             let picture = doc.edits.as_ref().is_some_and(|edits| {
                 let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
-                !super::with_drafts(edits, &placed, &doc.review, cx).1
+                super::with_drafts(edits, &placed, &doc.review, cx)
+                    .1
+                    .is_some()
             });
             if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
                 doc.ocr.status = Status::Running(run::Phase::FinishPicture);
