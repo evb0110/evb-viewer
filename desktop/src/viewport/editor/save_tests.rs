@@ -5425,9 +5425,7 @@ fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn move_waits_for_composition_then_keeps_undo_on_a_different_display(
-    cx: &mut gpui::TestAppContext,
-) {
+fn move_keeps_composed_text_and_undo_at_new_scale(cx: &mut gpui::TestAppContext) {
     use gpui::{EntityInputHandler as _, Focusable as _};
     let (dir, view, source) = editable_tab("transfer-marked", cx);
     let seed = source.update(|window, cx| {
