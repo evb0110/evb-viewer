@@ -1711,8 +1711,8 @@ impl Viewer {
             "name": destination.file_name().unwrap_or_default().to_string_lossy()}),
         );
         let current = self.optimize_revision(Some(source), cx) == Some(made);
-        // Going on into the copy closes this document here, so it must not end a job or drop a note.
-        if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
+        // Going on into the copy closes this document here, so it must not end a job or drop a draft.
+        if current && !self.has_open_edits(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
             // The tab continues with the smaller file; the source stays as it was.
             self.open(destination, cx);
@@ -4063,6 +4063,38 @@ mod tests {
         cx.simulate_new_path_selection(|_| Some(target.clone()));
         cx.run_until_parked();
         assert_eq!(std::fs::read(target).unwrap(), b"keep me");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn save_copy_keeps_a_text_review_correction_in_the_original(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::review::Choice;
+        let (dir, source, view, cx) = ready_save_copy_tab("optimize-review", b"smaller", cx);
+        let page = crate::viewport::review::tests::sample_page("Helo", None);
+        let copy = dir.join("smaller.pdf");
+        view.update(cx, |viewer, cx| {
+            viewer.shared().unwrap().update(cx, |doc, cx| {
+                doc.edit_review(
+                    &page,
+                    |draft| draft.edit(0, "Hello".into(), Choice::Auto),
+                    cx,
+                );
+            });
+            viewer.optimize_save_copy(cx);
+        });
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(copy).unwrap(), b"smaller");
+        view.update(cx, |viewer, cx| {
+            let (_, dialog) = viewer.optimize_dialog().expect("the report");
+            assert!(matches!(
+                dialog.state,
+                State::Notice("optimizePdf.successTitle", _, None)
+            ));
+            let doc = viewer.shared().unwrap().read(cx);
+            assert_eq!(doc.destination(), source);
+            assert_eq!(doc.review.get(&page).paragraphs[0].text, "Hello");
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 
