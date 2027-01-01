@@ -1,3 +1,4 @@
+import { caretFromPoint } from '@app/utils/caretFromPoint';
 import type { IAnnotationTextEditPoint } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import { useEventListener } from '@vueuse/core';
 import type { ComputedRef, Ref } from 'vue';
@@ -58,10 +59,10 @@ function placeEditorCaret(element: HTMLElement, point: IAnnotationTextEditPoint 
     if (!selection) {
         return;
     }
-    const position = point ? document.caretPositionFromPoint?.(point.clientX, point.clientY) : null;
+    const position = point ? caretFromPoint(point.clientX, point.clientY) : null;
     const range = document.createRange();
-    if (position && element.contains(position.offsetNode)) {
-        range.setStart(position.offsetNode, position.offset);
+    if (position && element.contains(position.node)) {
+        range.setStart(position.node, position.offset);
         range.collapse(true);
     } else {
         range.selectNodeContents(element);

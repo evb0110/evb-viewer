@@ -14,7 +14,7 @@ import {
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
 import { isRecord } from '@contracts/runtimeGuards';
-import { buildPdfSearchExcerpt, normalizeSearchText, validateSearchQuery } from '@pdf-core/pdfSearchCore';
+import { buildPdfSearchExcerpt, normalizeSearchText } from '@pdf-core/pdfSearchCore';
 import { collectSearchMatchWordsFromIndex, createSearchPageWordIndex, type ISearchPageWordIndex } from '@pdf-core/collectSearchMatchWords';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { ISearchCapability } from '@contracts/searchPlatformFeature';
@@ -36,7 +36,7 @@ import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createRequestId, type IOcrWord, type TRequestId } from '@contracts/shared';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
-import { SearchRegexLimitError } from '@pdf-core';
+import { SearchRegexError } from '@pdf-core';
 
 interface ISearchPageGeometry {
     text: string;
@@ -95,8 +95,8 @@ const MISSING_TEXT_PAGE_SAMPLE_LIMIT = 80;
 // IndexedDB `VersionError` during rollout.
 const SEARCH_CACHE_DB_NAME = 'evb-browser-search-cache-v2';
 const SEARCH_CACHE_DB_VERSION = 2;
-// Version 15 indexes only mapped text and records incomplete extraction.
-const SEARCH_CACHE_RECORD_VERSION = 15;
+// Version 16 marks the words a hyphen broke at a line's end.
+const SEARCH_CACHE_RECORD_VERSION = 16;
 const SEARCH_CACHE_STORE = 'document-text';
 const SEARCH_CACHE_META_STORE = 'document-meta';
 const SEARCH_CACHE_LAST_ACCESSED_INDEX = 'last-accessed-at';
@@ -1033,7 +1033,10 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             }
         } catch (error) {
             if (error instanceof BrowserSearchWorkerTimeoutError) {
-                throw new SearchRegexLimitError(`Search regex exceeded the ${SEARCH_REGEX_MAX_EXECUTION_MS}ms matching budget`);
+                throw new SearchRegexError(
+                    'SEARCH_REGEX_LIMIT',
+                    `Search regex exceeded the ${SEARCH_REGEX_MAX_EXECUTION_MS}ms matching budget`,
+                );
             }
             if (isBrowserSearchCanceledError(error) || isCanceled(requestId, requestGeneration)) {
                 return {
@@ -1117,7 +1120,6 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 wholeWord: Boolean(options.wholeWord),
                 useRegex: Boolean(options.useRegex),
             };
-            validateSearchQuery(query, matchOptions);
             if (!canUseBrowserSearchWorker()) {
                 throw new BrowserSearchWorkerUnavailableError(
                     matchOptions.useRegex

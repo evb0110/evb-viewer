@@ -3,7 +3,7 @@
 use super::super::{Viewer, unit::Unit};
 use super::{SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, ButtonLook};
+use crate::ui::{Button, ButtonLook, Press};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -3192,10 +3192,9 @@ impl Viewer {
                     scale,
                 )
                 .icon("ph:arrow-u-up-left")
-                .disabled(wait.is_some())
-                .on_click(move |_, window, cx| {
+                .press(Press::when(!wait.is_some(), move |_, window, cx| {
                     pop_reset.update(cx, |p, cx| p.toggle(window, cx));
-                });
+                }));
 
                 let reset_confirm_body = div()
                     .flex()
@@ -3337,8 +3336,7 @@ impl Viewer {
                     *theme,
                     scale,
                 )
-                .disabled(run_active)
-                .on_click(move |_, _, cx| {
+                .press(Press::when(!run_active, move |_, _, cx| {
                     entity.update(cx, |v, cx| {
                         if let Some(shared) = v.shared().cloned() {
                             shared.update(cx, |document, cx| {
@@ -3351,7 +3349,7 @@ impl Viewer {
                             });
                         }
                     })
-                }),
+                })),
             ));
         }
 
@@ -3913,12 +3911,14 @@ impl Viewer {
                         scale,
                     )
                     .icon("ph:play")
-                    .disabled(run_active || self.scan_loading(cx) || options.page(target).excluded)
-                    .on_click(move |_, _, cx| {
-                        viewer_clean.update(cx, |viewer, cx| {
-                            viewer.scan_start_run(Some(vec![target]), cx);
-                        });
-                    }),
+                    .press(Press::when(
+                        !(run_active || self.scan_loading(cx) || options.page(target).excluded),
+                        move |_, _, cx| {
+                            viewer_clean.update(cx, |viewer, cx| {
+                                viewer.scan_start_run(Some(vec![target]), cx);
+                            });
+                        },
+                    )),
                 )
                 .into_any_element(),
             );

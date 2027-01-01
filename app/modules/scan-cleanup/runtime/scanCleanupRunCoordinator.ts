@@ -155,17 +155,13 @@ export function describeScanCleanupTrigger(documentRef: string | null, totalPage
     };
 }
 
+/** An error belongs to the document as it was when the run failed, in the workspace that ran it or another on that document. */
 function scanCleanupRunErrorMatches(ownerId: string, sourceDocumentRef?: string | null, documentRevision?: string | null) {
     const lastError = scanCleanupRun.lastError;
     return (
         lastError !== null &&
-        (lastError.ownerId === ownerId ||
-            Boolean(
-                sourceDocumentRef &&
-                documentRevision &&
-                lastError.sourceDocumentRef === sourceDocumentRef &&
-                lastError.documentRevision === documentRevision,
-            ))
+        lastError.documentRevision === (documentRevision ?? null) &&
+        (lastError.ownerId === ownerId || Boolean(sourceDocumentRef && lastError.sourceDocumentRef === sourceDocumentRef))
     );
 }
 

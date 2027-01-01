@@ -1,7 +1,6 @@
 import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
 import { assembleSearchablePageText, mapAssembledSearchablePageTextRange } from '@pdf-core';
 import { SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT, type IAssembledSearchablePageText } from '@contracts/search';
-import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
 import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/public';
 import { withoutGeneratedSeparators, type IHighlightMatchRange } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
@@ -139,18 +138,6 @@ export async function reconcileVisualMatches(
         wholeWord: pageMatches.searchOptions?.wholeWord ?? false,
         useRegex: pageMatches.searchOptions?.useRegex ?? false,
     };
-    const matchLayer = (assembled: IAssembledSearchablePageText) =>
-        options.useRegex
-            ? matchBrowserSearchPageWindowInWorker(
-                  assembled.text,
-                  pageMatches.searchQuery,
-                  options,
-                  maxMatches,
-                  firstOrdinal,
-                  budget,
-                  signal,
-              )
-            : matchPdfSearchPageWindow(assembled.text, pageMatches.searchQuery, options, maxMatches, firstOrdinal);
     const backendRangeCounts = new Map<string, number>();
     for (const match of pageMatches.matches) {
         const key = `${match.start}:${match.end}`;
@@ -158,7 +145,15 @@ export async function reconcileVisualMatches(
     }
     const ordered = arePageMatchesInSearchOrder(pageMatches);
     const evaluate = async (assembled: IAssembledSearchablePageText) => {
-        const result = await matchLayer(assembled);
+        const result = await matchBrowserSearchPageWindowInWorker(
+            assembled.text,
+            pageMatches.searchQuery,
+            options,
+            maxMatches,
+            firstOrdinal,
+            budget,
+            signal,
+        );
         const matchedRanges = new Map(result.matches.map((match) => [`${match.startOffset}:${match.endOffset}`, match.pageMatchIndex]));
         const compatible = new Set(
             pageMatches.matches.flatMap((match, index) => {

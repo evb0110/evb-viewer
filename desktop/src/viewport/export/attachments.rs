@@ -2,7 +2,7 @@
 //! into a folder. Nothing here opens one.
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
-use crate::ui::Button;
+use crate::ui::{Button, Press};
 use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
@@ -108,8 +108,10 @@ impl Viewer {
                         scale,
                     )
                     .wide()
-                    .disabled(disabled)
-                    .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
+                    .press(Press::when(
+                        !disabled,
+                        cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)),
+                    )),
                 )
         });
         let scroll = sidebar.attachments_scroll.clone();
@@ -185,10 +187,10 @@ impl Viewer {
             .child(
                 ui::IconButton::new(("attachment-save", at), "ph:download-simple", save)
                     .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |viewer, _, _, cx| {
-                        viewer.save_attachments(Some(at), cx);
-                    })),
+                    .press(Press::when(
+                        !disabled,
+                        cx.listener(move |viewer, _, _, cx| viewer.save_attachments(Some(at), cx)),
+                    )),
             );
         Some(row.into_any_element())
     }

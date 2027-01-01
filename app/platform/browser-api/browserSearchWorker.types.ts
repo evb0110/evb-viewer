@@ -185,7 +185,7 @@ type TBrowserSearchWorkerResponse =
           id: number;
           ok: false;
           error: string;
-          errorCode?: 'SEARCH_REGEX_LIMIT';
+          errorCode?: 'SEARCH_REGEX_INVALID';
       });
 
 export function isCacheMissSearchIndexAnswer(value: unknown): value is { cacheMiss: true } {

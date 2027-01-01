@@ -11,7 +11,7 @@
 //! its own `selected`.
 
 use super::{
-    Button, ButtonLook, Heading as _, state::focus_ring, tokens, tooltip::TooltipExt as _,
+    Button, ButtonLook, Heading as _, Press, state::focus_ring, tokens, tooltip::TooltipExt as _,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
@@ -33,10 +33,9 @@ pub struct DialogButton {
     label: SharedString,
     icon: Option<&'static str>,
     look: ButtonLook,
-    disabled: bool,
     leading: bool,
     stops: bool,
-    on_press: Handler,
+    press: Press,
 }
 
 impl DialogButton {
@@ -45,14 +44,18 @@ impl DialogButton {
         label: impl Into<SharedString>,
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
+        Self::with(look, label, Press::task(true, on_press))
+    }
+
+    /// A button that may be grey now: Enter and the selection keys pass it over then.
+    pub fn with(look: ButtonLook, label: impl Into<SharedString>, press: Press) -> Self {
         Self {
             label: label.into(),
             icon: None,
             look,
-            disabled: false,
             leading: false,
             stops: false,
-            on_press: Rc::new(on_press),
+            press,
         }
     }
 
@@ -88,11 +91,6 @@ impl DialogButton {
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self::new(ButtonLook::Danger, label, on_press)
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
     }
 
     /// The button stops a running task: see [`super::stop_place`].
@@ -317,18 +315,22 @@ impl ParentElement for Dialog {
 /// The Enter target: the selected button, else the first primary one.
 fn default_button(buttons: &[DialogButton], selected: Option<usize>) -> Option<usize> {
     selected
-        .filter(|index| buttons.get(*index).is_some_and(|button| !button.disabled))
+        .filter(|index| {
+            buttons
+                .get(*index)
+                .is_some_and(|button| !button.press.refused())
+        })
         .or_else(|| {
             buttons
                 .iter()
-                .position(|button| button.look == ButtonLook::Primary && !button.disabled)
+                .position(|button| button.look == ButtonLook::Primary && !button.press.refused())
         })
 }
 
 /// The button the selection keys move to from `selected`.
 fn step(buttons: &[DialogButton], selected: Option<usize>, back: bool) -> Option<usize> {
     let enabled: Vec<usize> = (0..buttons.len())
-        .filter(|i| !buttons[*i].disabled)
+        .filter(|i| !buttons[*i].press.refused())
         .collect();
     if enabled.is_empty() {
         return None;
@@ -668,14 +670,12 @@ impl Dialog {
         let has_leading =
             self.footer_leading.is_some() || buttons.iter().any(|button| button.leading);
         let render_button = |(index, button): (usize, &DialogButton)| {
-            let press = button.on_press.clone();
             let id = ("dialog-button", index);
             Button::new(button.look, id, button.label.clone(), theme, scale)
                 .icon(button.icon)
-                .disabled(button.disabled)
                 .stops(button.stops)
                 .hosted(Some(index) == selected)
-                .on_click(move |_, window, cx| press(window, cx))
+                .press(button.press.clone())
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
             let mut row = div()
@@ -792,7 +792,7 @@ impl Dialog {
                     }
                     "enter" => {
                         if let Some(button) = default_button(&buttons, selected) {
-                            (buttons[button].on_press)(window, cx);
+                            buttons[button].press.go(&ClickEvent::default(), window, cx);
                         }
                     }
                     "tab" | "left" | "right" => {
@@ -866,7 +866,11 @@ mod tests {
                     })
                 })
                 .button(first)
-                .button(DialogButton::danger("Discard", log("discard")).disabled(true))
+                .button(DialogButton::with(
+                    ButtonLook::Danger,
+                    "Discard",
+                    Press::Refused(None),
+                ))
                 .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk"));
             if let Some(message) = self.confirmation {
                 dialog = dialog.body_description(message);
