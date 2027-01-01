@@ -1,5 +1,6 @@
 //! The parts of an interface that know no application. What an application decides it hands in:
 //! [`Look`], the words, and the icons and fonts through GPUI's own asset source and text system.
+pub mod button;
 pub mod checkbox;
 pub mod choice;
 pub mod contrast;
