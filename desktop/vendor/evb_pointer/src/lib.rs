@@ -4,6 +4,7 @@
 //! types of an Open dialog the same way, `clipboard` what a paste wants, and
 //! `frames` what a scroll did to each frame.
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 pub mod clipboard;
 pub mod frames;
@@ -32,6 +33,8 @@ thread_local! {
     static CURRENT: RefCell<PointerSample> = RefCell::new(PointerSample::default());
     /// Set by a press, a key or a command: the rest of the scroll under way moves nothing more.
     pub static SCROLL_ENDED: Cell<bool> = const { Cell::new(false) };
+    /// How long the scroll event being delivered waited for the program, where the system tells.
+    pub static SCROLL_WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Outside a native callback there is no tablet data.
