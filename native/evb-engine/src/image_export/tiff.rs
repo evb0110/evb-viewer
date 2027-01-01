@@ -73,29 +73,37 @@ impl Samples {
     }
 
     fn encode(self, width: usize, rows: usize, rgba: &[u8]) -> Result<Vec<u8>> {
+        if self == Self::Binary {
+            let mut data = Vec::with_capacity(self.row_bytes(width) * rows);
+            for row in rgba.chunks_exact(width * 4) {
+                for group in row.chunks(32) {
+                    let mut byte = 0;
+                    for (i, pixel) in group.chunks_exact(4).enumerate() {
+                        // Canonical bilevel polarity: 1 = black, 0 = white (TIFF WhiteIsZero).
+                        byte |= u8::from(pixel[0] == 0) << (7 - i);
+                    }
+                    data.push(byte);
+                }
+            }
+            return evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+                &data,
+                width.try_into()?,
+                rows.try_into()?,
+            );
+        }
         let mut data = Vec::new();
         let packed = if self == Self::Rgba {
             rgba
         } else {
             data.reserve_exact(self.row_bytes(width) * rows);
             for row in rgba.chunks_exact(width * 4) {
-                if self == Self::Binary {
-                    for group in row.chunks(32) {
-                        let mut byte = 0;
-                        for (i, pixel) in group.chunks_exact(4).enumerate() {
-                            byte |= (pixel[0] / 255) << (7 - i);
-                        }
-                        data.push(byte);
+                for pixel in row.chunks_exact(4) {
+                    data.push(pixel[0]);
+                    if self.color() {
+                        data.extend_from_slice(&pixel[1..3]);
                     }
-                } else {
-                    for pixel in row.chunks_exact(4) {
-                        data.push(pixel[0]);
-                        if self.color() {
-                            data.extend_from_slice(&pixel[1..3]);
-                        }
-                        if self.alpha() {
-                            data.push(pixel[3]);
-                        }
+                    if self.alpha() {
+                        data.push(pixel[3]);
                     }
                 }
             }
@@ -105,7 +113,7 @@ impl Samples {
             width,
             rows,
             self.channels(),
-            self == Self::Binary,
+            false,
             packed,
         )?)
     }
@@ -114,18 +122,28 @@ impl Samples {
         if self == target {
             return Ok(strip);
         }
-        let packed = inflate_tiff_strip(
-            &strip,
-            self.row_bytes(width),
-            rows,
-            self.channels(),
-            self == Self::Binary,
-        )?;
+        let stride = self.row_bytes(width);
+        let packed = if self == Self::Binary {
+            let mut bitmap = vec![0u8; stride * rows];
+            evb_image_codecs::ccitt::decode_g4_rows_slice(
+                &strip,
+                width.try_into()?,
+                stride,
+                &mut bitmap,
+            )?;
+            bitmap
+        } else {
+            inflate_tiff_strip(&strip, stride, rows, self.channels(), false)?
+        };
         let mut rgba = Vec::with_capacity(width * rows * 4);
-        for row in packed.chunks_exact(self.row_bytes(width)) {
+        for row in packed.chunks_exact(stride) {
             for x in 0..width {
                 if self == Self::Binary {
-                    let gray = ((row[x / 8] >> (7 - x % 8)) & 1) * 255;
+                    let gray = if ((row[x / 8] >> (7 - x % 8)) & 1) != 0 {
+                        0
+                    } else {
+                        255
+                    };
                     rgba.extend_from_slice(&[gray, gray, gray, 255]);
                 } else {
                     let pixel = &row[x * self.channels()..][..self.channels()];
@@ -167,10 +185,11 @@ impl StripEncoder {
         Self {
             size,
             single,
-            samples: if single {
-                Samples::Rgba
-            } else {
+            // CCITT G4 line widths are 16-bit; wider synthetic rasters fall back to Gray Deflate.
+            samples: if size.width <= u32::from(u16::MAX) {
                 Samples::Binary
+            } else {
+                Samples::Gray
             },
             strips: Vec::new(),
             pending: Vec::new(),
@@ -281,7 +300,7 @@ impl Frame {
 
 impl Strips {
     fn field_count(&self) -> u16 {
-        14 + u16::from(self.samples.alpha())
+        13 + u16::from(self.samples != Samples::Binary) + u16::from(self.samples.alpha())
     }
 
     fn directory_len(&self) -> u32 {
@@ -325,21 +344,22 @@ impl Strips {
             Samples::GrayAlpha => 0x00080008,
             _ => extra,
         };
-        let fields: [(u16, u16, u32, u32); 14] = [
+        let compression = if self.samples == Samples::Binary {
+            4 << 16
+        } else {
+            8 << 16
+        };
+        let photometric = match self.samples {
+            Samples::Binary => 0,
+            Samples::Gray | Samples::GrayAlpha => 1 << 16,
+            Samples::Rgb | Samples::Rgba => 2 << 16,
+        };
+        let fields: [(u16, u16, u32, u32); 13] = [
             (256, 4, 1, self.size.width),
             (257, 4, 1, self.size.height),
             (258, 3, channels, bits),
-            (259, 3, 1, 8 << 16),
-            (
-                262,
-                3,
-                1,
-                if self.samples.color() {
-                    2 << 16
-                } else {
-                    1 << 16
-                },
-            ),
+            (259, 3, 1, compression),
+            (262, 3, 1, photometric),
             (273, 4, n, offsets),
             (277, 3, 1, channels << 16),
             (278, 4, 1, ROWS.min(self.size.height)),
@@ -348,23 +368,15 @@ impl Strips {
             (283, 5, 1, rationals + 8),
             (284, 3, 1, 1 << 16),
             (296, 3, 1, 2 << 16),
-            (
-                317,
-                3,
-                1,
-                if self.samples == Samples::Binary {
-                    1 << 16
-                } else {
-                    2 << 16
-                },
-            ),
         ];
         out.write_all(&self.field_count().to_be_bytes())?;
+        let predictor =
+            (self.samples != Samples::Binary).then_some((317u16, 3u16, 1u32, 2u32 << 16));
         let alpha = self
             .samples
             .alpha()
             .then_some((338u16, 3u16, 1u32, 2u32 << 16));
-        for (tag, kind, count, value) in fields.into_iter().chain(alpha) {
+        for (tag, kind, count, value) in fields.into_iter().chain(predictor).chain(alpha) {
             out.write_all(&tag.to_be_bytes())?;
             out.write_all(&kind.to_be_bytes())?;
             out.write_all(&count.to_be_bytes())?;
@@ -514,7 +526,7 @@ mod tests {
         }
     }
 
-    fn tiff_pages(bytes: &[u8]) -> Vec<(u16, u16, u16)> {
+    fn tiff_pages(bytes: &[u8]) -> Vec<(u16, u16, u16, u16, Option<u16>)> {
         let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
         let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         let mut next = long(4) as usize;
@@ -532,10 +544,43 @@ mod tests {
             } else {
                 word(bits_at + 8)
             };
-            pages.push((word(tags[&277] + 8), bits, word(tags[&262] + 8)));
+            pages.push((
+                word(tags[&277] + 8),
+                bits,
+                word(tags[&259] + 8),
+                word(tags[&262] + 8),
+                tags.get(&317).map(|&at| word(at + 8)),
+            ));
             next = long(next + 2 + 12 * count) as usize;
         }
         pages
+    }
+
+    fn tiff_strips(bytes: &[u8]) -> Vec<&[u8]> {
+        let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
+        let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let dir = long(4) as usize;
+        let count = word(dir) as usize;
+        let mut tags = HashMap::new();
+        for i in 0..count {
+            let at = dir + 2 + 12 * i;
+            tags.insert(word(at), at);
+        }
+        let n = long(tags[&273] + 4) as usize;
+        if n == 1 {
+            let off = long(tags[&273] + 8) as usize;
+            let len = long(tags[&279] + 8) as usize;
+            return vec![&bytes[off..off + len]];
+        }
+        let offs_at = long(tags[&273] + 8) as usize;
+        let lens_at = long(tags[&279] + 8) as usize;
+        (0..n)
+            .map(|i| {
+                let off = long(offs_at + 4 * i) as usize;
+                let len = long(lens_at + 4 * i) as usize;
+                &bytes[off..off + len]
+            })
+            .collect()
     }
 
     #[test]
@@ -612,11 +657,11 @@ mod tests {
             dpi_y: 300,
         };
         let cases = [
-            ([0, 0, 0, 255], (1, 1, 1)),
-            ([47, 47, 47, 255], (1, 8, 1)),
-            ([47, 46, 47, 255], (3, 8, 2)),
-            ([47, 47, 47, 73], (2, 8, 1)),
-            ([47, 46, 47, 73], (4, 8, 2)),
+            ([0, 0, 0, 255], (1, 1, 4, 0, None)),
+            ([47, 47, 47, 255], (1, 8, 8, 1, Some(2))),
+            ([47, 46, 47, 255], (3, 8, 8, 2, Some(2))),
+            ([47, 47, 47, 73], (2, 8, 8, 1, Some(2))),
+            ([47, 46, 47, 73], (4, 8, 8, 2, Some(2))),
         ];
         let options = serde_json::from_value(serde_json::json!({
             "source": {"rgba": [size]}, "format": "multipage-tiff", "desktop": true
@@ -626,6 +671,9 @@ mod tests {
             let mut pixels = vec![255; size.width as usize * size.height as usize * 4];
             let end = pixels.len();
             pixels[end - 4..].copy_from_slice(&last);
+            let single = encode(size, &pixels, true).unwrap();
+            assert_eq!(tiff_pages(&single), [expected], "single {last:?}");
+
             let checkpoint = encode(size, &pixels, false).unwrap();
             let frame = Frame::from_checkpoint("page".into(), &checkpoint).unwrap();
             let host = Checkpoints(HashMap::from([("page".into(), checkpoint)]));
@@ -638,7 +686,89 @@ mod tests {
                 &mut ExportReport::default(),
             )
             .unwrap();
-            assert_eq!(tiff_pages(&output), [expected], "{last:?}");
+            assert_eq!(tiff_pages(&output), [expected], "multi {last:?}");
+        }
+    }
+
+    #[test]
+    fn bilevel_g4_tiff_round_trips_and_widens_losslessly() {
+        let size = RasterSize {
+            width: 37,
+            height: 145,
+            dpi_x: 300,
+            dpi_y: 300,
+        };
+        let width = size.width as usize;
+        let height = size.height as usize;
+        let mut bw = vec![255u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let black = (x == 0 && y == 0)
+                    || (x == width - 1 && y == height - 1)
+                    || ((x / 3 + y / 5) % 2 == 0 && (x + y) % 7 != 0);
+                if black {
+                    let i = (y * width + x) * 4;
+                    bw[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+
+        // Pure black-and-white page encodes as 1-bit CCITT Group 4 (WhiteIsZero) and decodes bit-for-bit.
+        let tiff = encode(size, &bw, true).unwrap();
+        assert_eq!(tiff_pages(&tiff), [(1, 1, 4, 0, None)]);
+        let strips = tiff_strips(&tiff);
+        assert_eq!(strips.len(), height.div_ceil(ROWS as usize));
+        let stride = width.div_ceil(8);
+        let mut decoded = Vec::with_capacity(bw.len());
+        for (idx, strip) in strips.iter().enumerate() {
+            let rows = (ROWS as usize).min(height - idx * ROWS as usize);
+            let mut bitmap = vec![0u8; stride * rows];
+            evb_image_codecs::ccitt::decode_g4_rows_slice(strip, size.width, stride, &mut bitmap)
+                .unwrap();
+            for row in bitmap.chunks_exact(stride) {
+                for x in 0..width {
+                    let gray = if ((row[x / 8] >> (7 - x % 8)) & 1) != 0 {
+                        0
+                    } else {
+                        255
+                    };
+                    decoded.extend_from_slice(&[gray, gray, gray, 255]);
+                }
+            }
+        }
+        assert_eq!(decoded, bw);
+
+        // Late gray or color pixel in strip 2 widens earlier G4 strips losslessly to Deflate.
+        for (late, expected_channels, expected_layout) in [
+            ([120, 120, 120, 255], 1usize, (1, 8, 8, 1, Some(2))),
+            ([10, 200, 30, 255], 3usize, (3, 8, 8, 2, Some(2))),
+        ] {
+            let mut mixed = bw.clone();
+            let last = mixed.len() - 4;
+            mixed[last..].copy_from_slice(&late);
+            let widened = encode(size, &mixed, true).unwrap();
+            assert_eq!(tiff_pages(&widened), [expected_layout]);
+            let strips = tiff_strips(&widened);
+            let mut decoded = Vec::with_capacity(mixed.len());
+            for (idx, strip) in strips.iter().enumerate() {
+                let rows = (ROWS as usize).min(height - idx * ROWS as usize);
+                let inflated = inflate_tiff_strip(
+                    strip,
+                    width * expected_channels,
+                    rows,
+                    expected_channels,
+                    false,
+                )
+                .unwrap();
+                for pixel in inflated.chunks_exact(expected_channels) {
+                    if expected_channels == 1 {
+                        decoded.extend_from_slice(&[pixel[0], pixel[0], pixel[0], 255]);
+                    } else {
+                        decoded.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                    }
+                }
+            }
+            assert_eq!(decoded, mixed, "widened {late:?}");
         }
     }
 }
