@@ -186,7 +186,7 @@ impl Stream {
     }
 
     pub(super) fn holds(&self) -> bool {
-        self.gesture == GESTURE.get().id
+        self.gesture > 0 && self.gesture == GESTURE.get().id
     }
 
     pub(super) fn motion(&self, now: Instant) -> Motion {

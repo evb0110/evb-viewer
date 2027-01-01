@@ -284,6 +284,15 @@ mod tests {
         viewer.hear(&event, cx);
     }
 
+    /// Fingers come down for the next scroll.
+    fn touch(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        let event = ScrollEvent {
+            touch_phase: TouchPhase::Started,
+            ..Default::default()
+        };
+        viewer.hear(&event, cx);
+    }
+
     /// The next frame, after the view moved by `dy`.
     fn tick(view: &Entity<Viewer>, dy: f32, cx: &mut VisualTestContext) -> Frame {
         cx.executor().advance_clock(TICK);
@@ -628,7 +637,7 @@ mod tests {
             assert!(!tick(&view, 0.0, cx).waiting);
         }
         // A jump ends the wheel's motion. This is a new one.
-        view.update(cx, |viewer, _| viewer.wheel = Default::default());
+        view.update(cx, touch);
         let mut fast = 0;
         for dy in [300.0, 500.0, 400.0, 200.0, -300.0, -500.0, -600.0] {
             let frame = tick(&view, dy, cx);
@@ -704,7 +713,7 @@ mod tests {
                 viewer.zoom = super::super::Zoom::Manual(0.4);
                 viewer.jump(1);
                 // A jump ends the wheel's motion. This is a new one.
-                viewer.wheel = Default::default();
+                touch(viewer, cx);
             });
             let mut pages = Vec::new();
             let mut saw_strip = false;
