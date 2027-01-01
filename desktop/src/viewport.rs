@@ -1027,6 +1027,8 @@ pub struct Viewer {
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The text of the page under the mouse, so that the cursor changes over it without a redraw.
+    text_hitboxes: Vec<Hitbox>,
     /// The cursor last shown over the page. It stays until the page under a still mouse is read.
     page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
@@ -1353,6 +1355,7 @@ impl Viewer {
             gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
+            text_hitboxes: Vec::new(),
             page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
@@ -6711,10 +6714,11 @@ impl Render for Viewer {
         }
         let page_surface = self.page_surface(window, cx);
         let modal = self.dialog_overlay(window, cx);
-        let (opening_in_area, opening_on_modal) = if page_surface.is_some() && modal.is_none() {
-            (None, opening)
-        } else {
+        let in_area = scan.is_none() && page_surface.is_none() || modal.is_some();
+        let (opening_in_area, opening_on_modal) = if in_area {
             (opening, None)
+        } else {
+            (None, opening)
         };
         let hint = hint_text.map(|hint_text| {
             div()
@@ -6857,6 +6861,11 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                let mouse = window.mouse_position();
+                                viewer.text_hitboxes = (viewer.document.iter())
+                                    .flat_map(|doc| doc.text.text_boxes(mouse))
+                                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                                    .collect();
                                 viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
@@ -7583,8 +7592,10 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
-        self.last_complete_frame.is_some()
+        self.scan_open() || self.last_complete_frame.is_some()
     }
 
     #[cfg(test)]

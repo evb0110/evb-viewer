@@ -191,14 +191,9 @@ pub(super) fn provider_status(
                 message: None,
             };
         }
-        let headline = if catalog.is_missing() {
-            "assistant.statusNotFound"
-        } else {
-            "assistant.statusUnavailable"
-        };
         return ProviderStatus {
             tone: ProviderTone::Error,
-            headline: strings.text(headline).to_owned(),
+            headline: strings.text(catalog.failure_key()).to_owned(),
             message: catalog.reason(instance, strings),
         };
     }
@@ -392,7 +387,8 @@ struct McpPresentation {
     icon: &'static str,
     icon_color: Hsla,
     label: String,
-    hint: String,
+    /// None where the callout below says what to do.
+    hint: Option<String>,
     needs_repair: bool,
     codex_missing: bool,
     busy: bool,
@@ -451,33 +447,25 @@ fn mcp_presentation(enabled: bool, theme: Theme, cx: &App) -> McpPresentation {
     .to_owned();
 
     let hint = if let Some(err) = error {
-        err
-    } else if !enabled {
-        strings.text("settings.agentMcpDescription").to_owned()
-    } else if !codex_installed && !busy {
-        strings.text("settings.agentMcpInstallHint").to_owned()
-    } else if !running {
-        strings
-            .text("settings.agentMcpStatusServerStopped")
-            .to_owned()
-    } else if registration != Some(Registration::Configured) {
-        strings
-            .text("settings.agentMcpStatusMismatchedHint")
-            .to_owned()
+        Some(err)
     } else {
-        strings.text("settings.agentMcpStatusReadyHint").to_owned()
+        let key = if !enabled {
+            Some("settings.agentMcpDescription")
+        } else if !codex_installed && !busy {
+            None
+        } else if !running {
+            Some("settings.agentMcpStatusServerStopped")
+        } else if registration != Some(Registration::Configured) {
+            Some("settings.agentMcpStatusMismatchedHint")
+        } else {
+            Some("settings.agentMcpStatusReadyHint")
+        };
+        key.map(|key| strings.text(key).to_owned())
     };
 
     let (icon, icon_color) = match kind {
         McpStatusKind::Configured => ("ph:check-circle", theme.success),
-        McpStatusKind::Starting => (
-            if assistant.is_some_and(|a| a.checking_delay.is_shown()) {
-                "ph:circle-notch"
-            } else {
-                "ph:dots-three"
-            },
-            theme.dimmed,
-        ),
+        McpStatusKind::Starting => (runtime::checking_icon(cx), theme.dimmed),
         McpStatusKind::Disabled => ("ph:chat-circle-dots", theme.dimmed),
         McpStatusKind::Error => ("ph:warning-circle", theme.error),
         McpStatusKind::Missing | McpStatusKind::Mismatched | McpStatusKind::CodexMissing => {
@@ -2811,13 +2799,13 @@ fn render_mcp_band(
                                 .child(mcp.label),
                         ),
                 )
-                .child(
+                .children(mcp.hint.map(|hint| {
                     div()
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.muted)
                         .whitespace_normal()
-                        .child(mcp.hint),
-                ),
+                        .child(hint)
+                })),
         )
         .child(
             div()
