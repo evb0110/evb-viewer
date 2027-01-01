@@ -50,7 +50,8 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
     let mut hidden = false;
     let mut font_size = 1.0f64;
     let mut prev_word_unspaced = false;
-    for (pos, op) in ops.iter().enumerate() {
+    let mut operations = ops.iter().enumerate();
+    while let Some((pos, op)) = operations.next() {
         match op.operator.as_str() {
             "BT" => {
                 hidden = false;
@@ -83,6 +84,46 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
                         "OCR layer contains adjacent unspaced words that cannot be indexed safely"
                             .into(),
                     );
+                }
+                // A mirrored companion word has a Tz per letter, then an optional
+                // space and a reset to its original Tf Tz. Keep the whole span intact.
+                if let Some(actual) = ops.get(pos + 1).and_then(marked_word) {
+                    let text = lopdf::decode_text_string(actual)?;
+                    if !word_has_astral(&text)
+                        || text
+                            .chars()
+                            .any(|ch| ch.is_whitespace() || ch == '\u{FEFF}')
+                        || changes.peek().is_some_and(|change| change.index == index)
+                    {
+                        return Err("Unsupported OCR companion word".into());
+                    }
+                    operations.next();
+                    let mut shows = 0;
+                    let mut ended = false;
+                    loop {
+                        let (at, part) = operations.next().ok_or("Incomplete OCR word")?;
+                        match part.operator.as_str() {
+                            "Tf" if ended
+                                && part.operands == ops[pos - 1].operands
+                                && ops.get(at + 1).is_some_and(|scale| {
+                                    scale.operator == "Tz" && scale.operands == op.operands
+                                }) =>
+                            {
+                                operations.next();
+                                break;
+                            }
+                            "EMC" if !ended && shows == text.chars().count() => {
+                                ended = true;
+                                shows = 0;
+                            }
+                            "TJ" => shows += 1,
+                            "Tf" | "Tz" | "Tm" => {}
+                            _ => return Err("Invalid OCR companion word".into()),
+                        }
+                    }
+                    prev_word_unspaced = shows == 0;
+                    index += 1;
+                    continue;
                 }
                 let word = read_word(ops, pos)?;
                 let trimmed = word.text.trim_end();

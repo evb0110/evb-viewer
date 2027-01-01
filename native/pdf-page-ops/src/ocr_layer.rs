@@ -1524,6 +1524,21 @@ fn resolve_ocr_layer_font_decoder(
     }
 }
 
+fn marked_word(operation: &ContentOperation) -> Option<&Object> {
+    let [Object::Name(tag), Object::Dictionary(properties)] = operation.operands.as_slice() else {
+        return None;
+    };
+    (operation.operator == "BDC"
+        && tag == b"Span"
+        && properties
+            .get(OCR_WORD_SPAN_PROPERTY)
+            .and_then(Object::as_bool)
+            .ok()
+            == Some(true))
+    .then(|| properties.get(b"ActualText").ok())
+    .flatten()
+}
+
 fn has_legacy_actual_text(
     operations: &[ContentOperation],
     decoders: &mut OcrPageFontDecoders<'_>,
@@ -1555,19 +1570,7 @@ fn has_legacy_actual_text(
                     spans.push(MarkedSpan::Other);
                     continue;
                 }
-                let is_evb_word_span = operation
-                    .operands
-                    .first()
-                    .and_then(|tag| tag.as_name().ok())
-                    == Some(b"Span".as_slice())
-                    && operation.operands.get(1).is_some_and(|properties| {
-                        properties.as_dict().is_ok_and(|dict| {
-                            dict.get(OCR_WORD_SPAN_PROPERTY)
-                                .and_then(Object::as_bool)
-                                .ok()
-                                == Some(true)
-                        })
-                    })
+                let is_evb_word_span = marked_word(operation).is_some()
                     && !spans
                         .iter()
                         .any(|span| matches!(span, MarkedSpan::CompanionWord { .. }));
@@ -3905,6 +3908,14 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         );
         contents.push(contents[1]);
         assert!(correct_word(&save(&contents), 0, "12", "13").is_err());
+    }
+
+    #[test]
+    fn a_phoenician_label_counts_as_one_word_before_two_equal_numbers() {
+        let layer = make_line_layer(&[("𐤀𐤁", 20., true), ("12", 90., true), ("12", 160., false)]);
+        let base = write_layers(&blank_target_pdf(1), &[(1, layer)]);
+        let saved = correct_word(&base, 2, "12", "13").unwrap();
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "𐤀𐤁 12 13");
     }
 
     #[test]
