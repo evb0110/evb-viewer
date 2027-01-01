@@ -245,12 +245,6 @@ impl IconButton {
         self
     }
 
-    /// For the test in `state.rs`, until evb-ui has moved that file.
-    #[cfg(test)]
-    pub fn disabled(self, disabled: bool) -> Self {
-        self.press(Press::when(!disabled, |_, _, _| {}))
-    }
-
     pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.press(Press::run(handler))
     }
@@ -262,11 +256,6 @@ impl IconButton {
     ) -> Self {
         self.press(Press::once(true, handler))
     }
-}
-
-/// A replacement under the pointer must not inherit the rest of a multi-click.
-pub(crate) fn first_click(count: usize) -> bool {
-    count < 2
 }
 
 impl RenderOnce for IconButton {

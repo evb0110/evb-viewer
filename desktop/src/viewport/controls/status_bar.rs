@@ -16,6 +16,7 @@ use crate::{
     },
     ui::{TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
@@ -224,7 +225,7 @@ impl Viewer {
     ) -> (AnyElement, SaveStatus) {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let width = crate::ui::content_size(window).width;
         // PdfStatusBar.vue hides file and zoom metrics in the compact row.
