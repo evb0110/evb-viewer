@@ -129,13 +129,28 @@ fn receive(
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
     }
+    if let Activation::Open(files) | Activation::Combine { combine: files } = &activation
+        && !files.is_empty()
+        && let Some(leaving) = super::shutdown::leaving()
+    {
+        if leaving {
+            return stream.write_all(b"no");
+        }
+        let (reply, answer) = mpsc::channel();
+        sender
+            .unbounded_send(Activation::Forwarded(Box::new(activation), reply))
+            .map_err(io::Error::other)?;
+        let accepted = answer.recv_timeout(TIMEOUT).map_err(io::Error::other)?;
+        return stream.write_all(if accepted { b"ok" } else { b"no" });
+    }
     sender
         .unbounded_send(activation)
         .map_err(io::Error::other)?;
     stream.write_all(b"ok")
 }
 
-fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
+/// True if another owner took the files, false if we acquired the lock ourselves.
+fn forward(ready: &Path, paths: &[PathBuf], combine: bool, lock: &File) -> io::Result<bool> {
     let activation = if paths.len() > MAX_FILES {
         Activation::OverLimit {
             attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
@@ -152,29 +167,51 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
             Activation::Open(files)
         }
     };
-    let mut bytes = serde_json::to_vec(&activation)?;
     let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
-    let start = Instant::now();
-    let (mut stream, endpoint) = loop {
-        // The first process can still be creating its socket. Once connected,
-        // never retry a submission, even if the acknowledgement is lost.
+    let until = Instant::now() + timeout;
+    let mut refused = None;
+    loop {
         let opened = fs::read_to_string(ready).and_then(|id| {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
             let endpoint = activation_path(&id);
-            connect(&endpoint, timeout.saturating_sub(start.elapsed())).map(|s| (s, endpoint))
+            if refused.as_ref() == Some(&endpoint) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            connect(&endpoint, until.saturating_duration_since(Instant::now()))
+                .map(|s| (s, endpoint))
         });
-        match opened {
-            Ok(stream) => break stream,
-            Err(error) if start.elapsed() >= timeout => return Err(error),
+        // Only a deliberate refusal permits another submission. Never replay a lost answer.
+        if let Ok((stream, endpoint)) = opened {
+            if deliver(stream, &endpoint, &activation, until)? {
+                return Ok(true);
+            }
+            refused = Some(endpoint);
+        }
+        match lock.try_lock() {
+            Ok(()) => return Ok(false),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() >= until => {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             Err(_) => thread::sleep(Duration::from_millis(25)),
         }
-    };
-    deadline(&stream, timeout)?;
+    }
+}
+
+fn deliver(
+    mut stream: UnixStream,
+    endpoint: &Path,
+    activation: &Activation,
+    until: Instant,
+) -> io::Result<bool> {
+    let mut bytes = serde_json::to_vec(activation)?;
+    let remaining = || until.saturating_duration_since(Instant::now());
+    deadline(&stream, remaining())?;
     // Old readers close on an oversized length. Only this capability probe
     // can reconnect, to the very same owner, before sending any files.
-    if let Activation::Open(files) | Activation::Combine { combine: files } = &activation
+    if let Activation::Open(files) | Activation::Combine { combine: files } = activation
         && !files.is_empty()
     {
         stream.write_all(b"EVB2")?;
@@ -188,9 +225,10 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
                 ) =>
             {
-                bytes = files::for_old_owner(files, combine)?;
-                stream = connect(&endpoint, timeout.saturating_sub(start.elapsed()))?;
-                deadline(&stream, timeout)?;
+                bytes =
+                    files::for_old_owner(files, matches!(activation, Activation::Combine { .. }))?;
+                stream = connect(endpoint, remaining())?;
+                deadline(&stream, remaining())?;
             }
             Err(e) => return Err(e),
         }
@@ -202,10 +240,11 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     stream.write_all(&bytes)?;
     let mut ack = [0; 2];
     stream.read_exact(&mut ack)?;
-    if &ack != b"ok" {
-        return Err(io::Error::other("activation refused"));
+    match &ack {
+        b"ok" => Ok(true),
+        b"no" => Ok(false),
+        _ => Err(io::Error::other("activation refused")),
     }
-    Ok(())
 }
 
 pub(super) struct Startup {
@@ -318,12 +357,12 @@ impl Instance {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return forward(&ready, paths, combine)
-                    .map(|()| None)
-                    .map_err(|error| {
-                        stderr_line!("evb-viewer-next: the open app does not answer: {error}");
-                        predecessor::busy()
-                    });
+                if forward(&ready, paths, combine, &lock).map_err(|error| {
+                    stderr_line!("evb-viewer-next: the open app does not answer: {error}");
+                    predecessor::busy()
+                })? {
+                    return Ok(None);
+                }
             }
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
@@ -491,7 +530,7 @@ mod tests {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         let profile = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::unbounded();
-        let _owner = Instance::claim(profile.path(), &[], false, tx)
+        let owner = Instance::claim(profile.path(), &[], false, tx)
             .unwrap()
             .unwrap();
         let mut unpaired = PathBuf::from(r"C:\pictures");
@@ -504,7 +543,7 @@ mod tests {
             )),
             unpaired,
         ];
-        forward(&profile.path().join("native-instance"), &names, true).unwrap();
+        assert!(forward(&owner.ready, &names, true, &owner.lock).unwrap());
         let Activation::Combine { combine } = rx.try_recv().unwrap() else {
             panic!("missing Combine")
         };
@@ -548,8 +587,9 @@ mod tests {
                 stream.write_all(b"ok").unwrap();
             }
         });
+        let lock = File::create(profile.path().join("native-instance.lock")).unwrap();
         for combine in [false, true] {
-            forward(&ready, std::slice::from_ref(&path), combine).unwrap();
+            assert!(forward(&ready, std::slice::from_ref(&path), combine, &lock).unwrap());
         }
         owner.join().unwrap();
         fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
