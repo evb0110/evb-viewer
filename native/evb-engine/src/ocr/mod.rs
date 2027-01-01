@@ -581,7 +581,7 @@ pub(crate) fn recognize(host: &impl Host, options: &OcrOptions, writes: bool) ->
                     severity: OcrDiagnosticSeverity::Info,
                     page_number: Some(page.page_number),
                     message: format!(
-                        "Used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                        "First rendered at {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
                     ),
                 });
             }
@@ -608,7 +608,7 @@ pub(crate) fn recognize(host: &impl Host, options: &OcrOptions, writes: bool) ->
 
         let mut finish_outcome = |ord_idx: usize,
                                   page: &PolicyPageRequest,
-                                  init_diags: Vec<OcrDiagnostic>,
+                                  mut init_diags: Vec<OcrDiagnostic>,
                                   result: std::result::Result<PageCpuOutcome, String>,
                                   pdf: &mut OcrPdfSession<'_, _>,
                                   page_threads: &PageThreads,
@@ -637,13 +637,18 @@ pub(crate) fn recognize(host: &impl Host, options: &OcrOptions, writes: bool) ->
                     }) => {
                         current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
                             Ok(prepared) => page_threads.run(|threads| {
+                                for note in &mut init_diags {
+                                    note.message.push_str(&format!(
+                                        ". Reread at {lifted_dpi} DPI for small text"
+                                    ));
+                                }
                                 recognize_page_cpu(
                                     page,
                                     prepared,
                                     lifted_dpi,
                                     1,
                                     detected_turn,
-                                    init_diags.clone(),
+                                    std::mem::take(&mut init_diags),
                                     &config,
                                     &model_store,
                                     threads,
