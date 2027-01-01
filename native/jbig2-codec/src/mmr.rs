@@ -4,7 +4,7 @@
 //! CCITT Group 4 streams (`pad_bytes = 4`). Callers keep their own dimension
 //! limits, padding policy, and error mapping.
 
-use std::{convert::Infallible, error::Error, fmt, io};
+use std::{convert::Infallible, io};
 
 use fax::maps::{black, white};
 
@@ -115,77 +115,16 @@ const BLACK_TABLES: RunTables<512> = build_run_tables::<4, 512>(&black::ENTRIES)
 /// Errors returned by the shared T.6 / MMR row decoder.
 #[derive(Debug)]
 pub enum MmrError<E = Infallible> {
-    WidthExceedsI32,
-    UnexpectedEof,
-    InvalidModeCode,
-    InvalidPassMode,
-    InvalidWhiteRun,
-    InvalidBlackRun,
-    RunLengthOverflow,
-    HorizontalRunOverflow,
-    UnsupportedExtension,
+    Format(&'static str),
     Io(io::Error),
     Callback(E),
 }
 
-impl<E> MmrError<E> {
-    /// Static message for stream-format errors (`None` for `Io` and `Callback`).
-    #[must_use]
-    pub const fn message(&self) -> Option<&'static str> {
-        match self {
-            Self::WidthExceedsI32 => Some("Invalid CCITT Group 4 data: width exceeds i32"),
-            Self::UnexpectedEof => Some("Invalid CCITT Group 4 data: unexpected EOF"),
-            Self::InvalidModeCode => Some("Invalid CCITT Group 4 data: invalid mode code"),
-            Self::InvalidPassMode => Some("Invalid CCITT Group 4 data: invalid pass mode"),
-            Self::InvalidWhiteRun => Some("Invalid CCITT Group 4 data: invalid white run code"),
-            Self::InvalidBlackRun => Some("Invalid CCITT Group 4 data: invalid black run code"),
-            Self::RunLengthOverflow => Some("Invalid CCITT Group 4 data: run length overflow"),
-            Self::HorizontalRunOverflow => {
-                Some("Invalid CCITT Group 4 data: horizontal run overflow")
-            }
-            Self::UnsupportedExtension => {
-                Some("Invalid CCITT Group 4 data: unsupported extension mode")
-            }
-            Self::Io(_) | Self::Callback(_) => None,
-        }
-    }
-}
-
-impl<E: fmt::Display> fmt::Display for MmrError<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(msg) = self.message() {
-            return f.write_str(msg);
-        }
-        match self {
-            Self::Io(err) => err.fmt(f),
-            Self::Callback(err) => err.fmt(f),
-            _ => unreachable!(),
-        }
-    }
-}
-
-impl<E: Error + 'static> Error for MmrError<E> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(err) => Some(err),
-            Self::Callback(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-enum ReadError<SE> {
-    InvalidWhiteRun,
-    InvalidBlackRun,
-    RunLengthOverflow,
-    Source(SE),
-}
-
 trait ByteSource {
-    type Error;
-
-    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<(), Self::Error>;
-    fn into_mmr_error<E>(err: Self::Error) -> MmrError<E>;
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> bool;
+    fn take_io_error(&mut self) -> Option<io::Error> {
+        None
+    }
 }
 
 struct SliceSource<'a> {
@@ -194,22 +133,9 @@ struct SliceSource<'a> {
     pad_left: usize,
 }
 
-impl<'a> SliceSource<'a> {
-    #[inline]
-    fn new(data: &'a [u8], pad_bytes: usize) -> Self {
-        Self {
-            data,
-            pos: 0,
-            pad_left: pad_bytes,
-        }
-    }
-}
-
 impl ByteSource for SliceSource<'_> {
-    type Error = Infallible;
-
     #[inline(always)]
-    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<(), Infallible> {
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> bool {
         if *bits <= 32 && self.pos + 4 <= self.data.len() {
             let word = u32::from_be_bytes([
                 self.data[self.pos],
@@ -220,7 +146,7 @@ impl ByteSource for SliceSource<'_> {
             *buf |= u64::from(word) << (32 - *bits);
             *bits = bits.wrapping_add(32);
             self.pos = self.pos.wrapping_add(4);
-            return Ok(());
+            return true;
         }
         while *bits <= 56 {
             if self.pos < self.data.len() {
@@ -234,12 +160,7 @@ impl ByteSource for SliceSource<'_> {
                 break;
             }
         }
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn into_mmr_error<E>(err: Infallible) -> MmrError<E> {
-        match err {}
+        true
     }
 }
 
@@ -250,21 +171,11 @@ struct IterSource<I> {
     len: usize,
     eof: bool,
     pad_left: usize,
+    io_err: Option<io::Error>,
 }
 
 impl<I: Iterator<Item = io::Result<u8>>> IterSource<I> {
-    fn new(iter: I, pad_bytes: usize) -> Self {
-        Self {
-            iter,
-            chunk: [0u8; 256],
-            pos: 0,
-            len: 0,
-            eof: false,
-            pad_left: pad_bytes,
-        }
-    }
-
-    fn fill_chunk(&mut self) -> Result<(), io::Error> {
+    fn fill_chunk(&mut self) -> bool {
         self.pos = 0;
         self.len = 0;
         while self.len < self.chunk.len() {
@@ -273,22 +184,23 @@ impl<I: Iterator<Item = io::Result<u8>>> IterSource<I> {
                     self.chunk[self.len] = b;
                     self.len += 1;
                 }
-                Some(Err(err)) => return Err(err),
+                Some(Err(err)) => {
+                    self.io_err = Some(err);
+                    return false;
+                }
                 None => {
                     self.eof = true;
                     break;
                 }
             }
         }
-        Ok(())
+        true
     }
 }
 
 impl<I: Iterator<Item = io::Result<u8>>> ByteSource for IterSource<I> {
-    type Error = io::Error;
-
     #[inline]
-    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<(), io::Error> {
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> bool {
         if *bits <= 32 && self.pos + 4 <= self.len {
             let word = u32::from_be_bytes([
                 self.chunk[self.pos],
@@ -299,7 +211,7 @@ impl<I: Iterator<Item = io::Result<u8>>> ByteSource for IterSource<I> {
             *buf |= u64::from(word) << (32 - *bits);
             *bits = bits.wrapping_add(32);
             self.pos = self.pos.wrapping_add(4);
-            return Ok(());
+            return true;
         }
         while *bits <= 56 {
             if self.pos < self.len {
@@ -307,7 +219,9 @@ impl<I: Iterator<Item = io::Result<u8>>> ByteSource for IterSource<I> {
                 *bits = bits.wrapping_add(8);
                 self.pos = self.pos.wrapping_add(1);
             } else if !self.eof {
-                self.fill_chunk()?;
+                if !self.fill_chunk() {
+                    return false;
+                }
             } else if self.pad_left > 0 {
                 *bits = bits.wrapping_add(8);
                 self.pad_left -= 1;
@@ -315,12 +229,11 @@ impl<I: Iterator<Item = io::Result<u8>>> ByteSource for IterSource<I> {
                 break;
             }
         }
-        Ok(())
+        true
     }
 
-    #[inline(always)]
-    fn into_mmr_error<E>(err: io::Error) -> MmrError<E> {
-        MmrError::Io(err)
+    fn take_io_error(&mut self) -> Option<io::Error> {
+        self.io_err.take()
     }
 }
 
@@ -332,19 +245,29 @@ struct G4BitReader<S> {
 
 impl<S: ByteSource> G4BitReader<S> {
     #[inline]
-    fn new(mut source: S) -> Result<Self, S::Error> {
-        let mut buf = 0u64;
-        let mut bits = 0u32;
-        source.refill(&mut buf, &mut bits)?;
-        Ok(Self { source, buf, bits })
+    fn new<E>(source: S) -> Result<Self, MmrError<E>> {
+        let mut reader = Self {
+            source,
+            buf: 0,
+            bits: 0,
+        };
+        if !reader.source.refill(&mut reader.buf, &mut reader.bits) {
+            return Err(reader.finish_error("Invalid CCITT Group 4 data: unexpected EOF"));
+        }
+        Ok(reader)
     }
 
     #[inline(always)]
-    fn ensure(&mut self) -> Result<(), S::Error> {
-        if self.bits < 16 {
-            self.source.refill(&mut self.buf, &mut self.bits)?;
+    fn ensure(&mut self) -> bool {
+        self.bits >= 16 || self.source.refill(&mut self.buf, &mut self.bits)
+    }
+
+    #[cold]
+    fn finish_error<E>(&mut self, msg: &'static str) -> MmrError<E> {
+        match self.source.take_io_error() {
+            Some(err) => MmrError::Io(err),
+            None => MmrError::Format(msg),
         }
-        Ok(())
     }
 
     #[inline(always)]
@@ -354,23 +277,33 @@ impl<S: ByteSource> G4BitReader<S> {
     }
 
     #[inline(always)]
-    fn decode_white_run(&mut self) -> Result<u32, ReadError<S::Error>> {
+    fn decode_run<const EXT_BITS: u8, const EXT_LEN: usize>(
+        &mut self,
+        tables: &RunTables<EXT_LEN>,
+        invalid_msg: &'static str,
+    ) -> Result<u32, &'static str> {
         let mut total = 0u32;
+        let ext_shift = 55 - EXT_BITS;
+        let ext_mask = (1u64 << EXT_BITS) - 1;
         loop {
-            self.ensure().map_err(ReadError::Source)?;
-            let mut entry = WHITE_TABLES.primary[(self.buf >> 55) as usize];
+            if !self.ensure() {
+                return Err(invalid_msg);
+            }
+            let mut entry = tables.primary[(self.buf >> 55) as usize];
             let mut len = u32::from(entry & 0x0f);
             if len == 0x0f {
                 let base = usize::from(entry >> 4);
-                entry = WHITE_TABLES.ext[base + (((self.buf >> 52) & 0x07) as usize)];
+                entry = tables.ext[base + (((self.buf >> ext_shift) & ext_mask) as usize)];
                 len = u32::from(entry & 0x0f);
             }
             if len == 0 || self.bits < len {
-                return Err(ReadError::InvalidWhiteRun);
+                return Err(invalid_msg);
             }
             self.consume(len);
             let run = u32::from(entry >> 4);
-            total = total.checked_add(run).ok_or(ReadError::RunLengthOverflow)?;
+            total = total
+                .checked_add(run)
+                .ok_or("Invalid CCITT Group 4 data: run length overflow")?;
             if run < 64 {
                 return Ok(total);
             }
@@ -378,37 +311,18 @@ impl<S: ByteSource> G4BitReader<S> {
     }
 
     #[inline(always)]
-    fn decode_black_run(&mut self) -> Result<u32, ReadError<S::Error>> {
-        let mut total = 0u32;
-        loop {
-            self.ensure().map_err(ReadError::Source)?;
-            let mut entry = BLACK_TABLES.primary[(self.buf >> 55) as usize];
-            let mut len = u32::from(entry & 0x0f);
-            if len == 0x0f {
-                let base = usize::from(entry >> 4);
-                entry = BLACK_TABLES.ext[base + (((self.buf >> 51) & 0x0f) as usize)];
-                len = u32::from(entry & 0x0f);
-            }
-            if len == 0 || self.bits < len {
-                return Err(ReadError::InvalidBlackRun);
-            }
-            self.consume(len);
-            let run = u32::from(entry >> 4);
-            total = total.checked_add(run).ok_or(ReadError::RunLengthOverflow)?;
-            if run < 64 {
-                return Ok(total);
-            }
+    fn decode_horiz_run(&mut self, black: bool) -> Result<u32, &'static str> {
+        if black {
+            self.decode_run::<4, 512>(
+                &BLACK_TABLES,
+                "Invalid CCITT Group 4 data: invalid black run code",
+            )
+        } else {
+            self.decode_run::<3, 64>(
+                &WHITE_TABLES,
+                "Invalid CCITT Group 4 data: invalid white run code",
+            )
         }
-    }
-}
-
-#[inline(always)]
-fn map_read_error<S: ByteSource, E>(err: ReadError<S::Error>) -> MmrError<E> {
-    match err {
-        ReadError::InvalidWhiteRun => MmrError::InvalidWhiteRun,
-        ReadError::InvalidBlackRun => MmrError::InvalidBlackRun,
-        ReadError::RunLengthOverflow => MmrError::RunLengthOverflow,
-        ReadError::Source(e) => S::into_mmr_error(e),
     }
 }
 
@@ -419,8 +333,9 @@ fn decode_rows_with<S: ByteSource, E>(
     height: usize,
     mut on_row: impl FnMut(usize, &[i32]) -> Result<(), E>,
 ) -> Result<usize, MmrError<E>> {
-    let width_i32 = i32::try_from(width).map_err(|_| MmrError::WidthExceedsI32)?;
-    let mut reader = G4BitReader::new(source).map_err(S::into_mmr_error)?;
+    let width_i32 = i32::try_from(width)
+        .map_err(|_| MmrError::Format("Invalid CCITT Group 4 data: width exceeds i32"))?;
+    let mut reader = G4BitReader::new(source)?;
     let cap = (width as usize / 4).max(64) + 3;
     let mut reference = Vec::<i32>::with_capacity(cap);
     reference.extend_from_slice(&[width_i32, width_i32, width_i32]);
@@ -438,10 +353,14 @@ fn decode_rows_with<S: ByteSource, E>(
         let mut last_pushed = -1i32;
 
         loop {
-            reader.ensure().map_err(S::into_mmr_error)?;
+            if !reader.ensure() {
+                return Err(reader.finish_error("Invalid CCITT Group 4 data: unexpected EOF"));
+            }
             if (reader.buf as i64) < 0 {
                 if reader.bits < 1 {
-                    return Err(MmrError::UnexpectedEof);
+                    return Err(MmrError::Format(
+                        "Invalid CCITT Group 4 data: unexpected EOF",
+                    ));
                 }
                 while reference[p] <= a0 {
                     p = p.wrapping_add(2);
@@ -486,14 +405,18 @@ fn decode_rows_with<S: ByteSource, E>(
                     eof = true;
                     break;
                 }
-                return Err(MmrError::InvalidModeCode);
+                return Err(MmrError::Format(
+                    "Invalid CCITT Group 4 data: invalid mode code",
+                ));
             }
 
             let packed = MODE_LUT[top7];
             let kind = packed >> 4;
             let len = u32::from(packed & 0x0f);
             if kind == MODE_INVALID || reader.bits < len {
-                return Err(MmrError::InvalidModeCode);
+                return Err(MmrError::Format(
+                    "Invalid CCITT Group 4 data: invalid mode code",
+                ));
             }
             reader.consume(len);
 
@@ -506,7 +429,9 @@ fn decode_rows_with<S: ByteSource, E>(
                         if a0 < 0 {
                             a0 = 0;
                         } else {
-                            return Err(MmrError::InvalidPassMode);
+                            return Err(MmrError::Format(
+                                "Invalid CCITT Group 4 data: invalid pass mode",
+                            ));
                         }
                     } else if p + 1 < ref_len {
                         a0 = reference[p + 1];
@@ -523,24 +448,18 @@ fn decode_rows_with<S: ByteSource, E>(
                 }
                 MODE_HORIZ => {
                     let start = a0.max(0) as u32;
-                    let a0a1 = if black {
-                        reader.decode_black_run()
-                    } else {
-                        reader.decode_white_run()
-                    }
-                    .map_err(map_read_error::<S, E>)?;
-                    let a1a2 = if black {
-                        reader.decode_white_run()
-                    } else {
-                        reader.decode_black_run()
-                    }
-                    .map_err(map_read_error::<S, E>)?;
-                    let a1 = start
-                        .checked_add(a0a1)
-                        .ok_or(MmrError::HorizontalRunOverflow)?;
-                    let a2 = a1
-                        .checked_add(a1a2)
-                        .ok_or(MmrError::HorizontalRunOverflow)?;
+                    let a0a1 = reader
+                        .decode_horiz_run(black)
+                        .map_err(|msg| reader.finish_error(msg))?;
+                    let a1a2 = reader
+                        .decode_horiz_run(!black)
+                        .map_err(|msg| reader.finish_error(msg))?;
+                    let a1 = start.checked_add(a0a1).ok_or(MmrError::Format(
+                        "Invalid CCITT Group 4 data: horizontal run overflow",
+                    ))?;
+                    let a2 = a1.checked_add(a1a2).ok_or(MmrError::Format(
+                        "Invalid CCITT Group 4 data: horizontal run overflow",
+                    ))?;
                     if a1 < width {
                         let a1_i = a1 as i32;
                         cur_strict &= a1_i > last_pushed;
@@ -593,8 +512,16 @@ fn decode_rows_with<S: ByteSource, E>(
                         }
                     }
                 }
-                MODE_EXT => return Err(MmrError::UnsupportedExtension),
-                _ => return Err(MmrError::InvalidModeCode),
+                MODE_EXT => {
+                    return Err(MmrError::Format(
+                        "Invalid CCITT Group 4 data: unsupported extension mode",
+                    ));
+                }
+                _ => {
+                    return Err(MmrError::Format(
+                        "Invalid CCITT Group 4 data: invalid mode code",
+                    ));
+                }
             }
             if a0 >= width_i32 {
                 break;
@@ -624,7 +551,12 @@ pub fn decode_rows_slice<E>(
     height: usize,
     on_row: impl FnMut(usize, &[i32]) -> Result<(), E>,
 ) -> Result<usize, MmrError<E>> {
-    decode_rows_with(SliceSource::new(data, pad_bytes), width, height, on_row)
+    let source = SliceSource {
+        data,
+        pos: 0,
+        pad_left: pad_bytes,
+    };
+    decode_rows_with(source, width, height, on_row)
 }
 
 /// Decodes up to `height` T.6 / MMR rows from a fallible byte iterator,
@@ -638,7 +570,16 @@ pub fn decode_rows_iter<E>(
     height: usize,
     on_row: impl FnMut(usize, &[i32]) -> Result<(), E>,
 ) -> Result<usize, MmrError<E>> {
-    decode_rows_with(IterSource::new(bytes, pad_bytes), width, height, on_row)
+    let source = IterSource {
+        iter: bytes,
+        chunk: [0u8; 256],
+        pos: 0,
+        len: 0,
+        eof: false,
+        pad_left: pad_bytes,
+        io_err: None,
+    };
+    decode_rows_with(source, width, height, on_row)
 }
 
 /// Sets the bits of the black runs that `changes` describe in a zeroed

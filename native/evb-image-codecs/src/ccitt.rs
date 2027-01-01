@@ -41,12 +41,9 @@ fn map_mmr_error<E: Into<Box<dyn std::error::Error>>>(
     err: MmrError<E>,
 ) -> Box<dyn std::error::Error> {
     match err {
+        MmrError::Format(msg) => msg.into(),
         MmrError::Io(io_err) => io_err.into(),
         MmrError::Callback(cb_err) => cb_err.into(),
-        other => other
-            .message()
-            .unwrap_or("Invalid CCITT Group 4 data")
-            .into(),
     }
 }
 
