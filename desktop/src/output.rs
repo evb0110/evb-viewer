@@ -201,8 +201,8 @@ impl Conversion {
         match self {
             Self::CompactSmall => "djvu.convertDialog.adaptiveSmall",
             Self::CompactBalanced => "djvu.convertDialog.adaptiveText",
-            Self::CompactArchival => "djvu.convertDialog.original",
-            Self::Original => "djvu.convertDialog.original",
+            Self::CompactArchival => "scanCleanup.preview.original",
+            Self::Original => "scanCleanup.preview.original",
             Self::Half => "djvu.convertDialog.halfResolution",
             Self::Quarter => "djvu.convertDialog.quarterResolution",
         }
@@ -360,7 +360,7 @@ impl OutputNotice {
     pub(crate) fn preparation_key(error: Error, fallback: &'static str) -> &'static str {
         crate::app_log::error(&format!("output preparation failed: {error}"));
         match catalog::file_code(&error) {
-            "pages" => "export.invalidRange",
+            "pages" => "print.invalidRange",
             "revision" | "stale-revision" | "file-changed" => "errors.export.documentChanged",
             code => catalog::file_key(code).unwrap_or(fallback),
         }
@@ -568,7 +568,7 @@ impl Export {
         let prepared = (|| -> Result<_, Error> {
             let djvu = source.components.is_some();
             if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {
-                return Err(Error::new("pages", strings.text("export.invalidRange")));
+                return Err(Error::new("pages", strings.text("print.invalidRange")));
             }
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);

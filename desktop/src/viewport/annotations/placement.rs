@@ -122,11 +122,7 @@ impl Viewer {
             })
             .children(
                 [
-                    (
-                        "image-cancel",
-                        "annotations.cancelImagePlacement",
-                        ButtonLook::Quiet,
-                    ),
+                    ("image-cancel", "common.cancel", ButtonLook::Quiet),
                     (
                         "image-apply",
                         "annotations.embedImageToPage",

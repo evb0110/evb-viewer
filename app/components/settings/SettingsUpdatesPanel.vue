@@ -57,7 +57,7 @@
             </template>
             <AppButton
                 v-if="canCheck"
-                :label="isCheckInProgress ? t('updates.checkingAction') : t('settings.checkForUpdates')"
+                :label="isCheckInProgress ? t('assistant.checking') : t('settings.checkForUpdates')"
                 color="neutral"
                 variant="outline"
                 :loading="isCheckInProgress"

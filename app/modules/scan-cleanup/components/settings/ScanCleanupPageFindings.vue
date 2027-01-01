@@ -90,7 +90,7 @@
         :data-page-technical-details="pageNumber"
     >
         <summary>
-            <span>{{ t('scanCleanup.pages.technicalDetails') }}</span>
+            <span>{{ t('errors.runtime.details') }}</span>
             <AppIcon
                 name="i-ph-caret-right"
                 class="scan-cleanup-page-findings-caret"
@@ -170,14 +170,14 @@ const FINDING_SUMMARY_KEYS = {
     'layout-fallback': 'scanCleanup.pages.findingSummary.checkLayout',
     'low-confidence-layout': 'scanCleanup.pages.findingSummary.checkLayout',
     'layout-size': 'scanCleanup.pages.findingSummary.checkLayout',
-    'matched-size': 'scanCleanup.pages.findingSummary.checkCrop',
+    'matched-size': 'scanCleanup.pages.checkCrop',
     'sideways-text': 'scanCleanup.pages.findingSummary.checkRotation',
 } as const satisfies Record<TScanCleanupPageFinding, TTranslationKey>;
 
 const MATCHED_SIZE_SUMMARY_KEYS = {
     'fitted-to-canvas': 'scanCleanup.pages.findingSummary.pageReduced',
-    'oversized-peer': 'scanCleanup.pages.findingSummary.checkCrop',
-    'sets-size': 'scanCleanup.pages.findingSummary.checkCrop',
+    'oversized-peer': 'scanCleanup.pages.checkCrop',
+    'sets-size': 'scanCleanup.pages.checkCrop',
 } as const satisfies Record<NonNullable<IScanCleanupPageFacts['sizeReview']>['role'], TTranslationKey>;
 
 const LAYOUT_ANSWER_KEYS = {

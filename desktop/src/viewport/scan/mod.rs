@@ -1187,7 +1187,7 @@ impl Viewer {
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
-            .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
+            .aria_label(SharedString::from(text(cx, "scanCleanup.button")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
             .flex()
             .flex_col()
@@ -2694,7 +2694,7 @@ mod tests {
         cx.simulate_keystrokes("right shift-down");
         let corner = name(
             "scanCleanup.zones.resizeHandle",
-            &[("direction", "scanCleanup.zones.corners.se")],
+            &[("direction", "scanCleanup.preview.resizeDirections.se")],
             cx,
         );
         tab_to(&corner, cx);

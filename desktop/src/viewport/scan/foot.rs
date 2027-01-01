@@ -72,7 +72,7 @@ impl FailureToken {
             Some(page) => format!(
                 "{reason} ({})",
                 strings
-                    .text("scanCleanup.settings.tabs.page")
+                    .text("searchResults.page")
                     .replace("{page}", &strings.format_uint(page.into()))
             ),
             None => reason,
@@ -682,8 +682,7 @@ impl Viewer {
             .is_none_or(|cached| cached.key != style_key);
         if rebuild {
             let back_label = SharedString::from(strings.text("common.back").to_owned());
-            let title_text =
-                SharedString::from(strings.text("scanCleanup.workspaceTitle").to_owned());
+            let title_text = SharedString::from(strings.text("scanCleanup.button").to_owned());
             let advanced_label =
                 SharedString::from(strings.text("scanCleanup.advanced.title").to_owned());
             let stop_label = SharedString::from(strings.text("scanCleanup.stop").to_owned());
@@ -839,7 +838,7 @@ impl Viewer {
         };
         if let Some(run) = &scan.run {
             let (step, counts) = if run.stop.stopped() {
-                ("scanCleanup.detectAll.canceling", None)
+                ("pageOps.canceling", None)
             } else if !run.converts() {
                 let counts = if run.copying() {
                     strings.format_percent(run.done.into())
@@ -1633,7 +1632,7 @@ impl Viewer {
             .debug_selector(|| "scan-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(SharedString::from(
-                strings.text("scanCleanup.workspaceTitle").to_owned(),
+                strings.text("scanCleanup.button").to_owned(),
             ))
             .tab_group()
             .relative()

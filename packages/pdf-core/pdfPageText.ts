@@ -28,60 +28,6 @@ import {
 
 export type TPdfPageTextPurpose = 'ocr-probe' | 'catalog' | 'visible-search';
 
-export type TPdfPageCropStatus = 'uncropped' | 'cropped' | 'unknown';
-
-export interface IPdfRectBox {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-}
-
-/**
- * Classifies whether a page's effective CropBox (`CropBox ∩ MediaBox`)
- * exactly equals its MediaBox. Returns `'uncropped'` only when no CropBox is
- * set or when the effective intersection exactly equals the MediaBox
- * (including a fully enclosing CropBox). Disjoint or degenerate CropBoxes
- * classify as `'cropped'`, and missing or invalid geometry returns `'unknown'`
- * so visible search never substitutes unpositioned EVB OCR lines without proof
- * that the page is uncropped.
- */
-export function resolvePdfPageCropStatus(
-    mediaBox: IPdfRectBox | null | undefined,
-    cropBox: IPdfRectBox | null | undefined,
-): TPdfPageCropStatus {
-    if (
-        !mediaBox ||
-        !Number.isFinite(mediaBox.x) ||
-        !Number.isFinite(mediaBox.y) ||
-        !Number.isFinite(mediaBox.width) ||
-        !Number.isFinite(mediaBox.height) ||
-        mediaBox.width <= 0 ||
-        mediaBox.height <= 0
-    ) {
-        return 'unknown';
-    }
-    if (cropBox === null || cropBox === undefined) {
-        return 'uncropped';
-    }
-    if (!Number.isFinite(cropBox.x) || !Number.isFinite(cropBox.y) || !Number.isFinite(cropBox.width) || !Number.isFinite(cropBox.height)) {
-        return 'unknown';
-    }
-    const mx0 = mediaBox.x;
-    const my0 = mediaBox.y;
-    const mx1 = mediaBox.x + mediaBox.width;
-    const my1 = mediaBox.y + mediaBox.height;
-    const cx0 = Math.max(mx0, cropBox.x);
-    const cy0 = Math.max(my0, cropBox.y);
-    const cx1 = Math.min(mx1, cropBox.x + cropBox.width);
-    const cy1 = Math.min(my1, cropBox.y + cropBox.height);
-    if (cx1 <= cx0 || cy1 <= cy0) {
-        return 'cropped';
-    }
-    const isExactMatch = cx0 === mx0 && cy0 === my0 && cx1 === mx1 && cy1 === my1;
-    return isExactMatch ? 'uncropped' : 'cropped';
-}
-
 // Only an explicit decline from the PDF text reader may be skipped in a
 // document scan. Read failures, cancellation and revision changes still stop it.
 export class UnsupportedPdfPageTextError extends Error {
@@ -162,7 +108,6 @@ export interface IReadPdfPageTextOptions {
     visibility?: IPdfOcrPageTextVisibility;
     /** Pre-decoded EVB OCR layer from `packages/ocr-core/readOcrLayerLayout.ts`, supplied by the caller. */
     evbLayer?: IPdfPageTextEvbLayer;
-    cropStatus?: TPdfPageCropStatus;
     /** Optional UTF-8 byte ceiling enforced incrementally while scanning page text items. */
     maxOutputBytes?: number | undefined;
     signal?: AbortSignal;
@@ -1025,25 +970,9 @@ export function isPureEvbOcrVisibility(
 }
 
 async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IReadPdfPageTextOptions): Promise<TPdfPageTextResult> {
-    const { includeWordBoxes, visibility, evbLayer, cropStatus, maxOutputBytes, signal, yieldControl } = options;
+    const { includeWordBoxes, maxOutputBytes, signal, yieldControl } = options;
     const pageBox = getPdfPageViewBox(page);
     const { pageWidth, pageHeight } = pageBox;
-
-    // Pure EVB OCR layers can only substitute unpositioned full lines when the
-    // page is proven uncropped; an effective or unknown crop keeps clipped text.
-    if (evbLayer !== undefined && cropStatus === 'uncropped' && isPureEvbOcrVisibility(visibility)) {
-        if (maxOutputBytes !== undefined && measureUtf8Bytes(evbLayer.text) > maxOutputBytes) {
-            return {
-                status: 'unavailable',
-                reason: 'output-budget-exceeded',
-                message: formatOutputBudgetMessage('visible-search', maxOutputBytes),
-            };
-        }
-        return {
-            status: 'available',
-            text: evbLayer.text,
-        };
-    }
 
     throwIfAborted(signal);
     const visibleBox: IPdfPageViewBox | undefined = pageWidth > 0 && pageHeight > 0 ? pageBox : undefined;

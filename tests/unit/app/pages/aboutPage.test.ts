@@ -10,9 +10,9 @@ const mocks = vi.hoisted(() => ({
     translations: {
         'app.title': 'EVB Viewer',
         'about.eyebrow': 'Application',
-        'about.title': 'About EVB Viewer',
+        'menu.about': 'About EVB Viewer',
         'about.version': 'Version {version}',
-        'about.acknowledgementsHeading': 'Acknowledgements',
+        'menu.acknowledgements': 'Acknowledgements',
         'about.sentryAcknowledgement.message': 'Thank you to Sentry for supporting EVB Viewer through its open-source program.',
         'about.sentryAcknowledgement.linkLabel': 'Learn about Sentry for Open Source',
         'about.sentryAcknowledgement.privacyNotice':

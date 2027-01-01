@@ -1548,11 +1548,21 @@ fn scanned_file_sidecars_match_the_eager_reader() {
     assert!(parsed.is_ok(), "{parsed:?}");
 }
 
+fn annotation_pair(
+    label: &str,
+    objects: &[&[u8]],
+    annotations: &[u32],
+) -> (PathBuf, PathBuf, TempFiles) {
+    let small = temp_path(&format!("{label}-small"), "pdf");
+    let large = temp_path(&format!("{label}-large"), "pdf");
+    let cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
+    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, objects, annotations);
+    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, objects, annotations);
+    (small, large, cleanup)
+}
+
 #[test]
 fn note_with_a_small_appearance_parses_as_a_note_above_the_structural_ceiling() {
-    let small = temp_path("note-appearance-small", "pdf");
-    let large = temp_path("note-appearance-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // A foreign sticky note whose normal appearance is a few bytes. Above the
     // eager-load ceiling the parse must still read that appearance, or the
     // note imports as foreign and drops out of the editable notes.
@@ -1561,8 +1571,7 @@ fn note_with_a_small_appearance_parses_as_a_note_above_the_structural_ceiling() 
         b"<</Type/Annot/Subtype/Popup/Rect[40 40 140 80]/Parent 5 0 R/P 3 0 R/Open false>>",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5, 6]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 6]);
+    let (small, large, _cleanup) = annotation_pair("note-appearance", &objects, &[5, 6]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {
@@ -1577,9 +1586,6 @@ fn note_with_a_small_appearance_parses_as_a_note_above_the_structural_ceiling() 
 
 #[test]
 fn note_whose_appearance_draws_on_a_form_resource_parses_as_a_note_above_the_structural_ceiling() {
-    let small = temp_path("note-resource-small", "pdf");
-    let large = temp_path("note-resource-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // The note's appearance is a form that paints a second form from its
     // /Resources. The second form is a stream the structural reader leaves
     // unread, so recovery needs it restored along with the appearance.
@@ -1589,8 +1595,7 @@ fn note_whose_appearance_draws_on_a_form_resource_parses_as_a_note_above_the_str
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Resources<</XObject<</Fm 8 0 R>>>>/Length 6>>\nstream\n/Fm Do\nendstream",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 8>>\nstream\n0 0 1 rg\nendstream",
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5, 6]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 6]);
+    let (small, large, _cleanup) = annotation_pair("note-resource", &objects, &[5, 6]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {
@@ -1605,9 +1610,6 @@ fn note_whose_appearance_draws_on_a_form_resource_parses_as_a_note_above_the_str
 
 #[test]
 fn note_with_a_reply_and_a_popup_parses_as_a_note_above_the_structural_ceiling() {
-    let small = temp_path("note-reply-small", "pdf");
-    let large = temp_path("note-reply-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // The reply is a square, not a text note, and the popup has its own
     // appearance. Recovery snapshots both, so both need their streams.
     let objects: [&[u8]; 6] = [
@@ -1618,8 +1620,7 @@ fn note_with_a_reply_and_a_popup_parses_as_a_note_above_the_structural_ceiling()
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n1 0 0 rg 0 0 3 1.5 re f\nendstream",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 1 0 rg 0 0 3 1.5 re f\nendstream",
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5, 6, 8]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 6, 8]);
+    let (small, large, _cleanup) = annotation_pair("note-reply", &objects, &[5, 6, 8]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {
@@ -1639,9 +1640,6 @@ fn note_with_a_reply_and_a_popup_parses_as_a_note_above_the_structural_ceiling()
 #[test]
 fn note_whose_normal_appearance_names_a_state_dictionary_parses_as_a_note_above_the_structural_ceiling(
 ) {
-    let small = temp_path("note-state-small", "pdf");
-    let large = temp_path("note-state-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // /N is a reference to a state dictionary, and its state names the only
     // stream the note draws on. The structural reader leaves that stream
     // unread, so the parse must resolve /N to reach it.
@@ -1650,8 +1648,7 @@ fn note_whose_normal_appearance_names_a_state_dictionary_parses_as_a_note_above_
         b"<</On 7 0 R>>",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5]);
+    let (small, large, _cleanup) = annotation_pair("note-state", &objects, &[5]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {
@@ -1667,9 +1664,6 @@ fn note_whose_normal_appearance_names_a_state_dictionary_parses_as_a_note_above_
 #[test]
 fn note_sharing_a_form_with_a_note_on_an_oversized_form_parses_as_a_note_above_the_structural_ceiling(
 ) {
-    let small = temp_path("note-shared-small", "pdf");
-    let large = temp_path("note-shared-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // Note A draws on the shared form 9 and on form 10, which is one byte over
     // the per-stream limit, so A stays foreign. Note B draws on the same shared
     // form 9 alone, so it must stay editable: A's failure may not withhold 9.
@@ -1687,8 +1681,7 @@ fn note_sharing_a_form_with_a_note_on_an_oversized_form_parses_as_a_note_above_t
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
         oversized.as_slice(),
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5, 7]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 7]);
+    let (small, large, _cleanup) = annotation_pair("note-shared", &objects, &[5, 7]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {
@@ -1703,9 +1696,6 @@ fn note_sharing_a_form_with_a_note_on_an_oversized_form_parses_as_a_note_above_t
 
 #[test]
 fn large_dictionary_in_one_appearance_leaves_its_neighbour_editable_above_the_structural_ceiling() {
-    let small = temp_path("note-dictionary-small", "pdf");
-    let large = temp_path("note-dictionary-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![small.clone(), large.clone()]);
     // Note A's form has 23 raw bytes but a 34 MiB dictionary string. That form
     // exceeds the note recovery budget, so A is foreign. Its dictionary must not
     // push the qpdf run that also reads note B's small form past its output limit.
@@ -1720,8 +1710,7 @@ fn large_dictionary_in_one_appearance_leaves_its_neighbour_editable_above_the_st
         b"<</Type/Annot/Subtype/Text/Rect[60 60 90 90]/Contents(Plain)/T(Reader)/NM(note-b)/Name/Comment/M(D:20260102000000Z)/P 3 0 R/AP<</N 8 0 R>>>>",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
     ];
-    write_scanned_annotation_pdf(&small, 20 * 1024 * 1024, &objects, &[5, 7]);
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 7]);
+    let (small, large, _cleanup) = annotation_pair("note-dictionary", &objects, &[5, 7]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
     for pdf in [&small, &large] {

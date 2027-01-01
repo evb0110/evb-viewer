@@ -908,6 +908,10 @@ mod tests {
         time::Duration,
     };
 
+    fn work<R>(input: usize, weight: u64) -> BatchStep<usize, R> {
+        BatchStep::Work { input, weight }
+    }
+
     #[test]
     fn decoded_batch_budget_scales_with_memory_mb() {
         assert_eq!(decoded_batch_budget(None), 448 * 1024 * 1024);
@@ -940,12 +944,7 @@ mod tests {
             || 3,
             1000,
             None,
-            |idx| -> Result<BatchStep<usize, ()>, String> {
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 100,
-                })
-            },
+            |idx| -> Result<BatchStep<usize, ()>, String> { Ok(work(idx, 100)) },
             |idx, in_parallel| -> Result<usize, String> {
                 assert!(in_parallel);
                 // Confirm nested Rayon work stays confined to this worker's 1-thread pool.
@@ -1042,10 +1041,7 @@ mod tests {
                     return Err("cancelled".into());
                 }
                 prepared.fetch_add(1, Ordering::SeqCst);
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 100,
-                })
+                Ok(work(idx, 100))
             },
             |idx, _| -> Result<usize, String> {
                 if idx == 1 {
@@ -1116,10 +1112,7 @@ mod tests {
                     cv.notify_all();
                     return Err("prepare-3-err".into());
                 }
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 100,
-                })
+                Ok(work(idx, 100))
             },
             |idx, _| -> Result<usize, String> {
                 let (lock, cv) = &*gate;
@@ -1195,12 +1188,7 @@ mod tests {
                 || 2,
                 1000,
                 None,
-                |idx| -> Result<BatchStep<usize, ()>, String> {
-                    Ok(BatchStep::Work {
-                        input: idx,
-                        weight: 100,
-                    })
-                },
+                |idx| -> Result<BatchStep<usize, ()>, String> { Ok(work(idx, 100)) },
                 |idx, _| -> Result<usize, String> {
                     if idx == 0 {
                         panic!("worker-boom");
@@ -1238,10 +1226,7 @@ mod tests {
                         if ready {
                             Ok(BatchStep::Ready(format!("ready-{idx}")))
                         } else {
-                            Ok(BatchStep::Work {
-                                input: idx,
-                                weight: 25,
-                            })
+                            Ok(work(idx, 25))
                         }
                     },
                     |idx, in_parallel| -> Result<_, String> {
@@ -1344,10 +1329,7 @@ mod tests {
             1000,
             |idx| -> Result<BatchStep<usize, ()>, String> {
                 trace_cell.borrow_mut().push(format!("prep-{idx}"));
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 10,
-                })
+                Ok(work(idx, 10))
             },
             |idx, in_parallel| -> Result<usize, String> {
                 assert!(!in_parallel);
@@ -1383,10 +1365,7 @@ mod tests {
                 100,
                 |idx| -> Result<BatchStep<usize, ()>, String> {
                     prepared.fetch_add(1, Ordering::SeqCst);
-                    Ok(BatchStep::Work {
-                        input: idx,
-                        weight: 25,
-                    })
+                    Ok(work(idx, 25))
                 },
                 |idx, _| -> Result<usize, String> {
                     if idx == 1 {
@@ -1446,10 +1425,7 @@ mod tests {
             100,
             |idx| -> Result<BatchStep<usize, ()>, String> {
                 prepared.fetch_add(1, Ordering::SeqCst);
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 20,
-                })
+                Ok(work(idx, 20))
             },
             |idx, _| -> Result<usize, String> { Ok(idx) },
             |out| {
@@ -1539,12 +1515,7 @@ mod tests {
             || live_worker_count_or_keep(4, Some(available_mb.load(Ordering::SeqCst)), 4),
             10_000,
             None,
-            |idx| -> Result<BatchStep<usize, ()>, String> {
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 100,
-                })
-            },
+            |idx| -> Result<BatchStep<usize, ()>, String> { Ok(work(idx, 100)) },
             |idx, in_parallel| -> Result<usize, String> {
                 let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);

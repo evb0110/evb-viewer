@@ -51,11 +51,6 @@ fn resolve_save_dot_state(focus: Focus, visual_pending: bool, unsaved: bool) -> 
     }
 }
 
-/// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
-pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
-    strings.format_bytes(bytes)
-}
-
 pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
     revision.split('-').next()?.parse::<u64>().ok()
 }
@@ -184,6 +179,7 @@ impl Viewer {
     pub(in crate::viewport) fn status_save(
         &self,
         pane: gpui::EntityId,
+        focus: Focus,
         visual_pending: bool,
         cx: &gpui::App,
     ) -> SaveStatus {
@@ -192,7 +188,6 @@ impl Viewer {
             .filter(|failed| document.is_some_and(|id| failed.owner == Some((pane, id))))
             .map(|failed| failed.kind);
         let action = status_save_action(failure);
-        let focus = self.visual_chrome_focus(self.page, cx);
         let state = action.state(focus);
         SaveStatus {
             target,
@@ -319,7 +314,7 @@ impl Viewer {
             let size_text = match self.document_file_bytes() {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
-                    .replace("{size}", &format_bytes(bytes, &strings)),
+                    .replace("{size}", &strings.format_bytes(bytes)),
                 None => strings.text("status.fileSizeUnknown").to_owned(),
             };
             metrics = metrics.child(
@@ -348,7 +343,8 @@ impl Viewer {
         if has_metric {
             metrics = metrics.child(divider(theme, scale));
         }
-        let save = self.status_save(cx.entity_id(), visual_pending, cx);
+        let focus = self.visual_focus_state(window, cx);
+        let save = self.status_save(cx.entity_id(), focus, visual_pending, cx);
         let target @ (_, document, failed) = save.target;
         let tint = save_dot_tint(save.dot, theme);
         let (icon_name, label, aria_label, tooltip) =
@@ -661,19 +657,6 @@ mod tests {
         ] {
             assert!(!save.state(disabled).enabled);
         }
-    }
-
-    #[test]
-    fn format_bytes_matches_stables_units_and_precision() {
-        let strings = Strings::default();
-        assert_eq!(format_bytes(512, &strings), "512 B");
-        assert_eq!(format_bytes(1536, &strings), "1.50 KB");
-        assert_eq!(format_bytes(12 * 1024, &strings), "12.0 KB");
-        assert_eq!(format_bytes(2 * 1024 * 1024, &strings), "2.00 MB");
-        let ru = Strings::new(crate::shell::catalog::language("ru"));
-        assert_eq!(format_bytes(1638, &ru), "1,60 КБ");
-        let fr = Strings::new(crate::shell::catalog::language("fr"));
-        assert_eq!(format_bytes(1638, &fr), "1,60 Ko");
     }
 
     #[test]

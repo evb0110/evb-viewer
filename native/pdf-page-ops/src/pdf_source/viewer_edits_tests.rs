@@ -808,18 +808,10 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
         assert_eq!(drawn[0].1, b"%CLEAN_WRITER_STREAM");
     }
 
-    // 2. External /F stream on writer /AP /N -> rejected.
-    {
+    let replacement_tail = |appearance: Stream| {
         let mut wdoc = Document::with_version("1.7");
         let wpages = wdoc.new_object_id();
-        let ext_ap = wdoc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Form",
-                "BBox" => vec![0.into(), 0.into(), 50.into(), 20.into()],
-                "F" => Object::string_literal("external.bin"),
-            },
-            Vec::new(),
-        ));
+        let ext_ap = wdoc.add_object(appearance);
         let w_a0 = wdoc.add_object(dictionary! {
             "Type" => "Annot", "Subtype" => "FreeText", "F" => 4,
             "Rect" => vec![0.into(), 0.into(), 50.into(), 20.into()],
@@ -836,14 +828,26 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
         );
         let wcat = wdoc.add_object(dictionary! { "Type" => "Catalog", "Pages" => wpages });
         wdoc.trailer.set("Root", wcat);
-        let tail = serde_json::to_vec(&json!({
+        serde_json::to_vec(&json!({
             "intent": "display",
             "edits": {
                 "documents": [b64(&save_pdf(&mut wdoc))],
                 "entries": [{ "action": "replace", "id": src_id, "appearanceDocument": 0, "appearanceIndex": 0 }]
             }
         }))
-        .unwrap();
+        .unwrap()
+    };
+
+    // 2. External /F stream on writer /AP /N -> rejected.
+    {
+        let tail = replacement_tail(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 50.into(), 20.into()],
+                "F" => Object::string_literal("external.bin"),
+            },
+            Vec::new(),
+        ));
         assert_eq!(
             err_code(
                 read_viewer_slice(source_bytes.as_slice(), source_bytes.len() as u64, 1, &tail)
@@ -855,9 +859,7 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
 
     // 3. External /Ref reference XObject on writer /AP /N -> rejected.
     {
-        let mut wdoc = Document::with_version("1.7");
-        let wpages = wdoc.new_object_id();
-        let ref_ap = wdoc.add_object(Stream::new(
+        let tail = replacement_tail(Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Form",
                 "BBox" => vec![0.into(), 0.into(), 50.into(), 20.into()],
@@ -865,30 +867,6 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
             },
             b"q Q".to_vec(),
         ));
-        let w_a0 = wdoc.add_object(dictionary! {
-            "Type" => "Annot", "Subtype" => "FreeText", "F" => 4,
-            "Rect" => vec![0.into(), 0.into(), 50.into(), 20.into()],
-            "AP" => dictionary! { "N" => ref_ap },
-        });
-        let wpage = wdoc.add_object(dictionary! {
-            "Type" => "Page", "Parent" => wpages,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Annots" => vec![Object::Reference(w_a0)],
-        });
-        wdoc.set_object(
-            wpages,
-            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(wpage)], "Count" => 1 },
-        );
-        let wcat = wdoc.add_object(dictionary! { "Type" => "Catalog", "Pages" => wpages });
-        wdoc.trailer.set("Root", wcat);
-        let tail = serde_json::to_vec(&json!({
-            "intent": "display",
-            "edits": {
-                "documents": [b64(&save_pdf(&mut wdoc))],
-                "entries": [{ "action": "replace", "id": src_id, "appearanceDocument": 0, "appearanceIndex": 0 }]
-            }
-        }))
-        .unwrap();
         assert_eq!(
             err_code(
                 read_viewer_slice(source_bytes.as_slice(), source_bytes.len() as u64, 1, &tail)
@@ -900,9 +878,7 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
 
     // 4. Crypt-filtered writer stream -> Encrypted.
     {
-        let mut wdoc = Document::with_version("1.7");
-        let wpages = wdoc.new_object_id();
-        let crypt_ap = wdoc.add_object(Stream::new(
+        let tail = replacement_tail(Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Form",
                 "BBox" => vec![0.into(), 0.into(), 50.into(), 20.into()],
@@ -910,30 +886,6 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
             },
             b"abc".to_vec(),
         ));
-        let w_a0 = wdoc.add_object(dictionary! {
-            "Type" => "Annot", "Subtype" => "FreeText", "F" => 4,
-            "Rect" => vec![0.into(), 0.into(), 50.into(), 20.into()],
-            "AP" => dictionary! { "N" => crypt_ap },
-        });
-        let wpage = wdoc.add_object(dictionary! {
-            "Type" => "Page", "Parent" => wpages,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Annots" => vec![Object::Reference(w_a0)],
-        });
-        wdoc.set_object(
-            wpages,
-            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(wpage)], "Count" => 1 },
-        );
-        let wcat = wdoc.add_object(dictionary! { "Type" => "Catalog", "Pages" => wpages });
-        wdoc.trailer.set("Root", wcat);
-        let tail = serde_json::to_vec(&json!({
-            "intent": "display",
-            "edits": {
-                "documents": [b64(&save_pdf(&mut wdoc))],
-                "entries": [{ "action": "replace", "id": src_id, "appearanceDocument": 0, "appearanceIndex": 0 }]
-            }
-        }))
-        .unwrap();
         assert_eq!(
             err_code(
                 read_viewer_slice(source_bytes.as_slice(), source_bytes.len() as u64, 1, &tail)

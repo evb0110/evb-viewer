@@ -23,7 +23,7 @@
                 role="menuitem"
                 @click="openNote"
             >
-                {{ t('contextMenu.openPopUpNote') }}
+                {{ t('annotations.openNote') }}
             </button>
             <button
                 v-if="!isImageComment"
@@ -161,7 +161,7 @@
             :disabled="!canInsertImage"
             @click="insertImageFromFile"
         >
-            {{ t('contextMenu.insertImageFromFile') }}
+            {{ t('menu.insertImageFromFile') }}
         </button>
         <button
             type="button"
@@ -170,7 +170,7 @@
             :disabled="!canInsertImage"
             @click="pasteImageFromClipboard"
         >
-            {{ t('contextMenu.pasteImageFromClipboard') }}
+            {{ t('menu.pasteImageFromClipboard') }}
         </button>
     </PdfContextMenuBase>
 </template>

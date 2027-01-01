@@ -464,7 +464,7 @@ impl Viewer {
                 vec![
                     all_label,
                     session::fill(
-                        strings.text("ocr.currentPage"),
+                        strings.text("print.scopeCurrent"),
                         &[("page", strings.format_uint(self.page as u64))],
                     ),
                     t("ocr.customRange"),
@@ -1553,9 +1553,13 @@ impl Viewer {
                     t("common.close"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::ExportDocx, ButtonLook::Primary, t("ocr.exportDocx"))
-                        .icon("ph:file-text")
-                        .enabled(!self.exporting()),
+                    FooterAction::new(
+                        Act::ExportDocx,
+                        ButtonLook::Primary,
+                        t("toolbar.exportDocx"),
+                    )
+                    .icon("ph:file-text")
+                    .enabled(!self.exporting()),
                 );
             }
             (_, Page::Main) => {
@@ -1640,7 +1644,7 @@ impl Viewer {
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
-                    t("ocr.pages"),
+                    t("sidebar.pages"),
                     range_value,
                     None,
                     active_target == Some(Act::PageRange),
@@ -1785,9 +1789,8 @@ impl Viewer {
                             &strings.format_uint(downloads as u64),
                         );
                     let packs = format!(
-                        "{packs} ({} {})",
-                        session::megabytes(form.download_bytes(&state), &strings),
-                        strings.text("common.unitMegabyte"),
+                        "{packs} ({})",
+                        strings.format_bytes(form.download_bytes(&state)),
                     );
                     footer_leading = Some(
                         div()
@@ -1814,7 +1817,7 @@ impl Viewer {
                 let start_key = if downloads > 0 {
                     "ocr.languagePicker.downloadAndStart"
                 } else {
-                    "ocr.languagePicker.startWithoutDownload"
+                    "ocr.start"
                 };
                 footer_buttons.push(FooterAction::new(
                     Act::Close,

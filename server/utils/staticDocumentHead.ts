@@ -93,7 +93,7 @@ export function buildStaticRouteHeadTags(options: IStaticDocumentHeadOptions): s
 
     if (pathname === '/about') {
         return [
-            `<title>${escapeHtml(`${enMessages.about.title} | ${enMessages.app.title}`)}</title>`,
+            `<title>${escapeHtml(`${enMessages.menu.about} | ${enMessages.app.title}`)}</title>`,
             '<meta name="robots" content="noindex, nofollow">',
         ];
     }

@@ -1,8 +1,7 @@
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
-import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
 import type { IOcrWord } from '@contracts/shared';
-import { readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
+import { readPdfPageText, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
 
 interface IBrowserSearchTextPageLike extends IPdfPageTextSource {
     cleanup?(): void;
@@ -15,9 +14,6 @@ export interface IExtractBrowserSearchPageTextOptions {
     failureSignal?: AbortSignal;
     /** Requests positioned text-item word boxes when the caller needs highlight geometry. */
     includeWordBoxes?: boolean;
-    visibility?: IPdfOcrPageTextVisibility;
-    evbLayer?: IPdfPageTextEvbLayer;
-    cropStatus?: TPdfPageCropStatus;
     maxOutputBytes?: number;
 }
 
@@ -126,9 +122,6 @@ async function runVisibleSearchRead(
             readPdfPageText(adaptedPage, {
                 purpose: 'visible-search',
                 ...(includeWordBoxes ? { includeWordBoxes: true } : {}),
-                ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
-                ...(options.evbLayer === undefined ? {} : { evbLayer: options.evbLayer }),
-                ...(options.cropStatus === undefined ? {} : { cropStatus: options.cropStatus }),
                 ...(options.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes }),
                 signal: controller.signal,
                 yieldControl: async () => {

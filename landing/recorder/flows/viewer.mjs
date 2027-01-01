@@ -226,7 +226,7 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
     await win.waitForTimeout(500);
     await snap({ dur: 26 });
 
-    const start = dialog.getByRole('button', { name: await t('ocr.languagePicker.startWithoutDownload') });
+    const start = dialog.getByRole('button', { name: await t('ocr.start') });
     await snap({
         dur: 20,
         cursor: await rec.center(start),

@@ -2,13 +2,13 @@
     <header
         class="toolbar scan-cleanup-toolbar"
         :class="{ 'is-compact-scan-toolbar': compact }"
-        :aria-label="t('scanCleanup.workspaceTitle')"
+        :aria-label="t('scanCleanup.button')"
     >
         <div class="scan-cleanup-toolbar-zone scan-cleanup-toolbar-zone-left">
             <!-- On a phone the toolbar buttons show only their icons; the
                  name stays for assistive tech and the tooltip says it. -->
             <AppTooltip
-                :text="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
+                :text="compact ? (isRunning ? t('common.hide') : t('ocr.done')) : t('common.back')"
                 usefulness="no-text"
             >
                 <AppButton
@@ -19,8 +19,8 @@
                     size="sm"
                     :icon="compact ? 'i-ph-x' : 'i-ph-caret-left'"
                     icon-class="compact-topbar-icon"
-                    :label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
-                    :aria-label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
+                    :label="compact ? (isRunning ? t('common.hide') : t('ocr.done')) : t('common.back')"
+                    :aria-label="compact ? (isRunning ? t('common.hide') : t('ocr.done')) : t('common.back')"
                     @click="emit('done')"
                 />
             </AppTooltip>
@@ -28,7 +28,7 @@
                 :text="titleTooltip"
                 usefulness="always"
             >
-                <h2 class="scan-cleanup-toolbar-title">{{ t('scanCleanup.workspaceTitle') }}</h2>
+                <h2 class="scan-cleanup-toolbar-title">{{ t('scanCleanup.button') }}</h2>
             </AppTooltip>
         </div>
 
@@ -103,9 +103,9 @@
                                 size="xs"
                                 :label="
                                     otherDocumentRun.finishing
-                                        ? t('scanCleanup.finishing')
+                                        ? t('pageOps.finishing')
                                         : otherDocumentRun.canceling
-                                          ? t('scanCleanup.canceling')
+                                          ? t('pageOps.canceling')
                                           : t('common.cancel')
                                 "
                                 :aria-label="t('scanCleanup.otherDocumentRun.cancelLabel', { document: otherDocumentRun.documentName })"
@@ -297,14 +297,12 @@ const { t } = useTypedI18n();
 const meterVisible = computed(() => activity !== null && (activity.run || runError === ''));
 const showDetectionCancel = computed(() => meterVisible.value && isDetecting && !isRunning);
 const cancelLabel = computed(() => t(resolveScanCleanupCancelStateKey(finishing, cancelRequested) ?? 'scanCleanup.cancel'));
-const titleTooltip = computed(() => `${t('scanCleanup.workspaceTitle')} · ${t('scanCleanup.description')}`);
+const titleTooltip = computed(() => `${t('scanCleanup.button')} · ${t('scanCleanup.description')}`);
 const otherDocumentRunLabel = computed(() =>
     otherDocumentRun ? t('scanCleanup.otherDocumentRun.label', { document: otherDocumentRun.documentName }) : '',
 );
 // Cancelling detection keeps pages already detected, so name that outcome.
-const detectionCancelLabel = computed(() =>
-    t(detectionCancelRequested ? 'scanCleanup.detectAll.canceling' : 'scanCleanup.detectAll.cancelDetection'),
-);
+const detectionCancelLabel = computed(() => t(detectionCancelRequested ? 'pageOps.canceling' : 'scanCleanup.detectAll.cancelDetection'));
 </script>
 
 <style scoped>

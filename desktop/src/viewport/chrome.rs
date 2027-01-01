@@ -6,14 +6,13 @@
 //! bind directly to the active `Entity<Viewer>` through its own
 //! `Context<Viewer>`, with no proxy or second command router.
 use super::{
-    PilotEdit, Source, Status, Viewer, Zoom,
+    Status, Viewer, Zoom,
     controls::status_bar::{SaveStatus, revision_file_bytes},
 };
 use crate::{
     field,
     shell::{commands::Focus, settings::Settings, theme::Theme},
     ui::tokens,
-    workspace::navigation::Step,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EntityId, IntoElement, ParentElement,
@@ -267,73 +266,9 @@ impl Viewer {
         (self.scale_for_target(page, self.viewport) * 100.0).round() as i64
     }
 
-    pub(super) fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
-        let kept = self.keeping_start_while_opening(cx);
-        let document = self.document.as_ref().filter(|_| !kept);
-        let edits = document.and_then(|doc| doc.edits.as_ref());
-        let total_pages = self.pages().len();
-        let (previous, next) = self.view_mode.turn_targets(page, total_pages);
-        let visual_busy = self.visual_busy_shown(cx);
-        let opening_now = !kept && matches!(self.status, Status::Opening);
-        Focus {
-            document: document.map(|doc| doc.id),
-            pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
-            whiteboard: document.is_some() && self.is_whiteboard(cx),
-            editable: !kept
-                && if visual_busy {
-                    self.editable()
-                } else {
-                    self.can_edit_after_paging(cx)
-                },
-            can_annotate: !kept && self.can_annotate(),
-            has_path: !kept && self.saved_path(cx).is_some(),
-            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
-            dirty: self.unsaved(cx),
-            undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
-            redo: edits.is_some_and(PilotEdit::can_redo),
-            busy: if visual_busy {
-                self.editor.busy_non_save() || self.controls.picking() || opening_now
-            } else {
-                opening_now
-            },
-            modal: self.modal_open(cx),
-            loading: opening_now
-                || (self.tab.context.switching && self.opening_indicator_shown(cx)),
-            continuous: self.continuous,
-            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
-            actual_size: self.at_actual_size(),
-            fit_width: self.zoom == Zoom::FitWidth,
-            fit_height: self.zoom == Zoom::FitHeight,
-            equalize_widths: self.equalize_widths,
-            view_mode: self.view_mode,
-            hand: self.hand,
-            facing: self.view_mode != crate::layout::ViewMode::Single,
-            has_previous_page: previous.is_some(),
-            has_next_page: next.is_some(),
-            area: self.area,
-            assistant_enabled: crate::assistant::runtime::enabled(cx),
-            assistant_open: self.assistant_shown(cx),
-            pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
-            back: self.can_navigate(Step::Back, cx),
-            forward: self.can_navigate(Step::Forward, cx),
-            sidebar: self.sidebar_shown(cx),
-            annotations_open: self.sidebar_shown(cx)
-                && self.sidebar_panel() == super::tab::Panel::Annotations,
-            saving: visual_busy && self.raw_saving(cx),
-            working: self.working(cx).filter(|_| !kept),
-            save_failed: self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).save_failed()),
-            recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
-            save_needs_name: !kept && self.save_picks_a_file(cx),
-            review: self.review_open(),
-            scan: self.scan_open(),
-            exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
-            exporting_docx: self.exporting_docx(),
-            here: page.saturating_sub(1) as u32,
-            total_pages,
-            ..Focus::default()
-        }
+    /// What the bars compare to know whether to draw again, where no window is at hand.
+    fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
+        self.visual(self.view_focus(page, cx), cx)
     }
 
     fn toolbar_uncacheable(&self, cx: &App) -> bool {
@@ -445,7 +380,13 @@ impl Viewer {
             || key.visual_pending != visual_pending
             || key.revision_bytes != revision_bytes
             || key.zoom_percent != zoom_percent
-            || key.save != self.status_save(viewer_id, visual_pending, cx)
+            || key.save
+                != self.status_save(
+                    viewer_id,
+                    self.visual_chrome_focus(page, cx),
+                    visual_pending,
+                    cx,
+                )
         {
             return false;
         }
@@ -588,7 +529,9 @@ impl Render for SharedToolbar {
                 });
             })
             .on_action(move |_: &field::CommitZoom, window, cx| {
-                commit_zoom.update(cx, |v, cx| v.commit_zoom_custom(window, cx));
+                commit_zoom.update(cx, |v, cx| {
+                    v.commit_zoom_popover(super::controls::FocusReturn::Page, true, window, cx)
+                });
             })
             .on_action(move |_: &field::CancelZoom, window, cx| {
                 cancel_zoom.update(cx, |v, cx| {

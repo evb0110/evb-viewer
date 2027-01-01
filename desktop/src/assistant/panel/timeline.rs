@@ -526,7 +526,7 @@ fn render_markdown_block(
     });
     let labels = crate::ui::MarkdownLabels {
         copy_code: text(cx, "assistant.copyCode").into(),
-        copied_code: text(cx, "assistant.copyMessageCopied").into(),
+        copied_code: text(cx, "errors.runtime.copied").into(),
     };
     crate::ui::markdown(
         (
@@ -1057,7 +1057,7 @@ fn render_timeline_contents(
                                     "ph:caret-up-down",
                                 ),
                                 ErrorAction::Retry => (
-                                    strings.text("assistant.turnRetry").to_owned(),
+                                    strings.text("common.retry").to_owned(),
                                     "ph:arrow-counter-clockwise",
                                 ),
                             };
@@ -1162,7 +1162,7 @@ fn render_timeline_contents(
                     let is_copied = panel_copied == Some(CopiedTarget::Message(index));
                     let copy_icon = if is_copied { "ph:check" } else { "ph:copy" };
                     let copy_label = if is_copied {
-                        strings.text("assistant.copyMessageCopied").to_owned()
+                        strings.text("errors.runtime.copied").to_owned()
                     } else {
                         strings.text("assistant.copyMessage").to_owned()
                     };

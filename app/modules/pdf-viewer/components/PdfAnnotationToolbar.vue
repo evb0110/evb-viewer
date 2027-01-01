@@ -2,7 +2,7 @@
     <div
         class="annotation-toolbar"
         role="group"
-        :aria-label="t('annotations.annotations')"
+        :aria-label="t('sidebar.annotations')"
     >
         <div class="tool-grid">
             <AppTooltip

@@ -1542,7 +1542,7 @@ fn render_picker_content(
                     .as_ref()
                     .and_then(|inst| catalog.reason(inst, &cx.global::<Settings>().active.strings))
                     .unwrap_or_default();
-                let retry_label = text(cx, "assistant.turnRetry");
+                let retry_label = text(cx, "common.retry");
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-error")

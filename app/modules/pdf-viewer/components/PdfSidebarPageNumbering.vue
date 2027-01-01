@@ -164,7 +164,7 @@
                                 data-testid="opening-page-reset-button"
                                 @click="resetOpeningPage"
                             >
-                                {{ t('pageNumbering.resetOpeningPage') }}
+                                {{ t('textReview.reset') }}
                             </AppButton>
                         </div>
                         <AppInputNumber
@@ -277,11 +277,11 @@ const numberingScopeOptions = computed<
 >(() => [
     {
         value: 'all',
-        label: t('pageNumbering.scopeAll', { count: totalPages }),
+        label: t('print.scopeAll', { count: totalPages }),
     },
     {
         value: 'range',
-        label: t('pageNumbering.scopeRange'),
+        label: t('print.scopeRange'),
     },
     {
         value: 'selection',
@@ -420,10 +420,10 @@ const targetSummary = computed(() => {
 
     if (numberingScope.value === 'range') {
         if (!pageRangeText.value.trim()) {
-            return t('pageNumbering.targetUnavailableRange');
+            return t('pageNumbering.rangeError');
         }
         if (manualRange.value === null) {
-            return t('pageNumbering.targetUnavailableRange');
+            return t('pageNumbering.rangeError');
         }
 
         return t('pageNumbering.targetPages', { range: formatPageRange(manualRange.value) });

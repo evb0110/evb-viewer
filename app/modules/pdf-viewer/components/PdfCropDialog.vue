@@ -3,7 +3,7 @@
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
-        :title="t('crop.dialogTitle')"
+        :title="t('toolbar.crop')"
         footer-class="crop-dialog-footer"
     >
         <template #description>
@@ -34,7 +34,7 @@
 
                     <div class="crop-margins">
                         <p class="crop-margins-title">
-                            {{ t('crop.margins') }}
+                            {{ t('scanCleanup.margins.title') }}
                         </p>
 
                         <AppFormField
@@ -84,7 +84,7 @@
                     v-model:range-input="rangeInput"
                     :legend="t('crop.applyTo')"
                     :items="scopeOptions"
-                    :range-label="t('crop.scopeRange')"
+                    :range-label="t('print.scopeRange')"
                     :placeholder="t('crop.rangePlaceholder')"
                     :invalid="rangeInvalid"
                     :described-by="rangeInvalid ? rangeErrorId : undefined"
@@ -278,11 +278,11 @@ const scopeOptions = computed(() => {
     }> = [
         {
             value: 'all',
-            label: t('crop.scopeAll', { count: totalPages }),
+            label: t('print.scopeAll', { count: totalPages }),
         },
         {
             value: 'current',
-            label: t('crop.scopeCurrent', { page: currentPage }),
+            label: t('print.scopeCurrent', { page: currentPage }),
         },
         {
             value: 'even',
@@ -298,14 +298,14 @@ const scopeOptions = computed(() => {
     if (selectedCount > 0) {
         options.push({
             value: 'selected',
-            label: t('crop.scopeSelected', { count: selectedCount }),
+            label: t('print.scopeSelected', { count: selectedCount }),
         });
     }
 
     // Last, so the always-present range field sits directly under it.
     options.push({
         value: 'range',
-        label: t('crop.scopeRange'),
+        label: t('print.scopeRange'),
     });
 
     return options;
