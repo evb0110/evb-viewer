@@ -315,37 +315,31 @@ fn read_size(width: f64, height: f64, pixels: f64) -> (f64, f64) {
     (fit(width), fit(height))
 }
 
-/// The pixels of a new picture, no more than are read of a saved one.
+/// The pixels of a new picture. A large JPEG is read smaller, as a saved picture is; up to four times
+/// that size, decoding it whole takes no longer.
 fn draft_pixels(bytes: &[u8]) -> Option<image::RgbaImage> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
     let (w, h) = reader.ok()?.into_dimensions().ok()?;
-    let (cols, rows) = read_size(w.into(), h.into(), MAX_READ_PIXELS);
-    if cols >= f64::from(w) {
-        return Some(image::load_from_memory(bytes).ok()?.into_rgba8());
-    }
-    small_jpeg(bytes, cols / f64::from(w)).or_else(|| {
-        let image = image::load_from_memory(bytes).ok()?;
-        Some(image.thumbnail_exact(cols as u32, rows as u32).into_rgba8())
-    })
+    let [w, h] = [w, h].map(f64::from);
+    let small = (w * h > 4. * MAX_READ_PIXELS)
+        .then(|| small_jpeg(bytes, read_size(w, h, MAX_READ_PIXELS).0 / w))
+        .flatten();
+    small.or_else(|| Some(image::load_from_memory(bytes).ok()?.into_rgba8()))
 }
 
-/// A JPEG decoded at an eighth of its size or more, up to `scale`, without its full pixels.
+/// A JPEG decoded at one to four eighths of its size, up to `scale`, without its full pixels.
 fn small_jpeg(bytes: &[u8], scale: f64) -> Option<image::RgbaImage> {
     use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     use zune_jpeg::{JpegDecoder, JpegScale::*, zune_core};
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let side = usize::from(u16::MAX);
+    let options = DecoderOptions::default()
+        .set_max_width(side)
+        .set_max_height(side)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().ok()?;
-    let scales = [
-        Eighth,
-        Quarter,
-        ThreeEighths,
-        Half,
-        FiveEighths,
-        ThreeQuarters,
-        SevenEighths,
-    ];
-    let scale = scales[((scale * 8.) as usize).clamp(1, 7) - 1];
+    let eighths = ((scale * 8.) as usize).clamp(1, 4);
+    let scale = [Eighth, Quarter, ThreeEighths, Half][eighths - 1];
     let (w, h) = decoder.scaled_dimensions(scale)?;
     let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
     decoder.decode_scaled_into(scale, &mut pixels).ok()?;
@@ -978,21 +972,20 @@ mod tests {
     }
 
     #[test]
-    fn a_large_new_picture_is_decoded_at_most_as_large_as_a_saved_one() {
-        let large = image::RgbImage::from_pixel(4000, 3000, image::Rgb([42, 90, 121]));
-        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            large.write_to(&mut bytes, format).unwrap();
-            let shown = draft_pixels(bytes.get_ref()).unwrap();
-            assert!(f64::from(shown.width() * shown.height()) <= MAX_READ_PIXELS);
-            assert_eq!(shown.width() * 3, shown.height() * 4);
-            let pixel = shown.get_pixel(shown.width() - 1, shown.height() - 1);
-            let close = |(a, b): (&u8, u8)| a.abs_diff(b) <= 2;
-            assert!(
-                pixel.0.iter().zip([42, 90, 121, 255]).all(close),
-                "{pixel:?}"
-            );
-        }
+    fn a_new_jpeg_of_any_width_is_decoded_small() {
+        let color = image::Rgb([42, 90, 121]);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(20_000, 32, color)
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        let shown = small_jpeg(bytes.get_ref(), 0.3).unwrap();
+        assert_eq!(shown.dimensions(), (5000, 8));
+        let pixel = shown.get_pixel(4999, 7).0;
+        let close = |(a, b): (u8, u8)| a.abs_diff(b) <= 2;
+        assert!(
+            pixel.into_iter().zip([42, 90, 121, 255]).all(close),
+            "{pixel:?}"
+        );
     }
 
     #[gpui::test]
