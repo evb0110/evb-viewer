@@ -21,7 +21,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
@@ -2319,7 +2319,7 @@ impl Viewer {
             .then(|| strings.text("searchResults.incompleteText").to_owned());
         let progress = results::progress_line(
             &strings,
-            progress,
+            progress.map(|(done, total)| done as f32 / total as f32),
             searching && self.search_loading.is_shown(),
             scale,
         );

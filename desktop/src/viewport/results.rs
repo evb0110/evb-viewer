@@ -642,7 +642,7 @@ pub(super) fn for_query(strings: &Strings, query: &str) -> String {
 /// How far a running search has come. Kept in place when idle, so finishing does not lift the list.
 pub(super) fn progress_line(
     strings: &Strings,
-    progress: Option<(usize, usize)>,
+    fraction: Option<f32>,
     shown: bool,
     scale: f32,
 ) -> Div {
@@ -653,7 +653,7 @@ pub(super) fn progress_line(
                 strings.text("searchResults.searching").to_owned(),
             )
             .variant(crate::ui::ProgressBarVariant::Edge)
-            .value(progress.map(|(done, total)| done as f32 / total.max(1) as f32)),
+            .value(fraction),
         )
     })
 }
@@ -805,7 +805,7 @@ impl Viewer {
                     .replace("{total}", &total.to_string()),
                 None => strings.count("searchResults.resultCount", found.results.len()),
             };
-            (count, Some(for_query(strings, &found.query.text)))
+            (count, Some(for_query(&strings, &found.query.text)))
         };
         let summary = match &query {
             Some(query) => format!("{count} {query}"),
@@ -951,8 +951,8 @@ impl Viewer {
                 )
             });
         let progress = progress_line(
-            strings,
-            progress,
+            &strings,
+            progress.map(|(scanned, total)| scanned as f32 / total.max(1) as f32),
             found.searching && self.search_loading.is_shown(),
             scale,
         );
