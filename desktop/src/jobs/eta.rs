@@ -117,33 +117,57 @@ impl Estimate {
     }
 
     fn left_at(&self, now: Instant) -> Option<u64> {
+        self.countdown().and_then(|time| time.left_at(now))
+    }
+
+    /// Just what the window needs to count down between two reports.
+    pub fn countdown(&self) -> Option<Countdown> {
         let &(last, done) = self.recent.back()?;
         if done >= self.total {
             return None;
         }
         let shown = self.shown?;
-        let idle = now.saturating_duration_since(last).as_secs_f64();
         let (from, before) = *self.recent.front()?;
         let page = last.duration_since(from).as_secs_f64() / f64::from(done - before);
-        let stall = (3. * page).max(10.);
-        let quiet = now
-            .saturating_duration_since(self.activity.unwrap_or(last))
-            .as_secs_f64();
-        Some(if quiet >= stall * 3. {
-            0
-        } else if quiet >= stall {
-            rounded(shown + quiet)
-        } else if idle >= stall {
-            // Frames keep arriving, but the number of whole files no longer predicts the time.
-            return None;
-        } else {
-            rounded(shown - idle)
+        Some(Countdown {
+            last,
+            active: self.activity.unwrap_or(last),
+            shown,
+            stall: (3. * page).max(10.),
         })
     }
 
     /// `text` with the time left after it, once that is known.
     pub fn after(&self, text: String, strings: &Strings) -> String {
         with_time(text, self.left(), strings)
+    }
+}
+
+pub struct Countdown {
+    last: Instant,
+    active: Instant,
+    shown: f64,
+    stall: f64,
+}
+
+impl Countdown {
+    pub fn left(&self) -> Option<u64> {
+        self.left_at(Instant::now())
+    }
+
+    fn left_at(&self, now: Instant) -> Option<u64> {
+        let idle = now.saturating_duration_since(self.last).as_secs_f64();
+        let quiet = now.saturating_duration_since(self.active).as_secs_f64();
+        Some(if quiet >= self.stall * 3. {
+            0
+        } else if quiet >= self.stall {
+            rounded(self.shown + quiet)
+        } else if idle >= self.stall {
+            // Frames keep arriving, but the number of whole files no longer predicts the time.
+            return None;
+        } else {
+            rounded(self.shown - idle)
+        })
     }
 }
 

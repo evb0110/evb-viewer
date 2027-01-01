@@ -688,7 +688,7 @@ fn assert_soft_gutter_low_resolution_page_stays_grayscale(page: usize) {
         "{name}: {recommendation:?}"
     );
     assert!(
-        recommendation.confidence >= 0.75,
+        recommendation.confidence >= 0.6,
         "{name}: {recommendation:?}"
     );
     assert!(

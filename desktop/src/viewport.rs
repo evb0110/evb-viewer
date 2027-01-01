@@ -59,7 +59,7 @@ pub(crate) use tab::{Panels, RestoreGroup, Sides, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
-mod wheel;
+pub(crate) mod wheel;
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
@@ -3688,7 +3688,7 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
-        if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
+        if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
         self.dismiss_note_tooltip(cx);
@@ -5323,19 +5323,24 @@ impl Viewer {
         let Some(doc) = self.document.as_ref() else {
             return false;
         };
-        matches!(doc.source, Source::Pdf(_))
-            && doc.changed_pages.is_empty()
-            && doc
-                .preview_cache
-                .as_ref()
-                .is_some_and(|cache| !cache.budget_reached())
-            && crate::preview_cache::next_missing_page(
-                self.page,
-                doc.pages.len(),
-                &doc.preview_cached_pages,
-                |page| doc.preview_skip_warm(page),
-            )
-            .is_some()
+        (self.warming_rail() && !doc.pages.is_empty())
+            || (matches!(doc.source, Source::Pdf(_))
+                && doc.changed_pages.is_empty()
+                && doc
+                    .preview_cache
+                    .as_ref()
+                    .is_some_and(|cache| !cache.budget_reached())
+                && crate::preview_cache::next_missing_page(
+                    self.page,
+                    doc.pages.len(),
+                    &doc.preview_cached_pages,
+                    |page| doc.preview_skip_warm(page),
+                )
+                .is_some())
+    }
+
+    fn warming_rail(&self) -> bool {
+        !self.sides.sidebar_open() && self.sidebar_panel() == tab::Panel::Pages
     }
 
     fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
@@ -5367,6 +5372,9 @@ impl Viewer {
         doc._preview_warm_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |viewer, cx| {
+                if delay == crate::preview_cache::SIDEBAR_PREWARM_DELAY && viewer.warming_rail() {
+                    cx.notify();
+                }
                 viewer.dispatch_next_idle_preview(doc_id, cx);
             });
         }));
@@ -5379,22 +5387,7 @@ impl Viewer {
         let Some(idle) = self.engine_asks(cx).idle else {
             return;
         };
-        let anchor = self.page;
-        let Some(doc) = self.document.as_ref().filter(|d| d.id == doc_id) else {
-            return;
-        };
-        let sidebar_page = crate::preview_cache::next_missing_sidebar_page(
-            anchor,
-            doc.pages.len(),
-            &doc.preview_cached_pages,
-            |page| doc.preview_skip_warm(page),
-        );
-        let required_delay = if sidebar_page.is_some() {
-            crate::preview_cache::SIDEBAR_PREWARM_DELAY
-        } else {
-            crate::preview_cache::IDLE_DELAY
-        };
-        if let Some(remaining) = required_delay.checked_sub(idle)
+        if let Some(remaining) = crate::preview_cache::IDLE_DELAY.checked_sub(idle)
             && !remaining.is_zero()
         {
             self.schedule_preview_warm(remaining, cx);
@@ -5420,14 +5413,15 @@ impl Viewer {
         let Source::Pdf(slice) = &document.source else {
             return;
         };
-        let Some(page) = sidebar_page.or_else(|| {
-            crate::preview_cache::next_missing_page(
-                anchor,
-                document.pages.len(),
-                &document.preview_cached_pages,
-                |page| document.preview_skip_warm(page),
-            )
-        }) else {
+        if !document.changed_pages.is_empty() {
+            return;
+        }
+        let Some(page) = crate::preview_cache::next_missing_page(
+            self.page,
+            document.pages.len(),
+            &document.preview_cached_pages,
+            |page| document.preview_skip_warm(page),
+        ) else {
             return;
         };
         let key = document
@@ -6605,6 +6599,9 @@ impl Render for Viewer {
         // Keep `self.page` (and geometry on resize/Undo) current before review elements
         // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
         self.fit_before_toolbar(window, cx);
+        if !self.sides.sidebar_open() {
+            self.warm_closed_rail(window, cx);
+        }
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
@@ -6800,6 +6797,15 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, notices, strip), window, cx| {
+                        // A note card that passes under the pointer does not take the scroll.
+                        let pages = entity.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                            let here = phase.capture() && _area.contains(&event.position);
+                            if here && pages.read(cx).wheel.holds() {
+                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                cx.stop_propagation();
+                            }
+                        });
                         evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
                             low_power: cx.power_mode() == gpui::PowerMode::LowPower,
                             hot: matches!(
@@ -9087,7 +9093,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_idle_preview_waits_a_second_after_input_and_is_marked_for_the_engine(
+    fn the_disk_preview_waits_two_seconds_after_input_and_is_marked_for_the_engine(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _window, cx| {
@@ -9112,7 +9118,7 @@ mod tests {
             if !viewer.can_schedule_preview_warm(cx) {
                 return; // A host with little memory draws no idle previews.
             }
-            for (age, queued) in [(900, vec![]), (1100, vec![(1, true)])] {
+            for (age, queued) in [(1900, vec![]), (2100, vec![(1, true)])] {
                 viewer.backdate_last_input_for_test(Duration::from_millis(age));
                 viewer.dispatch_next_idle_preview(id, cx);
                 assert_eq!(opened.reader.queued_tiles(), queued, "{age} ms after input");
