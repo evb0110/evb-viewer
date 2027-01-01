@@ -653,7 +653,7 @@ impl Draft {
     }
     fn new(mut note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
         let key = if note.sticky_note() {
-            "annotations.stickyNoteLabel"
+            "annotations.popUpNoteLabel"
         } else {
             "annotations.text"
         };
@@ -1102,10 +1102,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(super) fn annotations_panel_open(&self) -> bool {
-        self.tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations)
+        self.panel_open(super::tab::Panel::Annotations)
     }
 
     pub(super) fn keep_every_tool(&self, cx: &gpui::App) -> bool {

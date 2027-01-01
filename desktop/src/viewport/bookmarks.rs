@@ -19,6 +19,7 @@
 use super::{Source, Viewer};
 use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
@@ -2105,7 +2106,7 @@ impl Viewer {
         cx.global::<Settings>()
             .active
             .strings
-            .text("bookmarks.defaultPageTitle")
+            .text("searchResults.page")
             .replace("{page}", &page_text)
     }
 
@@ -2546,7 +2547,7 @@ impl Viewer {
             BookmarkChange::Removed(1, None) => strings.text("bookmarks.removed").to_owned(),
             BookmarkChange::Removed(count, _) => strings.count("bookmarks.removedMany", *count),
         };
-        let undo_label = strings.text("menu.undo").to_owned();
+        let undo_label = strings.text("toolbar.undo").to_owned();
         let seq = toast.seq;
         let toast = toast.clone();
         let undo_viewer = viewer.downgrade();
@@ -3749,10 +3750,10 @@ impl Viewer {
                 )
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
+                .map(crate::ui::scroll_y)
                 .into_any_element();
         };
         self.bookmarks_load
@@ -3771,19 +3772,7 @@ impl Viewer {
                     .disabled(!enabled)
             };
         let text_button = |id: &'static str, key: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(strings.text(key).to_owned())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
-                .border_1()
-                .border_color(theme.border)
-                .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| b.control_states(theme.bar, false))
-                .child(strings.text(key).to_owned())
+            Button::outline(id, strings.text(key).to_owned(), theme, scale).disabled(!enabled)
         };
         let removed = roots(&chosen).len();
         let display_group = div()
@@ -3856,14 +3845,15 @@ impl Viewer {
                 ),
             );
         let controls = column
-            .toolbar(&theme)
+            .toolbar(&theme, |bar| {
+                bar.pt(px(crate::ui::tokens::SPACE_3XL * scale))
+                    .child(display_group)
+                    .child(actions)
+            })
             .id("bookmark-controls")
             .debug_selector(|| "bookmark-controls".into())
             .role(Role::Toolbar)
-            .aria_label(strings.text("bookmarks.controls").to_owned())
-            .pt(px(crate::ui::tokens::SPACE_3XL * scale))
-            .child(display_group)
-            .child(actions);
+            .aria_label(strings.text("bookmarks.controls").to_owned());
 
         let count = shown.len();
         let container = div()
@@ -3945,7 +3935,6 @@ impl Viewer {
                     .when(choosing_parent, |panel| {
                         panel.child(
                             text_button("bookmark-use-root", "bookmarks.addTopLevel", true)
-                                .tab_index(0)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_bookmark_target(None, window, cx)
                                 })),
@@ -3987,7 +3976,6 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .gap_2()
                 .py(px(14.0 * scale))
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
@@ -4023,15 +4011,15 @@ impl Viewer {
                         .child(draft.field.clone())
                 } else {
                     slot.child(
-                        text_button("bookmark-add-first", "bookmarks.addFirst", true)
-                            .h_full()
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.add_bookmark_from_toolbar(window, cx)
-                            })),
+                            }),
+                        ),
                     )
                 });
             }
-            container.child(empty)
+            container.child(crate::ui::scroll_y(empty))
         } else {
             let entity = cx.entity();
             let row_height = px(row_height);
@@ -4586,28 +4574,31 @@ impl Viewer {
             .track_scroll(&scroll)
             .flex_1()
             .min_h_0();
-            container.child(list).when(can_edit, |d| {
-                d.child(
-                    div()
-                        .id("bookmark-drop-end")
-                        .relative()
-                        .flex_none()
-                        .w_full()
-                        .h(px(20. * scale))
-                        .when(root_end_active, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left(px(15. * scale))
-                                    .right(px(15. * scale))
-                                    .top(px(4. * scale))
-                                    .h(px(2. * scale))
-                                    .rounded_full()
-                                    .bg(theme.primary),
-                            )
-                        }),
-                )
-            })
+            container
+                .child(list)
+                .child(crate::ui::list_bar(&scroll))
+                .when(can_edit, |d| {
+                    d.child(
+                        div()
+                            .id("bookmark-drop-end")
+                            .relative()
+                            .flex_none()
+                            .w_full()
+                            .h(px(20. * scale))
+                            .when(root_end_active, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(15. * scale))
+                                        .right(px(15. * scale))
+                                        .top(px(4. * scale))
+                                        .h(px(2. * scale))
+                                        .rounded_full()
+                                        .bg(theme.primary),
+                                )
+                            }),
+                    )
+                })
         };
 
         div()
@@ -7178,8 +7169,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let expected_default =
-            cx.read(|cx| text(cx, "bookmarks.defaultPageTitle").replace("{page}", "3"));
+        let expected_default = cx.read(|cx| text(cx, "searchResults.page").replace("{page}", "3"));
         view.update(cx, |viewer, cx| {
             let (shown, _, _) = viewer.sync_outline().expect("outline");
             let outline = viewer.outline().unwrap();
@@ -7276,8 +7266,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        let expected_roman =
-            cx.read(|cx| text(cx, "bookmarks.defaultPageTitle").replace("{page}", "iii"));
+        let expected_roman = cx.read(|cx| text(cx, "searchResults.page").replace("{page}", "iii"));
         cx.update(|_, cx| {
             let edits = view.read(cx).edit_snapshot().expect("edits").1;
             let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
@@ -8023,7 +8012,7 @@ mod tests {
 
         // Single deletion emits "Bookmark removed" toast with Undo.
         let removed_title = cx.read(|cx| format!("{} · B", text(cx, "bookmarks.removed")));
-        let undo_label = cx.read(|cx| text(cx, "menu.undo"));
+        let undo_label = cx.read(|cx| text(cx, "toolbar.undo"));
         let undo_click = cx.update(|_, cx| {
             let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
             let toast = toasts

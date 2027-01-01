@@ -4,10 +4,11 @@
 use super::{Frame, SHARPEN_FADE, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
-    ui::tokens,
+    ui::{toast::popup_shadows, tokens},
 };
 use gpui::{
-    AnyElement, App, Bounds, FontFeatures, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, FontFeatures, FontWeight, Pixels, SharedString, Size,
+    Window, div, point, prelude::*, px,
 };
 use std::{
     collections::VecDeque,
@@ -48,6 +49,8 @@ pub(super) struct Quiet {
     stepped: Option<Instant>,
     /// Left and right edge of the widest row since the overlay came.
     edges: Option<(Pixels, Pixels)>,
+    /// Size of the overlay's card. It only grows until the overlay has gone.
+    pub(super) room: Size<Pixels>,
 }
 
 /// What a frame paints of the state.
@@ -156,6 +159,7 @@ impl Viewer {
             }
         } else {
             self.quiet.edges = None;
+            self.quiet.room = Size::default();
         }
         if let Some(edges) = self.quiet.edges {
             self.prepare_chapter(cx);
@@ -174,75 +178,70 @@ impl Strip {
     pub(super) fn element(
         self,
         area: Bounds<Pixels>,
+        room: &mut Size<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
-        let tabular = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
-        // The number stands in the middle of what is seen of a wide page.
+        let (dark, scale) = (active.dark, active.scale());
+        let theme = Theme::new(dark);
+        // The card stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());
         let right = self.edges.1.min(area.right());
-        // Separate text runs keep a right-to-left title from reordering the page fraction.
-        let title = self.title.map(|title| {
-            div()
-                .w((right - left).min(px(520.0 * scale)) * 0.45)
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(div().min_w_0().truncate().child(title))
-                .child(div().flex_none().px(px(6.0 * scale)).child("·"))
-        });
+        let max = ((right - left) * 0.8).min(px(720.0 * scale));
+        let (pad, line) = (px(6.0 * scale), px(tokens::CONTROL_LINE_HEIGHT_SM * scale));
         #[cfg(test)]
         let number =
             super::controls::capture_text("scroll-number", &self.number, self.number.clone(), cx);
         #[cfg(not(test))]
         let number = self.number;
-        let mut strip = div()
-            .size_full()
-            .relative()
-            .overflow_hidden()
+        let mut card = div()
+            .debug_selector(|| "quick-scroll-pill".into())
             .opacity(self.opacity)
+            .min_w(room.width.min(max))
+            .min_h(room.height)
+            .max_w(max)
+            .px(px(14.0 * scale))
+            .py(pad)
+            .rounded(px(tokens::RADIUS_MD * scale))
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(popup_shadows(dark))
+            .text_size(px(tokens::FONT_SIZE_SM * scale))
+            .line_height(line)
+            .text_color(theme.text)
+            .flex()
+            .flex_col()
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(left - area.left())
-                    .w(right - left)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .debug_selector(|| "quick-scroll-pill".into())
-                            .max_w_full()
-                            .min_w_0()
-                            .px(px(14.0 * scale))
-                            .py(px(6.0 * scale))
-                            .rounded_full()
-                            .bg(theme.overlay)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_size(px(tokens::FONT_SIZE_SM * scale))
-                            .text_color(theme.text)
-                            .font_features(tabular)
-                            .whitespace_nowrap()
-                            .flex()
-                            .items_center()
-                            .children(title)
-                            .child(div().min_w_0().truncate().child(number)),
-                    ),
+                    .self_center()
+                    .max_w_full()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                    .child(number),
+            )
+            // A row of its own keeps a right-to-left title from reordering the page fraction.
+            .children(
+                self.title
+                    .map(|title| div().text_center().truncate().child(title)),
             )
             .into_any_element();
-        strip.prepaint_as_root(area.origin, area.size.into(), window, cx);
-        strip
+        *room = card.layout_as_root(AvailableSpace::min_size(), window, cx);
+        // The number's row is in the middle, with and without a title below it.
+        let origin = point(
+            (left + right - room.width) / 2.0,
+            area.center().y - line / 2.0 - pad - px(1.0),
+        );
+        card.prepaint_at(origin, window, cx);
+        card
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, scrollbar, tab::tests::editable_tab, tests::deliver_tiles};
+    use super::super::{Drag, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
     use crate::tiles::TileKey;
@@ -282,7 +281,16 @@ mod tests {
             touch_phase: TouchPhase::Moved,
             ..Default::default()
         };
-        viewer.on_wheel(&event, cx);
+        viewer.hear(&event, cx);
+    }
+
+    /// Fingers come down for the next scroll.
+    fn touch(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        let event = ScrollEvent {
+            touch_phase: TouchPhase::Started,
+            ..Default::default()
+        };
+        viewer.hear(&event, cx);
     }
 
     /// The next frame, after the view moved by `dy`.
@@ -629,7 +637,7 @@ mod tests {
             assert!(!tick(&view, 0.0, cx).waiting);
         }
         // A jump ends the wheel's motion. This is a new one.
-        view.update(cx, |viewer, _| viewer.wheel = Default::default());
+        view.update(cx, touch);
         let mut fast = 0;
         for dy in [300.0, 500.0, 400.0, 200.0, -300.0, -500.0, -600.0] {
             let frame = tick(&view, dy, cx);
@@ -646,7 +654,7 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         view.update(cx, |viewer, cx| {
             book(viewer, 600, &mut 1000, cx);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
         });
         for n in 0..12 {
             cx.executor().advance_clock(TICK);
@@ -705,7 +713,7 @@ mod tests {
                 viewer.zoom = super::super::Zoom::Manual(0.4);
                 viewer.jump(1);
                 // A jump ends the wheel's motion. This is a new one.
-                viewer.wheel = Default::default();
+                touch(viewer, cx);
             });
             let mut pages = Vec::new();
             let mut saw_strip = false;
@@ -2071,7 +2079,7 @@ mod tests {
             doc.text.lost_in_flight();
             viewer.health = Default::default();
             viewer.zoom = super::super::Zoom::Manual(2.0);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             (opened, events_rx)
         });
 

@@ -2,7 +2,7 @@
     <AppModal
         :open="open"
         :title="title"
-        :header-class="{ 'app-updates-dialog-header': systemInstaller }"
+        header-class="app-updates-dialog-header"
         @update:open="handleOpenUpdate"
     >
         <template #description>
@@ -36,17 +36,8 @@
                     @click="handleDefer"
                 />
                 <AppButton
-                    v-if="!systemInstaller"
-                    :label="t('updates.skipAction')"
-                    color="neutral"
-                    variant="ghost"
-                    @click="handleSkip"
-                />
-                <AppButton
                     :label="
-                        available
-                            ? t('updates.downloadAction')
-                            : t(systemInstaller && !webUpdate ? 'updates.systemInstallAction' : 'updates.installAction')
+                        available ? t('updates.downloadAction') : t(webUpdate ? 'updates.installAction' : 'updates.systemInstallAction')
                     "
                     color="primary"
                     @click="available ? handleDownload() : handleInstall()"
@@ -54,7 +45,7 @@
             </template>
             <template v-else>
                 <AppButton
-                    :label="t('settings.close')"
+                    :label="t('common.close')"
                     color="neutral"
                     variant="outline"
                     @click="close"
@@ -65,7 +56,6 @@
 </template>
 
 <script setup lang="ts">
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdatePhase } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
@@ -83,12 +73,10 @@ const emit = defineEmits<{
     'update:open': [open: boolean];
     defer: [];
     download: [];
-    skip: [];
     install: [];
 }>();
 
 const { t } = useTypedI18n();
-const systemInstaller = usesSystemUpdateInstaller();
 
 function handleOpenUpdate(open: boolean) {
     emit('update:open', open);
@@ -96,10 +84,6 @@ function handleOpenUpdate(open: boolean) {
 
 function handleDefer() {
     emit('defer');
-}
-
-function handleSkip() {
-    emit('skip');
 }
 
 function handleDownload() {

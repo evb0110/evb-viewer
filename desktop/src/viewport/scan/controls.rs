@@ -3,6 +3,7 @@
 use super::super::{Viewer, unit::Unit};
 use super::{SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::{Button, ButtonLook};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -30,9 +31,9 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, Hsla, Modifiers,
-    MouseButton, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, canvas, div, font,
-    prelude::*, px, relative, rgba, svg,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Modifiers, MouseButton,
+    Pixels, Role, ScrollHandle, SharedString, Subscription, Window, canvas, div, font, prelude::*,
+    px, relative, svg,
 };
 use serde_json::json;
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -386,7 +387,7 @@ fn output_description_key(mode: OutputMode) -> &'static str {
 
 pub(super) fn short_mode_key(mode: OutputMode) -> &'static str {
     match mode {
-        OutputMode::Auto => "scanCleanup.output.autoShort",
+        OutputMode::Auto => "settings.uiScaleAuto",
         OutputMode::Bw => "scanCleanup.output.bwShort",
         OutputMode::Mixed => "scanCleanup.output.mixedShort",
         OutputMode::Grayscale => "scanCleanup.output.grayscaleShort",
@@ -577,7 +578,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<String> {
         (
             rotation != defaults.page_override_defaults.rotation_degrees,
             item(
-                "scanCleanup.settings.rotation",
+                "annotations.rotation",
                 &fill(
                     strings.text("scanCleanup.settings.rotationDegrees"),
                     &[("value", rotation.to_string())],
@@ -728,7 +729,7 @@ fn format_matched_size_driver_page(page: u32, half: Half, strings: &Strings) -> 
             ],
         ),
         Half::Full => fill(
-            strings.text("scanCleanup.pageSize.driverPage"),
+            strings.text("annotations.onPage"),
             &[("page", page.to_string())],
         ),
     }
@@ -1480,87 +1481,6 @@ fn placement_picker(
     .into_any_element()
 }
 
-/// Renders a standard secondary/outline or soft/ghost full-width panel action button.
-#[allow(clippy::too_many_arguments)]
-fn panel_action_button(
-    id: impl Into<ElementId>,
-    debug_id: Option<&'static str>,
-    label: String,
-    leading_icon: Option<&'static str>,
-    trailing_icon: Option<&'static str>,
-    bg: Hsla,
-    hover_bg: Hsla,
-    fg: Hsla,
-    border: Hsla,
-    disabled: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    theme: &Theme,
-    scale: f32,
-) -> AnyElement {
-    let s = |v: f32| px(v * scale);
-    let mut el = div()
-        .id(id)
-        .when_some(debug_id, |d, selector| {
-            d.debug_selector(move || selector.to_owned())
-        })
-        .role(Role::Button)
-        .aria_label(SharedString::from(label.clone()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .max_w_full()
-        .min_h(s(tokens::CONTROL_HEIGHT_SM))
-        .px(s(tokens::SPACE_6XL))
-        .py(s(tokens::SPACE_SM))
-        .gap(s(tokens::SPACE_SM))
-        .rounded(s(tokens::CONTROL_RADIUS))
-        .when(border != gpui::transparent_black(), |el| {
-            el.border_1().border_color(border)
-        })
-        .bg(bg)
-        .text_color(fg)
-        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .when(disabled, |d| {
-            d.opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-        })
-        .when(!disabled, |d| {
-            d.keyboard_control(*theme)
-                .hover(move |st| st.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(on_click)
-        });
-
-    if let Some(icon) = leading_icon {
-        el = el.child(
-            svg()
-                .path(icon)
-                .size(s(tokens::CONTROL_ICON_SM))
-                .flex_none()
-                .text_color(fg),
-        );
-    }
-    el = el.child(
-        div()
-            .min_w_0()
-            .whitespace_normal()
-            .text_center()
-            .child(label),
-    );
-    if let Some(icon) = trailing_icon {
-        el = el.child(
-            svg()
-                .path(icon)
-                .size(s(tokens::ICON_SIZE_XS))
-                .flex_none()
-                .text_color(fg),
-        );
-    }
-    panel::control(el).into_any_element()
-}
-
 fn show_reading_order(options: &Options, pages: &[PageRecord], total: u32) -> bool {
     let defaults = &options.page_override_defaults;
     options.layout_mode == LayoutMode::ForceTwoPage
@@ -1621,7 +1541,7 @@ fn diagnostic_groups(
         DiagnosticGroup {
             heading: "scanCleanup.pages.diagnostics.geometry",
             rows: vec![(
-                "scanCleanup.pages.diagnostics.layout",
+                "scanCleanup.groups.layout",
                 fill(
                     strings.text("scanCleanup.pages.diagnostics.layoutValue"),
                     &[
@@ -2316,7 +2236,6 @@ impl Viewer {
     pub(super) fn scan_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let handles = self.ensure_scan_controls_ui(cx);
         let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
         let s = |v: f32| px(v * scale);
@@ -2347,7 +2266,7 @@ impl Viewer {
                     .into_any_element()
             }
             SettingsTab::Document => {
-                self.scan_document_tab(&options, &handles, &strings, theme, dark, scale, cx)
+                self.scan_document_tab(&options, &handles, &strings, theme, scale, cx)
             }
             SettingsTab::Page => self.scan_page_tab(&options, &handles, &strings, theme, scale, cx),
         };
@@ -2368,8 +2287,6 @@ impl Viewer {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&handles.scroll)
             .child(
                 column
                     .element()
@@ -2378,21 +2295,18 @@ impl Viewer {
                     .pb(s(tokens::SPACE_10XL))
                     .child(body_content),
             );
-        let scroll_body = crate::ui::vertical_scrollbar(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(scroll_body),
-            &handles.scroll,
-        );
+        let scroll_body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(crate::ui::scroll_area(scroll_body, &handles.scroll));
 
         div()
             .id("scan-settings")
             .debug_selector(|| "scan-settings".into())
             .role(Role::Region)
-            .aria_label(SharedString::from(text(cx, "scanCleanup.settings.title")))
+            .aria_label(SharedString::from(text(cx, "toolbar.settings")))
             .flex()
             .flex_col()
             .bg(theme.chrome)
@@ -2545,7 +2459,7 @@ impl Viewer {
                     t("common.increment"),
                     cx,
                 )
-                .unit_suffix(t("scanCleanup.margins.unit")),
+                .unit_suffix(t("crop.unitMillimeters")),
             )
         };
         let block = if linked {
@@ -2579,7 +2493,6 @@ impl Viewer {
         handles: &ControlsHandles,
         strings: &Strings,
         theme: &Theme,
-        dark: bool,
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2588,7 +2501,6 @@ impl Viewer {
         let dec_label = t("common.decrement");
         let inc_label = t("common.increment");
         let lossless = options.preserve_original_quality;
-        let palette = crate::ui::contrast::palette(dark);
 
         let preview_records = self.scan_preview_records(cx);
         let pages = preview_records
@@ -2637,7 +2549,7 @@ impl Viewer {
 
         let info_pop = handles.output_info_popover.clone();
         let notice = t("scanCleanup.imageOnly");
-        let details = t("scanCleanup.details");
+        let details = t("activity.details");
         let tip = t("scanCleanup.rasterNotice");
         let output_details_trigger = div()
             .id("scan-output-details-btn")
@@ -2726,7 +2638,7 @@ impl Viewer {
                     popover(
                         &handles.output_info_popover,
                         "scan-output-info-popover",
-                        t("scanCleanup.details"),
+                        t("activity.details"),
                         output_details_trigger,
                         output_info_body,
                         cx,
@@ -2767,7 +2679,7 @@ impl Viewer {
             .collect();
         let doc_rotation_control = SegmentedControl::new(
             "scan-doc-rotation",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             doc_rotation_options,
             doc_rotation,
         )
@@ -2787,7 +2699,7 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .whitespace_normal()
-                .child(t("scanCleanup.settings.rotation"))
+                .child(t("annotations.rotation"))
                 .into_any_element(),
             div()
                 .id("scan-doc-rotation-control")
@@ -3273,23 +3185,17 @@ impl Viewer {
                 let pop_confirm = handles.reset_doc_popover.clone();
                 let viewer_reset = cx.entity();
 
-                let reset_trigger = panel_action_button(
+                let reset_trigger = Button::quiet(
                     "scan-doc-reset-btn",
-                    Some("scan-doc-reset-btn"),
                     t("scanCleanup.settingsBadges.reset"),
-                    Some("ph:arrow-u-up-left"),
-                    None,
-                    theme.chrome,
-                    theme.raised.hover,
-                    theme.text,
-                    gpui::transparent_black(),
-                    wait.is_some(),
-                    move |_, window, cx| {
-                        pop_reset.update(cx, |p, cx| p.toggle(window, cx));
-                    },
-                    theme,
+                    *theme,
                     scale,
-                );
+                )
+                .icon("ph:arrow-u-up-left")
+                .disabled(wait.is_some())
+                .on_click(move |_, window, cx| {
+                    pop_reset.update(cx, |p, cx| p.toggle(window, cx));
+                });
 
                 let reset_confirm_body = div()
                     .flex()
@@ -3332,59 +3238,30 @@ impl Viewer {
                             .justify_end()
                             .gap(s(tokens::SPACE_SM))
                             .child(
-                                div()
-                                    .id("scan-doc-reset-cancel")
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(t("common.cancel")))
-                                    .px(s(tokens::SPACE_6XL))
-                                    .py(s(tokens::SPACE_SM))
-                                    .rounded(s(tokens::CONTROL_RADIUS))
-                                    .border_1()
-                                    .border_color(gpui::transparent_black())
-                                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .keyboard_control(*theme)
-                                    .control_states(theme.raised, false)
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        pop_cancel.update(cx, |p, cx| p.close(true, window, cx));
-                                    })
-                                    .child(t("common.cancel")),
+                                Button::quiet(
+                                    "scan-doc-reset-cancel",
+                                    t("common.cancel"),
+                                    *theme,
+                                    scale,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    pop_cancel.update(cx, |p, cx| p.close(true, window, cx));
+                                }),
                             )
                             .child(
-                                div()
-                                    .id("scan-doc-reset-confirm")
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(t(
-                                        "scanCleanup.pages.resetAction",
-                                    )))
-                                    .px(s(tokens::SPACE_6XL))
-                                    .py(s(tokens::SPACE_SM))
-                                    .rounded(s(tokens::CONTROL_RADIUS))
-                                    .border_1()
-                                    .border_color(theme.error)
-                                    .bg(theme.error)
-                                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgba(palette.text_inverted))
-                                    .keyboard_control(*theme)
-                                    .hover({
-                                        let err_hover = theme.error.opacity(0.88);
-                                        move |st| st.bg(err_hover)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        viewer_reset.update(cx, |viewer, cx| {
-                                            viewer.scan_edit(|o| *o = Options::default(), cx);
-                                        });
-                                        pop_confirm.update(cx, |p, cx| p.close(true, window, cx));
-                                    })
-                                    .child(t("scanCleanup.pages.resetAction")),
+                                Button::new(
+                                    ButtonLook::Danger,
+                                    "scan-doc-reset-confirm",
+                                    t("textReview.reset"),
+                                    *theme,
+                                    scale,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    viewer_reset.update(cx, |viewer, cx| {
+                                        viewer.scan_edit(|o| *o = Options::default(), cx);
+                                    });
+                                    pop_confirm.update(cx, |p, cx| p.close(true, window, cx));
+                                }),
                             ),
                     );
 
@@ -3393,7 +3270,7 @@ impl Viewer {
                         &handles.reset_doc_popover,
                         "scan-doc-reset-popover",
                         t("scanCleanup.settings.resetDocument.confirm"),
-                        reset_trigger,
+                        panel::control(reset_trigger),
                         reset_confirm_body,
                         cx,
                     )
@@ -3453,18 +3330,15 @@ impl Viewer {
             .gap(s(tokens::SPACE_10XL));
         if current_size.is_some() {
             let entity = cx.entity();
-            root = root.child(panel_action_button(
-                "scan-keep-size",
-                None,
-                t("scanCleanup.pages.keepThisSize"),
-                None,
-                None,
-                theme.raised.on,
-                theme.raised.on_hover,
-                theme.primary,
-                gpui::transparent_black(),
-                run_active,
-                move |_, _, cx| {
+            root = root.child(panel::control(
+                Button::outline(
+                    "scan-keep-size",
+                    t("scanCleanup.pages.keepThisSize"),
+                    *theme,
+                    scale,
+                )
+                .disabled(run_active)
+                .on_click(move |_, _, cx| {
                     entity.update(cx, |v, cx| {
                         if let Some(shared) = v.shared().cloned() {
                             shared.update(cx, |document, cx| {
@@ -3477,9 +3351,7 @@ impl Viewer {
                             });
                         }
                     })
-                },
-                theme,
-                scale,
+                }),
             ));
         }
 
@@ -3665,7 +3537,7 @@ impl Viewer {
             .collect();
         let page_rotation_label = setting_label(
             "scan-page-rotation",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             false,
             rotation_overridden,
             false,
@@ -3683,7 +3555,7 @@ impl Viewer {
         );
         let page_rotation_seg = SegmentedControl::new(
             "scan-page-rotation-seg",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             rotation_options,
             rotation_selected,
         )
@@ -4031,28 +3903,27 @@ impl Viewer {
         // single page still selected in the list. The top bar handles larger selections.
         if let &[target] = selected_pages.as_slice() {
             let viewer_clean = cx.entity();
-            advanced.push(panel_action_button(
-                "scan-page-cleanup",
-                Some("scan-cleanuppage"),
-                fill(
-                    strings.text("scanCleanup.cleanUpPage"),
-                    &[("page", target.to_string())],
-                ),
-                Some("ph:play"),
-                None,
-                theme.raised.on,
-                theme.raised.on_hover,
-                theme.primary,
-                gpui::transparent_black(),
-                run_active || self.scan_loading(cx) || options.page(target).excluded,
-                move |_, _, cx| {
-                    viewer_clean.update(cx, |viewer, cx| {
-                        viewer.scan_start_run(Some(vec![target]), cx);
-                    });
-                },
-                theme,
-                scale,
-            ));
+            advanced.push(
+                panel::control(
+                    Button::outline(
+                        "scan-page-cleanup",
+                        fill(
+                            strings.text("scanCleanup.cleanUpPage"),
+                            &[("page", target.to_string())],
+                        ),
+                        *theme,
+                        scale,
+                    )
+                    .icon("ph:play")
+                    .disabled(run_active || self.scan_loading(cx) || options.page(target).excluded)
+                    .on_click(move |_, _, cx| {
+                        viewer_clean.update(cx, |viewer, cx| {
+                            viewer.scan_start_run(Some(vec![target]), cx);
+                        });
+                    }),
+                )
+                .into_any_element(),
+            );
         }
         if !advanced.is_empty() {
             root = root.child(
@@ -4167,7 +4038,7 @@ impl Viewer {
         let viewer_tech = cx.entity();
         let mut disclosure = Disclosure::new(
             "scan-page-technical-details",
-            t("scanCleanup.pages.technicalDetails"),
+            t("errors.runtime.details"),
             self.scan.technical_details_open,
             move |open, _, cx| {
                 viewer_tech.update(cx, |viewer, cx| {
@@ -5320,7 +5191,7 @@ mod tests {
             let name = format!(
                 "{} {}",
                 strings.text("scanCleanup.imageOnly"),
-                strings.text("scanCleanup.details")
+                strings.text("activity.details")
             );
             let nodes = crate::ui::a11y_nodes(window);
             assert_eq!(
@@ -5443,7 +5314,7 @@ mod tests {
                 };
                 let rotation = needed(
                     cx,
-                    "scanCleanup.settings.rotation",
+                    "annotations.rotation",
                     tokens::TEXT_SIZE_SECONDARY,
                     FontWeight::MEDIUM,
                 );

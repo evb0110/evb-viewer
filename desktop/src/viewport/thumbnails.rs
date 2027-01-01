@@ -12,12 +12,13 @@ use super::{
     stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{self, TooltipExt as _, tokens},
+    ui::{self, TooltipExt as _, scrollbar::Press, tokens},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
@@ -30,15 +31,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn rail_inset(window: &Window) -> Pixels {
+    window.rem_size() * 0.5
+}
+
 /// Rail content padding at top and bottom of the page list.
 const RAIL_PADDING: f32 = 8.0;
 /// Left inset inside the rail bounds before each page card.
 const RAIL_INSET_LEFT: f32 = 5.0;
-/// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
-pub(super) const SCROLLBAR_WIDTH: f32 = 14.0;
 /// Right inset inside the rail bounds, keeping cards clear of the scrollbar hit zone so
 /// scrollbar visibility never shifts card sizes.
-const RAIL_INSET_RIGHT: f32 = SCROLLBAR_WIDTH + 5.0;
+const RAIL_INSET_RIGHT: f32 = ui::Scrollbar::width() + 5.0;
 /// Leave a gap between cards for the insertion bar.
 pub(super) const ROW_GAP: f32 = 8.0;
 /// Minimum card height (at 1x UI scale).
@@ -49,7 +52,6 @@ const CHECKBOX_TARGET_SIZE: f32 = 32.0;
 const CHECKBOX_BOX_SIZE: f32 = 16.0;
 /// Thickness of the drop bar showing where dragged pages land.
 const DROP_BAR_THICKNESS: f32 = 3.0;
-const MIN_THUMB: f64 = 24.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
 const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
@@ -236,7 +238,7 @@ pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
 pub(super) struct ResizeAnchor {
     pub(super) row: usize,
     offset: ResizeOffset,
-    pub(super) at: (f32, usize),
+    pub(super) at: (f64, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -260,17 +262,17 @@ impl ResizeAnchor {
         Self {
             row,
             offset,
-            at: (f32::NAN, page),
+            at: (f64::NAN, page),
         }
     }
 
-    pub(super) fn scroll_for(&mut self, top: f64, row_h: f64, view_h: f64, content_h: f64) -> f32 {
+    pub(super) fn scroll_for(&mut self, top: f64, row_h: f64, view_h: f64, content_h: f64) -> f64 {
         let rel = match self.offset {
             ResizeOffset::Above(f) => f * row_h,
             ResizeOffset::Spare(share) => share * (view_h - row_h).max(0.0),
             ResizeOffset::Below(vis) => (view_h - vis * row_h).max(0.0),
         };
-        self.at.0 = (top - rel).clamp(0.0, (content_h - view_h).max(0.0)) as f32;
+        self.at.0 = (top - rel).clamp(0.0, (content_h - view_h).max(0.0));
         self.at.0
     }
 }
@@ -320,45 +322,6 @@ pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -
         AUTO_SCROLL_STEP_PX
     } else {
         0.0
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct RailBar {
-    viewport: f64,
-    pub(super) range: f64,
-    pub(super) top: f64,
-    pub(super) length: f64,
-}
-
-impl RailBar {
-    pub(super) fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
-        if content <= viewport || viewport <= MIN_THUMB {
-            return None;
-        }
-        let range = content - viewport;
-        let length = (viewport * viewport / content).max(MIN_THUMB);
-        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
-        Some(Self {
-            viewport,
-            range,
-            top,
-            length,
-        })
-    }
-
-    pub(super) fn scroll_at(&self, y: f64, grab: f64) -> f64 {
-        ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
-    }
-
-    pub(super) fn page_delta(&self, y: f64) -> f64 {
-        if y < self.top {
-            -self.viewport
-        } else if y >= self.top + self.length {
-            self.viewport
-        } else {
-            0.0
-        }
     }
 }
 
@@ -506,7 +469,7 @@ struct RailLayoutKey {
 #[derive(Default)]
 pub(super) struct Rail {
     /// Scroll offset of the rail, logical pixels.
-    scroll: f32,
+    scroll: f64,
     /// The page the rail last followed into view.
     followed: usize,
     /// Whether the last layout had the selection footer below the rail.
@@ -515,7 +478,7 @@ pub(super) struct Rail {
     /// The page just ticked, kept in view if the appearing footer would cover it.
     ticked: Option<usize>,
     /// How far past its end the list may stay scrolled, so that a leaving footer moves no row.
-    held: f32,
+    held: f64,
     /// Manual rail interaction cooldown deadline (700 ms, SB-T6).
     manual_cooldown_until: Option<Instant>,
     /// Programmatic auto-follow scroll guard deadline (160 ms, SB-T6).
@@ -547,7 +510,7 @@ pub(super) struct Rail {
     /// One-shot timer waking the rail once A1 wheel motion quiets after a fast viewport fling.
     follow_settle_task: Option<Task<()>>,
     /// Active drag on the rail scrollbar thumb (grab offset inside thumb, SB-T8).
-    thumb_drag: Option<f64>,
+    pub(super) grip: Option<ui::scrollbar::Grip>,
     /// The press that ended a drag also ends in a click: that click does nothing.
     dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
@@ -599,23 +562,13 @@ impl Rail {
             .collect()
     }
 
-    pub(super) fn scroll_top(&self) -> f32 {
+    pub(super) fn scroll_top(&self) -> f64 {
         self.scroll
     }
 
     pub(super) fn dropping_slot(&self) -> Option<u32> {
         self.drag_pointer
             .map(|pointer| self.drop_target(pointer).slot)
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_thumb_drag_for_test(&mut self, grab: Option<f64>) {
-        self.thumb_drag = grab;
-    }
-
-    #[cfg(test)]
-    pub(super) fn thumb_drag_for_test(&self) -> Option<f64> {
-        self.thumb_drag
     }
 
     pub(super) fn blank_rows(&self) -> usize {
@@ -634,7 +587,7 @@ impl Rail {
         self.wanted_overscan.clear();
         self.finish_reorder();
         self.follow_settle_task = None;
-        self.thumb_drag = None;
+        self.grip = None;
         self.reveal.reset();
         self.stretched.clear();
     }
@@ -651,7 +604,7 @@ impl Rail {
 
     /// Ends a held reorder or scrollbar drag; no page moves.
     pub(super) fn cancel_drag(&mut self) {
-        self.thumb_drag = None;
+        self.grip = None;
         self.finish_reorder();
     }
 
@@ -693,13 +646,13 @@ impl Rail {
         else {
             return;
         };
-        let top = self.row_top(index) - f64::from(self.scroll);
+        let top = self.row_top(index) - self.scroll;
         // A page that was out of sight before stays where it is.
         if top >= full_height {
             return;
         }
         let covered = top + self.layout.row_h - f64::from(height);
-        self.scroll += covered.min(top).max(0.0) as f32;
+        self.scroll += covered.min(top).max(0.0);
     }
 
     fn stride(&self) -> f64 {
@@ -718,12 +671,12 @@ impl Rail {
             .max(1)
     }
 
-    fn bar(&self) -> Option<RailBar> {
+    fn bar(&self) -> Option<ui::Scrollbar> {
         let shown = self.shown?;
-        RailBar::new(
-            f64::from(f32::from(shown.size.height)),
-            self.content_height,
-            f64::from(self.scroll),
+        ui::Scrollbar::vertical(
+            shown,
+            self.content_height - f64::from(shown.size.height),
+            self.scroll,
         )
     }
 
@@ -733,8 +686,8 @@ impl Rail {
         let height = self
             .shown
             .map_or(0., |b| f64::from(f32::from(b.size.height)));
-        let limit = (self.content_height - height).max(f64::from(self.held));
-        let scroll = f64::from(self.scroll).clamp(0., limit);
+        let limit = (self.content_height - height).max(self.held);
+        let scroll = self.scroll.clamp(0., limit);
         let local = pointer - self.origin;
         let y = f64::from(f32::from(local.y)) + scroll - f64::from(RAIL_PADDING);
         let thickness = f64::from(DROP_BAR_THICKNESS);
@@ -774,7 +727,7 @@ impl Viewer {
     /// 100 px/notch on Windows, pixel deltas unchanged).
     fn scroll_rail_wheel(&mut self, delta: gpui::ScrollDelta, cx: &gpui::App) {
         let delta = super::wheel::pixel_delta(delta);
-        self.rail.scroll -= f32::from(delta.y);
+        self.rail.scroll -= f64::from(delta.y);
         self.rail
             .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
@@ -845,7 +798,7 @@ impl Viewer {
                     && old_height > 0.0
             })
             .map(|_| {
-                let scroll = f64::from(self.rail.scroll);
+                let scroll = self.rail.scroll;
                 let current = self.page.saturating_sub(1).min(count - 1);
                 let top = self.rail.row_top(current) - scroll;
                 if top < height && top + old_height > 0.0 {
@@ -956,6 +909,55 @@ impl Viewer {
             })
     }
 
+    /// A closed list asks for its first screen as ordinary, expendable overscan.
+    pub(super) fn warm_closed_rail(&mut self, window: &Window, cx: &gpui::App) {
+        self.rail.wanted_overscan.clear();
+        if self.rested && self.warming_rail() && self.can_schedule_preview_warm(cx) {
+            self.plan_first_screen(window, cx);
+        }
+    }
+
+    fn plan_first_screen(&mut self, window: &Window, cx: &gpui::App) {
+        if self
+            .engine_asks(cx)
+            .idle
+            .is_none_or(|idle| idle < crate::preview_cache::SIDEBAR_PREWARM_DELAY)
+        {
+            return;
+        }
+        let width = f64::from(f32::from(
+            self.sidebar_place(self.pane, 1, window, cx).width - rail_inset(window) * 2.,
+        ));
+        let height = f64::from(f32::from(self.pane.height));
+        let scale = cx.global::<Settings>().active.scale();
+        let layout = RowLayout::compute(width, height, self.sample_rail_aspect_ratio(), scale);
+        let bucket = raster_width_bucket(layout.slot_thumb_w, f64::from(self.scale_factor));
+        let rail = Rail {
+            layout,
+            page_count: self.pages().len(),
+            ..Rail::default()
+        };
+        let mut top = self.rail.scroll;
+        if self.rail.followed != self.page {
+            let content =
+                rail.row_top(rail.page_count - 1) + layout.row_h + f64::from(RAIL_PADDING);
+            top = resolve_reveal_scroll_top(
+                top,
+                height,
+                content,
+                rail.row_top(self.page - 1),
+                layout.row_h,
+            )
+            .unwrap_or(top);
+        }
+        let mut keys: Vec<_> = rail
+            .range_for_band(top, top + height)
+            .filter_map(|index| self.thumbnail_key_for(index, bucket))
+            .collect();
+        keys.sort_by_key(|key| key.page as usize != self.page);
+        self.rail.wanted_overscan = keys;
+    }
+
     /// Lays out the virtualized single-column page list in `bounds` with tier-derived
     /// virtual and render overscan, reading-order demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
@@ -1027,15 +1029,15 @@ impl Viewer {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
-                        f64::from(self.rail.scroll),
+                        self.rail.scroll,
                         visible,
                         content,
                         self.rail.row_top(page_idx),
                         layout.row_h,
                     )
-                    && (next_scroll as f32 - self.rail.scroll).abs() > 0.5
+                    && (next_scroll - self.rail.scroll).abs() > 0.5
                 {
-                    self.rail.scroll = next_scroll as f32;
+                    self.rail.scroll = next_scroll;
                     self.rail.programmatic_guard_until = Some(now + PROGRAMMATIC_SCROLL_GUARD);
                     self.rested = false;
                 }
@@ -1050,14 +1052,14 @@ impl Viewer {
             self.rail.follow_settle_task = None;
         }
 
-        let max_scroll = (content - visible).max(0.0) as f32;
+        let max_scroll = (content - visible).max(0.0);
         self.rail.scroll = self.rail.scroll.clamp(0.0, max_scroll.max(self.rail.held));
         self.rail.held = if self.rail.scroll > max_scroll {
             self.rail.scroll
         } else {
             0.0
         };
-        let scroll = f64::from(self.rail.scroll);
+        let scroll = self.rail.scroll;
         let total_h = layout.row_h;
         let slot_w = layout.slot_thumb_w;
         let slot_h = layout.slot_thumb_h;
@@ -1328,8 +1330,8 @@ impl Viewer {
             return false;
         }
         let visible = f64::from(f32::from(shown.size.height));
-        let max_scroll = (self.rail.content_height - visible).max(0.0) as f32;
-        self.rail.scroll = (self.rail.scroll + step).clamp(0.0, max_scroll);
+        let max_scroll = (self.rail.content_height - visible).max(0.0);
+        self.rail.scroll = (self.rail.scroll + f64::from(step)).clamp(0.0, max_scroll);
         self.rail
             .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
@@ -1557,21 +1559,13 @@ impl Viewer {
                                 .child(selected_label),
                         )
                         .child(
-                            div()
-                                .id("page-selection-deselect")
-                                .role(Role::Button)
-                                .aria_label(deselect_label.clone())
-                                .flex()
-                                .items_center()
-                                .min_h(px(32.0 * scale))
-                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
-                                .text_color(theme.primary)
+                            Button::quiet("page-selection-deselect", deselect_label, theme, scale)
+                                .small()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                                     viewer.rail.selection.clear();
                                     viewer.rested = false;
                                     cx.notify();
-                                }))
-                                .child(deselect_label),
+                                })),
                         ),
                 )
                 .child(
@@ -1690,7 +1684,7 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
+    pub(crate) fn rail_scroll_for_test(&self) -> f64 {
         self.rail.scroll
     }
 
@@ -2124,42 +2118,32 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
-                    let Some(shown) = viewer.rail.shown else {
+                    let Some(bar) = viewer.rail.bar().filter(|bar| bar.hit(event.position)) else {
                         return;
                     };
-                    if f32::from(event.position.x)
-                        < f32::from(shown.right()) - SCROLLBAR_WIDTH - 2.0
-                    {
-                        return;
-                    }
-                    let Some(bar) = viewer.rail.bar() else {
-                        return;
-                    };
-                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
-                    let delta = bar.page_delta(y);
                     viewer
                         .rail
                         .note_manual_interaction(cx.background_executor().now());
-                    if delta == 0.0 {
-                        viewer.rail.thumb_drag = Some(y - bar.top);
-                    } else {
-                        viewer.rail.scroll =
-                            (f64::from(viewer.rail.scroll) + delta).clamp(0.0, bar.range) as f32;
-                        viewer.rested = false;
+                    match bar.press(event.position) {
+                        Press::Thumb(grip) => viewer.rail.grip = Some(grip),
+                        Press::Page(to) => {
+                            viewer.rail.scroll = to;
+                            viewer.rested = false;
+                        }
                     }
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                if let Some(grab) = viewer.rail.thumb_drag {
+                if let Some(grab) = viewer.rail.grip {
                     if !event.dragging() {
-                        viewer.rail.thumb_drag = None;
+                        viewer.rail.grip = None;
+                        cx.notify();
                         return;
                     }
-                    if let (Some(shown), Some(bar)) = (viewer.rail.shown, viewer.rail.bar()) {
-                        let y = f64::from(f32::from(event.position.y - shown.origin.y));
-                        viewer.rail.scroll = bar.scroll_at(y, grab) as f32;
+                    if let Some(bar) = viewer.rail.bar() {
+                        viewer.rail.scroll = bar.drag(event.position, grab);
                         viewer
                             .rail
                             .note_manual_interaction(cx.background_executor().now());
@@ -2190,7 +2174,8 @@ impl Viewer {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, window, cx| {
-                    if viewer.rail.thumb_drag.take().is_some() {
+                    if viewer.rail.grip.take().is_some() {
+                        cx.notify();
                         return;
                     }
                     let Some((page, slot)) = viewer.rail.finish_reorder() else {
@@ -2205,7 +2190,7 @@ impl Viewer {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.rail.finish_reorder().is_some() {
+                    if viewer.rail.grip.take().is_some() || viewer.rail.finish_reorder().is_some() {
                         cx.notify();
                     }
                 }),
@@ -2252,7 +2237,7 @@ impl Viewer {
                             (rows_layer(rows, bounds, window, cx), fading)
                         }
                     },
-                    move |bounds, (mut rows, fading), window, cx| {
+                    move |_, (mut rows, fading), window, cx| {
                         let now = Instant::now();
                         let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
                             let Some(document) = &viewer.document else {
@@ -2388,22 +2373,9 @@ impl Viewer {
                                 ));
                             }
                         }
-                        // SB-T8: paint the rail vertical scrollbar on the right edge.
                         if let Some(bar) = viewer.rail.bar() {
-                            let origin = point(bounds.right() - px(SCROLLBAR_WIDTH), bounds.top());
-                            let track =
-                                Bounds::new(origin, size(px(SCROLLBAR_WIDTH), bounds.size.height));
-                            let thumb = Bounds::new(
-                                origin + point(px(2.0), px(bar.top as f32)),
-                                size(px(SCROLLBAR_WIDTH - 4.0), px(bar.length as f32)),
-                            );
-                            let color = if viewer.rail.thumb_drag.is_some() {
-                                theme.primary
-                            } else {
-                                theme.muted.opacity(0.65)
-                            };
-                            window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
-                            window.paint_quad(fill(thumb, color).corner_radii(px(3.0)));
+                            let held = viewer.rail.grip.is_some();
+                            bar.paint(held, &theme, window.scale_factor(), window);
                         }
                         let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
                         for mut picture in fading {
@@ -2434,7 +2406,14 @@ impl Viewer {
                 .min_h_0()
                 .w_full()
                 .child(measure_slot)
-                .child(div().flex().flex_col().flex_1().px_2().child(rail))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .px(rail_inset(window))
+                        .child(rail),
+                )
                 .children(selection_bar)
                 .into_any_element(),
         )
@@ -2461,24 +2440,6 @@ pub(super) fn rows_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rail_thumb_drag_and_page_clicks_keep_their_geometry() {
-        let bar = RailBar::new(100., 400., 150.).unwrap();
-        assert_eq!(
-            (
-                bar.top,
-                bar.length,
-                bar.scroll_at(0., 5.),
-                bar.scroll_at(100., 5.),
-                bar.page_delta(0.),
-                bar.page_delta(50.),
-                bar.page_delta(100.)
-            ),
-            (37.5, 25., 0., 300., -100., 0., 100.),
-        );
-        assert!(RailBar::new(24., 99., 0.).is_none());
-    }
 
     #[test]
     fn row_layout_grows_with_width_and_caps_at_visible_height() {
@@ -2632,7 +2593,7 @@ mod tests {
             let top500 = viewer.rail.row_top(499);
             let h500 = viewer.rail.layout.row_h;
             let mid500 = top500 + h500 / 2.0;
-            let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
+            let rail_mid = viewer.rail.scroll + 300.0;
             assert!(
                 (mid500 - rail_mid).abs() < 4.0,
                 "distant page 500 should be centred in rail (page mid {mid500}, rail mid {rail_mid})"
@@ -3032,7 +2993,7 @@ mod tests {
 
             // Below the dock threshold the overlay fits thumbnails the same way.
             viewer.set_pane(size(px(500.), px(700.)));
-            assert!(super::super::tab::sidebar_is_overlay(500.0));
+            assert!(super::super::tab::sidebar_is_overlay(500.0, 1));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let aspect = viewer.sample_rail_aspect_ratio();
             let expected = RowLayout::compute(392.0, 600.0, aspect, 1.0).slot_thumb_w as f32;
@@ -3214,12 +3175,12 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::ScrollDelta;
-        let expected_notch: f32 = if cfg!(target_os = "linux") {
+        let expected_notch: f64 = if cfg!(target_os = "linux") {
             120.0
         } else if cfg!(windows) {
             100.0
         } else {
-            super::super::LINE * 3.0
+            f64::from(super::super::LINE) * 3.0
         };
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.rail.scroll = 0.0;
@@ -3680,7 +3641,7 @@ mod tests {
     #[gpui::test]
     fn rail_opening_at_rest_with_preview_cache_reveals_in_one_step(cx: &mut gpui::TestAppContext) {
         use crate::layout::PageBox;
-        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             let page = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -3700,8 +3661,29 @@ mod tests {
                 doc.preview_cached_jpegs.insert(p, Arc::clone(&jpeg));
             }
 
-            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            cx.global_mut::<Settings>().active.sidebar_width = 272.;
+            viewer.set_pane(size(px(1400.), px(900.)));
+            viewer.scale_factor = 2.;
+            viewer.sides.start(false, false);
+            viewer.rested = true;
+            viewer.backdate_last_input_for_test(Duration::from_millis(400));
+            viewer.plan_first_screen(window, cx);
+            assert!(viewer.rail.wanted_overscan.is_empty());
+            viewer.backdate_last_input_for_test(Duration::from_millis(600));
+            viewer.plan_first_screen(window, cx);
+            let sent = deliver_rail(viewer, 12);
+            let rail_bounds = Bounds::new(point(px(8.), px(100.)), size(px(256.), px(900.)));
             viewer.prepare_rail(rail_bounds, 2.0, cx);
+            assert_eq!(sent, viewer.rail.wanted_visible);
+            assert!(
+                viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter(|i| i.visible)
+                    .all(|item| raster_shown(viewer, item) as f32
+                        >= f32::from(item.bounds.size.width) * 2.)
+            );
 
             let doc = viewer.document.as_ref().unwrap();
             let visible_ready: Vec<(usize, bool)> = viewer
@@ -3834,7 +3816,7 @@ mod tests {
                 view.update(cx, |viewer, _| {
                     viewer.rail.selection.clear();
                     viewer.rail.held = 0.0;
-                    viewer.rail.scroll = f32::MAX;
+                    viewer.rail.scroll = f64::MAX;
                 });
             });
             settle(cx);
@@ -3879,7 +3861,7 @@ mod tests {
                     window.focus(&focus, cx);
                     assert_eq!(viewer.page, 10);
                     viewer.rail.held = 0.0;
-                    viewer.rail.scroll = f32::MAX;
+                    viewer.rail.scroll = f64::MAX;
                     cx.notify();
                 });
             });
@@ -4387,7 +4369,7 @@ mod tests {
             doc.pages_generation += 1;
             let bounds = |width| Bounds::new(point(px(10.), px(20.)), size(px(width), px(600.)));
             viewer.prepare_rail(bounds(146.), 1., cx);
-            viewer.rail.scroll = (viewer.rail.row_top(599) - 12.) as f32;
+            viewer.rail.scroll = viewer.rail.row_top(599) - 12.;
             let start_share = 12.0 / (600.0 - viewer.rail.layout.row_h as f32).max(1.0);
             let mut prev_pic_w = 0.0f32;
             for width in (146..=800).step_by(4) {
@@ -4665,7 +4647,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let shown_h = f64::from(f32::from(viewer.rail.shown.unwrap().size.height));
                 let target_top = (shown_h - viewer.rail.layout.row_h - 18.0).max(0.0);
-                viewer.rail.scroll = (viewer.rail.row_top(19) - target_top).max(0.0) as f32;
+                viewer.rail.scroll = (viewer.rail.row_top(19) - target_top).max(0.0);
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -4780,7 +4762,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let shown_h = f64::from(f32::from(viewer.rail.shown.unwrap().size.height));
-                viewer.rail.scroll = (viewer.rail.row_top(49) - (shown_h * 0.55)).max(0.0) as f32;
+                viewer.rail.scroll = (viewer.rail.row_top(49) - (shown_h * 0.55)).max(0.0);
                 viewer
                     .rail
                     .note_manual_interaction(cx.background_executor().now());

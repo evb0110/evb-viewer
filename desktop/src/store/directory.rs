@@ -25,7 +25,7 @@ use super::manifest::{
 };
 use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
-use super::{Store, StoreError, drill, fsio, gate, publication, reach, witness};
+use super::{Store, StoreError, drill, fsio, gate, guard, publication, reach, witness};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -1718,9 +1718,10 @@ impl DocumentDirectory {
                     }
                     _ => target,
                 };
-                self.check_reserved_target(target)?;
-                creates = self.names_unproved_original(target);
-                Some(fsio::resolve_destination(target)?)
+                let target = fsio::resolve_destination(target)?;
+                self.check_reserved_target(&target)?;
+                creates = self.names_unproved_original(&target);
+                Some(target)
             }
             None if self.protected.is_some() => return Ok(SaveResult::NeedsSaveAs),
             None => None,
@@ -1909,20 +1910,21 @@ impl DocumentDirectory {
 
     /// `isAllowedOriginalSavePath` and the signed-original policy of `documentSave.service.ts`.
     fn check_reserved_target(&self, target: &Path) -> Result<(), StoreError> {
-        let resolved_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
-        let resolved_target = target
-            .parent()
-            .and_then(|parent| std::fs::canonicalize(parent).ok())
-            .unwrap_or_else(|| target.to_path_buf());
-        if resolved_target.to_str().is_none() {
+        if target.to_str().is_none() {
             return Err(StoreError::Invalid(
                 "Choose a folder with a valid Unicode path".into(),
             ));
         }
-        if resolved_target.starts_with(&resolved_root) {
-            return Err(StoreError::ReservedTarget(
-                "cannot save into the application's own store".into(),
-            ));
+        match guard::reserved_for_output(target, &self.root) {
+            Ok(false) => {}
+            // Unlike export, Save As may write back to the open whiteboard.
+            Err(error) if guard::is_whiteboard_refusal(&error) && self.is_destination(target) => {}
+            Err(error) => return Err(StoreError::ReservedTarget(error.to_string())),
+            Ok(true) => {
+                return Err(StoreError::ReservedTarget(
+                    "cannot save into the application's own state".into(),
+                ));
+            }
         }
         if self.names_unproved_original(target) {
             return match fsio::entry(target) {
@@ -3037,10 +3039,10 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
 fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -> io::Result<()> {
     let mut source = File::open(from)?.take(length);
     let mut buffer = vec![0; COPY_BYTES];
-    loop {
+    while source.limit() != 0 {
         let read = source.read(&mut buffer)?;
         if read == 0 {
-            break;
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
         target.write_all(&buffer[..read])?;
     }

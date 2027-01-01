@@ -4,7 +4,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import { resolve } from 'node:path';
-import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource, type IPdfRawTextItem } from '@pdf-core/pdfPageText';
+import { readPdfPageText, type IPdfPageTextSource, type IPdfRawTextItem } from '@pdf-core/pdfPageText';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 
 function buildSyntheticPdf({
@@ -371,79 +371,7 @@ describe('shared pdfPageText owner', () => {
         });
     });
 
-    it('gates visible-search EVB override strictly on proven uncropped geometry and enforces streaming maxOutputBytes', async () => {
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, null)).toBe('uncropped');
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: -10, y: -10, width: 620, height: 820 })).toBe(
-            'uncropped',
-        );
-        // All four fractional edges classify as cropped (exact effective-rectangle equality, D15).
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0.2, y: 0, width: 599.8, height: 800 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0.2, width: 600, height: 799.8 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 599.8, height: 800 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 600, height: 799.8 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 1, y: 0, width: 599, height: 800 })).toBe('cropped');
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 700, y: 0, width: 100, height: 800 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 0, height: 800 })).toBe('cropped');
-        expect(resolvePdfPageCropStatus(null, null)).toBe('unknown');
-
-        const pureEvbVisibility = {
-            pageNumber: 1,
-            evbOcrLayer: true,
-            paintedText: false,
-            hiddenText: false,
-            uncertain: null,
-            unsupported: null,
-            evbOcrLines: null,
-            imageCoverage: 0,
-            bitonalImageCoverage: 0,
-            rotation: 0 as const,
-        };
-        const clippedPage: IPdfPageTextSource = {
-            view: [0, 0, 200, 200],
-            getTextContent: async () => ({
-                items: [{ str: 'CLIPPED VISIBLE', dir: 'ltr', hasEOL: false, transform: [12, 0, 0, 12, 10, 100], width: 80, height: 12 }],
-                styles: {},
-            }),
-        };
-
-        // Uncropped -> substitutes EVB layer without calling getTextContent.
-        expect(
-            await readPdfPageText(clippedPage, {
-                purpose: 'visible-search',
-                visibility: pureEvbVisibility,
-                evbLayer: { text: 'FULL EVB LINES' },
-                cropStatus: 'uncropped',
-            }),
-        ).toEqual({
-            status: 'available',
-            text: 'FULL EVB LINES',
-        });
-
-        // Cropped or unknown -> keeps clipped positioned text even though zero items were rejected.
-        for (const cropStatus of ['cropped', 'unknown'] as const) {
-            expect(
-                await readPdfPageText(clippedPage, {
-                    purpose: 'visible-search',
-                    visibility: pureEvbVisibility,
-                    evbLayer: { text: 'FULL EVB LINES' },
-                    cropStatus,
-                }),
-            ).toEqual({
-                status: 'available',
-                text: 'CLIPPED VISIBLE',
-            });
-        }
-
+    it('enforces streaming maxOutputBytes in visible-search', async () => {
         // Incremental maxOutputBytes in visible-search stops early without iterating remaining cooperative batches.
         let yieldCount = 0;
         const oversizedItems = Array.from({ length: 300 }, () => ({

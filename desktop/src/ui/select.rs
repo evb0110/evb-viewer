@@ -553,8 +553,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .when(wrap_rows, |el| el.w_full().min_w_0())
                 .flex()
                 .flex_col()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .p(px(SPACE_SM * scale))
                 .gap(px((2. * scale).round()));
 
@@ -789,7 +787,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                         _ => {}
                                     }
                                 })
-                                .child(list.max_h(inner_max_h));
+                                .child(super::scroll_area(list.max_h(inner_max_h), &scroll));
                             let mut surface =
                                 super::motion::menu_in(surface, "select-in").into_any_element();
                             let measured = surface.layout_as_root(
@@ -1510,9 +1508,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn select_popup_has_no_sliver_scroll_when_options_fit(cx: &mut TestAppContext) {
+    fn select_options_keep_their_width_and_a_thumb_drag_never_picks_one(cx: &mut TestAppContext) {
         struct FitHarness {
-            select: Entity<Select<&'static str>>,
+            select: Entity<Select<usize>>,
         }
         impl Render for FitHarness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1528,17 +1526,12 @@ mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
         });
-        let select_entity = cx.update(|cx| {
-            Select::new(
-                vec![
-                    SelectOption::new("low", "Low"),
-                    SelectOption::new("med", "Medium"),
-                    SelectOption::new("high", "High"),
-                ],
-                Some("med"),
-                cx,
-            )
-        });
+        let options = |count: usize| {
+            (0..count)
+                .map(|ix| SelectOption::new(ix, format!("Option {ix:02}")))
+                .collect()
+        };
+        let select_entity = cx.update(|cx| Select::new(options(3), Some(0), cx));
         let select_for_view = select_entity.clone();
         let handle = cx.open_window(size(px(500.), px(500.)), move |_, _| FitHarness {
             select: select_for_view,
@@ -1548,12 +1541,29 @@ mod tests {
             select_entity.update(cx, |s, cx| s.open(window, cx));
             window.draw(cx).clear(cx);
         });
-        let max_y = select_entity.read_with(&cx, |s, _| s.scroll.max_offset().y);
+        let scroll = select_entity.read_with(&cx, |s, _| s.scroll.clone());
+        let max_y = scroll.max_offset().y;
         assert_eq!(
             max_y,
             px(0.),
             "select popup whose options fit must not scroll by a sliver: {max_y:?}"
         );
+        let width = scroll.bounds_for_item(0).unwrap().size.width;
+        cx.update(|window, cx| {
+            select_entity.update(cx, |s, cx| s.set_options(options(40), cx));
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(scroll.bounds_for_item(0).unwrap().size.width, width);
+        let area = scroll.bounds();
+        assert!(scroll.max_offset().y > area.size.height);
+        let grab = point(area.right() - px(7.), area.top() + px(8.));
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(grab, MouseButton::Left, none);
+        cx.simulate_mouse_move(area.center(), MouseButton::Left, none);
+        cx.simulate_mouse_up(area.center(), MouseButton::Left, none);
+        cx.run_until_parked();
+        assert!(scroll.offset().y < px(0.));
+        assert!(select_entity.read_with(&cx, |s, _| s.is_open() && s.selected() == Some(&0)));
     }
 
     #[gpui::test]

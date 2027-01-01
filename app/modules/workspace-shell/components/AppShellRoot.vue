@@ -91,8 +91,10 @@
                     v-model:equalize-page-widths="equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
+                    :show-settings-button="!wideMenus && !isCompactViewport"
                     v-on="readerToolbarListeners"
                     @open-search="windowMenuListeners['open-search']"
+                    @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
             </div>
@@ -239,7 +241,6 @@
             @update:open="handleUpdatesDialogOpenUpdate"
             @defer="updatesDialogBindings.handleDeferUpdate"
             @download="updatesDialogBindings.handleDownloadUpdate"
-            @skip="updatesDialogBindings.handleSkipUpdate"
             @install="updatesDialogBindings.handleInstallUpdate"
         />
     </div>
@@ -602,7 +603,6 @@ const {
     installUpdateNow,
     isUpdateSupported,
     showUpdateDialog,
-    skipUpdateVersion,
     status: updatesStatus,
 } = provideAppUpdates();
 const documentSessions = useWorkspaceDocumentSessions({
@@ -819,12 +819,10 @@ const shellScanCleanupTrigger = computed(() =>
 const updatesDialogBindings = useAppShellUpdatesDialog({
     updatesStatus,
     updatesDialog,
-    checkForUpdates,
     updatesDialogVersion,
     closeUpdatesDialog,
     deferUpdate,
     downloadUpdate,
-    skipUpdateVersion,
     installUpdateNow,
 });
 
@@ -1121,7 +1119,6 @@ useTabsShellBindings({
     clearRecentFiles,
     loadRecentFiles,
     isStartupOpenClaimPending,
-    checkForUpdates,
     openNewPane: splitEditorEmpty,
     canOpenNewPane,
     toggleMaximizedPane,

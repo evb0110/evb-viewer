@@ -93,7 +93,7 @@ fn ask(
     };
     let picture = [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat();
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let pipe = crate::worker::builder("evb-svg-pipe").spawn(move || {
         // The child reads everything before it answers. One that ended early says why with its code.
         let _ = input.write_all(&picture);
         let mut answer = Vec::new();
@@ -104,6 +104,7 @@ fn ask(
     let Ok((answer, _input)) = rx.recv_timeout(patience) else {
         let _ = child.kill();
         let _ = child.wait();
+        pipe?;
         return Ok(Err(Refused::TooLarge));
     };
     let status = child.wait()?;
@@ -127,7 +128,7 @@ pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
 
 /// `--draw-svg`: the child process.
 pub fn main() -> i32 {
-    std::thread::spawn(|| {
+    let limit = crate::worker::builder("evb-svg-limit").spawn(|| {
         let started = Instant::now();
         let own = std::process::id();
         while started.elapsed() < TIME
@@ -137,15 +138,22 @@ pub fn main() -> i32 {
         }
         std::process::exit(TOO_LARGE);
     });
+    if limit.is_err() {
+        return 1;
+    }
     // Groups are drawn by recursion, up to 1024 deep.
-    let drawing = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
-        let bytes = picture(&mut io::stdin().lock()).map_err(|_| Refused::Unreadable)?;
-        std::thread::spawn(|| {
-            let _ = io::stdin().read(&mut [0]);
-            std::process::exit(1);
+    let drawing = crate::worker::builder("evb-svg")
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let bytes = picture(&mut io::stdin().lock()).map_err(|_| Refused::Unreadable)?;
+            crate::worker::builder("evb-svg-parent")
+                .spawn(|| {
+                    let _ = io::stdin().read(&mut [0]);
+                    std::process::exit(1);
+                })
+                .map_err(|_| Refused::Unreadable)?;
+            draw(&bytes)
         });
-        draw(&bytes)
-    });
     match drawing.map(|thread| thread.join()) {
         Ok(Ok(Ok(Drawn { png, size }))) => {
             let mut output = io::stdout().lock();

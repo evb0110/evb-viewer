@@ -24,10 +24,22 @@ const STEP: f64 = 0.01;
 const COARSE_STEP: f64 = 0.05;
 
 const ZONE_CORNERS: [(ZoneCorner, &str); 4] = [
-    (ZoneCorner::TopLeft, "scanCleanup.zones.corners.nw"),
-    (ZoneCorner::TopRight, "scanCleanup.zones.corners.ne"),
-    (ZoneCorner::BottomRight, "scanCleanup.zones.corners.se"),
-    (ZoneCorner::BottomLeft, "scanCleanup.zones.corners.sw"),
+    (
+        ZoneCorner::TopLeft,
+        "scanCleanup.preview.resizeDirections.nw",
+    ),
+    (
+        ZoneCorner::TopRight,
+        "scanCleanup.preview.resizeDirections.ne",
+    ),
+    (
+        ZoneCorner::BottomRight,
+        "scanCleanup.preview.resizeDirections.se",
+    ),
+    (
+        ZoneCorner::BottomLeft,
+        "scanCleanup.preview.resizeDirections.sw",
+    ),
 ];
 
 const BOX_GRIPS: [(Grip, &str); 8] = [

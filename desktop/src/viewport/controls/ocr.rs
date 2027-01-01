@@ -20,15 +20,15 @@ use crate::{
     },
     shell::{settings::Settings, status, theme::Theme},
     ui::{
-        self, Badge, BadgeSize, BadgeTone, BadgeVariant, Checkbox, CheckboxSize, DialogButton,
-        IconButton, Kept, ProgressBar, dialog::ButtonKind, tokens,
+        self, Badge, BadgeSize, BadgeTone, BadgeVariant, Button, ButtonLook, Checkbox,
+        CheckboxSize, DialogButton, IconButton, Kept, ProgressBar, tokens,
     },
     workspace::document::SharedDocument,
 };
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div,
-    point, prelude::*, px, relative, svg,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    relative, svg,
 };
 use std::collections::HashMap;
 
@@ -117,7 +117,7 @@ impl Act {
 
 struct FooterAction {
     act: Act,
-    kind: ButtonKind,
+    look: ButtonLook,
     label: String,
     icon: Option<&'static str>,
     enabled: bool,
@@ -125,10 +125,10 @@ struct FooterAction {
 }
 
 impl FooterAction {
-    fn new(act: Act, kind: ButtonKind, label: String) -> Self {
+    fn new(act: Act, look: ButtonLook, label: String) -> Self {
         Self {
             act,
-            kind,
+            look,
             label,
             icon: None,
             enabled: true,
@@ -193,16 +193,6 @@ fn text(cx: &App, key: &'static str) -> String {
 
 fn custom_range_invalid(settings: &Choice, custom: &str, total: u32) -> bool {
     settings.page_range == PageRange::Custom && chooser::custom_pages(custom, total).is_none()
-}
-
-fn inset_focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(width),
-        inset: true,
-    }]
 }
 
 impl Viewer {
@@ -474,7 +464,7 @@ impl Viewer {
                 vec![
                     all_label,
                     session::fill(
-                        strings.text("ocr.currentPage"),
+                        strings.text("print.scopeCurrent"),
                         &[("page", strings.format_uint(self.page as u64))],
                     ),
                     t("ocr.customRange"),
@@ -1160,10 +1150,7 @@ impl Viewer {
                     .px(pad(tokens::SPACE_3XL))
                     .hover(move |s| s.bg(theme.raised.hover))
                     .when(selected, |s| {
-                        s.shadow(inset_focus_ring(
-                            theme.primary,
-                            tokens::DROP_INDICATOR_HEIGHT * scale,
-                        ))
+                        s.shadow(ui::state::focus_ring(theme, scale, None))
                     })
                     .child(
                         div()
@@ -1239,10 +1226,8 @@ impl Viewer {
             .border_color(theme.border)
             .control_states(theme.raised, false)
             .when(selected, |s| {
-                s.aria_active_descendant().shadow(inset_focus_ring(
-                    theme.primary,
-                    tokens::DROP_INDICATOR_HEIGHT * scale,
-                ))
+                s.aria_active_descendant()
+                    .shadow(ui::state::focus_ring(theme, scale, None))
             })
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                 window.prevent_default()
@@ -1446,7 +1431,7 @@ impl Viewer {
                 );
                 footer_buttons.push(FooterAction::new(
                     Act::Hide,
-                    ButtonKind::Ghost,
+                    ButtonLook::Quiet,
                     t("common.hide"),
                 ));
                 body = body.child(
@@ -1460,7 +1445,7 @@ impl Viewer {
                         .child(t("ocr.keepReading")),
                 );
                 footer_buttons.push(
-                    FooterAction::new(Act::Stop, ButtonKind::Ghost, t("scanCleanup.stop"))
+                    FooterAction::new(Act::Stop, ButtonLook::Quiet, t("scanCleanup.stop"))
                         .icon("ph:x")
                         // The last short phases do not fade it out before the end.
                         .enabled(session.stoppable() || !lasts),
@@ -1530,12 +1515,12 @@ impl Viewer {
                                     .flex_1()
                                     .min_w_0()
                                     .max_h(pad(180.0))
-                                    .overflow_y_scroll()
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                     .text_color(theme.text)
                                     .whitespace_normal()
-                                    .child(details),
+                                    .child(details)
+                                    .map(ui::scroll_y),
                             )
                             .child(self.copy_logs_button(
                                 ocr.logs_copied,
@@ -1566,13 +1551,17 @@ impl Viewer {
                 body = body.child(panel);
                 footer_buttons.push(FooterAction::new(
                     Act::Acknowledge,
-                    ButtonKind::Ghost,
+                    ButtonLook::Quiet,
                     t("common.close"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::ExportDocx, ButtonKind::Primary, t("ocr.exportDocx"))
-                        .icon("ph:file-text")
-                        .enabled(!self.exporting()),
+                    FooterAction::new(
+                        Act::ExportDocx,
+                        ButtonLook::Primary,
+                        t("toolbar.exportDocx"),
+                    )
+                    .icon("ph:file-text")
+                    .enabled(!self.exporting()),
                 );
             }
             (_, Page::Main) => {
@@ -1657,7 +1646,7 @@ impl Viewer {
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
-                    t("ocr.pages"),
+                    t("sidebar.pages"),
                     range_value,
                     None,
                     active_target == Some(Act::PageRange),
@@ -1733,26 +1722,12 @@ impl Viewer {
                                 &language,
                             )))
                             .child(
-                                div()
-                                    .id(act.id())
-                                    .role(Role::Button)
-                                    .aria_label(label.clone())
-                                    .flex_none()
-                                    .px(pad(tokens::SPACE_3XL))
-                                    .py(pad(tokens::SPACE_SM))
-                                    .rounded(pad(tokens::CONTROL_RADIUS))
-                                    .text_color(theme.primary)
-                                    .control_states(theme.raised, false)
-                                    .when(active_target == Some(act), |s| {
-                                        s.aria_active_descendant().shadow(inset_focus_ring(
-                                            theme.primary,
-                                            tokens::DROP_INDICATOR_HEIGHT * scale,
-                                        ))
-                                    })
+                                Button::quiet(act.id(), label, theme, scale)
+                                    .small()
+                                    .hosted(active_target == Some(act))
                                     .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
                                         v.ocr_activate(act, w, cx)
-                                    }))
-                                    .child(label),
+                                    })),
                             ),
                     );
                 }
@@ -1816,9 +1791,8 @@ impl Viewer {
                             &strings.format_uint(downloads as u64),
                         );
                     let packs = format!(
-                        "{packs} ({} {})",
-                        session::megabytes(form.download_bytes(&state), &strings),
-                        strings.text("common.unitMegabyte"),
+                        "{packs} ({})",
+                        strings.format_bytes(form.download_bytes(&state)),
                     );
                     footer_leading = Some(
                         div()
@@ -1845,15 +1819,15 @@ impl Viewer {
                 let start_key = if downloads > 0 {
                     "ocr.languagePicker.downloadAndStart"
                 } else {
-                    "ocr.languagePicker.startWithoutDownload"
+                    "ocr.start"
                 };
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
-                    ButtonKind::Ghost,
+                    ButtonLook::Quiet,
                     t("common.cancel"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
+                    FooterAction::new(Act::Start, ButtonLook::Primary, t(start_key))
                         .enabled(targets.contains(&Act::Start)),
                 );
             }
@@ -1940,8 +1914,7 @@ impl Viewer {
                     {
                         ocr.selected_scroll.scroll_to_item(index);
                     }
-                    let mut slots = ui::focus_ring_scroll_y("ocr-selected-slots", scale)
-                        .track_scroll(&ocr.selected_scroll)
+                    let mut slots = ui::focus_ring_column("ocr-selected-slots", scale)
                         .h(pad(
                             tokens::CONTROL_HEIGHT_MD * registry::MAX_LANGUAGES_PER_PAGE as f32
                         ))
@@ -2009,37 +1982,20 @@ impl Viewer {
                                 &[("language", item.label.clone())],
                             );
                             row = row.child(
-                                div()
-                                    .id(promote_act.id())
-                                    .debug_selector(|| promote_act.id().to_string())
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(promote_aria))
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .min_h(pad(tokens::SPACE_17XL))
-                                    .px(pad(tokens::SPACE_3XL))
-                                    .rounded(pad(tokens::CONTROL_RADIUS))
-                                    .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                    .text_color(theme.muted)
-                                    .control_states(theme.row.lifting(theme.strong), false)
-                                    .when(promote_selected, |s| {
-                                        s.aria_active_descendant().shadow(inset_focus_ring(
-                                            theme.primary,
-                                            tokens::DROP_INDICATOR_HEIGHT * scale,
-                                        ))
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |viewer, _: &ClickEvent, window, cx| {
-                                            viewer.ocr_activate(promote_act, window, cx)
-                                        },
-                                    ))
-                                    .child(t("ocr.languagePicker.makePrimary")),
+                                Button::quiet(
+                                    promote_act.id(),
+                                    t("ocr.languagePicker.makePrimary"),
+                                    theme,
+                                    scale,
+                                )
+                                .small()
+                                .aria_label(promote_aria)
+                                .hosted(promote_selected)
+                                .on_click(cx.listener(
+                                    move |viewer, _: &ClickEvent, window, cx| {
+                                        viewer.ocr_activate(promote_act, window, cx)
+                                    },
+                                )),
                             );
                         }
                         if !item.last {
@@ -2067,11 +2023,12 @@ impl Viewer {
                         }
                         slots = slots.child(row.flex_none());
                     }
-                    body = body.child(selected_section.child(slots));
+                    body = body.child(
+                        selected_section.child(ui::scroll_area(slots, &ocr.selected_scroll)),
+                    );
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
-                    let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
-                        .track_scroll(&dialog.scroll)
+                    let mut available = ui::focus_ring_column("ocr-language-available", scale)
                         .debug_selector(|| "ocr-language-available".into())
                         .h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
                         .min_h(pad(tokens::CONTROL_HEIGHT_MD * 2.));
@@ -2146,10 +2103,8 @@ impl Viewer {
                                         row.hover(move |s| s.bg(theme.raised.hover))
                                     })
                                     .when(row_selected, |row| {
-                                        row.aria_active_descendant().shadow(inset_focus_ring(
-                                            theme.primary,
-                                            tokens::DROP_INDICATOR_HEIGHT * scale,
-                                        ))
+                                        row.aria_active_descendant()
+                                            .shadow(ui::state::focus_ring(theme, scale, None))
                                     })
                                     .child(div().flex_1().min_w_0().child(checkbox))
                                     .when_some(state_badge, |row, (st_text, is_error)| {
@@ -2199,13 +2154,13 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.multiLanguageNote")),
                         );
                     }
-                    body = body.child(available);
+                    body = body.child(ui::scroll_area(available, &dialog.scroll));
                     footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
+                        FooterAction::new(Act::EditorCancel, ButtonLook::Quiet, t("common.cancel"))
                             .leading(),
                     );
                     footer_buttons.push(
-                        FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
+                        FooterAction::new(Act::EditorDone, ButtonLook::Primary, t("ocr.done"))
                             .enabled(states.is_some()),
                     );
                 }
@@ -2241,12 +2196,12 @@ impl Viewer {
                     ));
                 }
                 footer_buttons.push(
-                    FooterAction::new(Act::Defaults, ButtonKind::Ghost, t("ocr.useDefaults"))
+                    FooterAction::new(Act::Defaults, ButtonLook::Quiet, t("ocr.useDefaults"))
                         .leading(),
                 );
                 footer_buttons.push(FooterAction::new(
                     Act::EditorDone,
-                    ButtonKind::Primary,
+                    ButtonLook::Primary,
                     t("ocr.done"),
                 ));
             }
@@ -2270,8 +2225,7 @@ impl Viewer {
             body = body
                 .flex_auto()
                 .px(pad(tokens::SPACE_12XL))
-                .track_scroll(&ocr.language_scroll)
-                .overflow_y_scroll();
+                .map(|body| ui::scroll_area(body, &ocr.language_scroll));
         }
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .when(languages, ui::Dialog::flush_body)
@@ -2301,13 +2255,11 @@ impl Viewer {
         for action in footer_buttons {
             let entity = entity.clone();
             let act = action.act;
-            let mut button = DialogButton::new(action.kind, action.label, move |window, cx| {
+            let mut button = DialogButton::new(action.look, action.label, move |window, cx| {
                 entity.update(cx, |viewer, cx| viewer.ocr_activate(act, window, cx))
             })
+            .icon(action.icon)
             .disabled(!action.enabled);
-            if let Some(icon) = action.icon {
-                button = button.icon(icon);
-            }
             if action.leading {
                 button = button.leading();
             }
@@ -3027,6 +2979,8 @@ mod tests {
         /// Stop, with these pages not read yet.
         Stop(std::ops::RangeInclusive<u32>),
         Finish,
+        /// Finish a full run during which these pages were turned.
+        FinishTurned([u32; 2]),
         Pages(PageMap),
         Save,
         Undo,
@@ -3143,6 +3097,15 @@ mod tests {
                     (Finish, "1-6, 8-11"),
                 ],
             ),
+            (
+                "two pages are turned during a full run",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Pages(PageMap::touch(40, &[4, 8]).unwrap()), "1-10"),
+                    (FinishTurned([5, 9]), "5, 9"),
+                    (Finish, "1-10"),
+                ],
+            ),
         ];
         let (dir, view, cx) = editable_tab("ocr-range", cx);
         let document = cx.read(|cx| view.read(cx).ocr_document().unwrap());
@@ -3191,10 +3154,11 @@ mod tests {
                             edits.ocr_adopted(adopted);
                             document.commit_moved(map, cx);
                         };
-                        let left = match step {
+                        let (left, changed) = match step {
                             Choose(_) => return,
-                            Stop(left) => left.collect(),
-                            Finish => Vec::new(),
+                            Stop(left) => (left.collect(), Vec::new()),
+                            Finish => Default::default(),
+                            FinishTurned(pages) => (Vec::new(), pages.to_vec()),
                             Pages(map) => return go(map),
                             Save | Undo | Redo => return go(PageMap::identity(40)),
                         };
@@ -3204,6 +3168,7 @@ mod tests {
                                 left,
                                 ..Default::default()
                             }),
+                            changed,
                             ..Default::default()
                         };
                         document.ocr_committed(&run, adopted, outline, cx);

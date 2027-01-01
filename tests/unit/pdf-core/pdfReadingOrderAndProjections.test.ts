@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import { readPdfPageText, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
 import { canAttachWordsToCanonicalText } from '@pdf-core/pdfTextGeometry';
 import { assembleSearchablePageTextItems } from '@pdf-core/pdfSearchAlgorithms';
 import {
@@ -303,23 +303,6 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         } finally {
             await s2.destroy();
         }
-
-        // MediaBox 100.75 vs CropBox 100.499 and all four fractional edges.
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100.75, height: 200 }, { x: 0, y: 0, width: 100.499, height: 200 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0.001, y: 0, width: 99.999, height: 200 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0.001, width: 100, height: 199.999 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0, width: 99.999, height: 200 })).toBe(
-            'cropped',
-        );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0, width: 100, height: 199.999 })).toBe(
-            'cropped',
-        );
     });
 
     it('matches whole-array assembly across 256-item flush boundaries, including RTL mark repair and rejected-item EOL carry', async () => {

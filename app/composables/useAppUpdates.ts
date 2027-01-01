@@ -25,7 +25,6 @@ import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import {
     getUpdatesCapability,
     isUpdatesCapabilitySupported,
@@ -48,7 +47,7 @@ export interface IUpdateDialogState {
     readonly reason?: TAppUpdateReason | undefined;
 }
 
-type TUpdateFailureAction = 'channel' | 'load' | 'check' | 'download' | 'install' | 'defer' | 'skip' | 'status';
+type TUpdateFailureAction = 'channel' | 'load' | 'check' | 'download' | 'install' | 'defer' | 'status';
 
 interface IAppWithUnmountHook {
     onUnmount?: (cleanup: () => void) => void;
@@ -70,7 +69,6 @@ export interface IAppUpdatesOwner {
     downloadUpdate: () => Promise<void>;
     installUpdateNow: () => Promise<void>;
     deferUpdate: () => Promise<void>;
-    skipUpdateVersion: () => Promise<void>;
     showUpdateDialog: () => void;
     closeDialog: () => void;
     dispose: () => void;
@@ -316,16 +314,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
                 return;
             }
             if (!initialized || currentState.requestedHere === true) {
-                applyStatus(
-                    currentState.phase === 'downloaded' && !usesSystemUpdateInstaller()
-                        ? {
-                              ...currentState,
-                              origin: 'auto',
-                          }
-                        : currentState,
-                    null,
-                    currentState.requestedHere === true,
-                );
+                applyStatus(currentState, null, currentState.requestedHere === true);
             }
         };
         const unsubscribe = updates.onStatus((nextStatus) => {
@@ -340,9 +329,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
             // A declined system prompt leaves a retryable download, not a startup report.
             if (
-                ((nextStatus.phase === 'error' &&
-                    (nextStatus.reason === 'install-failed' || nextStatus.reason === 'install-not-confirmed')) ||
-                    nextStatus.reason === 'update-applied') &&
+                ((nextStatus.phase === 'error' && nextStatus.reason === 'install-failed') || nextStatus.reason === 'update-applied') &&
                 nextStatus.requestedHere === false
             ) {
                 void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update report', error));
@@ -486,40 +473,6 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         }
     }
 
-    async function skipUpdateVersion() {
-        if (savingChannel.value) {
-            return;
-        }
-        const version = status.value.version;
-        if (!version) {
-            closeDialog();
-            return;
-        }
-
-        const generation = ownerGeneration;
-        try {
-            closeDialog();
-            await getUpdatesCapability()?.skipVersion(version);
-        } catch (error) {
-            if (generation !== ownerGeneration) {
-                return;
-            }
-            const message = toErrorMessage(error);
-            const failure = captureUpdateFailure(error, 'skip', 'Failed to skip update version');
-            applyStatus(
-                {
-                    phase: 'error',
-                    reason: 'check-failed',
-                    origin: 'manual',
-                    version: status.value.version,
-                    percent: null,
-                    message,
-                },
-                failure,
-            );
-        }
-    }
-
     function dispose() {
         ownerGeneration += 1;
         channelRevision += 1;
@@ -560,7 +513,6 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         downloadUpdate,
         installUpdateNow,
         deferUpdate,
-        skipUpdateVersion,
         showUpdateDialog,
         closeDialog,
         dispose,
@@ -638,7 +590,6 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
         downloadUpdate: owner.downloadUpdate,
         installUpdateNow: owner.installUpdateNow,
         deferUpdate: owner.deferUpdate,
-        skipUpdateVersion: owner.skipUpdateVersion,
         showUpdateDialog: owner.showUpdateDialog,
         closeDialog: owner.closeDialog,
     };

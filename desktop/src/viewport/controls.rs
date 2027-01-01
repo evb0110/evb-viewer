@@ -930,13 +930,7 @@ impl Viewer {
     pub(super) fn defaults(&mut self, cx: &App) {
         let active = &cx.global::<Settings>().active;
         self.continuous = active.continuous;
-        self.view_mode = match active.default_view_mode {
-            crate::shell::settings::ViewMode::Single => crate::layout::ViewMode::Single,
-            crate::shell::settings::ViewMode::Facing => crate::layout::ViewMode::Facing,
-            crate::shell::settings::ViewMode::FacingFirstSingle => {
-                crate::layout::ViewMode::FacingFirstSingle
-            }
-        };
+        self.view_mode = active.default_view_mode;
         self.right_to_left = None;
         self.margins.on = false;
         self.equalize_widths = active.equalize_page_widths;
@@ -1015,7 +1009,11 @@ impl Viewer {
 
     /// Hide transient busy and saving states for the first 300 ms.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
-        let mut focus = self.focus_state(window, cx);
+        self.visual(self.focus_state(window, cx), cx)
+    }
+
+    /// `focus` as the controls look: short work does not grey them.
+    pub(super) fn visual(&self, mut focus: Focus, cx: &App) -> Focus {
         if self.tab.context.switching && !self.opening_indicator_shown(cx) {
             focus.loading = false;
         }
@@ -1060,28 +1058,75 @@ impl Viewer {
         }
     }
 
-    pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
+    /// The part of `focus_state` that needs no window, with the view at `page`.
+    pub(super) fn view_focus(&self, page: usize, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
         let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
         let (dirty, annotation) =
             self.with_local_edits(cx, crate::workspace::document::SharedDocument::dirty);
-        let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+        let (previous, next) = self.view_mode.turn_targets(page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             whiteboard: document.is_some() && self.is_whiteboard(cx),
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
-            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
-            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
-            annotation: self.editor.selected().is_some(),
             tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty,
             undo: annotation || edits.is_some_and(PilotEdit::can_undo),
             redo: !annotation && edits.is_some_and(PilotEdit::can_redo),
+            review: self.review_open(),
+            scan: self.scan_open(),
+            exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
+            here: page.saturating_sub(1) as u32,
+            busy: self.editor.busy_non_save() || self.controls.picker,
+            loading: self.tab.context.switching
+                || (!kept && matches!(self.status, Status::Opening)),
+            modal: self.modal_open(cx),
+            continuous: self.continuous,
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
+            actual_size: self.at_actual_size(),
+            fit_width: self.zoom == Zoom::FitWidth,
+            fit_height: self.zoom == Zoom::FitHeight,
+            equalize_widths: self.equalize_widths,
+            view_mode: self.view_mode,
+            hand: self.hand,
+            facing: self.view_mode != crate::layout::ViewMode::Single,
+            has_previous_page: previous.is_some(),
+            has_next_page: next.is_some(),
+            area: self.area,
+            assistant_enabled: crate::assistant::runtime::enabled(cx),
+            assistant_open: self.assistant_shown(cx),
+            pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
+            back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
+            forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
+            sidebar: self.sidebar_shown(cx),
+            annotations_open: self.sidebar_shown(cx)
+                && self.sidebar_panel() == super::tab::Panel::Annotations,
+            saving: self.raw_saving(cx),
+            working: self.working(cx).filter(|_| !kept),
+            save_failed: self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).save_failed()),
+            save_needs_name: !kept && self.save_picks_a_file(cx),
+            recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
+            exporting_docx: self.exporting_docx(),
+            total_pages: self.pages().len(),
+            ..Focus::default()
+        }
+    }
+
+    pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
+        let focus = self.view_focus(self.page, cx);
+        let document = self.document.as_ref().filter(|_| focus.document.is_some());
+        let edits = document.and_then(|doc| doc.edits.as_ref());
+        Focus {
+            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
+            annotation: self.editor.selected().is_some(),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
             } else if self
@@ -1093,32 +1138,12 @@ impl Viewer {
             } else {
                 None
             },
-            review: self.review_open(),
-            scan: self.scan_open(),
-            exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
-            here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
-            busy: self.editor.busy_non_save() || self.controls.picker,
-            loading: self.tab.context.switching
-                || (!kept && matches!(self.status, Status::Opening)),
-            modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
-            continuous: self.continuous,
-            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(self.page)),
-            actual_size: self.at_actual_size(),
-            fit_width: self.zoom == Zoom::FitWidth,
-            fit_height: self.zoom == Zoom::FitHeight,
-            equalize_widths: self.equalize_widths,
             hide_margins: self.margins.on,
-            view_mode: self.view_mode,
             right_to_left: self.view_mode != crate::layout::ViewMode::Single
                 && self.right_to_left(),
-            hand: self.hand,
-            facing: self.view_mode != crate::layout::ViewMode::Single,
-            has_previous_page: previous.is_some(),
-            has_next_page: next.is_some(),
-            area: self.area,
             tabs: self.tab.context.tabs,
             can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
             other_windows: crate::workspace::session::workspaces(cx)
@@ -1128,28 +1153,9 @@ impl Viewer {
             can_split: self.tab.context.can_split,
             can_maximize_pane: self.tab.context.can_maximize_pane,
             pane_maximized: self.tab.context.pane_maximized,
-            assistant_enabled: crate::assistant::runtime::enabled(cx),
-            assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
-            pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             moving: self.tab.context.moving,
-            back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
-            forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
-            sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
-            annotations_open: self
-                .tab
-                .sidebar
-                .as_ref()
-                .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
-            saving: self.raw_saving(cx),
-            working: self.working(cx).filter(|_| !kept),
-            save_failed: self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).save_failed()),
-            save_needs_name: !kept && self.save_picks_a_file(cx),
-            recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
-            exporting_docx: self.exporting_docx(),
             target_pages: self.rail.selection.pages.len(),
-            total_pages: self.pages().len(),
+            ..focus
         }
     }
 
@@ -1976,8 +1982,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.commit_zoom_popover(FocusReturn::None, window, cx);
-        self.wheel.fence();
+        self.commit_zoom_popover(FocusReturn::None, false, window, cx);
         self.entry.clear();
         if let Some(editor) = &self.controls.page_editor {
             let focus = editor.field.focus_handle(cx);
@@ -2088,16 +2093,10 @@ impl Viewer {
     /// Toggles the anchored zoom popover (`PdfZoomDropdown.vue`).
     pub(super) fn toggle_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.zoom_popover.is_some() {
-            self.commit_zoom_popover(FocusReturn::Page, window, cx);
+            self.commit_zoom_popover(FocusReturn::Page, false, window, cx);
         } else {
             self.open_zoom_popover(window, cx);
         }
-    }
-
-    /// An explicit scale choice owns the view until a fresh wheel contact.
-    fn command_zoom(&mut self, zoom: Zoom, centre: (f64, f64)) {
-        self.wheel.fence();
-        self.zoom_to(zoom, centre);
     }
 
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
@@ -2123,12 +2122,12 @@ impl Viewer {
         });
         let popover_focus = cx.focus_handle();
         let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
-            viewer.commit_zoom_popover(FocusReturn::None, window, cx);
+            viewer.commit_zoom_popover(FocusReturn::None, false, window, cx);
         });
         let viewer = cx.entity().downgrade();
         let shown = ui::menu::Shown::popover(window, cx, move |window, cx| {
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.commit_zoom_popover(FocusReturn::Page, window, cx)
+                viewer.commit_zoom_popover(FocusReturn::Page, false, window, cx)
             });
         });
         self.controls.zoom_popover = Some(ZoomPopover {
@@ -2143,31 +2142,32 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Commits a valid edited custom zoom value on blur or leave, keeping the
-    /// current zoom unchanged when empty, invalid, or untouched, then closes.
+    /// Enter resets invalid text for another try. Leaving discards it.
     pub(super) fn commit_zoom_popover(
         &mut self,
         return_focus: FocusReturn,
+        submitted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(popover) = self.controls.zoom_popover.as_ref() else {
+        let Some(popover) = &self.controls.zoom_popover else {
             return;
         };
-        if popover.field.read(cx).is_composing() {
+        let Some(raw) = popover.field.read(cx).entry() else {
             return;
-        }
-        let parsed = popover.field.read(cx).entry().and_then(|raw| {
-            let trimmed = raw.trim();
-            if trimmed == popover.synced_percent {
-                return None;
+        };
+        let text = raw.trim();
+        if text != popover.synced_percent {
+            if let Some(percent) = ui::parse_localized_number(text, Some("%")).filter(|v| *v > 0.) {
+                let scale = crate::layout::clamp_manual_zoom(percent / 100.);
+                self.zoom_to(Zoom::Manual(scale), self.centre());
+            } else if submitted {
+                popover.field.update(cx, |field, cx| {
+                    field.sync_text(&popover.synced_percent, true, Some(window), cx)
+                });
+                cx.notify();
+                return;
             }
-            ui::parse_localized_number(trimmed, Some("%")).filter(|v| *v > 0.0)
-        });
-        if let Some(percent) = parsed {
-            let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
-            let centre = self.centre();
-            self.zoom_to(Zoom::Manual(clamped), centre);
         }
         self.close_zoom_popover(return_focus, window, cx);
     }
@@ -2225,7 +2225,7 @@ impl Viewer {
         if !keep_page_editor {
             self.commit_page_editor(FocusReturn::None, window, cx);
         }
-        self.commit_zoom_popover(FocusReturn::None, window, cx);
+        self.commit_zoom_popover(FocusReturn::None, false, window, cx);
         self.commit_style_inline_editors(window, cx);
         if let Some(page) = self
             .tab
@@ -2263,42 +2263,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let centre = self.centre();
-        self.command_zoom(
+        self.zoom_to(
             Zoom::Manual(crate::layout::clamp_manual_zoom(scale)),
             centre,
         );
         self.close_zoom_popover(FocusReturn::Page, window, cx);
-    }
-
-    /// Applies the custom zoom percentage on Enter (`PdfZoomDropdown.vue::applyCustomZoom`).
-    pub(super) fn commit_zoom_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.controls.zoom_popover.as_ref() else {
-            return;
-        };
-        if popover.field.read(cx).is_composing() {
-            return;
-        }
-        let parsed = popover
-            .field
-            .read(cx)
-            .entry()
-            .and_then(|raw| ui::parse_localized_number(raw, Some("%")))
-            .filter(|v| *v > 0.0);
-        if let Some(percent) = parsed {
-            let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
-            let centre = self.centre();
-            self.command_zoom(Zoom::Manual(clamped), centre);
-            self.close_zoom_popover(FocusReturn::Page, window, cx);
-        } else {
-            let current = self.zoom_percent().to_string();
-            if let Some(popover) = &mut self.controls.zoom_popover {
-                popover.synced_percent = current.clone();
-                popover.field.update(cx, |field, cx| {
-                    field.sync_text(&current, true, Some(window), cx)
-                });
-            }
-            cx.notify();
-        }
     }
 
     /// Keeps open inline toolbar editors synchronized with document state on render.
@@ -2315,7 +2284,7 @@ impl Viewer {
         }
         if self.controls.zoom_popover.is_some() {
             if self.document.is_none() || self.is_tool_page() || self.scan_open() {
-                self.commit_zoom_popover(FocusReturn::None, window, cx);
+                self.commit_zoom_popover(FocusReturn::None, false, window, cx);
             } else {
                 let percent = self.zoom_percent().to_string();
                 if let Some(popover) = &mut self.controls.zoom_popover
@@ -2926,14 +2895,14 @@ impl Viewer {
             }
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
-                self.command_zoom(
+                self.zoom_to(
                     super::Zoom::Manual(step_zoom(self.scale(self.viewport), delta)),
                     centre,
                 );
             }
-            Reader(ActualSize) => self.command_zoom(super::Zoom::Manual(1.0), centre),
-            Reader(FitWidth) => self.command_zoom(super::Zoom::FitWidth, centre),
-            Reader(FitHeight) => self.command_zoom(super::Zoom::FitHeight, centre),
+            Reader(ActualSize) => self.zoom_to(super::Zoom::Manual(1.0), centre),
+            Reader(FitWidth) => self.zoom_to(super::Zoom::FitWidth, centre),
+            Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
             Reader(QuickNote) => self.arm(super::editor::Tool::Note, cx),
@@ -2990,10 +2959,8 @@ impl Viewer {
                 });
             }
             Edit => {
-                if !focus.sidebar {
-                    self.toggle_sidebar(window, cx);
-                }
-                self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
+                self.open_panel(super::tab::Panel::Annotations, window, cx);
+                self.focus_panel(window, cx);
             }
             Copy => {
                 self.copy_selection(CopyForm::Lines, cx);
@@ -3825,7 +3792,7 @@ fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
             })
             .collect();
         let expected = [
-            "toolbar.annotations",
+            "sidebar.annotations",
             "",
             "annotations.draw",
             "annotations.text",

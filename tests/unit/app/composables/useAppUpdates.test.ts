@@ -353,20 +353,18 @@ describe('useAppUpdates', () => {
             requestedHere: true,
         };
 
-        for (const choose of [updates.deferUpdate, updates.skipUpdateVersion]) {
-            requireStatusListener(statusListener)(offer);
-            expect(updates.dialog.value).toMatchObject({
-                open: true,
-                kind: 'available',
-            });
+        requireStatusListener(statusListener)(offer);
+        expect(updates.dialog.value).toMatchObject({
+            open: true,
+            kind: 'available',
+        });
 
-            await choose();
-            requireStatusListener(statusListener)({
-                ...offer,
-                phase: 'idle',
-            });
-            expect(updates.dialog.value.open).toBe(false);
-        }
+        await updates.deferUpdate();
+        requireStatusListener(statusListener)({
+            ...offer,
+            phase: 'idle',
+        });
+        expect(updates.dialog.value.open).toBe(false);
     });
 
     it('opens a failure dialog only for a check the user asked for', async () => {
@@ -585,7 +583,7 @@ describe('useAppUpdates', () => {
     });
 
     it('ignores late action rejections after owner disposal and unsubscribes standalone app fallbacks on unmount', async () => {
-        const skipDeferred = Promise.withResolvers<void>();
+        const deferDeferred = Promise.withResolvers<void>();
         const unsubscribe = vi.fn();
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
         platformApi = createElectronPlatformApiFixture({
@@ -594,7 +592,7 @@ describe('useAppUpdates', () => {
                     statusListener = callback;
                     return unsubscribe;
                 }),
-                skipVersion: vi.fn(() => skipDeferred.promise),
+                defer: vi.fn(() => deferDeferred.promise),
             },
         });
 
@@ -610,10 +608,10 @@ describe('useAppUpdates', () => {
             message: null,
             requestedHere: true,
         });
-        const pendingSkip = owner.skipUpdateVersion();
+        const pendingDefer = owner.deferUpdate();
         owner.dispose();
-        skipDeferred.reject(new Error('disk full after teardown'));
-        await pendingSkip;
+        deferDeferred.reject(new Error('disk full after teardown'));
+        await pendingDefer;
         expect(owner.dialogOpen.value).toBe(false);
         expect(owner.status.value.phase).toBe('idle');
         expect(browserLoggerErrorMock).not.toHaveBeenCalled();

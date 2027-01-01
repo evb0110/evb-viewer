@@ -520,10 +520,7 @@ function createZoomLayerFixture(options: {
         zoom,
         rendering: fixture.rendering!,
         async dispose() {
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
         },
     };
 }
@@ -536,6 +533,93 @@ function appendRasterTarget(container: HTMLElement, page: number) {
         height: 900,
         top: (page - 1) * 920,
     }).append(host);
+}
+
+function createRasterFixture(
+    documentRevision: string,
+    demand: Ref<IPdfViewportDemand>,
+    pageCount: number,
+    render: (page: number, canvas: HTMLCanvasElement | undefined) => Promise<void>,
+    options: {
+        budget?: ReturnType<typeof createWorkspaceSurfaceBudgetController>;
+        maxConcurrency?: number;
+        outputScale?: Ref<number>;
+    } = {},
+) {
+    const budget = options.budget ?? createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+    const scheduler = createPdfPageRasterScheduler({
+        documentFence: { loadToken: 1, documentVersion: 1, documentRevision },
+        surfaceBudget: budget,
+        ...(options.maxConcurrency === undefined ? {} : { maxConcurrency: options.maxConcurrency }),
+        leasePage: async (pageNumber) => ({
+            page: cast<IPdfPage>({
+                pageNumber,
+                rotate: 0,
+                getViewport: ({ scale }: { scale: number }) =>
+                    cast({
+                        width: 400 * scale,
+                        height: 500 * scale,
+                        scale,
+                        userUnit: 1,
+                        transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                        rawDims: { pageWidth: 400, pageHeight: 500 },
+                    }),
+                getAnnotations: async () => [],
+                getTextContent: async () => ({ items: [] }),
+                render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
+                    const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
+
+                    return { cancel() {}, promise: render(pageNumber, canvas) };
+                },
+            }),
+            release() {},
+        }),
+    });
+    const fixture = createViewportFixture({
+        pageCount,
+        pageMetrics: Array.from({ length: pageCount }, () => ({ width: 400, height: 500 })),
+        zoomMode: 'custom',
+        zoom: ref(1),
+        ...(options.outputScale ? { outputScale: options.outputScale, settledMaxCanvasPixels: 16_000_000 } : {}),
+        rasterScheduler: scheduler,
+        rasterDemand: demand,
+    });
+    const context = vi
+        .spyOn(HTMLCanvasElement.prototype, 'getContext')
+        .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+    document.body.append(fixture.container);
+
+    function mount(page: number) {
+        const container = document.createElement('div');
+        container.className = 'page_container';
+        container.dataset.page = String(page);
+        const canvasHost = document.createElement('div');
+        canvasHost.className = 'page_canvas__render-layer';
+        container.append(canvasHost);
+        fixture.container.append(container);
+        return canvasHost;
+    }
+    return { fixture, budget, mount, dispose: () => disposeRaster(fixture, scheduler, context) };
+}
+
+function recordSizes(sizes: Array<{ page: number; width: number; height: number }>, secondPage?: Promise<void>) {
+    return (page: number, canvas: HTMLCanvasElement | undefined) => {
+        if (canvas) {
+            sizes.push({ page, width: canvas.width, height: canvas.height });
+        }
+        return page === 2 && secondPage ? secondPage : Promise.resolve();
+    };
+}
+
+async function disposeRaster(
+    fixture: ReturnType<typeof createViewportFixture>,
+    scheduler: ReturnType<typeof createPdfPageRasterScheduler>,
+    context: { mockRestore(): void },
+) {
+    await fixture.dispose();
+    await scheduler.dispose();
+    fixture.container.remove();
+    context.mockRestore();
 }
 
 function setCurrentPage(viewport: ReturnType<typeof createPdfViewportSession>, page: number) {
@@ -658,10 +742,7 @@ describe('PdfViewportSession behavior', () => {
                 expect(canvas!.width * canvas!.height).toBeGreaterThan(0);
             } finally {
                 lease.resolve(undefined);
-                await fixture.dispose();
-                await scheduler.dispose();
-                fixture.container.remove();
-                context.mockRestore();
+                await disposeRaster(fixture, scheduler, context);
                 animation.mockRestore();
             }
         },
@@ -778,10 +859,7 @@ describe('PdfViewportSession behavior', () => {
                 if (relayout) {
                     held.reject(cancelled);
                 }
-                await fixture.dispose();
-                await scheduler.dispose();
-                fixture.container.remove();
-                context.mockRestore();
+                await disposeRaster(fixture, scheduler, context);
                 vi.mocked(BrowserLogger.error).mockReset();
             }
         },
@@ -877,10 +955,7 @@ describe('PdfViewportSession behavior', () => {
             expect(findInitialRenderAuthorityViolations(traceWindow.__pdfRenderTraceBuffer, 1)).toEqual([]);
         } finally {
             ownership.resolve(undefined);
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             animation.mockRestore();
             traceWindow.__pdfRenderTrace = false;
             traceWindow.__pdfRenderTraceBuffer = [];
@@ -1164,10 +1239,7 @@ describe('PdfViewportSession behavior', () => {
             expect(fixture.container.querySelector('canvas')).not.toBe(oldCanvas);
         } finally {
             rejectPendingAttempt?.(new Error('test cleanup'));
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             animation.mockRestore();
         }
     });
@@ -1267,10 +1339,7 @@ describe('PdfViewportSession behavior', () => {
             expect(fixture.container.querySelector('[data-page="1"] canvas')).toBe(visibleCanvas);
             expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
         } finally {
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             animation.mockRestore();
         }
     });
@@ -2884,10 +2953,7 @@ describe('PdfViewportSession layout placement receipt', () => {
                 .toBe(true);
         } finally {
             Reflect.deleteProperty(document, 'visibilityState');
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             geometry.restore();
         }
     });
@@ -2960,10 +3026,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderCalls).toBe(2);
             expect(fixture.rendering!.isPageRenderFailed(requirePageNumber(1))).toBe(false);
         } finally {
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             geometry.restore();
         }
     });
@@ -3162,10 +3225,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderCalls).toBe(2);
         } finally {
             firstRenderGate.resolve();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             geometry.restore();
         }
     });
@@ -3786,10 +3846,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         } finally {
             firstDetail.resolve();
             lastDetail.resolve();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await disposeRaster(fixture, scheduler, context);
             geometry.restore();
         }
     });
@@ -3809,61 +3866,9 @@ describe('PdfViewportSession layout placement receipt', () => {
             operational: true,
             mandatoryRaster: null,
         });
-        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-fast-scroll' },
-            surfaceBudget: budget,
-            leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({
-                    pageNumber,
-                    rotate: 0,
-                    getViewport: ({ scale }: { scale: number }) =>
-                        cast({
-                            width: 400 * scale,
-                            height: 500 * scale,
-                            scale,
-                            userUnit: 1,
-                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
-                            rawDims: { pageWidth: 400, pageHeight: 500 },
-                        }),
-                    getAnnotations: async () => [],
-                    getTextContent: async () => ({ items: [] }),
-                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
-                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
-                        if (canvas) {
-                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
-                        }
-                        return { cancel() {}, promise: Promise.resolve() };
-                    },
-                }),
-                release() {},
-            }),
-        });
-        const fixture = createViewportFixture({
-            pageCount: 2,
-            pageMetrics: [
-                { width: 400, height: 500 },
-                { width: 400, height: 500 },
-            ],
-            zoomMode: 'custom',
-            zoom: ref(1),
-            outputScale,
-            rasterScheduler: scheduler,
-            rasterDemand: demand,
-            settledMaxCanvasPixels: 16_000_000,
-        });
-        const context = vi
-            .spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
-        document.body.append(fixture.container);
+        const { fixture, mount, dispose } = createRasterFixture('rev-fast-scroll', demand, 2, recordSizes(renderedSizes), { outputScale });
         try {
-            const page1 = document.createElement('div');
-            page1.className = 'page_container';
-            page1.dataset.page = '1';
-            const canvasHost1 = document.createElement('div');
-            canvasHost1.className = 'page_canvas__render-layer';
-            page1.append(canvasHost1);
-            fixture.container.append(page1);
+            mount(1);
 
             // Simulate active scroll motion on a 2x Retina display.
             pdfViewportScrollActivity.markMotion(fixture.container);
@@ -3878,10 +3883,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderedSizes).toEqual([{ page: 1, width: 800, height: 1000 }]);
         } finally {
             pdfViewportScrollActivity.reset();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await dispose();
         }
     });
 
@@ -3900,59 +3902,12 @@ describe('PdfViewportSession layout placement receipt', () => {
             operational: true,
             mandatoryRaster: null,
         });
-        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-prefetch-full-res' },
-            surfaceBudget: budget,
-            leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({
-                    pageNumber,
-                    rotate: 0,
-                    getViewport: ({ scale }: { scale: number }) =>
-                        cast({
-                            width: 400 * scale,
-                            height: 500 * scale,
-                            scale,
-                            userUnit: 1,
-                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
-                            rawDims: { pageWidth: 400, pageHeight: 500 },
-                        }),
-                    getAnnotations: async () => [],
-                    getTextContent: async () => ({ items: [] }),
-                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
-                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
-                        if (canvas) {
-                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
-                        }
-                        return { cancel() {}, promise: Promise.resolve() };
-                    },
-                }),
-                release() {},
-            }),
-        });
-        const fixture = createViewportFixture({
-            pageCount: 5,
-            pageMetrics: Array.from({ length: 5 }, () => ({ width: 400, height: 500 })),
-            zoomMode: 'custom',
-            zoom: ref(1),
+        const { fixture, mount, dispose } = createRasterFixture('rev-prefetch-full-res', demand, 5, recordSizes(renderedSizes), {
             outputScale,
-            rasterScheduler: scheduler,
-            rasterDemand: demand,
-            settledMaxCanvasPixels: 16_000_000,
         });
-        const context = vi
-            .spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
-        document.body.append(fixture.container);
         try {
             for (let page = 1; page <= 5; page += 1) {
-                const container = document.createElement('div');
-                container.className = 'page_container';
-                container.dataset.page = String(page);
-                const canvasHost = document.createElement('div');
-                canvasHost.className = 'page_canvas__render-layer';
-                container.append(canvasHost);
-                fixture.container.append(container);
+                mount(page);
             }
 
             demand.value = { ...demand.value, revision: 2 };
@@ -3987,10 +3942,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(fixture.rendering!.isPagePainted(requirePageNumber(4))).toBe(true);
         } finally {
             pdfViewportScrollActivity.reset();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await dispose();
         }
     });
 
@@ -4010,65 +3962,16 @@ describe('PdfViewportSession layout placement receipt', () => {
             operational: true,
             mandatoryRaster: null,
         });
-        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-no-motion-restart' },
-            surfaceBudget: budget,
-            leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({
-                    pageNumber,
-                    rotate: 0,
-                    getViewport: ({ scale }: { scale: number }) =>
-                        cast({
-                            width: 400 * scale,
-                            height: 500 * scale,
-                            scale,
-                            userUnit: 1,
-                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
-                            rawDims: { pageWidth: 400, pageHeight: 500 },
-                        }),
-                    getAnnotations: async () => [],
-                    getTextContent: async () => ({ items: [] }),
-                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
-                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
-                        if (canvas) {
-                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
-                        }
-                        return {
-                            cancel() {},
-                            promise: pageNumber === 2 ? holdPage2Render.promise : Promise.resolve(),
-                        };
-                    },
-                }),
-                release() {},
-            }),
-        });
-        const fixture = createViewportFixture({
-            pageCount: 2,
-            pageMetrics: [
-                { width: 400, height: 500 },
-                { width: 400, height: 500 },
-            ],
-            zoomMode: 'custom',
-            zoom: ref(1),
-            outputScale,
-            rasterScheduler: scheduler,
-            rasterDemand: demand,
-            settledMaxCanvasPixels: 16_000_000,
-        });
-        const context = vi
-            .spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
-        document.body.append(fixture.container);
+        const { fixture, mount, dispose } = createRasterFixture(
+            'rev-no-motion-restart',
+            demand,
+            2,
+            recordSizes(renderedSizes, holdPage2Render.promise),
+            { outputScale },
+        );
         try {
             for (const page of [1, 2]) {
-                const container = document.createElement('div');
-                container.className = 'page_container';
-                container.dataset.page = String(page);
-                const canvasHost = document.createElement('div');
-                canvasHost.className = 'page_canvas__render-layer';
-                container.append(canvasHost);
-                fixture.container.append(container);
+                mount(page);
             }
 
             demand.value = { ...demand.value, revision: 2 };
@@ -4089,10 +3992,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         } finally {
             holdPage2Render.resolve();
             pdfViewportScrollActivity.reset();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await dispose();
         }
     });
 
@@ -4129,62 +4029,14 @@ describe('PdfViewportSession layout placement receipt', () => {
             category: 'pdf-page-canvas',
             bytes: 8 * 1024 * 1024,
         });
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-refine-order' },
-            surfaceBudget: budget,
-            maxConcurrency: 1,
-            leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({
-                    pageNumber,
-                    rotate: 0,
-                    getViewport: ({ scale }: { scale: number }) =>
-                        cast({
-                            width: 400 * scale,
-                            height: 500 * scale,
-                            scale,
-                            userUnit: 1,
-                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
-                            rawDims: { pageWidth: 400, pageHeight: 500 },
-                        }),
-                    getAnnotations: async () => [],
-                    getTextContent: async () => ({ items: [] }),
-                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
-                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
-                        if (canvas) {
-                            renders.push({ page: pageNumber, width: canvas.width, height: canvas.height });
-                        }
-                        return { cancel() {}, promise: Promise.resolve() };
-                    },
-                }),
-                release() {},
-            }),
-        });
-        const fixture = createViewportFixture({
-            pageCount: 2,
-            pageMetrics: [
-                { width: 400, height: 500 },
-                { width: 400, height: 500 },
-            ],
-            zoomMode: 'custom',
-            zoom: ref(1),
+        const { fixture, mount, dispose } = createRasterFixture('rev-refine-order', demand, 2, recordSizes(renders), {
             outputScale,
-            rasterScheduler: scheduler,
-            rasterDemand: demand,
-            settledMaxCanvasPixels: 16_000_000,
+            budget,
+            maxConcurrency: 1,
         });
-        const context = vi
-            .spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
-        document.body.append(fixture.container);
         try {
             for (const page of [1, 2]) {
-                const container = document.createElement('div');
-                container.className = 'page_container';
-                container.dataset.page = String(page);
-                const canvasHost = document.createElement('div');
-                canvasHost.className = 'page_canvas__render-layer';
-                container.append(canvasHost);
-                fixture.container.append(container);
+                mount(page);
             }
 
             demand.value = { ...demand.value, revision: 2 };
@@ -4212,10 +4064,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         } finally {
             blockerLease.release();
             profileSpy.mockRestore();
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await dispose();
         }
     });
 
@@ -4305,59 +4154,12 @@ describe('PdfViewportSession layout placement receipt', () => {
             operational: true,
             mandatoryRaster: null,
         });
-        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-snap' },
-            surfaceBudget: budget,
-            leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({
-                    pageNumber,
-                    rotate: 0,
-                    getViewport: ({ scale }: { scale: number }) =>
-                        cast({
-                            width: 400 * scale,
-                            height: 500 * scale,
-                            scale,
-                            userUnit: 1,
-                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
-                            rawDims: { pageWidth: 400, pageHeight: 500 },
-                        }),
-                    getAnnotations: async () => [],
-                    getTextContent: async () => ({ items: [] }),
-                    render: () => {
-                        renderCount += 1;
-                        return {
-                            cancel() {},
-                            promise: Promise.resolve(),
-                        };
-                    },
-                }),
-                release() {},
-            }),
+        const { fixture, mount, dispose, budget } = createRasterFixture('rev-snap', demand, 2, () => {
+            renderCount += 1;
+            return Promise.resolve();
         });
-        const fixture = createViewportFixture({
-            pageCount: 2,
-            pageMetrics: [
-                { width: 400, height: 500 },
-                { width: 400, height: 500 },
-            ],
-            zoomMode: 'custom',
-            zoom: ref(1),
-            rasterScheduler: scheduler,
-            rasterDemand: demand,
-        });
-        const context = vi
-            .spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
-        document.body.append(fixture.container);
         try {
-            const page1 = document.createElement('div');
-            page1.className = 'page_container';
-            page1.dataset.page = '1';
-            const canvasHost1 = document.createElement('div');
-            canvasHost1.className = 'page_canvas__render-layer';
-            page1.append(canvasHost1);
-            fixture.container.append(page1);
+            const canvasHost1 = mount(1);
 
             demand.value = { ...demand.value, revision: 2 };
             await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
@@ -4376,10 +4178,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderCount).toBe(1);
             expect(canvasHost1.querySelectorAll('canvas')).toHaveLength(1);
         } finally {
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
+            await dispose();
         }
         expect(budget.getSnapshot().reservedBytes).toBe(0);
     });

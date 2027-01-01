@@ -3,7 +3,7 @@
         ref="pageContainer"
         class="page_container"
         role="group"
-        :aria-label="t('pageOps.pageTarget', { page })"
+        :aria-label="t('searchResults.page', { page })"
         :aria-busy="showSkeleton && !rendered && !renderFailed ? 'true' : undefined"
         :class="{
             'page_container--spread-single': spreadSingle,

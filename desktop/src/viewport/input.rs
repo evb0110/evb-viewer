@@ -128,7 +128,7 @@ impl Viewer {
             return false;
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
-        let mut view = self.capture_view(cx);
+        let mut view = self.capture_view();
         let number = anchor.page;
         view.go_to(anchor.anchor);
         self.input("link", json!({"page": number, "newTab": true}));
@@ -244,9 +244,6 @@ impl Viewer {
                     window.focus(&viewer.focus, cx);
                     if viewer.finish_image(true, cx) {
                         viewer.begin_eraser(event.position, event.button, &sample);
-                        if viewer.editor.eraser.is_some() {
-                            viewer.wheel.fence();
-                        }
                     }
                     cx.notify();
                     return;
@@ -276,7 +273,6 @@ impl Viewer {
                     {
                         window.prevent_default();
                         window.focus(&viewer.focus, cx);
-                        viewer.wheel.fence();
                         viewer.input("pan-start", json!({"middle": true}));
                         viewer.drag = Some(Drag::Pan(
                             event.position,
@@ -380,7 +376,6 @@ impl Viewer {
                 } else if viewer.hand {
                     viewer.form_press = form_press;
                     viewer.dismiss_note_tooltip(cx);
-                    viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
                     viewer.drag =
                         Some(Drag::Pan(event.position, MouseButton::Left, event.position));
@@ -395,9 +390,6 @@ impl Viewer {
                 } else {
                     viewer.form_press = form_press;
                     viewer.press_text(event, cx);
-                }
-                if viewer.editor.drawing() {
-                    viewer.wheel.fence();
                 }
                 cx.notify();
             }))
@@ -552,9 +544,7 @@ impl Viewer {
         } else {
             document.text.begin(event.position, event.click_count);
         }
-        if document.text.dragging() {
-            self.wheel.fence();
-        } else if event.click_count > 1 {
+        if !document.text.dragging() && event.click_count > 1 {
             // Double and triple clicks select the word or line on press.
             self.apply_armed_markup(cx);
         }
@@ -1115,7 +1105,8 @@ mod pointer_tests {
                 let v = view.read(cx);
                 (
                     v.page_hitbox.as_ref().unwrap().bounds,
-                    v.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
+                    v.sides.sidebar_open(),
+                    v.sidebar_panel(),
                 )
             })
         };
@@ -1311,11 +1302,7 @@ mod pointer_tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.platform(Edit, window, cx);
-                assert!(
-                    v.tab.sidebar.as_ref().is_some_and(
-                        |s| s.open && s.panel == crate::viewport::tab::Panel::Annotations
-                    )
-                );
+                assert!(v.annotations_panel_open());
                 assert!(Edit.state(v.focus_state(window, cx)).selected);
                 v.toggle_sidebar(window, cx);
                 assert!(!Edit.state(v.focus_state(window, cx)).selected);
@@ -1491,7 +1478,7 @@ mod pointer_tests {
         cx.run_until_parked();
         let notch = |cx: &mut VisualTestContext| {
             view.update(cx, |v, cx| {
-                v.on_wheel(
+                v.hear(
                     &gpui::ScrollEvent {
                         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
                         touch_phase: gpui::TouchPhase::Started,
@@ -1926,7 +1913,13 @@ mod link_tests {
                 source: gpui::ScrollSource::Touch,
                 ..Default::default()
             };
-            viewer.on_wheel(&packet, cx);
+            // Fingers begin every coast.
+            let begin = ScrollEvent {
+                touch_phase: gpui::TouchPhase::Started,
+                source: Default::default(),
+                ..packet.clone()
+            };
+            viewer.hear(&begin, cx);
             let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
             assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
             viewer.activate_link(hit.link.unwrap(), "pointer", cx);
@@ -1934,7 +1927,7 @@ mod link_tests {
             let rect = geometry.page_rects[2];
             assert!((viewer.scroll.top - (rect.top + rect.height * 0.25)).abs() < 0.01);
             let landing = viewer.scroll;
-            viewer.on_wheel(&packet, cx);
+            viewer.hear(&packet, cx);
             assert_eq!(viewer.scroll, landing);
         });
     }

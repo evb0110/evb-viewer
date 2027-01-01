@@ -5,6 +5,19 @@ use super::*;
 use crate::store::drill::testing as hooks;
 use crate::workspace::attention::{self, Event as AttentionEvent};
 
+fn activated(handle: WorkspaceHandle) -> Vec<AttentionEvent> {
+    vec![
+        AttentionEvent::ActivateApp,
+        AttentionEvent::ActivateWindow(handle.window_id()),
+    ]
+}
+
+fn refused_front(handle: WorkspaceHandle) -> Vec<AttentionEvent> {
+    let mut events = activated(handle);
+    events.push(AttentionEvent::RequestAttention(Some(handle.window_id())));
+    events
+}
+
 fn is_active(view: &mut gpui::VisualTestContext) -> bool {
     view.update(|window, _| window.is_window_active())
 }
@@ -90,10 +103,7 @@ fn quit_from_background_activates_right_window_focuses_question_and_handles_seco
     );
     assert_eq!(
         v2.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(w2.window_id()),
-        ]
+        activated(w2)
     );
     assert!(
         is_active(&mut v2),
@@ -118,10 +128,7 @@ fn quit_from_background_activates_right_window_focuses_question_and_handles_seco
 
     assert_eq!(
         v2.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(w2.window_id()),
-        ]
+        activated(w2)
     );
     assert!(
         is_active(&mut v2),
@@ -174,22 +181,14 @@ fn quit_front_refusal_requests_attention_and_cancels_on_answer_or_activation(
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
 
     view.update(|_, cx| quit(cx));
     view.run_until_parked();
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
     assert!(view.read(attention::testing::attention_active));
 
@@ -298,10 +297,7 @@ fn quit_with_running_job_and_mac_log_off_brings_question_to_front(cx: &mut gpui:
     assert!(confirm_close_focused(handle, &mut view));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
 
     // Cancel via Enter (row 0 = Cancel) keeps the running job alive.
@@ -322,11 +318,7 @@ fn quit_with_running_job_and_mac_log_off_brings_question_to_front(cx: &mut gpui:
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
     view.simulate_keystrokes("escape");
     view.run_until_parked();
@@ -400,11 +392,7 @@ fn quit_blocked_surfaces_blocking_tab_and_explains_reason(cx: &mut gpui::TestApp
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
 
     // Dismissing the blocked-close notice cancels attention.
@@ -456,10 +444,7 @@ fn quit_blocked_surfaces_blocking_tab_and_explains_reason(cx: &mut gpui::TestApp
     );
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -524,11 +509,7 @@ fn quit_held_surfaces_notice_window_and_cancels_attention_on_dismiss(
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
 
     handle
@@ -675,11 +656,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
 
     // Escape cancels update restart and cancels attention.
@@ -697,11 +674,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
     gpui::TestAppContext::update(&view, clear_update_restart);
     view.run_until_parked();
@@ -721,10 +694,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
     assert!(!view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -754,10 +724,7 @@ fn taskbar_close_window_activates_focuses_handles_second_close_blocked_and_quitt
     assert!(confirm_close_focused(handle, &mut view));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
 
     // 2. Second taskbar Close Window while ConfirmClose waits (from background) re-presents
@@ -780,10 +747,7 @@ fn taskbar_close_window_activates_focuses_handles_second_close_blocked_and_quitt
     }));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
 
     // 3. Under front refusal, taskbar Close requests attention and Escape cancels it.
@@ -795,11 +759,7 @@ fn taskbar_close_window_activates_focuses_handles_second_close_blocked_and_quitt
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-            AttentionEvent::RequestAttention(Some(handle.window_id())),
-        ]
+        refused_front(handle)
     );
     view.simulate_keystrokes("escape");
     view.run_until_parked();
@@ -826,10 +786,7 @@ fn taskbar_close_window_activates_focuses_handles_second_close_blocked_and_quitt
     assert!(confirm_close_focused(handle, &mut view));
     assert_eq!(
         view.update(|_, cx| attention::testing::take_events(cx)),
-        vec![
-            AttentionEvent::ActivateApp,
-            AttentionEvent::ActivateWindow(handle.window_id()),
-        ]
+        activated(handle)
     );
     view.simulate_keystrokes("escape");
     view.run_until_parked();

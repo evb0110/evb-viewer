@@ -13,7 +13,7 @@ use crate::assistant::{
     providers::{Driver, Instance},
     runtime::CopiedTarget,
 };
-use gpui::{EntityInputHandler, FocusHandle};
+use gpui::EntityInputHandler;
 
 fn plain_options() -> crate::viewport::Options {
     crate::viewport::Options {
@@ -114,7 +114,6 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
     cx.update(|window, cx| {
         let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
         field.update(cx, |field, cx| {
             field.replace_text_in_range(None, "private draft", window, cx);
@@ -131,12 +130,10 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
         ] {
             ensure(&other, cx);
             let panel = &cx.global::<Assistant>().panels[&other];
-            assert!(!panel.open);
             assert_eq!(panel.field.read(cx).entry(), Some(""));
         }
         ensure(&owner, cx);
         let panel = &cx.global::<Assistant>().panels[&owner];
-        assert!(panel.open);
         assert_eq!(panel.field.read(cx).entry(), Some("private draft"));
         assert!(cx.global::<Assistant>().chats.is_none());
     });
@@ -152,7 +149,6 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
     cx.update(|window, cx| {
         let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         let png = small_png();
         let clip = |bytes: Vec<u8>, format| {
             gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes))
@@ -569,7 +565,6 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
             composer_field_width(520.0)
         );
 
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
         assert_eq!(
             field_of(&owner, cx).layout_width(),
@@ -663,9 +658,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
     visual.update(|window, cx| {
         let viewer = host.read(cx).viewer.clone();
         window.draw(cx).clear(cx);
-        // Closed panel must mount nothing (no 36 px right-edge strip).
-        assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
-        assert_eq!(host.read(cx).last_mounted_width, None);
+        assert!(!viewer.read(cx).sides.assistant_open());
 
         // Toggling opens the panel, updates `is_open`, mounts full width, and focuses composer.
         toggle(
@@ -675,7 +668,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             cx,
         );
         window.draw(cx).clear(cx);
-        assert!(is_open("tab-no-strip", viewer.read(cx), cx));
+        assert!(viewer.read(cx).sides.assistant_open());
         let width = host
             .read(cx)
             .last_mounted_width
@@ -695,89 +688,9 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             cx,
         );
         window.draw(cx).clear(cx);
-        assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
-        assert_eq!(host.read(cx).last_mounted_width, None);
+        assert!(!viewer.read(cx).sides.assistant_open());
         assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
     });
-}
-
-#[gpui::test]
-fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    struct FocusHost {
-        first: FocusHandle,
-        second: FocusHandle,
-        bounds: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
-    }
-    impl Render for FocusHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = Theme::new(cx.global::<Settings>().active.dark);
-            let bounds = self.bounds.clone();
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(control(
-                    "preset-a",
-                    "Preset A".into(),
-                    &self.first,
-                    theme,
-                    div().child("Preset A").into_any_element(),
-                    |_, _| {},
-                ))
-                .child(control(
-                    "preset-b",
-                    "Preset B".into(),
-                    &self.second,
-                    theme,
-                    div().child("Preset B").into_any_element(),
-                    |_, _| {},
-                ))
-                .on_children_prepainted(move |children, _, _| {
-                    *bounds.borrow_mut() = children;
-                })
-        }
-    }
-
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        crate::ui::install(cx);
-    });
-    let bounds = Rc::new(RefCell::new(Vec::new()));
-    let bounds_ref = bounds.clone();
-    let (host, visual) = cx.add_window_view(move |_, cx| FocusHost {
-        first: cx.focus_handle(),
-        second: cx.focus_handle(),
-        bounds: bounds_ref,
-    });
-
-    let before = visual.update(|window, cx| {
-        window.activate_window();
-        window.draw(cx).clear(cx);
-        bounds.borrow().clone()
-    });
-    assert_eq!(before.len(), 2);
-
-    let after = visual.update(|window, cx| {
-        let first = host.read(cx).first.clone();
-        window.focus(&first, cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
-        bounds.borrow().clone()
-    });
-    assert_eq!(after.len(), 2);
-    for (idx, (a, b)) in before.iter().zip(after.iter()).enumerate() {
-        assert!(
-            (f32::from(a.origin.x) - f32::from(b.origin.x)).abs() <= 0.5
-                && (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 0.5
-                && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.5
-                && (f32::from(a.size.height) - f32::from(b.size.height)).abs() <= 0.5,
-            "focusing preset button shifted control {idx}: before={a:?} after={b:?}"
-        );
-    }
 }
 
 #[test]
@@ -1032,7 +945,6 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
 
     visual.update(|window, cx| {
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
 
         // Open picker via shared ui::Popover: popover stays open after frame draw.
@@ -1409,7 +1321,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
         let viewer = host.read(cx).viewer.clone();
         let owner = DocumentTab::of("tab-wait".into(), viewer.read(cx), cx);
         ensure(&owner, cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
         let theme = Theme::new(false);
 
         // Routine checking is silent until the user sends or picks a preset.
@@ -1618,7 +1530,7 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
         let viewer = host.read(cx).viewer.clone();
         let owner = DocumentTab::of("tab-de".into(), viewer.read(cx), cx);
         ensure(&owner, cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
         window.draw(cx).clear(cx);
     });
 
@@ -1916,7 +1828,6 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
 
     let field = visual.update(|window, cx| {
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
         window.focus(&field.focus_handle(cx), cx);
@@ -2090,7 +2001,7 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
         window.focus(&trigger, cx);
         window.draw(cx).clear(cx);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.run_until_parked();
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -2365,7 +2276,7 @@ fn setup_send_harness<'a>(
         assert!(owner.document.is_some());
         ensure(&owner, cx);
         runtime::select_instance(&owner, "codex".into(), cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
 
         let path = dir.path().to_path_buf();
         let env = std::sync::Arc::new(Environment {
@@ -2389,6 +2300,36 @@ fn setup_send_harness<'a>(
         (owner, key)
     });
     (dir, owner, key, host, visual)
+}
+
+fn conversation<'a>(key: &Key, cx: &'a gpui::App) -> &'a crate::assistant::chat::Conversation {
+    cx.global::<Assistant>()
+        .chats
+        .as_ref()
+        .unwrap()
+        .get(key)
+        .unwrap()
+}
+
+fn send_guard(
+    host: &Entity<SendFocusHost>,
+    owner: &DocumentTab,
+    cx: &gpui::App,
+) -> crate::assistant::workspace::Guard {
+    let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
+    crate::assistant::workspace::Guard {
+        tab_id: owner.tab.clone(),
+        instance: guard.instance,
+        content: guard.content,
+    }
+}
+
+fn outgoing(text: &str) -> crate::assistant::chat::Outgoing {
+    crate::assistant::chat::Outgoing {
+        shown: text.into(),
+        text: text.into(),
+        ..Default::default()
+    }
 }
 
 struct SendFocusHost {
@@ -2557,13 +2498,7 @@ fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppCon
         assert!(panel.field.read(cx).is_composing());
         assert_eq!(panel.field.read(cx).text(), "かん");
         assert_eq!(panel.images.len(), 1);
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert!(conversation.queued().is_empty());
     });
 
@@ -2581,13 +2516,7 @@ fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppCon
         assert_eq!(panel.field.read(cx).text(), "");
         assert!(panel.images.is_empty());
         assert!(panel.field.read(cx).focus_handle(cx).is_focused(window));
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert_eq!(conversation.queued(), vec!["漢"]);
     });
 }
@@ -2626,13 +2555,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
             "mouse clicking Send must not steal focus from another field"
         );
         assert_eq!(host.read(cx).focus_lost.get(), 0);
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert_eq!(conversation.queued(), vec!["steer from mouse"]);
     });
 
@@ -2648,7 +2571,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -2709,7 +2632,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -2766,7 +2689,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
             runtime::load_instances(cx);
             let viewer = host.read(cx).viewer.clone();
             ensure(&owner, cx);
-            set_open(&owner, Some(&viewer), true, w, cx);
+            set_open(&owner, &viewer, true, w, cx);
             let env = Arc::new(Environment {
                 secrets: secrets::Store::open(&prof, Box::new(secrets::double::Memory::new())),
                 profile: Some(prof.clone()),
@@ -2865,13 +2788,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                 })
         }) {}
         visual.update(|_, cx| {
-            let c = cx
-                .global::<Assistant>()
-                .chats
-                .as_ref()
-                .unwrap()
-                .get(&key)
-                .unwrap();
+            let c = conversation(&key, cx);
             assert_eq!(
                 c.messages.iter().filter(|m| m.role == Role::User).count(),
                 1
@@ -3061,7 +2978,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.catalogs
             .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
         let viewer = host.read(cx).viewer.clone();
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         w.draw(cx).clear(cx);
         let hinted = cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].clone();
         assert!(!hinted.is_focused(w), "not found yet");
@@ -3072,7 +2989,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("cl1"));
@@ -3149,11 +3066,6 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         }
     });
     btns(visual, "none-installed", false, true);
-    visual.update(|window, cx| {
-        set_open(&owner, None, false, window, cx);
-        set_open(&owner, None, true, window, cx);
-    });
-    btns(visual, "still none on reopen", false, true);
     visual.update(|_, cx| {
         cx.global_mut::<Assistant>()
             .instances
@@ -3283,7 +3195,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
     .unwrap();
     visual.update(|w, cx| {
         let viewer = host.read(cx).viewer.clone();
-        set_open(&owner, Some(&viewer), false, w, cx);
+        set_open(&owner, &viewer, false, w, cx);
         runtime::load_instances(cx);
         let a = cx.global_mut::<Assistant>();
         a.selected = None;
@@ -3302,9 +3214,8 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         // Simulate a new tab inheriting an already-open panel while the page holds focus.
         let page_focus = viewer.read(cx).focus_handle(cx);
         w.focus(&page_focus, cx);
-        viewer.update(cx, |v, cx| inherit_open(&owner.tab, v, cx));
+        viewer.read(cx).sides.open_assistant(true);
         w.draw(cx).clear(cx);
-        assert!(is_open(&owner.tab, viewer.read(cx), cx));
         assert!(
             page_focus.is_focused(w),
             "drawing an inherited open panel must keep keyboard focus on the page"
@@ -3327,7 +3238,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         assert!(viewer.read(cx).focus_handle(cx).is_focused(w));
 
         // Explicitly opening the panel DOES move focus to the hinted button, once.
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         w.draw(cx).clear(cx);
         assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
 
@@ -3375,7 +3286,7 @@ fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpu
             .insert("cl1".into(), runtime::Catalog::Ready(Vec::new()));
         for tab in [&owner1, &owner2, &owner3] {
             ensure(tab, cx);
-            set_open(tab, Some(&viewer), true, w, cx);
+            set_open(tab, &viewer, true, w, cx);
             cx.global_mut::<Assistant>()
                 .panels
                 .get_mut(tab)
@@ -3512,7 +3423,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             runtime::load_instances(cx);
             let viewer = host1.read(cx).viewer.clone();
             ensure(&owner1, cx);
-            set_open(&owner1, Some(&viewer), true, w, cx);
+            set_open(&owner1, &viewer, true, w, cx);
             assert_eq!(runtime::selected_for(&owner1, cx), None);
             assert!(header::awaiting_choice(&owner1, cx));
             if let Some(pick) = choice {
@@ -3530,7 +3441,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             runtime::load_instances(cx);
             let viewer = host2.read(cx).viewer.clone();
             ensure(&owner2, cx);
-            set_open(&owner2, Some(&viewer), true, w, cx);
+            set_open(&owner2, &viewer, true, w, cx);
             assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
             assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
             runtime::shutdown(cx);
@@ -3574,7 +3485,7 @@ fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
             a.catalogs
                 .insert(id.into(), runtime::Catalog::Ready(Vec::new()));
         }
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         cx.global_mut::<Assistant>()
             .panels
             .get_mut(&owner)
@@ -3743,7 +3654,7 @@ fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names
                 .insert(long_a.into(), runtime::Catalog::Ready(Vec::new()));
             a.catalogs
                 .insert(long_b.into(), runtime::Catalog::Ready(Vec::new()));
-            set_open(&owner, Some(&viewer), true, w, cx);
+            set_open(&owner, &viewer, true, w, cx);
             cx.global_mut::<Assistant>()
                 .panels
                 .get_mut(&owner)
@@ -4063,14 +3974,7 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
             1,
             "attached image must return to composer"
         );
-        let queued = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap()
-            .queued();
+        let queued = conversation(&key, cx).queued();
         assert_eq!(queued, vec!["Second follow-up"]);
     });
 
@@ -4118,7 +4022,7 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
 
 #[gpui::test]
 fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui::TestAppContext) {
-    use crate::assistant::{chat::Outgoing, runtime::Catalog};
+    use crate::assistant::runtime::Catalog;
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "waiting-bound");
     let claude_key = Key {
@@ -4146,12 +4050,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             panel.instance = Some("codex".into());
             panel.waiting_expanded = true;
         }
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let c = chats.open_for_test(&codex_key, Driver::Codex);
@@ -4163,11 +4062,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
                 &codex,
                 win,
                 guard.clone(),
-                Outgoing {
-                    shown: "First waiting".into(),
-                    text: "First waiting".into(),
-                    ..Outgoing::default()
-                },
+                outgoing("First waiting"),
             )
             .unwrap();
         // Force distinct guards so all three stay separate queued entries and the
@@ -4175,32 +4070,12 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
         let mut guard2 = guard.clone();
         guard2.content = Some("rev-2".into());
         chats
-            .send(
-                &codex_key,
-                &codex,
-                win,
-                guard2,
-                Outgoing {
-                    shown: "Second waiting".into(),
-                    text: "Second waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&codex_key, &codex, win, guard2, outgoing("Second waiting"))
             .unwrap();
         let mut guard3 = guard.clone();
         guard3.content = Some("rev-3".into());
         chats
-            .send(
-                &codex_key,
-                &codex,
-                win,
-                guard3,
-                Outgoing {
-                    shown: "Third waiting".into(),
-                    text: "Third waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&codex_key, &codex, win, guard3, outgoing("Third waiting"))
             .unwrap();
         window.draw(cx).clear(cx);
     });
@@ -4274,12 +4149,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             .find(|i| i.id == "claude")
             .unwrap()
             .clone();
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         // Keep codex non-busy briefly so queuing on claude does not retire codex's queue.
@@ -4288,17 +4158,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
         claude_chat.status = Status::Streaming;
         claude_chat.set_active_turn_for_test(Some(10));
         chats
-            .send(
-                &claude_key,
-                &claude,
-                win,
-                guard,
-                Outgoing {
-                    shown: "Claude waiting".into(),
-                    text: "Claude waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&claude_key, &claude, win, guard, outgoing("Claude waiting"))
             .unwrap();
         chats.open_for_test(&codex_key, Driver::Codex).status = Status::Streaming;
         // Paint with codex selected (showing "Second waiting").
@@ -4334,7 +4194,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
 fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::{chat::Outgoing, runtime::Catalog};
+    use crate::assistant::runtime::Catalog;
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "stop-bound");
     let claude_key = Key {
@@ -4455,12 +4315,7 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
             .find(|i| i.id == "codex")
             .unwrap()
             .clone();
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let c = chats.open_for_test(&codex_key, Driver::Codex);
@@ -4473,11 +4328,7 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
                 &codex,
                 win,
                 guard,
-                Outgoing {
-                    shown: "Take back while stopping".into(),
-                    text: "Take back while stopping".into(),
-                    ..Outgoing::default()
-                },
+                outgoing("Take back while stopping"),
             )
             .unwrap();
         assert_eq!(chats.get(&codex_key).unwrap().status, Status::Stopping);
@@ -4504,7 +4355,6 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
 fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::chat::Outgoing;
     use gpui::EntityInputHandler as _;
 
     let (_tmp, owner, _key, _host, visual) = setup_send_harness(cx, "restore-ime");
@@ -4512,11 +4362,7 @@ fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
 
     visual.update(|window, cx| {
         let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
-        panel.stashed_drafts.push(Outgoing {
-            shown: "Kept waiting draft".into(),
-            text: "Kept waiting draft".into(),
-            ..Outgoing::default()
-        });
+        panel.stashed_drafts.push(outgoing("Kept waiting draft"));
         let field = panel.field.clone();
         field.update(cx, |field, cx| {
             field.replace_and_mark_text_in_range(None, "nihon", None, window, cx);

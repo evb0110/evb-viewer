@@ -12,6 +12,7 @@
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
 use super::{Source, Viewer, results::Row};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
@@ -332,16 +333,30 @@ pub(super) mod tests {
                 delta: ScrollDelta::Lines(point(0., -1.)),
                 ..Default::default()
             };
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             viewer.select_match(0, cx);
             let landing = viewer.scroll;
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             assert!(viewer.found().unwrap().reveal);
             assert_eq!(viewer.scroll, landing, "same-page hit fences the tail too");
             event.touch_phase = TouchPhase::Started;
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             assert!(!viewer.found().unwrap().reveal);
             assert_eq!(viewer.found().unwrap().current, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn unavailable_search_reports_failure_without_logging_the_query(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let trace = tempfile::NamedTempFile::new().unwrap();
+            viewer.log = crate::workspace::session::Trace::open(trace.path());
+            viewer.focus_search(window, cx);
+            viewer.run_search("SEARCH_PRIVATE_MARKER", cx);
+            let found = viewer.found().unwrap();
+            assert!(!found.searching && found.error.is_some());
+            let contents = std::fs::read_to_string(trace.path()).unwrap();
+            assert!(contents.contains("generation") && !contents.contains("SEARCH_PRIVATE_MARKER"));
         });
     }
 
@@ -1184,7 +1199,7 @@ pub(super) mod tests {
             assert!(viewer.selected_phrase().is_some());
             assert!(
                 viewer
-                    .choose_app_menu_label("Edit", "Find...", window, cx)
+                    .choose_app_menu_label("Edit", "Find…", window, cx)
                     .is_some()
             );
         });
@@ -1703,7 +1718,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
-            assert!(sidebar.open && sidebar.panel == super::super::tab::Panel::Search);
+            assert!(view.read(cx).search_visible());
             assert_eq!(
                 sidebar.text, "Row",
                 "Escape must keep sidebar.text for Cmd/Ctrl+F recall"
@@ -1885,8 +1900,7 @@ pub(super) mod tests {
             "CancelSearch outside Panel::Search must not clear active Search matches"
         );
         cx.read(|cx| {
-            let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
-            assert!(sidebar.open && sidebar.panel == Panel::Annotations);
+            assert!(view.read(cx).annotations_panel_open());
         });
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1905,9 +1919,8 @@ pub(super) mod tests {
 
             // Ctrl+F / focus_search switches to the dedicated Search tab and focuses its query.
             viewer.focus_search(window, cx);
+            assert!(viewer.search_visible());
             let sidebar = viewer.tab.sidebar.as_ref().unwrap();
-            assert!(sidebar.open);
-            assert_eq!(sidebar.panel, Panel::Search);
             let query = sidebar.query.as_ref().expect("search query field exists");
             assert!(
                 query.read(cx).focus_handle(cx).is_focused(window),
@@ -2402,6 +2415,37 @@ fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
     })
 }
 
+pub(super) fn connect<T: 'static>(
+    shared: Option<Entity<crate::workspace::document::SharedDocument>>,
+    source: search::Source,
+    revision: &str,
+    cx: &mut Context<T>,
+    receive: impl Fn(&mut T, Event, &mut Context<T>) + 'static,
+) -> Result<(Search, gpui::Task<()>), crate::engine::Error> {
+    let (worker, mut events) = if let Some(shared) = shared {
+        shared.update(cx, |doc, _| doc.search.subscribe(source, revision))
+    } else {
+        Search::start(source, revision)
+    }?;
+    let task = cx.spawn(async move |this, cx| {
+        while let Some(event) = events.next().await {
+            if this
+                .update(cx, |owner, cx| receive(owner, event, cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((worker, task))
+}
+
+pub(super) fn search_failure(error: &crate::engine::Error, cx: &gpui::App) -> String {
+    // Parser diagnostics can echo the reader’s search expression.
+    crate::app_log::error(&format!("search failed: {}", error.code));
+    super::search_all::localized_search_error(&error.code, cx)
+}
+
 impl Viewer {
     pub(super) fn found(&self) -> Option<&Found> {
         self.tab.sidebar.as_ref()?.found.as_ref()
@@ -2446,15 +2490,12 @@ impl Viewer {
     }
 
     pub(super) fn search_visible(&self) -> bool {
-        self.tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|sidebar| sidebar.open && sidebar.panel == super::tab::Panel::Search)
+        self.panel_open(super::tab::Panel::Search)
     }
 
     /// Only a visible Search tab keeps a subscription. A pending window
     /// resumes at its own offset when the reader returns to this pane.
-    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
         let visible = self.search_visible();
         if !visible || self.in_all_search() {
             super::search_all::AllSearch::reconcile_consumers(cx);
@@ -2510,31 +2551,39 @@ impl Viewer {
     /// the working revision's index, even when one of them hides Search.
     fn search_worker(&mut self, cx: &mut Context<Self>) -> Option<&Search> {
         let shared = self.shared().cloned();
-        let document = self.document.as_mut()?;
+        let document = self.document.as_ref()?;
         if document.search.is_none() {
-            let source = document.search_source();
-            let (worker, mut events) = if let Some(shared) = shared {
-                shared.update(cx, |shared, _| {
-                    shared.search.subscribe(source, &document.revision)
-                })
-            } else {
-                Search::start(source, &document.revision)
-            }
-            .ok()?;
             let id = document.id;
-            let task = cx.spawn(async move |this, cx| {
-                while let Some(event) = events.next().await {
-                    if this
-                        .update(cx, |viewer, cx| viewer.search_event(id, event, cx))
-                        .is_err()
-                    {
-                        break;
+            let connection = connect(
+                shared,
+                document.search_source(),
+                &document.revision,
+                cx,
+                move |viewer, event, cx| viewer.search_event(id, event, cx),
+            );
+            match connection {
+                Ok(stream) => self.document.as_mut()?.search = Some(stream),
+                Err(message) => {
+                    if let Some(found) = self.found().filter(|f| f.searching) {
+                        let generation = found.generation;
+                        self.search_event(
+                            id,
+                            Event::Failed {
+                                generation,
+                                message,
+                            },
+                            cx,
+                        );
                     }
+                    return None;
                 }
-            });
-            document.search = Some((worker, task));
+            }
         }
-        document.search.as_ref().map(|(worker, _)| worker)
+        self.document
+            .as_ref()?
+            .search
+            .as_ref()
+            .map(|(worker, _)| worker)
     }
 
     /// Enter in the query field: a new search from the first match.
@@ -2661,10 +2710,6 @@ impl Viewer {
     /// Enter, Next and Previous: step through the results of the query as it stands,
     /// or run it when it changed or failed.
     pub(super) fn submit_search(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.in_all_search() {
-            self.submit_all_search(forward, cx);
-            return;
-        }
         let Some(sidebar) = &mut self.tab.sidebar else {
             return;
         };
@@ -2672,6 +2717,9 @@ impl Viewer {
             sidebar.text = query.read(cx).text().to_owned();
         }
         let text = sidebar.text.clone();
+        if self.in_all_search() {
+            return self.submit_all_search(text, forward, cx);
+        }
         let resolved = resolve(&text, self.found().is_some_and(|f| f.query.use_regex));
         if self.found().is_none_or(|found| {
             found.query.text != resolved
@@ -2739,10 +2787,7 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.found = Some(found);
         }
-        self.input(
-            "search",
-            json!({"query": query.text, "generation": generation}),
-        );
+        self.input("search", json!({"generation": generation}));
         if searching && self.search_visible() && !self.in_all_search() {
             if let Some(worker) = self.search_worker(cx) {
                 worker.query(Request {
@@ -2769,15 +2814,6 @@ impl Viewer {
         } else {
             None
         };
-        let failure = if let Event::Failed { message, .. } = &event {
-            let key = match message.code.as_str() {
-                "stale" | "stale-revision" | "revision" => "errors.search.reopen",
-                _ => "errors.search.unavailable",
-            };
-            Some(cx.global::<Settings>().active.strings.text(key).to_owned())
-        } else {
-            None
-        };
         let Some(found) = self
             .found_mut()
             .filter(|found| found.document == document && !found.cancelled)
@@ -2796,9 +2832,7 @@ impl Viewer {
                 message,
             } if generation == found.generation => {
                 found.searching = false;
-                // Parser diagnostics can echo the reader’s search expression.
-                crate::app_log::error(&format!("search failed: {}", message.code));
-                found.error = failure;
+                found.error = Some(search_failure(&message, cx));
             }
             Event::Results {
                 generation,
@@ -2896,7 +2930,7 @@ impl Viewer {
                 } else {
                     "search-results"
                 };
-                let line = json!({"event": event, "query": found.query.text,
+                let line = json!({"event": event,
                     "generation": generation, "results": found.results.len(),
                     "truncated": found.truncated, "firstOrdinal":
                     found.results.first().map(|hit| hit.match_index),
@@ -3118,27 +3152,30 @@ impl Viewer {
         };
         let hit = mark.hit;
         let rect = self.document.as_ref().and_then(|d| d.text.mark_rect(&mark));
-        json!({"ordinal": hit.match_index, "page": hit.page_number, "matched": hit.excerpt.matched,
+        json!({"ordinal": hit.match_index, "page": hit.page_number,
             "rect": rect, "index": found.current, "windowFirst": found.results[0].match_index,
             "windowLen": found.results.len()})
     }
 
-    /// The page of a chosen match still to be brought into view.
-    pub(super) fn page_to_reveal(&self) -> Option<usize> {
-        let found = self.found().filter(|found| found.reveal)?;
-        found
-            .results
-            .get(found.current?)
-            .map(|hit| hit.page_number as usize)
+    pub(super) fn mark_to_reveal<'a>(&'a self, cx: &'a gpui::App) -> Option<Mark<'a>> {
+        if !self.in_all_search() {
+            let found = self.found().filter(|f| f.reveal)?;
+            return found.mark(found.current?);
+        }
+        self.tab.sidebar.as_ref().filter(|s| s.all_reveal)?;
+        let all = super::search_all::AllSearch::try_entity(cx)?;
+        let state = all.read(cx);
+        let (key, index) = state.current?;
+        if key != self.doc_key(cx)? {
+            return None;
+        }
+        let entry = state.entries.iter().find(|e| e.key == key)?;
+        entry.mark(&state.query, index, true)
     }
 
-    /// Scrolls the current match into view once its page's text is here.
-    /// Returns whether the view moved.
-    pub(super) fn reveal_match(&mut self) -> bool {
-        let Some(found) = self.found().filter(|found| found.reveal) else {
-            return false;
-        };
-        let Some(mark) = found.current.and_then(|i| found.mark(i)) else {
+    /// Scroll the chosen hit into view once its text and any PDF fallback ranges arrive.
+    pub(super) fn reveal_match_in_scope(&mut self, cx: &gpui::App) -> bool {
+        let Some(mark) = self.mark_to_reveal(cx) else {
             return false;
         };
         let page = mark.page;
@@ -3152,16 +3189,14 @@ impl Viewer {
         let located = document.text.mark_fraction(&mark);
         if located.is_none()
             && matches!(&document.source, Source::Pdf(_))
-            && found.visuals.waiting(mark.hit.page_number)
+            && mark.visuals.waiting(mark.hit.page_number)
         {
             return false;
         }
         let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         self.record(json!({"event": "search-revealed", "page": page,
             "located": located.is_some()}));
-        if let Some(found) = self.found_mut() {
-            found.reveal = false;
-        }
+        self.cancel_reveal();
         // The match is now located on its page: the next rest reports it.
         self.rested = false;
         moved
@@ -3328,11 +3363,7 @@ impl Viewer {
                         .control_states(theme.bar, false)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.input("search-step", json!({"forward": forward}));
-                            if viewer.in_all_search() {
-                                viewer.step_all_match(forward, cx)
-                            } else {
-                                viewer.submit_search(forward, cx)
-                            }
+                            viewer.submit_search(forward, cx)
                         }))
                 })
         };
@@ -3474,50 +3505,28 @@ impl Viewer {
         } else {
             strings.text("search.runSearchHint").to_owned()
         };
-        let run_button = div()
-            .id(action_id)
-            .role(Role::Button)
-            .aria_label(run_label.clone())
-            .app_tooltip(run_hint, "")
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(action_size)
-            .px(px(crate::ui::tokens::SPACE_8XL * scale))
-            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-            .bg(theme.primary)
-            .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.chrome)
-            .child(run_label)
-            .children(cancels.then_some(crate::ui::stop_place::StopPlace))
-            .when(!has_query && !cancels, |b| {
-                b.opacity(crate::ui::tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .when(has_query || cancels, |b| {
-                b.track_focus(&focuses.action)
-                    .keyboard_control(theme)
-                    .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        let Some(sidebar) = &viewer.tab.sidebar else {
-                            return;
-                        };
-                        let query = sidebar.query.clone();
-                        if cancels {
-                            viewer.cancel_search_run(cx);
-                        } else if cancelled {
-                            let text = sidebar.text.clone();
-                            viewer.run_search(&text, cx);
-                        } else {
-                            viewer.submit_search(true, cx);
-                        }
-                        if let Some(query) = query {
-                            window.focus(&query.focus_handle(cx), cx);
-                        }
-                    }))
-            });
+        let run_button = Button::primary(action_id, run_label, theme, scale)
+            .tooltip(run_hint)
+            .focus_handle(&focuses.action)
+            .stops(cancels)
+            .disabled(!has_query && !cancels)
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                let Some(sidebar) = &viewer.tab.sidebar else {
+                    return;
+                };
+                let query = sidebar.query.clone();
+                if cancels {
+                    viewer.cancel_search_run(cx);
+                } else if cancelled {
+                    let text = sidebar.text.clone();
+                    viewer.run_search(&text, cx);
+                } else {
+                    viewer.submit_search(true, cx);
+                }
+                if let Some(query) = query {
+                    window.focus(&query.focus_handle(cx), cx);
+                }
+            }));
         let entity = cx.entity();
         controls = controls
             .child(run_button)
@@ -3541,7 +3550,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(column.toolbar(&theme).child(controls).child(scope))
+                .child(column.toolbar(&theme, |bar| bar.child(controls).child(scope)))
                 .children(body)
                 .into_any_element(),
         )

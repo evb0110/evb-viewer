@@ -14,7 +14,6 @@ import { isRecord } from '@contracts/runtimeGuards';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import type { IStoreFile } from '@document-store/storePort';
 import { splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
-import { resolvePdfPageCropStatus, type IPdfRectBox, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
 import * as v from 'valibot';
 
 export interface IBrowserPdfOperationRunOptions extends IEngineOptions {
@@ -120,89 +119,6 @@ export async function runBrowserFingerprint(source: Blob, signal?: AbortSignal):
     return {
         sha256: report.sha256,
         byteLength: report.bytes,
-    };
-}
-
-function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfRectBox | null | undefined {
-    const x = record[`${prefix}XPoints`];
-    const y = record[`${prefix}YPoints`];
-    const width = record[`${prefix}WidthPoints`];
-    const height = record[`${prefix}HeightPoints`];
-    if (
-        (x === undefined || x === null) &&
-        (y === undefined || y === null) &&
-        (width === undefined || width === null) &&
-        (height === undefined || height === null)
-    ) {
-        return null;
-    }
-    if (
-        typeof x === 'number' &&
-        Number.isFinite(x) &&
-        typeof y === 'number' &&
-        Number.isFinite(y) &&
-        typeof width === 'number' &&
-        Number.isFinite(width) &&
-        typeof height === 'number' &&
-        Number.isFinite(height)
-    ) {
-        return { x, y, width, height };
-    }
-    return undefined;
-}
-
-/**
- * Classifies effective crop status for `pages` by running `readPageSizesSidecar`
- * with `afterPage: 1` (metadata only) and parsing the returned JSONL output Blob.
- */
-export async function readBrowserPdfPageCropStatuses(
-    source: Blob,
-    pages: readonly number[],
-    signal?: AbortSignal,
-): Promise<{ pages: Array<{ pageNumber: number; cropStatus: TPdfPageCropStatus }> }> {
-    const { output } = await runBrowserPdfOperation(
-        {
-            operation: 'readPageSizesSidecar',
-            afterPage: 1,
-        },
-        [source],
-        signal ? { signal } : undefined,
-    );
-    const requested = new Set(pages);
-    const statuses = new Map<number, TPdfPageCropStatus>();
-    if (output && output.size > 0) {
-        const text = await output.text();
-        let sawHeader = false;
-        for (const rawLine of text.split('\n')) {
-            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-            if (line.length === 0) {
-                continue;
-            }
-            if (!sawHeader) {
-                sawHeader = true;
-                continue;
-            }
-            const parsed: unknown = JSON.parse(line);
-            if (!isRecord(parsed) || !Array.isArray(parsed.pages)) {
-                continue;
-            }
-            for (const entry of parsed.pages) {
-                if (!isRecord(entry) || typeof entry.pageNumber !== 'number' || !requested.has(entry.pageNumber)) {
-                    continue;
-                }
-                const mediaBox = decodeSidecarBox(entry, 'media');
-                const cropBox = decodeSidecarBox(entry, 'crop');
-                const cropStatus: TPdfPageCropStatus =
-                    cropBox === undefined ? 'unknown' : resolvePdfPageCropStatus(mediaBox ?? null, cropBox);
-                statuses.set(entry.pageNumber, cropStatus);
-            }
-        }
-    }
-    return {
-        pages: pages.map((pageNumber) => ({
-            pageNumber,
-            cropStatus: statuses.get(pageNumber) ?? 'unknown',
-        })),
     };
 }
 

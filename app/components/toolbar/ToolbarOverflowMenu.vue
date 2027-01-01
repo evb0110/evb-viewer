@@ -305,7 +305,7 @@ const annotationItems = computed(() => [
         }),
     ),
     ...(isCompactViewport.value ? [] : imageItems.value),
-    command(t('toolbar.annotations'), 'i-ph-chat-circle-dots', () => emit('open-annotations'), {
+    command(t('sidebar.annotations'), 'i-ph-chat-circle-dots', () => emit('open-annotations'), {
         type: 'checkbox',
         checked: info.sidebarTab === 'annotations' && info.showSidebar,
         disabled: !interactive.value || !info.viewerCapabilities.pdfMutationActions,
@@ -335,7 +335,7 @@ useMenuFocusPreservation(
 const sectionLabels = computed(() => ({
     file: t('menu.file'),
     edit: t('menu.edit'),
-    pages: t('menu.pages'),
+    pages: t('sidebar.pages'),
     view: t('menu.view'),
     annotate: t('mobile.annotate'),
 }));
@@ -401,7 +401,7 @@ function fileItems(): ICommand[] {
             }),
         );
     }
-    items.push(createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }));
+    items.push(createMenuEventItem('onMenuCloseTab', t('tabs.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }));
     return items;
 }
 
@@ -414,8 +414,8 @@ function pageItems(): ICommand[] {
     const requiresSelection = disabled || count === 0;
     return [
         command(t('menu.insertPages'), 'i-ph-file-plus', () => emit('insert-pages'), { disabled }),
-        command(t('menu.rotateClockwise'), 'i-ph-arrow-clockwise', () => emit('rotate-cw'), { disabled: requiresSelection }),
-        command(t('menu.rotateCounterclockwise'), 'i-ph-arrow-counter-clockwise', () => emit('rotate-ccw'), {
+        command(t('pageOps.rotateCw'), 'i-ph-arrow-clockwise', () => emit('rotate-cw'), { disabled: requiresSelection }),
+        command(t('pageOps.rotateCcw'), 'i-ph-arrow-counter-clockwise', () => emit('rotate-ccw'), {
             disabled: requiresSelection,
         }),
         command(t('toolbar.crop'), getReaderCommandMenuIcon('crop'), () => emit('crop'), {
@@ -440,9 +440,9 @@ function viewItems(): ICommand[] {
             ...(mode === 'facing-first-single' ? { slot: 'facing-first-single' } : {}),
         });
     return [
-        command(t('menu.zoomIn'), 'i-ph-plus', () => emit('zoom-in'), { disabled }),
-        command(t('menu.zoomOut'), 'i-ph-minus', () => emit('zoom-out'), { disabled }),
-        command(t('menu.actualSize'), 'i-ph-corners-in', () => emit('actual-size'), { disabled }),
+        command(t('zoom.zoomIn'), 'i-ph-plus', () => emit('zoom-in'), { disabled }),
+        command(t('zoom.zoomOut'), 'i-ph-minus', () => emit('zoom-out'), { disabled }),
+        command(t('zoom.actualSize'), 'i-ph-corners-in', () => emit('actual-size'), { disabled }),
         command(t('zoom.fitWidth'), getReaderCommandMenuIcon('fit-width'), () => emit('fit-width'), {
             radioGroup: 'fit',
             checked: info.isFitWidthActive,

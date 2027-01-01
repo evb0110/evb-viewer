@@ -80,6 +80,7 @@ impl Fixture {
     }
 
     fn run(&self, platform: &FakePlatform, selector: &dyn Recheck) -> Outcome {
+        platform.proxy_time.set(Duration::MAX);
         let timeouts = Timeouts {
             app_exit: Duration::from_secs(1),
             residual: Duration::from_millis(30),
@@ -318,7 +319,7 @@ impl Platform for FakePlatform {
         Ok(self.installer_exit)
     }
 
-    fn launch_app(&self, app_exe: &Path) -> io::Result<()> {
+    fn launch_app(&self, app_exe: &Path, _: bool) -> io::Result<()> {
         if let Some(dir) = &self.check_startup {
             let lock = File::open(dir.join(LOCK_FILE))?;
             assert!(
@@ -822,6 +823,10 @@ fn the_setup_is_told_which_installation_to_replace() {
     let fixture = Fixture::new();
     let mut platform = FakePlatform::new();
     platform.scope = Ok(Scope::AllUsers);
+    fixture.write_handoff(serde_json::json!({"automatic": false}));
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert!(!platform.ran_installer());
+    fixture.write_handoff(serde_json::json!({}));
     fixture.run(&platform, &FakeSelector::new(UNENROLLED));
     assert_eq!(platform.installer_args.borrow()[0][1], "/allusers");
 

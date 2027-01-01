@@ -427,7 +427,7 @@ fn native_target(window: &Window) -> Option<NativeTarget> {
     }
 }
 
-fn is_front_window(window: &Window, cx: &App) -> bool {
+pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
     #[cfg(test)]
     {
         let window_id = window.window_handle().window_id();

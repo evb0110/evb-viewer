@@ -375,12 +375,12 @@
                         color="neutral"
                         variant="outline"
                         size="xs"
-                        :label="t('scanCleanup.preview.retry')"
+                        :label="t('common.retry')"
                         :disabled="disabled"
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('scanCleanup.preview.technicalDetails') }}</summary>
+                        <summary>{{ t('errors.runtime.details') }}</summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -477,12 +477,12 @@
                         color="neutral"
                         variant="outline"
                         size="sm"
-                        :label="t('scanCleanup.preview.retry')"
+                        :label="t('common.retry')"
                         :disabled="disabled"
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('scanCleanup.preview.technicalDetails') }}</summary>
+                        <summary>{{ t('errors.runtime.details') }}</summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -981,7 +981,7 @@ const {
 } = useScanCleanupPreviewZoom({
     disabled: () => disabled === true,
     dragActive: dragTransaction.active,
-    formatFitLabel: () => t('scanCleanup.preview.zoomFit'),
+    formatFitLabel: () => t('optimizePdf.preview.fit'),
     formatZoomLabel: (zoom) => t('scanCleanup.preview.zoomValue', { zoom }),
     overlayBounds: dragOverlayBounds,
     result: () => presentationResult.value ?? rawResult ?? null,

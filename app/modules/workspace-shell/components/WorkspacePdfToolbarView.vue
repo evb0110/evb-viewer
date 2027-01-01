@@ -29,7 +29,9 @@
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
+        :show-settings-button="showSettingsButton"
         @open-search="emit('open-search')"
+        @open-settings="emit('open-settings')"
         @save="emit('save')"
         @save-as="emit('save-as')"
         @print="emit('print')"
@@ -156,6 +158,7 @@ const {
     pageLabels = null,
     navigationTicket = null,
     physicalPage = undefined,
+    showSettingsButton = false,
     snapshot,
     zoomDropdownOpen,
 } = defineProps<{
@@ -166,6 +169,7 @@ const {
     equalizePageWidths?: boolean | undefined;
     isFullscreen: boolean;
     fullscreenSupported: boolean;
+    showSettingsButton?: boolean | undefined;
     documentBusy?: boolean | undefined;
     /**
      * The owning workspace's opening state. A document accepted before its
@@ -197,6 +201,7 @@ const emit = defineEmits<{
     'update:viewMode': [mode: TPdfViewMode];
     'update:equalizePageWidths': [value: boolean];
     'open-search': [];
+    'open-settings': [];
     save: [];
     'save-as': [];
     print: [];

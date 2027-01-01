@@ -1,4 +1,5 @@
 import { isInstallerAsset } from '@releaseSelection';
+import { isNextReleaseAssetName, NEXT_RELEASE_TAG_PREFIX, parseNextReleaseVersion } from './nextRelease';
 
 export const RELEASE_DOWNLOAD_ROUTE_PREFIX = '/api/releases/download';
 
@@ -6,8 +7,20 @@ const RELEASE_PATH_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
 
 const ALLOWED_RELEASE_REDIRECT_HOSTS = new Set<string>(['release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 
-export function isValidReleasePathSegment(value: string): boolean {
+function isValidReleasePathSegment(value: string): boolean {
     return RELEASE_PATH_SEGMENT_PATTERN.test(value) && !value.includes('..');
+}
+
+/** EVB Viewer Next and Electron releases never serve each other's installers. */
+export function isReleaseDownload(tag: string, asset: string): boolean {
+    const isNextTag = tag.startsWith(NEXT_RELEASE_TAG_PREFIX);
+    return (
+        isValidReleasePathSegment(tag) &&
+        isValidReleasePathSegment(asset) &&
+        isInstallerAsset(asset) &&
+        (!isNextTag || parseNextReleaseVersion(tag) !== null) &&
+        isNextTag === isNextReleaseAssetName(asset)
+    );
 }
 
 export function buildLandingReleaseDownloadPath(tag: string, assetName: string): string {
@@ -53,7 +66,7 @@ export function toLandingReleaseDownloadHref(downloadUrl: string, repositoryUrl:
         return downloadUrl;
     }
 
-    if (!isValidReleasePathSegment(tag) || !isValidReleasePathSegment(assetName) || !isInstallerAsset(assetName)) {
+    if (!isReleaseDownload(tag, assetName)) {
         return downloadUrl;
     }
 

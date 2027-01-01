@@ -126,4 +126,11 @@ describe('PdfAnnotationCommentsList incomplete inventory', () => {
         expect(text).toContain('annotations.inventoryIncompleteUnreadablePages');
         expect(text).toContain('annotations.inventoryIncompleteScanLimit');
     });
+
+    it('shows (0) when there are no comments', () => {
+        const { host } = mountCommentsList();
+        const count = host.querySelector<HTMLElement>('.notes-count');
+        expect(count?.textContent?.trim()).toBe('(0)');
+        expect(count?.style.display).not.toBe('none');
+    });
 });

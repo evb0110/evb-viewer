@@ -161,9 +161,8 @@ struct Started(Option<Child>);
 
 impl Drop for Started {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            thread::spawn(move || child.wait());
+        if let Some(child) = self.0.take() {
+            crate::bounded_command::stop(child);
         }
     }
 }
@@ -267,10 +266,12 @@ fn first_line<R: Read + Send + 'static>(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(io::Result<Vec<u8>>, R), Blocked> {
     let (answered, answer) = mpsc::channel();
-    thread::spawn(move || {
-        let line = read_line(&mut output);
-        let _ = answered.send((line, output));
-    });
+    crate::worker::builder("evb-install-reply")
+        .spawn(move || {
+            let line = read_line(&mut output);
+            let _ = answered.send((line, output));
+        })
+        .map_err(|error| error.to_string())?;
     loop {
         match answer.recv_timeout(POLL) {
             Ok(answer) => return Ok(answer),
@@ -521,11 +522,13 @@ impl Installer for Linux {
         // Nobody reads the bytes before the password is right. A refusal ends
         // the pipe, and the answer below says why.
         let sender = attempt.clone();
-        let sent = thread::spawn(move || {
-            let total = line.len() as u64 + size;
-            let content = io::Cursor::new(line).chain(deb).take(total);
-            send(stdin, content, || sender.cancelled())
-        });
+        let sent = crate::worker::builder("evb-install-send")
+            .spawn(move || {
+                let total = line.len() as u64 + size;
+                let content = io::Cursor::new(line).chain(deb).take(total);
+                send(stdin, content, || sender.cancelled())
+            })
+            .map_err(failed)?;
         let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;
         let Ok(line) = line else {
             return Err(installing.refusal());

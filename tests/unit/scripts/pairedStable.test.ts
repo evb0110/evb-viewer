@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -58,6 +58,13 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
             });
         }
     }
+    packages.push({
+        name: 'EVB-Viewer-0.2.3-android-arm64-unsigned-1.apk',
+        id: 12,
+        expired: false,
+        digest: 'sha256:' + 'c'.repeat(64),
+        size_in_bytes: 1,
+    });
     const packageHash = createHash('sha256').update('signed package').digest('hex');
     const publicAssets = names.map((name) => ({
         name: name.replace('0.2.3', '0.2.2'),
@@ -161,6 +168,7 @@ esac
                 GITHUB_REF_PROTECTED: 'true',
                 GITHUB_SHA: sha,
                 GITHUB_RUN_ID: '123',
+                GITHUB_OUTPUT: join(root, 'output'),
                 GITHUB_RUN_ATTEMPT: '1',
                 EVB_RELEASE_TARGET_SHA: sha,
                 EVB_RELEASE_VERSION: '0.2.3',
@@ -171,6 +179,10 @@ esac
                 PAIRED_RUN: '123',
                 EVB_MACOS_DEVELOPER_TEAM_ID: 'TEAM012345',
                 EVB_WINDOWS_UPDATER_PUBLISHER: 'Publisher A',
+                EVB_ANDROID_SIGNING_CERT_SHA256: 'd'.repeat(64),
+                EVB_ANDROID_TRUSTED_OTA_KEYS: 'key:pin',
+                ANDROID_ID: '12',
+                ANDROID_SHA256: 'c'.repeat(64),
                 OUTGOING_LEGS: '20,21,22,23,24',
                 INCOMING_LEGS: '30,31,32,33,34',
                 ...options.env,
@@ -179,12 +191,15 @@ esac
     }
     expect(check('seal', { env: { INCOMING_ID: '10' } }).status).toBe(1);
     expect(check('seal', { env: { OUTGOING_DIGEST: 'wrong' } }).status).toBe(1);
+    expect(check('seal', { env: { ANDROID_ID: '11' } }).status).toBe(1);
+    expect(check('seal', { env: { ANDROID_SHA256: 'b'.repeat(64) } }).status).toBe(1);
     // Both aggregates and their digests are current, but a selected leg survived from attempt one.
-    const retry = packages.map((asset) => ({ ...asset, name: asset.name.replace(/1$/u, '2'), id: asset.id + 100 }));
+    const retry = packages.map((asset) => ({ ...asset, name: asset.name.replace(/1(\.apk)?$/u, '2$1'), id: asset.id + 100 }));
     const second = {
         GITHUB_RUN_ATTEMPT: '2',
         OUTGOING_ID: '110',
         INCOMING_ID: '111',
+        ANDROID_ID: '112',
         OUTGOING_LEGS: '120,121,122,123,124',
         INCOMING_LEGS: '130,131,132,133,134',
     };
@@ -208,10 +223,18 @@ esac
     ]) {
         expect(check('promote', { source }).status, JSON.stringify(source)).not.toBe(0);
     }
-    for (const patch of [{ expired: true }, { id: 12 }, { digest: 'sha256:' + 'b'.repeat(64) }]) {
-        expect(check('promote', { packages: packages.map((asset) => (asset.id === 11 ? { ...asset, ...patch } : asset)) }).status).not.toBe(
-            0,
-        );
+    for (const id of [11, 12]) {
+        for (const patch of [{ expired: true }, { id: 13 }, { digest: 'sha256:' + 'b'.repeat(64) }]) {
+            const changed = packages.map((asset) => (asset.id === id ? { ...asset, ...patch } : asset));
+            expect(check('promote', { packages: changed }).status, JSON.stringify([id, patch])).not.toBe(0);
+        }
+    }
+    const withoutApk = check('promote', { packages: packages.filter(({ id }) => id !== 12) });
+    expect(withoutApk.status).not.toBe(0);
+    expect(withoutApk.stderr).toContain('missing or duplicate package: EVB-Viewer-0.2.3-android-arm64-unsigned-1.apk');
+    expect(withoutApk.stderr).toContain('start a new one');
+    for (const name of ['EVB_ANDROID_SIGNING_CERT_SHA256', 'EVB_ANDROID_TRUSTED_OTA_KEYS']) {
+        expect(check('promote', { env: { [name]: 'changed' } }).status, name).not.toBe(0);
     }
     expect(check('promote', { env: { EVB_MACOS_DEVELOPER_TEAM_ID: 'TEAM987654' } }).status).not.toBe(0);
     expect(check('promote', { env: { EVB_WINDOWS_UPDATER_PUBLISHER: '' } }).status).not.toBe(0);
@@ -236,8 +259,10 @@ esac
         expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? bad : entry)) }).status).not.toBe(0);
     }
     receipts[2] = receiptArtifact(2);
+    expect(existsSync(join(root, 'output'))).toBe(false);
     const result = check('promote');
     expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(root, 'output'), 'utf8')).toBe(`android_id=12\nandroid_sha256=${'c'.repeat(64)}\n`);
     expect(readFileSync(join(root, 'promoted/file'), 'utf8')).toBe('signed package');
     rmSync(join(root, 'promoted'), { recursive: true });
     writeFileSync(join(root, 'file'), 'different package');

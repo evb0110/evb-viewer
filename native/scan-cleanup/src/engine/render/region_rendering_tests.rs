@@ -666,15 +666,8 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
     assert!(image.get(5, 5));
 }
 
-#[test]
-fn mixed_stage_preserves_picture_partition_and_builds_layers() {
+fn mixed_stage(picture: Option<BinaryImage>, create_layers: bool) -> MixedProcessingOutput {
     let source = GrayImage::new(8, 8, 96);
-    let mut picture = BinaryImage::new(8, 8);
-    for y in 1..7 {
-        for x in 1..7 {
-            picture.set(x, y, true);
-        }
-    }
     let options = CleanupOptions {
         output_mode: OutputMode::Mixed,
         ..CleanupOptions::default()
@@ -689,13 +682,13 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         8,
         Rect::new(0.0, 0.0, 8.0, 8.0),
     );
-    let output = process_mixed_output(MixedProcessingInput {
+    process_mixed_output(MixedProcessingInput {
         rendered_source_ownership: None,
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
         spread_source: &source,
         rendered_color: &None,
-        rendered_picture_mask: &Some(picture),
+        rendered_picture_mask: &picture,
         rendered_chroma_picture_mask: &None,
         rendered_text_vicinity_mask: &None,
         rendered_text_mask: &None,
@@ -720,8 +713,8 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         pale_tonal_structure: false,
         preserve_confirmed_photo_tones: false,
         use_soft_alpha_foreground: false,
-        create_mixed_layers: true,
-        create_mixed_composite: true,
+        create_mixed_layers: create_layers,
+        create_mixed_composite: create_layers,
         deskew: DeskewResult {
             angle_degrees: 0.0,
             confidence: 1.0,
@@ -729,7 +722,18 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         },
         effective_dewarp: false,
         timings: &mut PageStageTimings::default(),
-    });
+    })
+}
+
+#[test]
+fn mixed_stage_preserves_picture_partition_and_builds_layers() {
+    let mut picture = BinaryImage::new(8, 8);
+    for y in 1..7 {
+        for x in 1..7 {
+            picture.set(x, y, true);
+        }
+    }
+    let output = mixed_stage(Some(picture), true);
 
     let CleanupRaster::Gray(image) = output.image else {
         panic!("Mixed stage must emit its gray composite");
@@ -748,62 +752,7 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
 
 #[test]
 fn mixed_stage_accepts_absent_picture_mask_as_picture_free_output() {
-    let source = GrayImage::new(8, 8, 96);
-    let options = CleanupOptions {
-        output_mode: OutputMode::Mixed,
-        ..CleanupOptions::default()
-    };
-    let split = crate::split::single_page(8, 8);
-    let plan = ComposedRenderPlan::new(
-        Rect::new(0.0, 0.0, 8.0, 8.0),
-        Affine::scaling(1.0, 1.0),
-        Affine::scaling(1.0, 1.0),
-        None,
-        8,
-        8,
-        Rect::new(0.0, 0.0, 8.0, 8.0),
-    );
-    let output = process_mixed_output(MixedProcessingInput {
-        rendered_source_ownership: None,
-        rendered_gray: source.clone(),
-        rendered_source_gray: source.clone(),
-        spread_source: &source,
-        rendered_color: &None,
-        rendered_picture_mask: &None,
-        rendered_chroma_picture_mask: &None,
-        rendered_text_vicinity_mask: &None,
-        rendered_text_mask: &None,
-        rendered_trusted_foreground_mask: &None,
-        rendered_acquisition_edge_mask: None,
-        rendered_manual_picture_mask: None,
-        rendered_manual_protected_mask: None,
-        canonical_routing_sample: &source,
-        options: &options,
-        spread_plan: None,
-        calibration: PageCalibration::estimate(&source, 300.0, CalibrationConfig::default()),
-        ink_ownership_mask: &None,
-        source_page_index: 0,
-        half: PageHalf::Full,
-        split: &split,
-        region: Rect::new(0.0, 0.0, 8.0, 8.0),
-        render_plan: &plan,
-        source_content_box: None,
-        fold_edge_blank_leaf: false,
-        unowned_fold_edge_blank_leaf: false,
-        suppress_bilevel_collapse: false,
-        pale_tonal_structure: false,
-        preserve_confirmed_photo_tones: false,
-        use_soft_alpha_foreground: false,
-        create_mixed_layers: false,
-        create_mixed_composite: false,
-        deskew: DeskewResult {
-            angle_degrees: 0.0,
-            confidence: 1.0,
-            accepted: false,
-        },
-        effective_dewarp: false,
-        timings: &mut PageStageTimings::default(),
-    });
+    let output = mixed_stage(None, false);
 
     assert!(output.mixed_layers.is_none());
     assert_eq!(output.color_image, None);

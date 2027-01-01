@@ -970,6 +970,25 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    pub const ALL: [Self; 3] = [Self::Single, Self::Facing, Self::FacingFirstSingle];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Facing => "facing",
+            Self::FacingFirstSingle => "facing-first-single",
+        }
+    }
+
+    pub fn from_json_str(value: &str) -> Option<Self> {
+        match value {
+            "single" => Some(Self::Single),
+            "facing" => Some(Self::Facing),
+            "facing-first-single" => Some(Self::FacingFirstSingle),
+            _ => None,
+        }
+    }
+
     /// The first and last page of the row holding `page`, as
     /// `getPageRowBoundsForViewMode` resolves it.
     pub fn row_bounds(self, page: usize, total: usize) -> (usize, usize) {

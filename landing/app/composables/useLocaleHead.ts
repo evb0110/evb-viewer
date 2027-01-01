@@ -7,8 +7,7 @@ function formatOgLocale(language: string) {
 }
 
 // `<html lang dir>`, hreflang alternates (with `x-default` on the default
-// locale), the canonical link, and OpenGraph locales for the current page.
-// The ids let a page's own `useSeoMeta` override `og:url`.
+// locale), the canonical link, and OpenGraph URL and locales for the current page.
 export function useLocaleHead() {
     const { locale } = useTypedI18n();
     const route = useRoute();

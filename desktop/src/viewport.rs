@@ -55,11 +55,11 @@ pub use tab::{
     LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
     WorkspaceContext, resolve_tab_lifecycle,
 };
-pub(crate) use tab::{Panels, RestoreGroup, opening_state};
+pub(crate) use tab::{Panels, RestoreGroup, Sides, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
-mod wheel;
+pub(crate) mod wheel;
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
@@ -211,7 +211,7 @@ pub(crate) struct TaskManagerDocInfo {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     /// Pointer offset from the start of the scrollbar thumb.
-    Thumb(scrollbar::Axis, f64),
+    Thumb(gpui::Axis, crate::ui::scrollbar::Grip),
     /// The hand tool or middle mouse button moves the pages with the pointer (A04). Last, where the
     /// press was.
     Pan(gpui::Point<Pixels>, MouseButton, gpui::Point<Pixels>),
@@ -1081,7 +1081,8 @@ pub struct Viewer {
     inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
-    pub(crate) panel_widths: tab::PanelWidths,
+    /// What is open in the window this view is in.
+    pub(crate) sides: tab::Sides,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
@@ -1352,7 +1353,7 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
-            panel_widths: Default::default(),
+            sides: Default::default(),
             pane_visible: true,
             ahead: Vec::new(),
             near_ahead: 0,
@@ -3687,7 +3688,7 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
-        if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
+        if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
         self.dismiss_note_tooltip(cx);
@@ -4255,9 +4256,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
         }
-        if self.page != page_before
-            && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
-        {
+        if self.page != page_before && (self.sides.sidebar_open() || self.review_open()) {
             cx.notify();
         }
         let now = cx.background_executor().now();
@@ -4377,8 +4376,8 @@ impl Viewer {
         if let Some(held) = zoom_held_places {
             // A match on the held page is sought where the page now lies, so
             // the picture waits once, for the final place.
-            if let Some(page) = self.page_to_reveal_in_scope(cx)
-                && held.iter().any(|place| place.number == page)
+            if let Some(mark) = self.mark_to_reveal(cx)
+                && held.iter().any(|place| place.number == mark.page)
             {
                 let seen = visible_places();
                 self.place_text_with_clips(seen, bounds, read_notes);
@@ -5324,19 +5323,24 @@ impl Viewer {
         let Some(doc) = self.document.as_ref() else {
             return false;
         };
-        matches!(doc.source, Source::Pdf(_))
-            && doc.changed_pages.is_empty()
-            && doc
-                .preview_cache
-                .as_ref()
-                .is_some_and(|cache| !cache.budget_reached())
-            && crate::preview_cache::next_missing_page(
-                self.page,
-                doc.pages.len(),
-                &doc.preview_cached_pages,
-                |page| doc.preview_skip_warm(page),
-            )
-            .is_some()
+        (self.warming_rail() && !doc.pages.is_empty())
+            || (matches!(doc.source, Source::Pdf(_))
+                && doc.changed_pages.is_empty()
+                && doc
+                    .preview_cache
+                    .as_ref()
+                    .is_some_and(|cache| !cache.budget_reached())
+                && crate::preview_cache::next_missing_page(
+                    self.page,
+                    doc.pages.len(),
+                    &doc.preview_cached_pages,
+                    |page| doc.preview_skip_warm(page),
+                )
+                .is_some())
+    }
+
+    fn warming_rail(&self) -> bool {
+        !self.sides.sidebar_open() && self.sidebar_panel() == tab::Panel::Pages
     }
 
     fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
@@ -5368,6 +5372,9 @@ impl Viewer {
         doc._preview_warm_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |viewer, cx| {
+                if delay == crate::preview_cache::SIDEBAR_PREWARM_DELAY && viewer.warming_rail() {
+                    cx.notify();
+                }
                 viewer.dispatch_next_idle_preview(doc_id, cx);
             });
         }));
@@ -5380,22 +5387,7 @@ impl Viewer {
         let Some(idle) = self.engine_asks(cx).idle else {
             return;
         };
-        let anchor = self.page;
-        let Some(doc) = self.document.as_ref().filter(|d| d.id == doc_id) else {
-            return;
-        };
-        let sidebar_page = crate::preview_cache::next_missing_sidebar_page(
-            anchor,
-            doc.pages.len(),
-            &doc.preview_cached_pages,
-            |page| doc.preview_skip_warm(page),
-        );
-        let required_delay = if sidebar_page.is_some() {
-            crate::preview_cache::SIDEBAR_PREWARM_DELAY
-        } else {
-            crate::preview_cache::IDLE_DELAY
-        };
-        if let Some(remaining) = required_delay.checked_sub(idle)
+        if let Some(remaining) = crate::preview_cache::IDLE_DELAY.checked_sub(idle)
             && !remaining.is_zero()
         {
             self.schedule_preview_warm(remaining, cx);
@@ -5421,14 +5413,15 @@ impl Viewer {
         let Source::Pdf(slice) = &document.source else {
             return;
         };
-        let Some(page) = sidebar_page.or_else(|| {
-            crate::preview_cache::next_missing_page(
-                anchor,
-                document.pages.len(),
-                &document.preview_cached_pages,
-                |page| document.preview_skip_warm(page),
-            )
-        }) else {
+        if !document.changed_pages.is_empty() {
+            return;
+        }
+        let Some(page) = crate::preview_cache::next_missing_page(
+            self.page,
+            document.pages.len(),
+            &document.preview_cached_pages,
+            |page| document.preview_skip_warm(page),
+        ) else {
             return;
         };
         let key = document
@@ -5632,6 +5625,17 @@ impl Viewer {
         let live = self.gesture.is_some() && !all_complete && !cannot_draw && !pressed;
         let holding =
             !live && self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
+        // Change the held picture and its hit positions together, once per new fit.
+        let mut refit = holding
+            && frame.waiting
+            && !pressed
+            && self.resize_anchor.is_some()
+            && self.page_turn_hold.as_ref().is_some_and(|hold| {
+                hold.frame.pages != frame.pages
+                    && hold
+                        .zoom_before()
+                        .is_some_and(|b| b.scale_factor == scale_factor)
+            });
         let suppress_missing =
             self.gesture.is_none() && self.update_quiet(frame.waiting, holding, now);
         if !holding {
@@ -5700,8 +5704,10 @@ impl Viewer {
                     &summary,
                     suppress_missing,
                     self.zoom_waiting_sharp,
+                    refit.then(|| page.viewport_rect(self.viewport, f64::from(sf))),
                 )
             };
+            refit &= matches!(reveal, PageReveal::StandIns(_));
             match reveal {
                 PageReveal::Suppressed => {
                     frame.missing += page_keys.len();
@@ -5760,11 +5766,10 @@ impl Viewer {
                                 })
                                 .clone()
                         };
-                        frame.images.push((
-                            to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
-                            painted_image,
-                            Some(key.clone()),
-                        ));
+                        let rect = to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy);
+                        if !refit || rect.intersects(&bounds) {
+                            frame.images.push((rect, painted_image, Some(key.clone())));
+                        }
                     }
                 }
                 PageReveal::Shell => {
@@ -5802,9 +5807,8 @@ impl Viewer {
             }
             let viewer = cx.entity_id();
             cx.defer(move |cx| cx.notify(viewer));
-        } else if all_complete && !pressed {
-            self.zoom_waiting_sharp = false;
-            self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
+        } else if (all_complete && !pressed) || refit {
+            let shown = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: Some(doc_id),
                 zoom: frame.zoom,
                 scale_factor,
@@ -5824,7 +5828,18 @@ impl Viewer {
                     .map(|(b, img, _)| (*b, Arc::clone(img)))
                     .collect(),
             });
-            self.end_page_turn_hold(false);
+            if refit {
+                let mut shown = shown.expect("covered view");
+                document
+                    .tiles
+                    .set_held(shown.keys.clone(), &mut self.ledger);
+                shown.places = self.placements(placed, scale_factor);
+                self.page_turn_hold.as_mut().expect("resizing").frame = shown;
+            } else {
+                self.zoom_waiting_sharp = false;
+                self.last_complete_frame = shown;
+                self.end_page_turn_hold(false);
+            }
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
@@ -6579,13 +6594,14 @@ impl Render for Viewer {
         });
         let opening = self.opening_indicator(cx);
         let showing_opening = opening.is_some();
-        // Note windows and style groups contribute only the current frame's controls.
+        // Note windows contribute only the current frame's controls.
         self.edit_buttons.clear();
-        self.style_buttons.clear();
-        // Keep `self.page` (and geometry on resize/Undo) current before sidebar/review elements
+        // Keep `self.page` (and geometry on resize/Undo) current before review elements
         // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
         self.fit_before_toolbar(window, cx);
-        let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
+        if !self.sides.sidebar_open() {
+            self.warm_closed_rail(window, cx);
+        }
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
@@ -6773,15 +6789,23 @@ impl Render for Viewer {
                                 {
                                     notices.extend(viewer.whiteboard_strip(bounds, window, cx));
                                 }
-                                let strip = frame
-                                    .strip
-                                    .take()
-                                    .map(|strip| strip.element(bounds, window, cx));
+                                let strip = frame.strip.take().map(|strip| {
+                                    strip.element(bounds, &mut viewer.quiet.room, window, cx)
+                                });
                                 (frame, notices, strip)
                             })
                         }
                     },
                     move |_area, (frame, notices, strip), window, cx| {
+                        // A note card that passes under the pointer does not take the scroll.
+                        let pages = entity.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                            let here = phase.capture() && _area.contains(&event.position);
+                            if here && pages.read(cx).wheel.holds() {
+                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                cx.stop_propagation();
+                            }
+                        });
                         evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
                             low_power: cx.power_mode() == gpui::PowerMode::LowPower,
                             hot: matches!(
@@ -6911,7 +6935,7 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if viewer.document.is_some() {
-                            viewer.paint_scrollbar(_area, theme, window);
+                            viewer.paint_scrollbar(window, &theme);
                         }
                         if viewer.capture.active() {
                             viewer.paint_capture(_area, theme, dark, window);
@@ -7021,15 +7045,14 @@ impl Render for Viewer {
             .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
-        div()
-            .id("viewer")
+        Self::reader_input(div().id("viewer"), cx)
             .when(!reading && conversion.is_none(), |view| {
                 view.role(Role::Group)
                     .aria_label(if scan.is_some() {
                         cx.global::<Settings>()
                             .active
                             .strings
-                            .text("scanCleanup.workspaceTitle")
+                            .text("scanCleanup.button")
                             .to_owned()
                     } else {
                         cx.global::<Settings>()
@@ -7040,6 +7063,50 @@ impl Render for Viewer {
                     })
                     .track_focus(&self.focus)
             })
+            .size_full()
+            .flex()
+            .flex_col()
+            .relative()
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .child(match scan {
+                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
+                None => div().relative().flex().flex_row().flex_1().min_h_0().child(
+                    div()
+                        .id("reading-area")
+                        .ml(self.sidebar_to_come(window, cx))
+                        .relative()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .when(review_stacked, |el| el.flex_col())
+                        .when(!review_stacked, |el| el.flex_row())
+                        .child(area)
+                        .children(review),
+                ),
+            })
+            .children(saved)
+            .children(hint)
+            .children(page_surface)
+            .children(opening_on_modal)
+            .child(crate::ui::stop_place::watch())
+            .children(modal)
+            .children(self.crop_hint(theme, cx))
+            .children(conversion)
+            .children(self.review_menu_layer(cx))
+    }
+}
+
+impl Viewer {
+    /// The keys, side buttons, drops and field actions of a reader, for its pages and for the
+    /// sidebar that stands outside them.
+    fn reader_input(
+        element: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        element
             .on_key_down(cx.listener(Self::on_key))
             // The mouse's side buttons step through the reading history of the view under them.
             .on_mouse_down(
@@ -7092,51 +7159,8 @@ impl Render for Viewer {
                     viewer.escape_note(window, cx);
                 }
             }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .relative()
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .child(match scan {
-                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
-                None => div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .children(sidebar_docked)
-                    .child(
-                        div()
-                            .id("reading-area")
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .when(review_stacked, |el| el.flex_col())
-                            .when(!review_stacked, |el| el.flex_row())
-                            .child(area)
-                            .children(review),
-                    )
-                    .children(self.sidebar_grip(cx))
-                    .children(sidebar_overlay),
-            })
-            .children(saved)
-            .children(hint)
-            .children(page_surface)
-            .children(opening_on_modal)
-            .child(crate::ui::stop_place::watch())
-            .children(modal)
-            .children(self.crop_hint(theme, cx))
-            .children(conversion)
-            .children(self.review_menu_layer(cx))
     }
-}
 
-impl Viewer {
     /// Renders the window's shared toolbar bar, zoom popover, and anchored menu
     /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
     pub(super) fn render_shared_toolbar(
@@ -7344,7 +7368,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn view_zoom_and_sidebar_for_test(&self) -> (Zoom, bool) {
-        (self.zoom, self.tab.sidebar.as_ref().is_some_and(|s| s.open))
+        (self.zoom, self.sides.sidebar_open())
     }
 
     #[cfg(test)]
@@ -9069,7 +9093,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_idle_preview_waits_a_second_after_input_and_is_marked_for_the_engine(
+    fn the_disk_preview_waits_two_seconds_after_input_and_is_marked_for_the_engine(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _window, cx| {
@@ -9094,7 +9118,7 @@ mod tests {
             if !viewer.can_schedule_preview_warm(cx) {
                 return; // A host with little memory draws no idle previews.
             }
-            for (age, queued) in [(900, vec![]), (1100, vec![(1, true)])] {
+            for (age, queued) in [(1900, vec![]), (2100, vec![(1, true)])] {
                 viewer.backdate_last_input_for_test(Duration::from_millis(age));
                 viewer.dispatch_next_idle_preview(id, cx);
                 assert_eq!(opened.reader.queued_tiles(), queued, "{age} ms after input");
@@ -9140,7 +9164,7 @@ mod tests {
                 cx,
             );
 
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
             let asks = viewer.engine_asks(cx);
@@ -9235,7 +9259,7 @@ mod tests {
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.drag = None;
@@ -10778,7 +10802,7 @@ mod tests {
                     assert!(viewer.page_turn_hold.is_none(), "{name}");
                     assert_ne!(shown(&new), old, "{name}");
                     assert_eq!(viewer.scroll, landing, "{name}: the picture moved twice");
-                    assert!(viewer.page_to_reveal().is_none(), "{name}");
+                    assert!(viewer.mark_to_reveal(cx).is_none(), "{name}");
                     if !continuous && name.starts_with("search") {
                         // Select A again while the cold B still holds A's text and picture.
                         let hit = find::tests::hit(3, 1, 0, "A");
@@ -13534,7 +13558,7 @@ mod tests {
             .enumerate()
             .max_by_key(|(ix, _)| {
                 let s = Strings::new(*ix);
-                s.text("settings.title").len()
+                s.text("toolbar.settings").len()
                     + s.text("pageNumbering.numberPages").len()
                     + s.text("ocr.languagePicker.groups.installed").len()
                     + s.text("annotations.drawThickness").len()
@@ -13618,7 +13642,7 @@ mod tests {
                     settings.active.set_scale_override_for_test(Some(scale));
                 });
                 view.update(cx, |viewer, cx| {
-                    if viewer.tab.sidebar.as_ref().is_none_or(|s| !s.open) {
+                    if !viewer.sides.sidebar_open() {
                         viewer.toggle_sidebar(window, cx);
                     }
                     viewer.show_sidebar_panel(tab::Panel::Annotations, window, cx);
@@ -14673,10 +14697,11 @@ mod tests {
     fn settled_fit_width_resize_reuses_earlier_width_tiles_while_cancelled_zoom_retires_them(
         cx: &mut gpui::TestAppContext,
     ) {
-        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(800.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(1600.)));
+        let narrow = Bounds::new(point(px(280.), px(0.)), size(px(920.), px(1600.)));
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1u64;
+            viewer.continuous = false;
             viewer.zoom = Zoom::FitWidth;
 
             // 1. Settle FitWidth at the wider viewport (sidebar closed).
@@ -14688,11 +14713,24 @@ mod tests {
             viewer.retire_painted_tiles(&wide_keys, cx);
 
             // 2. Resize to the narrower viewport (sidebar open) and settle through rest.
-            let _ = viewer.prepare(narrow, 1.0, false, cx);
-            assert!(viewer.zoom_hold_before().is_some());
+            let first = viewer.prepare(narrow, 1.0, false, cx);
+            let hit = |v: &Viewer| v.document.as_ref().unwrap().text.placement(1).unwrap();
+            let before = hit(viewer);
+            assert!(first.waiting && first.zoom < wide_frame.zoom);
+            assert_eq!(before.bounds, first.pages[0]);
+            assert!(!first.images.is_empty());
+            assert!(first.images.iter().all(|(_, image, _)| {
+                wide_frame
+                    .images
+                    .iter()
+                    .any(|(_, old, _)| Arc::ptr_eq(old, image))
+            }));
+            assert_eq!(viewer.prepare(narrow, 1.0, false, cx).pages, first.pages);
             deliver_tiles(viewer, &mut generation);
             let narrow_frame = viewer.prepare(narrow, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
+            assert_eq!(first.pages, narrow_frame.pages);
+            assert_eq!(before.matrix, hit(viewer).matrix);
             let narrow_keys = keys_of(&narrow_frame);
             assert!(!narrow_keys.is_empty());
             viewer.retire_painted_tiles(&narrow_keys, cx);
@@ -14728,6 +14766,8 @@ mod tests {
                 None,
                 "toggling back to earlier width must reuse cached tiles without requesting"
             );
+            assert_eq!(back.pages, wide_frame.pages);
+            assert_eq!(hit(viewer).bounds, back.pages[0]);
             let back_keys = keys_of(&back);
             assert_eq!(back_keys, wide_keys);
 

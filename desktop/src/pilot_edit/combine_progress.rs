@@ -1,15 +1,11 @@
 //! Where a combine or an image import is, in the words and the bar the reader sees. Combine, Insert
 //! and opening an image as a document show it.
-use crate::{engine, jobs::eta, shell::catalog::Strings};
-use futures::{
-    Stream, StreamExt,
-    channel::mpsc::{UnboundedSender, unbounded},
-    stream,
+use crate::{
+    engine,
+    jobs::{self, eta},
+    shell::catalog::Strings,
 };
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 /// The least time between two shown steps: ten a second.
 const STEP: Duration = Duration::from_millis(100);
@@ -186,7 +182,7 @@ impl Progress {
     pub fn phase(&self) -> &'static str {
         match self.step {
             Step::Reading => "combinePdf.progressReading",
-            Step::Pages { .. } => "combinePdf.progressPage",
+            Step::Pages { .. } => "scanCleanup.preview.page",
             Step::Writing => "combinePdf.progressWriting",
             Step::Opening => "emptyState.openingDocument",
             Step::Finishing => "pageOps.finishing",
@@ -208,7 +204,7 @@ impl Progress {
         if let Some(pages) = self.pages {
             let page = page.clamp(1, pages.max(1));
             parts.push(of(
-                "combinePdf.progressPage",
+                "scanCleanup.preview.page",
                 "{page}",
                 page.into(),
                 pages.into(),
@@ -225,73 +221,21 @@ impl Progress {
     }
 }
 
-/// What a worker says while it combines, and how it ended.
-pub enum Ran<T> {
-    Progress(Progress),
-    Done(T),
-}
+pub type Ran<T> = jobs::Ran<Progress, T>;
 
-enum Sent<T> {
-    /// `Reporter::latest` was filled.
-    Progress,
-    Done(T),
-}
-
-/// The worker's end: progress that nobody took yet is replaced, so a slow reader costs nothing.
-pub struct Reporter<T> {
-    latest: Arc<Mutex<Option<Progress>>>,
-    sent: UnboundedSender<Sent<T>>,
-}
-
-impl<T> Reporter<T> {
-    pub fn progress(&self, at: Progress) {
-        let mut latest = self.latest.lock().unwrap();
-        if latest.replace(at).is_none() {
-            let _ = self.sent.unbounded_send(Sent::Progress);
-        }
-    }
-
-    pub fn done(self, result: T) {
-        let _ = self.sent.unbounded_send(Sent::Done(result));
-    }
-}
-
-/// A worker's reports, no more than a step apart. Progress that was overtaken is dropped; the
-/// ending never is. The stream ends without one when the worker died.
-pub fn reports<T: 'static>(
+pub fn reports<T>(
     executor: gpui::BackgroundExecutor,
-) -> (Reporter<T>, impl Stream<Item = Ran<T>> + Unpin) {
-    let (sent, events) = unbounded::<Sent<T>>();
-    let latest = Arc::new(Mutex::new(None));
-    let reporter = Reporter {
-        latest: latest.clone(),
-        sent,
-    };
-    let events = stream::unfold(
-        (events, latest, executor),
-        |(mut events, latest, executor)| async move {
-            let ran = loop {
-                if let Sent::Done(result) = events.next().await? {
-                    break Ran::Done(result);
-                }
-                executor.timer(STEP).await;
-                if let Ok(Sent::Done(result)) = events.try_recv() {
-                    break Ran::Done(result);
-                }
-                let newest = latest.lock().unwrap().take();
-                if let Some(at) = newest {
-                    break Ran::Progress(at);
-                }
-            };
-            Some((ran, (events, latest, executor)))
-        },
-    );
-    (reporter, Box::pin(events))
+) -> (
+    jobs::Reporter<Progress, T>,
+    impl futures::Stream<Item = Ran<T>> + Unpin,
+) {
+    jobs::reports(Some((executor, STEP)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt as _;
 
     fn event(
         phase: Option<&str>,
@@ -369,7 +313,7 @@ mod tests {
         assert_eq!(progress.line(&strings), "Writing the PDF…");
         assert_eq!(progress.fraction(), None);
         let progress = Progress::opening(1);
-        assert_eq!(progress.line(&strings), "Opening document...");
+        assert_eq!(progress.line(&strings), "Opening document…");
         assert_eq!(progress.fraction(), None);
     }
 

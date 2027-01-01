@@ -257,6 +257,7 @@ thread_local! {
 /// Capture only diagnostics from this test thread and export them through the normal filters.
 #[cfg(test)]
 pub(crate) fn capture_export(run: impl FnOnce()) -> String {
+    install_log_bridge();
     TEST_LOG.set(Some(Vec::new()));
     run();
     let lines = TEST_LOG.take().unwrap();
@@ -330,7 +331,7 @@ pub fn reveal(cx: &mut gpui::App) {
     let _ = crate::shell::reveal::reveal_in_folder(&target, cx);
 }
 
-const LOG_EXPORT_LIMIT: usize = 20_000_000;
+const LOG_EXPORT_LIMIT: usize = 20 * 1024 * 1024;
 const OMITTED_LOG_NOTICE: &str = "[Older log lines omitted; newest log limit is 20 MB]\n";
 static LAST_UPDATE_HANDOFF: OnceLock<String> = OnceLock::new();
 

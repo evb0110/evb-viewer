@@ -993,17 +993,7 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
     let runs = crate::page_range::runs(one_based(pages));
-    let ranges = runs
-        .iter()
-        .map(|&(start, end)| {
-            if start == end {
-                start.to_string()
-            } else {
-                format!("{start}-{end}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let ranges = crate::page_range::format_runs(runs.iter().copied(), "-", ",", |n| n.to_string());
     let candidate = format!("{stem} ({ranges}).pdf");
     let max_bytes = crate::store::publication::MAX_PATH_COMPONENT_BYTES;
     if candidate.len() <= max_bytes {

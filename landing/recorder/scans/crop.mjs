@@ -97,7 +97,7 @@ async function take(browser, mode) {
         await action(options);
         await p.waitForTimeout(570);
 
-        const save = phone ? p.getByRole('menuitem', { name: 'Save As...', exact: true }) : label(p, 'Save As...');
+        const save = phone ? p.getByRole('menuitem', { name: 'Save As…', exact: true }) : label(p, 'Save As…');
         await snap('save', save);
         const download = p.waitForEvent('download');
         await action(save);

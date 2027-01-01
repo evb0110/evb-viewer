@@ -23,12 +23,12 @@
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <AppButton
-                    v-if="recentFiles.length"
+                    :disabled="recentFiles.length === 0"
                     class="recent-clear"
                     color="neutral"
                     variant="ghost"
                     icon="i-ph-trash"
-                    :aria-label="t('emptyState.clearRecentFiles')"
+                    :aria-label="t('menu.clearRecentFiles')"
                     :label="t('emptyState.clearHistory')"
                     @click="requestClearRecent"
                 />
@@ -143,7 +143,7 @@
                                         class="recent-unavailable-icon"
                                         aria-hidden="true"
                                     />
-                                    {{ t('emptyState.fileUnavailable') }}
+                                    {{ t('assistant.statusUnavailable') }}
                                 </span>
                             </span>
                         </button>
@@ -267,7 +267,7 @@
                 @click="close"
             />
             <AppButton
-                :label="t('emptyState.clearHistoryConfirmAction')"
+                :label="t('emptyState.clearHistory')"
                 color="error"
                 @click="confirmClearRecent"
             />

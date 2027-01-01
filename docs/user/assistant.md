@@ -109,8 +109,9 @@ While a turn is running you can still type and send. The current turn is
 interrupted and your message waits above the composer. Expand the list if
 several messages are waiting, or remove an individual waiting message with ×
 (its text and images return to an empty composer or are kept to restore).
-Several waiting messages are combined into the next turn so follow-up
-corrections arrive together. **Stop** interrupts outright. Each turn shows the
+Waiting messages you typed one after another are combined into the next turn so
+follow-up corrections arrive together. A preset, or a message sent after you
+changed the provider, model or other chat settings, starts its own turn. **Stop** interrupts outright. Each turn shows the
 tools it called.
 
 Claude streams each text message incrementally and keeps each completed message

@@ -141,7 +141,7 @@ impl Successor {
         }
         let staging = self.staging.clone();
         Ok(Box::new(move || {
-            helper.commit()?;
+            helper.commit(false)?;
             Ok(wait_for_launch(&staging, &mut helper)?)
         }))
     }
@@ -301,7 +301,7 @@ pub(super) fn occupied(apps: &[&Path]) -> Result<bool, String> {
 
 fn start(app: &Path) -> Result<(), String> {
     LaunchServices
-        .launch(app)
+        .launch(app, false)
         .map_err(|error| error.to_string())
 }
 

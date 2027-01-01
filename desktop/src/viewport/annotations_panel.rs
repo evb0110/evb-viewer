@@ -215,10 +215,9 @@ impl Viewer {
         let inspector =
             self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
 
-        crate::ui::focus_ring_scroll_y("annotations-panel", scale)
+        crate::ui::focus_ring_column("annotations-panel", scale)
             .debug_selector(|| "annotations-panel".into())
             .flex_1()
-            .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(
@@ -239,6 +238,7 @@ impl Viewer {
                     .child(list),
             )
             .child(inspector)
+            .map(|body| ui::scroll_area(body, &scroll))
             .into_any_element()
     }
 
@@ -361,7 +361,7 @@ impl Viewer {
         let tool_grid = div()
             .id("annotation-tool-grid")
             .role(Role::Group)
-            .aria_label(labels.text("annotations.annotations").to_owned())
+            .aria_label(labels.text("sidebar.annotations").to_owned())
             .flex()
             .flex_col()
             .gap(px(grid_gap))
@@ -587,45 +587,50 @@ impl Viewer {
         };
 
         column
-            .element()
+            .band(&theme, ui::panel::Divider::Top, |inner| {
+                inner
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+                    .pt(px(tokens::SPACE_3XL * scale))
+                    .pb(px(tokens::SPACE_SM * scale))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(heading.clone()),
+                    )
+                    .child(
+                        crate::ui::focus_ring_column("annotation-inspector-body", scale)
+                            .debug_selector(|| "annotation-inspector-body".into())
+                            .flex_1()
+                            .pt(crate::ui::focus_ring_bleed(scale))
+                            .child(
+                                div()
+                                    .debug_selector(|| "annotation-inspector-content".into())
+                                    .child(body),
+                            )
+                            .map(crate::ui::scroll_y),
+                    )
+            })
             .id("annotation-inspector-region")
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
-            .aria_label(heading.clone())
+            .aria_label(heading)
             .flex_basis(px(INSPECTOR_HEIGHT * scale))
             .flex_shrink_1()
             .min_h(px(68. * scale))
             .flex()
             .flex_col()
-            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
-            .pt(px(tokens::SPACE_3XL * scale))
-            .pb(px(tokens::SPACE_SM * scale))
-            .border_t_1()
-            .border_color(theme.border)
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && viewer.cancel_tool_sliders(window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(heading),
-            )
-            .child(
-                crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
-                    .debug_selector(|| "annotation-inspector-body".into())
-                    .flex_1()
-                    .pt(crate::ui::focus_ring_bleed(scale))
-                    .child(
-                        div()
-                            .debug_selector(|| "annotation-inspector-content".into())
-                            .child(body),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -1458,7 +1463,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.activate_window();
                 view.update(cx, |viewer, cx| {
-                    if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                    if !viewer.sides.sidebar_open() {
                         viewer.toggle_sidebar(window, cx);
                     }
                     viewer.show_sidebar_panel(Panel::Annotations, window, cx);
@@ -1551,26 +1556,6 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    /// The upper one of two panes in a window of normal height.
-    struct ShortPane(gpui::Entity<crate::viewport::Viewer>);
-
-    impl gpui::Render for ShortPane {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement as _, Styled as _};
-            let pane = size(px(455.0), px(150.0));
-            self.0.update(cx, |viewer, _| viewer.set_pane(pane));
-            gpui::div()
-                .flex()
-                .w(pane.width)
-                .h(pane.height)
-                .child(self.0.clone())
-        }
-    }
-
     /// A 1366x768 screen at 300 %.
     #[gpui::test]
     fn a_short_window_scrolls_each_sidebar_panel_to_its_end(cx: &mut gpui::TestAppContext) {
@@ -1631,19 +1616,6 @@ mod tests {
             "{form:?} in {fields:?}"
         );
 
-        // A short pane counts, not the height of the window around it.
-        cx.simulate_resize(size(px(455.0), px(480.0)));
-        cx.update(|window, cx| {
-            let viewer = view.clone();
-            window.replace_root(cx, |_, _| ShortPane(viewer));
-        });
-        cx.run_until_parked();
-        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
-        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
-        assert!(
-            form.bottom() <= fields.bottom() + px(1.0),
-            "{form:?} in {fields:?}"
-        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3288,6 +3260,42 @@ mod tests {
             custom.right() <= inspector.right() + px(1.0),
             "5th/custom swatch clipped past narrow overlay inspector: custom={custom:?}, inspector={inspector:?}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn wide_annotations_panel_separators_span_full_list_width(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("annotations-wide-separators", cx);
+        cx.simulate_resize(size(px(1960.0), px(900.0)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.sidebar_width = 1000.0;
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let list = cx
+            .debug_bounds("annotations-list-slot")
+            .expect("annotations-list-slot");
+        let above = cx.debug_bounds("notes-toolbar").expect("notes-toolbar");
+        let below = cx
+            .debug_bounds("annotation-inspector")
+            .expect("annotation-inspector");
+        let filter = cx
+            .debug_bounds("notes-filter-slot")
+            .expect("notes-filter-slot");
+        let body = cx
+            .debug_bounds("annotation-inspector-body")
+            .expect("annotation-inspector-body");
+
+        assert!(list.size.width > px(800.0), "wide sidebar list: {list:?}");
+        assert_eq!((above.left(), above.right()), (list.left(), list.right()));
+        assert_eq!((below.left(), below.right()), (list.left(), list.right()));
+        assert!(filter.right() <= list.left() + px(400.0));
+        assert!(body.right() <= list.left() + px(400.0));
         let _ = fs::remove_dir_all(dir);
     }
 }

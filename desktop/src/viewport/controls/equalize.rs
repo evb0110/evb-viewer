@@ -17,7 +17,7 @@
 
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
-    jobs::Stop,
+    jobs::{self, Ran, Stop},
     layout::PageBox,
     pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, PageProgress, Paged},
     shell::{
@@ -39,10 +39,7 @@ use gpui::{
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Grouping tolerance in standard PDF points (1/72 inch).
@@ -78,9 +75,9 @@ fn default_unit(locale: &str) -> Unit {
 
 fn unit_label_key(unit: Unit) -> &'static str {
     match unit {
-        Unit::Mm => "equalizeSizes.unitMm",
-        Unit::In => "equalizeSizes.unitIn",
-        Unit::Pt => "equalizeSizes.unitPt",
+        Unit::Mm => "crop.unitMillimeters",
+        Unit::In => "crop.unitInches",
+        Unit::Pt => "crop.unitPoints",
     }
 }
 
@@ -261,11 +258,7 @@ pub(crate) struct CategoryGroup {
 
 enum State {
     Choosing,
-    Running {
-        stop: Stop,
-        completed: u32,
-        total: u32,
-    },
+    Running(Stop, (u32, u32)),
 }
 
 pub(in crate::viewport) struct EqualizeDialog {
@@ -561,23 +554,11 @@ fn sample_pages_for_category(
 /// Formats a compact 1-based page list like `1–3, 7, 12–15, …`.
 pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
     let runs = crate::page_range::runs(pages.iter().map(|&p| p.saturating_add(1)));
-    if runs.is_empty() {
-        return String::new();
-    }
-    let truncated = runs.len() > max_runs;
-    let shown = &runs[..runs.len().min(max_runs)];
-    let mut out = shown
-        .iter()
-        .map(|&(a, b)| {
-            if a == b {
-                a.to_string()
-            } else {
-                format!("{a}–{b}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    if truncated {
+    let mut out =
+        crate::page_range::format_runs(runs.iter().take(max_runs).copied(), "–", ", ", |n| {
+            n.to_string()
+        });
+    if runs.len() > max_runs {
         out.push_str(", …");
     }
     out
@@ -711,13 +692,13 @@ impl EqualizeDialog {
     }
 
     pub(super) fn stop(&self) {
-        if let State::Running { stop, .. } = &self.state {
+        if let State::Running(stop, _) = &self.state {
             stop.stop();
         }
     }
 
     pub(super) fn is_running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+        matches!(self.state, State::Running(..))
     }
 
     pub(crate) fn most_common_size(&self) -> (f64, f64) {
@@ -866,7 +847,7 @@ fn page_count_label(count: usize, cx: &App) -> String {
         cx.global::<Settings>()
             .active
             .strings
-            .count("equalizeSizes.pageCountMany", count)
+            .count("scanCleanup.settings.tabs.pages", count)
     }
 }
 
@@ -1019,8 +1000,10 @@ impl Viewer {
             instructions,
         };
         let stop = Stop::default();
-        let progress_shared = Arc::new(std::sync::Mutex::new((0u32, total)));
-        let progress_writer = progress_shared.clone();
+        let (reporter, mut reports) = jobs::reports::<_, ()>(Some((
+            cx.background_executor().clone(),
+            std::time::Duration::from_millis(40),
+        )));
         let started = shared.update(cx, |shared, cx| {
             shared.run_pages_cancellable(
                 op,
@@ -1028,10 +1011,8 @@ impl Viewer {
                 generation,
                 false,
                 (stop.clone(), move |at| {
-                    if let PageProgress::Steps(completed, tot) = at
-                        && let Ok(mut guard) = progress_writer.lock()
-                    {
-                        *guard = (completed, tot.max(1));
+                    if let PageProgress::Steps(completed, tot) = at {
+                        reporter.progress((completed, tot.max(1)));
                     }
                 }),
                 cx,
@@ -1046,11 +1027,7 @@ impl Viewer {
         };
         if let Some(dialog) = self.equalize_dialog() {
             dialog.error = None;
-            dialog.state = State::Running {
-                stop,
-                completed: 0,
-                total,
-            };
+            dialog.state = State::Running(stop.clone(), (0, total));
         }
         self.record(json!({
             "event": "page-operation",
@@ -1064,36 +1041,18 @@ impl Viewer {
         let window_handle = window.window_handle();
 
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(40))
-                    .await;
-                let (completed, tot) = progress_shared.lock().map(|g| *g).unwrap_or((0, total));
-                let keep_polling = this
-                    .update(cx, |viewer, cx| {
-                        let Some(dialog) = viewer.equalize_dialog() else {
-                            return false;
-                        };
-                        if let State::Running {
-                            completed: c,
-                            total: t,
-                            ..
-                        } = &mut dialog.state
-                        {
-                            if *c != completed || *t != tot {
-                                *c = completed;
-                                *t = tot;
-                                cx.notify();
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_polling {
-                    break;
-                }
+            use futures::StreamExt as _;
+            while let Some(Ran::Progress(counts)) = reports.next().await {
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(dialog) = viewer.equalize_dialog()
+                        && let State::Running(run, shown) = &mut dialog.state
+                        && run.same(&stop)
+                        && *shown != counts
+                    {
+                        *shown = counts;
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();
@@ -1104,15 +1063,15 @@ impl Viewer {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
+                if result.is_ok() {
+                    viewer.controls.dialog = None;
+                    if let Some(prev) = focus_after {
+                        let _ = window_handle.update(cx, |_, window, cx| window.focus(&prev, cx));
+                    }
+                    viewer.editor.feedback_key("");
+                }
                 match result {
                     Ok(Paged::Equalized { changed, outcome }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
                         viewer.record_equalize_outcome(outcome);
                         viewer.record(json!({
                             "event": if changed {
@@ -1126,39 +1085,16 @@ impl Viewer {
                             "skippedPattern": outcome.skipped_pattern,
                         }));
                     }
-                    Ok(Paged::Done { .. }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
+                    Ok(paged) => {
+                        let changed = matches!(paged, Paged::Done { .. });
+                        let resized = if changed { total } else { 0 };
                         viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: total,
-                            skipped: doc_page_count.saturating_sub(total),
+                            resized,
+                            skipped: doc_page_count.saturating_sub(resized),
                             skipped_pattern: 0,
                         });
                         viewer.record(json!({
-                            "event": "page-operation-done",
-                            "operation": "equalizeSizes",
-                        }));
-                    }
-                    Ok(Paged::Unchanged) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
-                        viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: 0,
-                            skipped: doc_page_count,
-                            skipped_pattern: 0,
-                        });
-                        viewer.record(json!({
-                            "event": "page-operation-unchanged",
+                            "event": if changed { "page-operation-done" } else { "page-operation-unchanged" },
                             "operation": "equalizeSizes",
                         }));
                     }
@@ -1206,15 +1142,8 @@ impl Viewer {
         let title = text(cx, "equalizeSizes.dialogTitle");
 
         // Running state: progress bar + Cancel button.
-        if let State::Running {
-            stop,
-            completed,
-            total,
-        } = &eq.state
-        {
+        if let State::Running(ref stop, (completed, total)) = eq.state {
             let stopping = stop.stopped();
-            let completed = *completed;
-            let total = (*total).max(1);
             let fraction = completed as f32 / total as f32;
             let progress_label = if stopping {
                 text(cx, "pageOps.canceling")
@@ -1263,7 +1192,6 @@ impl Viewer {
         let unit = eq.unit;
         let unit_label = text(cx, unit_label_key(unit));
         let decimal_sep = decimal_separator(cx);
-        let palette = crate::ui::contrast::palette(active.dark);
         let apply_count = eq.apply_page_count();
         let target_valid = eq.target_size().is_some();
 
@@ -1294,11 +1222,11 @@ impl Viewer {
         // Target Select + Units SegmentedControl row.
         let unit_control = SegmentedControl::new(
             "equalize-units",
-            text(cx, "equalizeSizes.unitLabel"),
+            text(cx, "crop.units"),
             vec![
-                SegmentOption::new(Unit::Mm, text(cx, "equalizeSizes.unitMm")),
-                SegmentOption::new(Unit::In, text(cx, "equalizeSizes.unitIn")),
-                SegmentOption::new(Unit::Pt, text(cx, "equalizeSizes.unitPt")),
+                SegmentOption::new(Unit::Mm, text(cx, "crop.unitMillimeters")),
+                SegmentOption::new(Unit::In, text(cx, "crop.unitInches")),
+                SegmentOption::new(Unit::Pt, text(cx, "crop.unitPoints")),
             ],
             unit,
         )
@@ -1348,7 +1276,7 @@ impl Viewer {
                         div()
                             .text_size(pad(tokens::FONT_SIZE_XS))
                             .text_color(theme.muted)
-                            .child(text(cx, "equalizeSizes.unitLabel")),
+                            .child(text(cx, "crop.units")),
                     )
                     .child(unit_control),
             );
@@ -1520,7 +1448,6 @@ impl Viewer {
                     const MAX_VISIBLE_ROWS: usize = 6;
                     let row_h = 26.0 * scale;
                     let list_h = (bucket_count.min(MAX_VISIBLE_ROWS) as f32) * row_h;
-                    let has_more = bucket_count > MAX_VISIBLE_ROWS;
                     let unit_lbl = unit_label.clone();
                     let list = uniform_list(
                         ("equalize-cat-sizes", cat_idx),
@@ -1589,43 +1516,13 @@ impl Viewer {
                     .min_w_0()
                     .h(px(list_h));
 
-                    let mut list_box = div()
+                    let list_box = div()
+                        .id(("equalize-list", cat_idx))
                         .w_full()
                         .h(px(list_h))
                         .flex()
-                        .items_stretch()
-                        .gap(pad(tokens::SPACE_SM))
-                        .child(list);
-
-                    if has_more {
-                        let base = &cat.scroll.0.borrow().base_handle;
-                        let max_y = f32::from(base.max_offset().y).max(1.0);
-                        let cur_y = (-f32::from(base.offset().y)).clamp(0.0, max_y);
-                        let thumb_h = (list_h * (MAX_VISIBLE_ROWS as f32 / bucket_count as f32))
-                            .clamp(18.0 * scale, list_h);
-                        let thumb_top = (list_h - thumb_h) * (cur_y / max_y);
-                        let thumb_color: gpui::Hsla = gpui::rgba(palette.scrollbar_thumb).into();
-                        let track_color = theme.border.opacity(0.35);
-                        list_box = list_box.child(
-                            div()
-                                .flex_none()
-                                .relative()
-                                .w(pad(6.))
-                                .h(px(list_h))
-                                .rounded(pad(3.))
-                                .bg(track_color)
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .top(px(thumb_top))
-                                        .h(px(thumb_h))
-                                        .rounded(pad(3.))
-                                        .bg(thumb_color),
-                                ),
-                        );
-                    }
+                        .child(list)
+                        .child(ui::list_bar(&cat.scroll));
 
                     disclosure = disclosure.child(
                         div()

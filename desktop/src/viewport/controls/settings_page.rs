@@ -13,7 +13,8 @@ mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::ControlStates as _;
+use crate::ui::{Button, ButtonLook};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -35,7 +36,6 @@ use gpui::{
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*, px, relative, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
@@ -633,39 +633,6 @@ fn shortcuts_content(
         .into_any_element()
 }
 
-/// Secondary action button styled for the Settings page (32 px tall, `strong_border`).
-fn settings_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    // None: it cannot be pressed.
-    enabled: Option<Held>,
-    theme: Theme,
-    palette: &tokens::Palette,
-    scale: f32,
-) -> gpui::Stateful<gpui::Div> {
-    let label: SharedString = label.into();
-    let btn = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .gap(px(tokens::SPACE_LG * scale))
-        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .px(px(tokens::SPACE_9XL * scale))
-        .py(px(tokens::SPACE_XS * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .bg(rgba(palette.bg))
-        .border_1()
-        .border_color(theme.strong_border)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text);
-    btn.keyboard_button(theme, theme.raised, enabled)
-}
-
 impl Viewer {
     pub(super) fn settings_page(&self) -> Option<&SettingsPage> {
         match &self.controls.tool {
@@ -1121,28 +1088,27 @@ impl Viewer {
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
-            // The bar sits beside the scroll area: as its child it would scroll away.
-            let area = div()
+            div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
                 .size_full()
                 .flex()
                 .items_start()
                 .justify_center()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .child(shell.h_auto().flex_none());
-            ui::vertical_scrollbar(div().relative().size_full().child(area), &scroll)
+                .child(shell.h_auto().flex_none())
+                .map(|body| ui::scroll_area(body, &scroll))
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
             // its auto margins and pin the page to the left edge.
             div()
+                .id("start-scroll")
                 .flex()
+                .items_start()
                 .justify_center()
-                .w_full()
-                .child(shell.h_auto())
-                .overflow_y_scrollbar()
+                .size_full()
+                .child(shell.h_auto().min_h_full().flex_none())
+                .map(crate::ui::scroll_y)
                 .into_any_element()
         } else {
             shell.into_any_element()
@@ -1334,23 +1300,15 @@ impl Viewer {
                                 .child(error_message),
                         )
                         .child(
-                            settings_button(
-                                "settings-page-retry",
-                                retry_label.clone(),
-                                Some(Held::Off),
-                                theme,
-                                &palette,
-                                scale,
-                            )
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                Settings::reload(cx);
-                                if let Some(page) = viewer.settings_page()
-                                    && cx.global::<Settings>().error.is_none()
-                                {
-                                    window.focus(&page.search.focus_handle(cx), cx);
-                                }
-                            }))
-                            .child(retry_label),
+                            Button::outline("settings-page-retry", retry_label, theme, scale)
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    Settings::reload(cx);
+                                    if let Some(page) = viewer.settings_page()
+                                        && cx.global::<Settings>().error.is_none()
+                                    {
+                                        window.focus(&page.search.focus_handle(cx), cx);
+                                    }
+                                })),
                         ),
                 )
                 .into_any_element();
@@ -1368,7 +1326,6 @@ impl Viewer {
             }
         };
 
-        let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let link = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -1381,34 +1338,20 @@ impl Viewer {
                 .text_color(theme.primary)
                 .underline()
                 .map(crate::ui::navigation_cursor)
-                .hover(move |s| s.text_color(primary_hover))
+                .hover(move |s| s.text_color(theme.primary_hover))
                 .child(label)
         };
 
         let back = |name: String| {
             let label = t("about.backTo").replace("{name}", &name);
-            settings_button(
-                "settings-about-back",
-                label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .map(crate::ui::navigation_cursor)
-            .max_w_full()
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.leave_about(window, cx);
-            }))
-            .child(
-                svg()
-                    .path("ph:arrow-left")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            )
-            .child(div().min_w_0().truncate().child(label))
-            .into_any_element()
+            Button::outline("settings-about-back", label, theme, scale)
+                .icon("ph:arrow-left")
+                .truncated()
+                .navigates()
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.leave_about(window, cx);
+                }))
+                .into_any_element()
         };
         let legal_link = |id, label, title| {
             link(id, label).on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1417,7 +1360,7 @@ impl Viewer {
         };
         if let Some(legal) = &page.legal {
             let back = back(t(if page.about.is_some() {
-                "about.title"
+                "menu.about"
             } else {
                 "toolbar.settings"
             }));
@@ -1499,12 +1442,12 @@ impl Viewer {
                                     div()
                                         .id("settings-about-title")
                                         .heading(2)
-                                        .aria_label(t("about.title"))
+                                        .aria_label(t("menu.about"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(theme.strong)
-                                        .child(t("about.title")),
+                                        .child(t("menu.about")),
                                 )
                                 .child(version_row),
                         )
@@ -1543,7 +1486,7 @@ impl Viewer {
                                 .child(back(self.about_back_name(from, cx))),
                         ),
                 )
-                .overflow_y_scrollbar()
+                .map(crate::ui::scroll_y)
                 .into_any_element();
             return self.start_shell(StartRailSection::Settings, main, window, cx);
         }
@@ -1818,18 +1761,10 @@ impl Viewer {
                 }
                 crate::default_app::Status::NotDefault => {
                     let busy = crate::default_app::is_setting(cx);
-                    let btn = settings_button(
-                        "settings-default-app-set",
-                        default_app_set.clone(),
-                        Some(if busy { Held::Open } else { Held::Off }),
-                        theme,
-                        &palette,
-                        scale,
-                    )
-                    .on_click(|_: &ClickEvent, _, cx| {
-                        crate::default_app::request_make_default(cx);
-                    })
-                    .child(default_app_set);
+                    let btn =
+                        Button::outline("settings-default-app-set", default_app_set, theme, scale)
+                            .disabled(busy)
+                            .on_click(|_, _, cx| crate::default_app::request_make_default(cx));
                     let button_control = div().flex().items_center().child(btn).into_any_element();
                     general_rows.push(form_row(
                         default_app_label,
@@ -2354,57 +2289,22 @@ impl Viewer {
                 status_detail = status.detail;
             }
             update_rows.push(status_row.into_any_element());
-            let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
                               enabled: bool,
                               command: update::Command| {
-                let mut btn = if primary {
-                    let b = div()
-                        .id(id)
-                        .debug_selector(move || id.to_owned())
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .flex()
-                        .items_center()
-                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_XS * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .bg(theme.primary)
-                        .border_1()
-                        .border_color(theme.primary)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg);
-                    if enabled {
-                        b.keyboard_control(theme)
-                            .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                    } else {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    }
+                let look = if primary {
+                    ButtonLook::Primary
                 } else {
-                    {
-                        let state = enabled.then_some(Held::Off);
-                        settings_button(id, label.clone(), state, theme, &palette, scale)
-                    }
-                }
-                .child(label);
-                if enabled {
-                    let shown = update::offer_frame(cx);
-                    btn = btn.on_click(move |_: &ClickEvent, _, cx| {
+                    ButtonLook::Outline
+                };
+                let shown = update::offer_frame(cx);
+                Button::new(look, id, label, theme, scale)
+                    .disabled(!enabled)
+                    .on_click(move |_, _, cx| {
                         update::perform_shown(command, &shown, cx);
-                    });
-                }
-                btn.into_any_element()
+                    })
             };
 
             let mut actions = div()
@@ -2551,25 +2451,12 @@ impl Viewer {
                             ),
                     )
                 });
-            let open_about_btn = settings_button(
-                "settings-open-about",
-                open_about_label.clone(),
-                Some(Held::Off),
-                theme,
-                &palette,
-                scale,
-            )
-            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                viewer.show_acknowledgements(AboutFrom::Settings, cx);
-            }))
-            .child(open_about_label)
-            .child(
-                svg()
-                    .path("ph:arrow-right")
-                    .size(px(tokens::CONTROL_ICON_SM * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-            );
+            let open_about_btn =
+                Button::outline("settings-open-about", open_about_label, theme, scale)
+                    .trailing("ph:arrow-right")
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.show_acknowledgements(AboutFrom::Settings, cx);
+                    }));
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -2655,9 +2542,7 @@ impl Viewer {
         let mut bands = if page_scrolls {
             div().id("settings-grid").flex().flex_col().flex_none()
         } else {
-            ui::focus_ring_scroll_y("settings-grid", scale)
-                .flex_1()
-                .track_scroll(&page.scroll)
+            ui::focus_ring_column("settings-grid", scale).flex_1()
         }
         .debug_selector(|| "settings-grid".into());
 
@@ -2707,14 +2592,7 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
-                    // The bar sits beside the scroll area: as its child it would scroll away. The
-                    // frame takes over the bleed, so the bar keeps the area's right edge.
-                    let bleed = ui::focus_ring_bleed(scale);
-                    let frame = div().relative().flex().flex_col().flex_1().min_h_0();
-                    main.child(ui::vertical_scrollbar(
-                        frame.mx(-bleed).child(bands.mx_0()),
-                        &page.scroll,
-                    ))
+                    main.child(ui::scroll_area(bands, &page.scroll))
                 }
             })
             .into_any_element();
@@ -3138,12 +3016,11 @@ mod tests {
             let bounds = cx.debug_bounds(area).unwrap();
             let end = scroll.max_offset().y;
             assert!(end > px(100.), "{area}: {end:?}");
-            let shown = f32::from(bounds.size.height);
-            // The library's thumb is never shorter than 48 px.
-            let free = shown - (shown * shown / (shown + f32::from(end))).max(48.0);
-            // Inside the thumb, whether or not the area bleeds out for a focus ring.
-            let x = bounds.right() - px(9.);
-            let at = |share: f32| gpui::point(x, bounds.top() + px(12.0 + free * share));
+            let thumb = ui::Scrollbar::vertical(bounds, end.into(), 0.)
+                .unwrap()
+                .thumb();
+            let travel = bounds.size.height - thumb.size.height;
+            let at = |share: f32| thumb.center() + gpui::point(px(0.), travel * share);
             cx.simulate_mouse_move(at(0.0), None::<gpui::MouseButton>, none);
             cx.simulate_mouse_down(at(0.0), gpui::MouseButton::Left, none);
             for share in [0.05, 0.25, 0.5, 0.75, 1.0, 0.6, 0.3, 0.0, 0.4] {
@@ -3156,6 +3033,16 @@ mod tests {
                 assert!((moved - share).abs() < 0.06, "{area}: {moved} at {share}");
             }
             cx.simulate_mouse_up(at(0.4), gpui::MouseButton::Left, none);
+
+            // A release in another window must not turn a later drag into scrolling.
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_down(at(0.4), gpui::MouseButton::Left, none);
+            let stopped = scroll.offset();
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, none);
+            assert_eq!(scroll.offset(), stopped);
+            cx.simulate_mouse_up(at(0.8), gpui::MouseButton::Left, none);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3952,9 +3839,9 @@ mod tests {
     #[test]
     fn every_settings_and_start_page_key_exists_in_all_nine_locales() {
         let keys = [
-            "settings.title",
+            "toolbar.settings",
             "settings.search",
-            "settings.close",
+            "common.close",
             "settings.general",
             "settings.theme",
             "settings.themeLight",
@@ -4008,7 +3895,7 @@ mod tests {
             "settings.performanceModeMedium",
             "settings.performanceModeHigh",
             "settings.performanceRestartNotice",
-            "settings.assistantPanel",
+            "assistant.title",
             "settings.assistantPanelDescription",
             "settings.assistantPanelToggle",
             "settings.agentMcp",
@@ -4032,7 +3919,7 @@ mod tests {
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.eyebrow",
-            "about.title",
+            "menu.about",
             "about.backTo",
             "about.legalHeading",
             "about.licenseLinkLabel",
@@ -4042,7 +3929,7 @@ mod tests {
             "errors.settings.fileUnusable",
             "errors.settings.save",
             "djvu.bannerHint",
-            "djvu.convertToPdf",
+            "menu.convertToPdf",
             "common.close",
             "menu.cut",
             "menu.copy",
@@ -4063,7 +3950,7 @@ mod tests {
             "search.clearSearchLabel",
             "searchResults.noResults",
             "emptyState.start",
-            "emptyState.openFileEllipsis",
+            "toolbar.openPdf",
             "emptyState.openSubtitle",
             "emptyState.recentFiles",
             "emptyState.clearHistory",

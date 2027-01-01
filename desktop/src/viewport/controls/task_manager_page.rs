@@ -4,7 +4,8 @@
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::Button;
+use crate::ui::ControlStates as _;
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -18,12 +19,12 @@ use crate::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
         Sampler, Snapshot, SortColumn, SortState,
     },
-    ui::{self, Kept, ProgressBar, TooltipExt as _, tokens},
+    ui::{self, Kept, ProgressBar, tokens},
     workspace::session,
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, rgba, svg,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -118,11 +119,7 @@ fn row_icon(kind: ProcessKind) -> &'static str {
 fn classify_job(kind: &str) -> (ProcessKind, &'static str, bool) {
     match kind {
         "ocr" | "ocr-pages" | "ocr-write" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
-        "scan-detect" | "scan-convert" => (
-            ProcessKind::ScanCleanupJob,
-            "taskManager.jobScanCleanup",
-            true,
-        ),
+        "scan-detect" | "scan-convert" => (ProcessKind::ScanCleanupJob, "scanCleanup.button", true),
         "optimize" => (ProcessKind::OptimizeJob, "taskManager.jobOptimize", true),
         // The last one makes an exported PDF smaller.
         "image-export" | "djvu-to-pdf" | "pdf-structure" => {
@@ -319,7 +316,7 @@ fn collect_sampling_inputs(
             });
             let activity = match job.phase {
                 jobs::Phase::Queued => strings.text("taskManager.jobQueued").to_owned(),
-                jobs::Phase::Stopping => strings.text("taskManager.jobStopping").to_owned(),
+                jobs::Phase::Stopping => strings.text("assistant.stopping").to_owned(),
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
@@ -365,11 +362,9 @@ fn collect_sampling_inputs(
                 ),
                 None => strings.text("taskManager.assistantStreaming").to_owned(),
             },
-            assistant::chat::Status::Stopping => {
-                strings.text("taskManager.assistantStopping").to_owned()
-            }
+            assistant::chat::Status::Stopping => strings.text("assistant.stopping").to_owned(),
             assistant::chat::Status::Idle | assistant::chat::Status::Blocked(_) => {
-                strings.text("taskManager.assistantReady").to_owned()
+                strings.text("assistant.stateReady").to_owned()
             }
         };
         let label = fill_placeholders(
@@ -753,61 +748,24 @@ impl Viewer {
         let cpu_tip = processor_tooltip(logical_cpus, &strings);
 
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
-        let free_label = text(cx, "taskManager.freeMemory");
-        let copy_label = text(cx, "taskManager.copyReport");
-        let palette = crate::ui::contrast::palette(dark);
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
-
-        let free_btn = div()
-            .id("tm-free-memory")
-            .debug_selector(|| "tm-free-memory".into())
-            .role(Role::Button)
-            .aria_label(free_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.strong_border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .control_states(theme.raised, false)
-            .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
-            .child(free_label)
-            .on_click(cx.listener(|viewer, _, _, cx| {
-                viewer.free_all_rebuildable_memory(cx);
-            }));
-
-        let copy_btn = div()
-            .id("tm-copy-report")
-            .debug_selector(|| "tm-copy-report".into())
-            .role(Role::Button)
-            .aria_label(copy_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.primary)
-            .bg(theme.primary)
-            .text_color(primary_fg)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .hover(move |st| st.bg(primary_hover).border_color(primary_hover))
-            .child(svg().path("ph:copy").size(s(14.0)).text_color(primary_fg))
-            .child(copy_label)
-            .on_click(cx.listener(|viewer, _, window, cx| {
-                viewer.copy_task_manager_report(window, cx);
-            }));
+        let free_btn = Button::outline(
+            "tm-free-memory",
+            text(cx, "taskManager.freeMemory"),
+            theme,
+            scale,
+        )
+        .icon("ph:trash")
+        .on_click(cx.listener(|viewer, _, _, cx| viewer.free_all_rebuildable_memory(cx)));
+        let copy_btn = Button::primary(
+            "tm-copy-report",
+            text(cx, "taskManager.copyReport"),
+            theme,
+            scale,
+        )
+        .icon("ph:copy")
+        .on_click(cx.listener(|viewer, _, window, cx| {
+            viewer.copy_task_manager_report(window, cx);
+        }));
 
         let mut header = div()
             .flex()
@@ -823,7 +781,7 @@ impl Viewer {
                     .font_family(display_font)
                     .text_size(s(22.0))
                     .text_color(theme.strong)
-                    .child(text(cx, "taskManager.title")),
+                    .child(text(cx, "menu.taskManager")),
             )
             .child(
                 div()
@@ -1057,7 +1015,6 @@ impl Viewer {
                             strings.text("taskManager.end").to_owned()
                         };
                         let enabled = row.descriptor.can_end;
-                        let held = if restarts { Held::Open } else { Held::Off };
                         let tip = if is_restart {
                             if enabled {
                                 strings.text("taskManager.restartTooltip").to_owned()
@@ -1067,53 +1024,22 @@ impl Viewer {
                         } else {
                             strings.text("taskManager.endTooltip").to_owned()
                         };
-                        let btn_id = SharedString::from(format!("tm-end-{row_id}"));
-                        let danger_bg = theme.error.opacity(if dark { 0.16 } else { 0.08 });
-                        let el = div()
-                            .id(btn_id.clone())
-                            .debug_selector(move || btn_id.to_string())
-                            .role(Role::Button)
-                            .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
-                            .when(enabled, |b| b.keyboard_control(theme))
-                            .h(s(26.0))
-                            .px(s(10.0))
-                            .rounded(s(4.0))
-                            .border_1()
-                            .border_color(if enabled {
-                                theme.strong_border
-                            } else {
-                                theme.border
-                            })
-                            .text_size(s(tokens::FONT_SIZE_XS))
-                            .text_color(if enabled { theme.text } else { theme.dimmed })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(enabled, |b| {
-                                if is_restart {
-                                    b.control_states(theme.row, held)
-                                } else {
-                                    b.hover(move |st| {
-                                        st.bg(danger_bg)
-                                            .border_color(theme.error)
-                                            .text_color(theme.error)
-                                    })
-                                }
-                            })
-                            .child(btn_label)
-                            .app_tooltip(SharedString::from(tip), "");
-                        if enabled {
-                            el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count())
-                                    && !restarts
-                                {
-                                    viewer.execute_end_action(end_action.clone(), cx);
-                                }
-                            }))
-                            .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
+                        Button::outline(
+                            SharedString::from(format!("tm-end-{row_id}")),
+                            btn_label.clone(),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
+                        .tooltip(tip)
+                        .disabled(!enabled || restarts)
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            if crate::ui::icon_button::first_click(event.click_count()) {
+                                viewer.execute_end_action(end_action.clone(), cx);
+                            }
+                        }))
+                        .into_any_element()
                     });
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));
@@ -1456,21 +1382,21 @@ impl Viewer {
                     ("total", strings.format_bytes(total)),
                 ],
             ),
-            _ => strings.text("taskManager.computerMemoryUnknown").to_owned(),
+            _ => strings.text("settings.agentMcpUnavailable").to_owned(),
         };
         let perf_mode_value = performance_mode_label(caches.performance_mode, &strings);
 
         let settings_link = div()
             .id("tm-open-settings")
             .role(Role::Button)
-            .aria_label(text(cx, "taskManager.openSettings"))
+            .aria_label(text(cx, "toolbar.settings"))
             .keyboard_control(theme)
             .text_size(s(tokens::FONT_SIZE_XS))
             .text_color(theme.primary)
             .px(s(4.0))
             .rounded(s(3.0))
             .control_states(theme.raised, false)
-            .child(text(cx, "taskManager.openSettings"))
+            .child(text(cx, "toolbar.settings"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(super::super::TabEvent::Workspace(Action::Reader(
                     crate::shell::catalog::Command::Settings,
@@ -1536,7 +1462,7 @@ impl Viewer {
                     .child(
                         div()
                             .text_color(theme.muted)
-                            .child(text(cx, "taskManager.performanceMode")),
+                            .child(text(cx, "settings.performanceMode")),
                     )
                     .child(
                         div()
@@ -1584,9 +1510,8 @@ impl Viewer {
                 div()
                     .id("task-manager-scroll")
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll_handle)
-                    .child(content),
+                    .child(content)
+                    .map(|body| crate::ui::scroll_area(body, &scroll_handle)),
             )
             .into_any_element()
     }
@@ -1603,7 +1528,7 @@ mod tests {
     fn every_task_manager_key_exists_in_all_nine_locales_and_avoids_page_jargon() {
         let visible_keys = [
             "menu.taskManager",
-            "taskManager.title",
+            "menu.taskManager",
             "taskManager.freeMemory",
             "taskManager.copyReport",
             "taskManager.reportCopied",
@@ -1628,9 +1553,9 @@ mod tests {
             "taskManager.cacheGraphics",
             "taskManager.computerMemory",
             "taskManager.computerMemoryValue",
-            "taskManager.computerMemoryUnknown",
-            "taskManager.performanceMode",
-            "taskManager.openSettings",
+            "settings.agentMcpUnavailable",
+            "settings.performanceMode",
+            "toolbar.settings",
             "taskManager.sortPausedHint",
             "taskManager.appSubtitle",
             "taskManager.pageReaderSubtitlePdf",

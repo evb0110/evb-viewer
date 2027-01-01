@@ -153,7 +153,7 @@ struct Done {
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
     let extension = form.extension();
     let stem = document.file_stem().map(|stem| stem.to_string_lossy());
-    let title = strings.text("annotations.annotations");
+    let title = strings.text("sidebar.annotations");
     stem.filter(|stem| !stem.is_empty())
         .and_then(|stem| {
             let name = format!("{stem}{extension}");
@@ -314,19 +314,17 @@ impl Viewer {
                 return;
             }
             let (target, saved) = target.unzip();
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (tell, rx) = progress_for(stop.run(), false);
             let executor = cx.background_executor().clone();
             let work = async {
                 let mut memory = words.resident_only();
                 let offset = memory.pages_to_read();
                 if offset > 0 {
                     let (source, rev, cpu, progress) =
-                        (grant.clone(), revision.clone(), stop.clone(), tx.clone());
+                        (grant.clone(), revision.clone(), stop.clone(), tell.clone());
                     words = executor
                         .spawn(async move {
-                            memory.read(source, rev, &cpu, &|n| {
-                                let _ = progress.unbounded_send((n, pages));
-                            });
+                            memory.read(source, rev, &cpu, &|n| progress(n, pages));
                             words.found.extend(memory.found);
                             words
                         })
@@ -336,9 +334,7 @@ impl Viewer {
                     let read = stop.clone();
                     let Some(done) = stop
                         .file(files::run(grant.path.clone(), &executor, move || {
-                            words.read(grant, revision, &read, &|n| {
-                                let _ = tx.unbounded_send((offset + n, pages));
-                            });
+                            words.read(grant, revision, &read, &|n| tell(offset + n, pages));
                             words
                         }))
                         .await
@@ -421,7 +417,7 @@ impl Viewer {
             Ok(None) => {
                 outcome.line = format!(
                     "{} · {}",
-                    strings.text("annotations.annotations"),
+                    strings.text("sidebar.annotations"),
                     strings.text("annotations.replyStatus.cancelled")
                 );
                 "cancelled"

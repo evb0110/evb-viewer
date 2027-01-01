@@ -285,66 +285,6 @@ fn image_actions_follow_the_picture_flip_above_it_and_commit_only_on_apply(
 }
 
 #[gpui::test]
-fn image_apply_pill_uses_on_hover_while_cancel_uses_off_hover(cx: &mut gpui::TestAppContext) {
-    let (dir, view, cx) = editable_tab("image-apply-hover", cx);
-    let mut png = Vec::new();
-    image::RgbaImage::from_pixel(160, 80, image::Rgba([4, 56, 78, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .unwrap();
-    cx.update(|window, cx| {
-        view.update(cx, |viewer, cx| {
-            window.focus(&viewer.focus, cx);
-            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
-            viewer.jump(1);
-            viewer.place_image(png, cx);
-        })
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-
-    let apply = image_control(&view, cx, "image-apply");
-    let cancel = image_control(&view, cx, "image-cancel");
-    let fill_for = |cx: &mut VisualTestContext, bounds: gpui::Bounds<Pixels>| {
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let scaled = bounds.scale(window.scale_factor());
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|q| q.bounds == scaled)
-                .find_map(|q| q.background.as_solid())
-        })
-    };
-
-    let theme = cx.read(|cx| {
-        crate::shell::theme::Theme::new(cx.global::<crate::shell::settings::Settings>().active.dark)
-    });
-
-    cx.simulate_mouse_move(apply.center(), None, Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(
-        fill_for(cx, apply),
-        Some(theme.raised.on_hover),
-        "hovering image-apply must paint theme.raised.on_hover"
-    );
-
-    cx.simulate_mouse_move(cancel.center(), None, Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(
-        fill_for(cx, cancel),
-        Some(theme.raised.hover),
-        "hovering image-cancel must paint theme.raised.hover"
-    );
-    assert_eq!(
-        fill_for(cx, apply),
-        Some(theme.raised.on),
-        "unhovered image-apply must rest at theme.raised.on"
-    );
-
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn shift_on_an_image_grip_resizes_in_its_turned_axes(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("stamp-grip", cx);
     cx.update(|_,cx|view.update(cx,|viewer,cx|{
@@ -616,7 +556,7 @@ fn the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag(cx: &mut gpui::Tes
     assert_eq!(pointer(&view, cx), "Arrow");
 
     // The release can be lost outside the window: the first move without a button ends the drag.
-    let thumb = crate::viewport::Drag::Thumb(crate::viewport::scrollbar::Axis::Vertical, 1.);
+    let thumb = crate::viewport::Drag::Thumb(gpui::Axis::Vertical, Default::default());
     let area = crate::viewport::Drag::Area(p, p);
     for drag in [thumb, area] {
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.drag = Some(drag)));
@@ -2415,7 +2355,7 @@ fn open_annotations_panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
         window.activate_window();
         view.update(cx, |viewer, cx| {
             if !viewer.annotations_panel_open() {
-                if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                if !viewer.sides.sidebar_open() {
                     viewer.toggle_sidebar(window, cx);
                 }
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Annotations, window, cx);

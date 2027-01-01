@@ -67,6 +67,12 @@ pub enum Notice {
     ProviderError(String),
 }
 
+impl From<String> for Notice {
+    fn from(detail: String) -> Self {
+        Self::ProviderError(detail)
+    }
+}
+
 impl Notice {
     pub fn new(key: &'static str, params: &[(&'static str, &str)]) -> Self {
         Self::Localized {
@@ -1495,8 +1501,14 @@ fn start(
     let token = token.map_err(|e| reported(e.to_string()))?;
     let (send, receive) = std::sync::mpsc::channel();
     let diagnostics = launch.diagnostics.clone();
+    let driver = instance.driver;
+    let sign_in = providers::account::sign_in(
+        instance,
+        Some(&launch.program),
+        providers::account::home(instance, &launch).as_deref(),
+    );
     let started = providers::start(
-        instance.driver,
+        driver,
         providers::Start {
             launch,
             cwd: &environment.cwd,
@@ -1508,8 +1520,12 @@ fn start(
             profile: environment.profile.as_deref(),
         },
         send,
+        &sign_in,
     )
-    .map_err(|e| Notice::ProviderError(diagnostics.filter(&e)))?;
+    .map_err(|notice| match notice {
+        Notice::ProviderError(detail) => Notice::ProviderError(diagnostics.filter(&detail)),
+        localized => localized,
+    })?;
     let output = diagnostics.clone();
     worker::builder("evb-chat-events")
         .spawn(move || {
@@ -1518,11 +1534,17 @@ fn start(
                     *detail = output.filter(detail);
                 }
                 let exit = matches!(event, Event::Exited(_));
+                let event = match event {
+                    Event::Failed(detail) if providers::account::is_signed_out(driver, &detail) => {
+                        Err(sign_in.clone())
+                    }
+                    event => Ok(event),
+                };
                 if events
                     .unbounded_send(Tagged {
                         key: key.clone(),
                         generation,
-                        event: Ok(event),
+                        event,
                     })
                     .is_err()
                     || exit

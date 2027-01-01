@@ -2082,6 +2082,24 @@ mod tests {
         }
     }
 
+    fn mode_evidence<'a>(
+        gray: &'a GrayImage,
+        rgb: Option<&'a RgbImage>,
+        picture_mask: &'a BinaryImage,
+        picture_tone_evidence: bool,
+        text_line_count: usize,
+    ) -> PreparedModeEvidence<'a> {
+        PreparedModeEvidence {
+            source_effectively_blank: is_blank_scan_candidate(gray, rgb),
+            analysis: gray,
+            flattened: gray,
+            analysis_rgb: rgb,
+            picture_mask,
+            picture_tone_evidence,
+            text_line_count,
+        }
+    }
+
     fn classify(gray: &GrayImage, rgb: Option<&RgbImage>) -> OutputModeRecommendation {
         analyze_page_with_color_and_document_prior(gray, rgb, &auto_options(), None)
             .unwrap()
@@ -2110,15 +2128,8 @@ mod tests {
             }
         }
         let picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 0,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 0));
         report("blank-flyleaf", recommendation);
         assert_eq!(recommendation.mode, OutputMode::Bw);
         assert_eq!(recommendation.reason, OutputModeRecommendationReason::Blank);
@@ -2259,15 +2270,13 @@ mod tests {
                     gray.set(x, 427, ink);
                 }
             }
-            let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-                source_effectively_blank: is_blank_scan_candidate(&gray, None),
-                analysis: &gray,
-                flattened: &gray,
-                analysis_rgb: None,
-                picture_mask: &BinaryImage::new(gray.width(), gray.height()),
-                picture_tone_evidence: false,
-                text_line_count: 1,
-            });
+            let (recommendation, _) = recommend_output_mode(mode_evidence(
+                &gray,
+                None,
+                &BinaryImage::new(gray.width(), gray.height()),
+                false,
+                1,
+            ));
             assert_eq!(
                 recommendation.mode,
                 OutputMode::Bw,
@@ -2295,15 +2304,13 @@ mod tests {
             }
         }
 
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &BinaryImage::new(gray.width(), gray.height()),
-            picture_tone_evidence: false,
-            text_line_count: 5,
-        });
+        let (recommendation, _) = recommend_output_mode(mode_evidence(
+            &gray,
+            None,
+            &BinaryImage::new(gray.width(), gray.height()),
+            false,
+            5,
+        ));
 
         assert_eq!(
             recommendation.mode,
@@ -2438,15 +2445,8 @@ mod tests {
     fn a_spurious_line_counter_without_source_edges_does_not_veto_blank_mode() {
         let gray = GrayImage::new(620, 877, 190);
         let picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 1,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 1));
         assert_eq!(recommendation.reason, OutputModeRecommendationReason::Blank);
     }
 
@@ -3010,15 +3010,8 @@ mod tests {
             }
         }
 
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: true,
-            text_line_count: 18,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, true, 18));
         report("small-corroborated-picture", recommendation);
         assert!(recommendation.diagnostics.picture_fraction >= CORROBORATED_PICTURE_NOISE_FLOOR);
         assert!(
@@ -3055,15 +3048,7 @@ mod tests {
             }
         }
         let (recommendation, ..) = recommend_output_mode_with_tone(
-            PreparedModeEvidence {
-                source_effectively_blank: is_blank_scan_candidate(&gray, None),
-                analysis: &gray,
-                flattened: &gray,
-                analysis_rgb: None,
-                picture_mask: &owned_picture_mask,
-                picture_tone_evidence: true,
-                text_line_count: 8,
-            },
+            mode_evidence(&gray, None, &owned_picture_mask, true, 8),
             outside_tone,
         );
         assert_eq!(recommendation.mode, OutputMode::Mixed, "{recommendation:?}");
@@ -3079,15 +3064,7 @@ mod tests {
         // Mixed manifest that owns no tone at all.
         let empty_picture_mask = BinaryImage::new(gray.width(), gray.height());
         let (unowned, ..) = recommend_output_mode_with_tone(
-            PreparedModeEvidence {
-                source_effectively_blank: is_blank_scan_candidate(&gray, None),
-                analysis: &gray,
-                flattened: &gray,
-                analysis_rgb: None,
-                picture_mask: &empty_picture_mask,
-                picture_tone_evidence: false,
-                text_line_count: 8,
-            },
+            mode_evidence(&gray, None, &empty_picture_mask, false, 8),
             outside_tone,
         );
         assert_eq!(unowned.mode, OutputMode::Bw, "{unowned:?}");
@@ -3106,15 +3083,7 @@ mod tests {
             }
         }
         let (subfloor_unconfirmed, ..) = recommend_output_mode_with_tone(
-            PreparedModeEvidence {
-                source_effectively_blank: is_blank_scan_candidate(&gray, None),
-                analysis: &gray,
-                flattened: &gray,
-                analysis_rgb: None,
-                picture_mask: &subfloor_picture_mask,
-                picture_tone_evidence: false,
-                text_line_count: 8,
-            },
+            mode_evidence(&gray, None, &subfloor_picture_mask, false, 8),
             outside_tone,
         );
         assert_eq!(
@@ -3161,15 +3130,8 @@ mod tests {
                 picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, Some(&rgb)),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: Some(&rgb),
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, Some(&rgb), &picture_mask, false, 8));
         assert_eq!(recommendation.mode, OutputMode::Mixed, "{recommendation:?}");
         assert!(recommendation.diagnostics.significant_color);
 
@@ -3205,15 +3167,8 @@ mod tests {
                 picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 8));
         assert_eq!(recommendation.mode, OutputMode::Mixed, "{recommendation:?}");
         assert!(!recommendation.diagnostics.significant_color);
 
@@ -3233,15 +3188,8 @@ mod tests {
         // Revoking the false picture enclosure must not discard the same
         // protected ink's continuous representation when Auto now sees B&W.
         let empty_picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (text_only, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &empty_picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (text_only, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &empty_picture_mask, false, 8));
         assert_eq!(text_only.mode, OutputMode::Bw, "{text_only:?}");
         let blocks = [protected_text_block(328, 140, 328 * 140)];
         let protected = veto_contradictory_mixed_ownership(text_only, true, &blocks, false);
@@ -3268,15 +3216,8 @@ mod tests {
                 picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: true,
-            text_line_count: 8,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, true, 8));
         assert_eq!(recommendation.mode, OutputMode::Mixed, "{recommendation:?}");
         let preserved = veto_contradictory_mixed_ownership(
             recommendation,
@@ -3486,15 +3427,13 @@ mod tests {
             }
         }
         let gray = rgb_to_gray(&rgb);
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, Some(&rgb)),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: Some(&rgb),
-            picture_mask: &BinaryImage::new(gray.width(), gray.height()),
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (recommendation, _) = recommend_output_mode(mode_evidence(
+            &gray,
+            Some(&rgb),
+            &BinaryImage::new(gray.width(), gray.height()),
+            false,
+            8,
+        ));
         assert_eq!(
             recommendation.mode,
             OutputMode::Color,
@@ -3540,15 +3479,8 @@ mod tests {
         }
         let gray = rgb_to_gray(&cover);
         let picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, Some(&cover)),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: Some(&cover),
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 2,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, Some(&cover), &picture_mask, false, 2));
         report("dark-textured-cover-with-sticker", recommendation);
         assert!(
             recommendation.diagnostics.ink_fraction > COLOR_TEXT_MAX_INK_FRACTION,
@@ -3672,15 +3604,8 @@ mod tests {
                 picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: true,
-            text_line_count: 0,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, true, 0));
         report("full-page-edge-halftone", recommendation);
         assert_eq!(
             recommendation.mode,
@@ -3708,15 +3633,8 @@ mod tests {
                 }
             }
         }
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: true,
-            text_line_count: 8,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, true, 8));
         report("many-small-pictures", recommendation);
         assert_eq!(recommendation.mode, OutputMode::Mixed, "{recommendation:?}");
         assert_eq!(
@@ -3759,15 +3677,8 @@ mod tests {
             "{luminance:?}"
         );
 
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 8));
         assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
         assert_eq!(
             recommendation.reason,
@@ -3784,15 +3695,8 @@ mod tests {
                 *value = 155;
             }
         }
-        let (low_contrast_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&low_contrast, None),
-            analysis: &low_contrast,
-            flattened: &low_contrast,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (low_contrast_recommendation, _) =
+            recommend_output_mode(mode_evidence(&low_contrast, None, &picture_mask, false, 8));
         assert_eq!(
             low_contrast_recommendation.mode,
             OutputMode::Grayscale,
@@ -3810,15 +3714,8 @@ mod tests {
             tonal_evidence.midtone_fraction > DENSE_TEXT_MAX_MIDTONE_FRACTION - MIDTONE_HYSTERESIS,
             "{tonal_evidence:?}"
         );
-        let (tonal_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&tonal, None),
-            analysis: &tonal,
-            flattened: &tonal,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 8,
-        });
+        let (tonal_recommendation, _) =
+            recommend_output_mode(mode_evidence(&tonal, None, &picture_mask, false, 8));
         assert_eq!(
             tonal_recommendation.mode,
             OutputMode::Grayscale,
@@ -3830,15 +3727,8 @@ mod tests {
     fn one_detected_line_needs_exceptionally_strong_text_evidence() {
         let (gray, _) = text_page([245; 3]);
         let picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 1,
-        });
+        let (recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 1));
         report("strong-single-line-text", recommendation);
         assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
         assert_eq!(
@@ -3850,15 +3740,8 @@ mod tests {
             "{recommendation:?}"
         );
 
-        let (no_line_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&gray, None),
-            analysis: &gray,
-            flattened: &gray,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 0,
-        });
+        let (no_line_recommendation, _) =
+            recommend_output_mode(mode_evidence(&gray, None, &picture_mask, false, 0));
         assert_eq!(
             no_line_recommendation.mode,
             OutputMode::Grayscale,
@@ -3871,15 +3754,8 @@ mod tests {
                 *value = 215;
             }
         }
-        let (faint_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&faint, None),
-            analysis: &faint,
-            flattened: &faint,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 1,
-        });
+        let (faint_recommendation, _) =
+            recommend_output_mode(mode_evidence(&faint, None, &picture_mask, false, 1));
         assert_eq!(
             faint_recommendation.mode,
             OutputMode::Grayscale,
@@ -3895,15 +3771,8 @@ mod tests {
                 }
             }
         }
-        let (sparse_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&sparse, None),
-            analysis: &sparse,
-            flattened: &sparse,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 1,
-        });
+        let (sparse_recommendation, _) =
+            recommend_output_mode(mode_evidence(&sparse, None, &picture_mask, false, 1));
         assert_eq!(
             sparse_recommendation.mode,
             OutputMode::Bw,
@@ -3920,15 +3789,8 @@ mod tests {
                 solid_blob.set(x, y, 35);
             }
         }
-        let (blob_recommendation, _) = recommend_output_mode(PreparedModeEvidence {
-            source_effectively_blank: is_blank_scan_candidate(&solid_blob, None),
-            analysis: &solid_blob,
-            flattened: &solid_blob,
-            analysis_rgb: None,
-            picture_mask: &picture_mask,
-            picture_tone_evidence: false,
-            text_line_count: 1,
-        });
+        let (blob_recommendation, _) =
+            recommend_output_mode(mode_evidence(&solid_blob, None, &picture_mask, false, 1));
         assert_eq!(
             blob_recommendation.mode,
             OutputMode::Grayscale,

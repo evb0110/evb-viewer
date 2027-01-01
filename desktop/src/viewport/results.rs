@@ -4,6 +4,7 @@
 //! only the ones in view are built.
 use super::{Viewer, find::Found};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     search::{self, Hit},
@@ -11,7 +12,7 @@ use crate::{
         catalog::{Command, Strings},
         commands::{Action, Origin},
         settings::Settings,
-        theme::{KeyboardControl as _, Theme},
+        theme::Theme,
     },
     ui::{tokens, tooltip::TooltipExt as _},
 };
@@ -372,29 +373,11 @@ fn recognize_text_button(
     scale: f32,
     cx: &mut Context<Viewer>,
 ) -> AnyElement {
-    let button = div()
-        .id("search-recognize-text")
-        .debug_selector(|| "search-recognize-text".into())
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex_none()
-        .max_w_full()
-        .flex()
-        .items_center()
-        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .px(px(tokens::SPACE_9XL * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text)
-        .child(div().min_w_0().child(label))
-        .control_states(theme.bar, false)
-        .keyboard_control(theme)
-        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+    let button = Button::outline("search-recognize-text", label, theme, scale).on_click(
+        cx.listener(|viewer, _: &ClickEvent, window, cx| {
             viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
-        }));
+        }),
+    );
     div()
         .flex()
         .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
@@ -427,7 +410,6 @@ impl Viewer {
                     .id("search-empty")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .child(
                         div()
                             .id("search-status")
@@ -436,6 +418,7 @@ impl Viewer {
                             .child(empty_state(icon, title, description, theme, scale, column)),
                     )
                     .children(way_on)
+                    .map(crate::ui::scroll_y)
                     .into_any_element(),
             )
         };
@@ -836,15 +819,15 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(Self::list_key))
-            .child(
-                crate::ui::panel::list("search-results-rows", &handle).child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(total * scale))
-                        .children(built),
-                ),
-            )
+            .child(crate::ui::panel::list(
+                "search-results-rows",
+                &handle,
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(total * scale))
+                    .children(built),
+            ))
             .into_any_element()
     }
 
@@ -1169,7 +1152,10 @@ mod tests {
         });
         cx.run_until_parked();
         // Lay out the measured excerpts before comparing selection geometry.
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        });
     }
 
     #[gpui::test]
@@ -1240,7 +1226,10 @@ mod tests {
         panel(&view, cx);
         let draw = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
         };
         view.update(cx, |viewer, cx| {
             let found = viewer.found_mut().unwrap();
@@ -1299,7 +1288,10 @@ mod tests {
         panel(&view, cx);
         let draw = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
         };
         view.update(cx, |viewer, cx| {
             for hit in &mut viewer.found_mut().unwrap().results {

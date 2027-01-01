@@ -12,6 +12,7 @@ import {
     openPdfFromChooser,
     settleActiveOpen,
 } from './documentLifecycleTestHelpers';
+import { createReadingBook } from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     it('keeps compact print full screen and dismisses it with Android Back', async () => {
@@ -52,7 +53,7 @@ describe('browser document lifecycle UI', () => {
 
             expect(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count()).toBe(0);
             for (const button of [
-                dialog.getByRole('button', { name: 'Print...', exact: true }),
+                dialog.getByRole('button', { name: 'Print…', exact: true }),
                 dialog.getByRole('button', { name: 'Close', exact: true }),
             ]) {
                 const bounds = await button.boundingBox();
@@ -71,6 +72,30 @@ describe('browser document lifecycle UI', () => {
             await dialog.waitFor({ state: 'hidden' });
         } finally {
             await context.close();
+        }
+    });
+
+    it('leaves Undo pressed in the print dialog to the dialog', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 800 } });
+        try {
+            await openPdfFromChooser(page, await createReadingBook('Book', 'undo-behind-dialog.pdf'));
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: 'Pages', exact: true }).click();
+            await page.getByRole('gridcell', { name: 'Page 3', exact: true }).click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Set as Opening Page', exact: true }).click();
+            const undo = page.getByRole('button', { name: 'Undo', exact: true });
+            await expect.poll(() => undo.isEnabled()).toBe(true);
+            await page.keyboard.press('ControlOrMeta+P');
+            const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
+            await dialog.waitFor();
+            await page.keyboard.press('ControlOrMeta+Z');
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({ state: 'hidden' });
+            expect(await undo.isEnabled()).toBe(true);
+            await page.keyboard.press('ControlOrMeta+Z');
+            await expect.poll(() => undo.isEnabled()).toBe(false);
+        } finally {
+            await page.close();
         }
     });
 
@@ -315,7 +340,7 @@ describe('browser document lifecycle UI', () => {
                     messages.print.layoutSingle,
                     messages.print.layoutFacing,
                     messages.print.layoutFacingFirstSingle,
-                    messages.print.orientationAuto,
+                    messages.settings.uiScaleAuto,
                     messages.print.orientationPortrait,
                     messages.print.orientationLandscape,
                 ];
@@ -393,7 +418,7 @@ describe('browser document lifecycle UI', () => {
             });
             await page
                 .getByRole('button', {
-                    name: 'Print...',
+                    name: 'Print…',
                     exact: true,
                 })
                 .click();
@@ -590,7 +615,7 @@ describe('browser document lifecycle UI', () => {
                 const submitPrintDialog = async (chooseScope: () => Promise<void>) => {
                     await page.getByRole('button', { name: 'Print', exact: true }).click();
                     await chooseScope();
-                    await page.getByRole('button', { name: 'Print...', exact: true }).click();
+                    await page.getByRole('button', { name: 'Print…', exact: true }).click();
                     return readSheets();
                 };
 

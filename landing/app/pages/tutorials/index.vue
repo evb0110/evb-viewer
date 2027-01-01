@@ -167,7 +167,8 @@ p {
 }
 
 .search:focus-within {
-  outline: 2px solid var(--landing-accent);
+  outline: var(--landing-focus-ring);
+  outline-offset: 2px;
 }
 
 input {
@@ -237,8 +238,7 @@ h2 {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.lesson:hover,
-.lesson:focus-visible {
+.lesson:hover {
   border-color: var(--landing-accent);
 }
 

@@ -3,10 +3,10 @@
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::Button;
 use crate::{
     engine::Error,
-    jobs::{Stop, eta::Estimate, files},
+    jobs::{self, Ran, Stop, eta, files},
     ocr::{registry, session::fill},
     output::{
         self,
@@ -18,14 +18,13 @@ use crate::{
         catalog::{Command, Strings},
         commands::Action,
         settings::Settings,
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
     workspace::close::{Job, JobKind},
 };
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
-    Window, div, point, prelude::*, px, rgba, svg,
+    AnyElement, BoxShadow, ClickEvent, Context, Task, Window, div, point, prelude::*, px, rgba, svg,
 };
 use std::{
     path::{Path, PathBuf},
@@ -54,13 +53,27 @@ pub struct ExportOutcome {
     reveal: Option<PathBuf>,
 }
 
+impl ExportOutcome {
+    fn plain(line: String, warn: bool) -> Self {
+        Self {
+            seq: next_export_outcome_seq(),
+            line,
+            warn,
+            description: None,
+            detail: None,
+            retry: None,
+            reveal: None,
+        }
+    }
+}
+
 const DJVU_BANNER_MAX_WIDTH: f32 = 864.0;
 const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    estimate: Estimate,
+    estimate: Option<eta::Countdown>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
     /// The outcome of an extraction, whose PDF takes the front in its own tab.
@@ -74,7 +87,7 @@ pub(super) struct Export {
     /// Per-open-document dismiss state for the floating DjVu banner.
     djvu_banner_dismissed: bool,
     /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
-    _task: Option<Task<()>>,
+    pub(super) _task: Option<Task<()>>,
 }
 
 enum Running {
@@ -84,7 +97,7 @@ enum Running {
     /// The total is zero for a single file.
     Attachments(Stop),
     /// Only the read-only destination check can be abandoned immediately.
-    Choosing(Stop, output::Format, futures::future::AbortHandle),
+    Choosing(Stop, Option<output::Format>, futures::future::AbortHandle),
     Engine(Stop, output::Format),
     PreparingPrint(Stop, files::Cancel),
     SystemPrint(Option<Stop>),
@@ -96,6 +109,10 @@ impl Running {
         if !matches!(self, Self::Engine(_, output::Format::MultipageTiff)) {
             return (done, total, None);
         }
+        Self::tiff_counts(done, total)
+    }
+
+    fn tiff_counts(done: u32, total: u32) -> (u32, u32, Option<&'static str>) {
         let pages = total / 2;
         if done > pages {
             (done - pages, pages, Some("export.combiningTiff"))
@@ -139,21 +156,45 @@ impl Drop for Export {
     }
 }
 
+type Count = (u64, u32, u32, Option<eta::Countdown>);
+
+/// Time every page on the worker, even when the window skips a count.
+fn progress_for(
+    run: u64,
+    tiff: bool,
+) -> (
+    impl Fn(u32, u32) + Clone,
+    impl futures::Stream<Item = Ran<Count, ()>> + Unpin,
+) {
+    let (reporter, reports) = jobs::reports(None);
+    let worker = std::sync::Arc::new((std::sync::Mutex::new(eta::Estimate::default()), reporter));
+    let tell = move |done, total| {
+        let mut estimate = worker.0.lock().unwrap();
+        if tiff {
+            let (page, pages, _) = Running::tiff_counts(done, total);
+            estimate.observe(page, pages);
+        } else {
+            estimate.observe(done, total);
+        }
+        worker.1.progress((run, done, total, estimate.countdown()));
+    };
+    (tell, reports)
+}
+
 async fn report_progress(
     viewer: gpui::WeakEntity<Viewer>,
     mut cx: impl gpui::AppContext,
-    mut rx: futures::channel::mpsc::UnboundedReceiver<(u32, u32)>,
+    mut reports: impl futures::Stream<Item = Ran<Count, ()>> + Unpin,
 ) {
     use futures::StreamExt;
-    let _ = viewer.update(&mut cx, |viewer, _| {
-        viewer.export.estimate = Default::default()
-    });
-    while let Some((done, total)) = rx.next().await {
+    let _ = viewer.update(&mut cx, |viewer, _| viewer.export.estimate = None);
+    while let Some(Ran::Progress((run, done, total, estimate))) = reports.next().await {
         let _ = viewer.update(&mut cx, |viewer, cx| {
-            if let Some((running, d, t)) = &mut viewer.export.running {
+            if let Some((running, d, t)) = &mut viewer.export.running
+                && running.handle().is_some_and(|stop| stop.run() == run)
+            {
                 (*d, *t) = (done, total);
-                let (done, total, _) = running.counts(done, total);
-                viewer.export.estimate.observe(done, total);
+                viewer.export.estimate = estimate;
                 cx.notify();
             }
         });
@@ -293,6 +334,92 @@ impl Viewer {
         wait
     }
 
+    /// Only the read-only approval may be abandoned while its drive still holds the call.
+    pub(super) fn choose_destination<T, F>(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        format: Option<output::Format>,
+        count: u32,
+        check: F,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<T>, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(PathBuf, SystemTime, &Strings) -> T + Send + 'static,
+    {
+        use crate::store::reach;
+        self.controls.set_picker(true);
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let response = cx.prompt_for_new_path(folder, Some(name));
+        cx.spawn(async move |viewer, cx| {
+            let answer = response.await;
+            let closed = SystemTime::now();
+            let picked = viewer.update(cx, |viewer, cx| {
+                viewer.controls.set_picker(false);
+                cx.notify();
+                let path = match answer {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return Ok(None),
+                    _ => return Err(strings.text("errors.export.writeFailed").to_owned()),
+                };
+                let (abort, registration) = futures::future::AbortHandle::new_pair();
+                let check = Running::Choosing(Stop::default(), format, abort);
+                viewer.export.running = Some((check, 0, count));
+                viewer.export.estimate = None;
+                viewer.export.outcome = None;
+                viewer.export.last_result = None;
+                Ok(Some((path, registration)))
+            });
+            let Some((path, registration)) = picked.unwrap_or(Ok(None))? else {
+                return Ok(None);
+            };
+            let words = strings.clone();
+            let drive = path.clone();
+            let work = files::run(path.clone(), cx.background_executor(), move || {
+                reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
+                    check(path, closed, &words)
+                })
+                .ok_or(drive)
+            });
+            match futures::future::Abortable::new(work, registration).await {
+                Ok(Ok(answer)) => Ok(Some(answer)),
+                Err(_) => Ok(None),
+                Ok(Err(path)) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    Err(strings
+                        .text("errors.workspace.driveSilentFileDescription")
+                        .replace("{fileName}", &format!("\u{2068}{file}\u{2069}")))
+                }
+            }
+        })
+    }
+
+    pub(super) fn finish_choice<T>(
+        &mut self,
+        owner: u64,
+        choice: Result<Option<T>, String>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Stop, T)> {
+        cx.notify();
+        let stop = match self.export.running.take() {
+            Some((Running::Choosing(stop, ..), ..)) if !stop.stopped() => Some(stop),
+            None => None,
+            _ => return None,
+        };
+        if self.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+            return None;
+        }
+        match choice {
+            Ok(answer) => stop.zip(answer),
+            Err(line) => {
+                self.export.last_result = Some(Err(line.clone()));
+                self.export.outcome = Some(ExportOutcome::plain(line, true));
+                None
+            }
+        }
+    }
+
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
     /// chosen on the bytes of `generation` (§7 DOCX page scope).
     pub(super) fn export_docx_pages(
@@ -323,10 +450,6 @@ impl Viewer {
         let selected_count = pages.len() as u32;
         let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
-        let destination = cx.prompt_for_new_path(&directory, Some(&name));
-        self.controls.set_picker(true);
-        self.export.outcome = None;
-        self.export.last_result = None;
         let request = Request {
             source,
             pages: Some(pages),
@@ -334,59 +457,39 @@ impl Viewer {
             fallback_rtl,
         };
         let strings = cx.global::<Settings>().active.strings.clone();
+        let choice = self.choose_destination(
+            &directory,
+            &name,
+            None,
+            selected_count,
+            move |path, closed, words| {
+                let chosen = request
+                    .choose(&path, words)
+                    .and_then(|chosen| output::in_time(&path, closed, words).map(|()| chosen));
+                (request, path, chosen)
+            },
+            cx,
+        );
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
-            let choice = destination.await;
-            let closed = SystemTime::now();
-            let stop = Stop::default();
-            let (choice, request) = match choice {
-                Ok(Ok(Some(path))) => {
-                    let words = strings.clone();
-                    // The drive can take its time to tell what is there.
-                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        let chosen = request.choose(&path, &words);
-                        let chosen = chosen.and_then(|chosen| {
-                            output::in_time(&path, closed, &words).map(|()| chosen)
-                        });
-                        ((chosen, path), request)
-                    });
-                    let (chosen, request) = chosen.await;
-                    (Ok(Some(chosen)), request)
-                }
-                Ok(Ok(None)) => (Ok(None), request),
-                _ => (Err(()), request),
-            };
-            let Ok(Some((path, chosen))) = viewer.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
-                cx.notify();
-                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
-                    return None;
-                }
-                let (chosen, path) = match choice {
-                    Ok(Some(chosen)) => chosen,
-                    Ok(None) => return None,
-                    Err(()) => {
-                        viewer.open_error("errors.ocr.exportDocx", None, cx);
-                        return None;
-                    }
-                };
+            let choice = choice.await;
+            let Ok(Some((stop, (request, path, chosen)))) = viewer.update(cx, |viewer, cx| {
+                let approved = viewer.finish_choice(owner, choice, cx)?;
                 if !viewer.targets_current(generation, cx) {
                     return None;
                 }
-                viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
-                viewer.export.outcome = None;
+                viewer.export.running =
+                    Some((Running::Docx(approved.0.clone()), 0, selected_count));
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
-                Some((path, chosen))
+                Some(approved)
             }) else {
                 return;
             };
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (tell, rx) = progress_for(stop.run(), false);
             let work = files::run(path, cx.background_executor(), move || {
-                request.run(chosen?, &stop, &strings, &|done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                })
+                request.run(chosen?, &stop, &strings, &tell)
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
@@ -534,15 +637,7 @@ impl Viewer {
         line: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: line.into(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(line.into(), false));
         cx.notify();
     }
 
@@ -582,20 +677,23 @@ impl Viewer {
             let (done, total, phase) = active.counts(*done, *total);
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
-                Running::Annotations(_) => "annotations.annotations",
+                Running::Annotations(_) => "sidebar.annotations",
                 Running::Attachments(_) => "sidebar.savingAttachments",
-                Running::Choosing(_, format, _) | Running::Engine(_, format) => format.status(),
+                Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => {
+                    format.status()
+                }
+                Running::Choosing(_, None, _) => "pageOps.operationInProgress",
                 Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
             let stopping = active.handle().is_some_and(Stop::stopped);
+            let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
             let line = if stopping {
                 strings.text("pageOps.canceling").to_owned()
             } else if matches!(active, Running::SystemPrint(_)) || total == 0 {
                 label.to_owned()
             } else {
-                let estimate = &self.export.estimate;
-                estimate.after(format!("{label} · {done}/{total}"), strings)
+                eta::with_time(format!("{label} · {done}/{total}"), left, strings)
             };
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
@@ -603,7 +701,7 @@ impl Viewer {
             item.countdown = !stopping
                 && total > 0
                 && !matches!(active, Running::SystemPrint(_))
-                && self.export.estimate.left().is_some();
+                && left.is_some();
             if !stopping && !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
@@ -692,7 +790,6 @@ impl Viewer {
                             let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
-                    .soft()
                     .icon("ph:arrow-square-out"),
                 );
             }
@@ -836,7 +933,7 @@ impl Viewer {
     fn pdf_progress(&self) -> Option<(u32, u32)> {
         match &self.export.running {
             Some((
-                Running::Choosing(_, output::Format::Pdf, _)
+                Running::Choosing(_, Some(output::Format::Pdf), _)
                 | Running::Engine(_, output::Format::Pdf),
                 done,
                 total,
@@ -897,7 +994,7 @@ impl Viewer {
         let narrow = page_width > 0.0 && page_width <= DJVU_BANNER_NARROW_WIDTH * scale;
 
         let hint = active.strings.text("djvu.bannerHint").to_owned();
-        let action_label = active.strings.text("djvu.convertToPdf").to_owned();
+        let action_label = active.strings.text("menu.convertToPdf").to_owned();
         let close_label = active.strings.text("common.close").to_owned();
         let convert_entity = cx.entity();
         let dismiss_entity = cx.entity();
@@ -920,28 +1017,12 @@ impl Viewer {
                 }
             })
             .child(
-                div()
-                    .id("djvu-banner-convert")
-                    .debug_selector(|| "djvu-banner-convert".into())
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .flex_none()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .h(px(tokens::CONTROL_HEIGHT_XS * scale))
-                    .flex()
-                    .items_center()
-                    .text_size(px(tokens::FONT_SIZE_XS * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.primary)
-                    .whitespace_nowrap()
-                    .control_states(theme.bar, true)
-                    .aria_label(SharedString::from(action_label.clone()))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                Button::outline("djvu-banner-convert", action_label, theme, scale)
+                    .small()
+                    .truncated()
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
-                    }))
-                    .child(action_label),
+                    })),
             );
 
         let dismiss_btn = div()
@@ -1094,8 +1175,8 @@ impl Viewer {
         }
         .to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
-        let estimate = &self.export.estimate;
-        let count = estimate.after(format!("{done}/{total}"), &active.strings);
+        let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
+        let count = eta::with_time(format!("{done}/{total}"), left, &active.strings);
         let fill = ((done as f32) / (total.max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
@@ -1123,7 +1204,7 @@ impl Viewer {
                 .child(
                     div()
                         .text_color(theme.muted)
-                        .children(estimate.left().map(|_| crate::ui::motion::Countdown))
+                        .children(left.map(|_| crate::ui::motion::Countdown))
                         .child(count),
                 )
                 .into_any_element(),
@@ -1264,9 +1345,9 @@ impl Viewer {
             {
                 "print.layoutFacing"
             } else if layout.imposed() || layout.marks {
-                "print.layoutLabel"
+                "zoom.sectionLayout"
             } else if request.pages.len() < source.total as usize {
-                "menu.pages"
+                "sidebar.pages"
             } else {
                 "menu.copy"
             };
@@ -1294,89 +1375,51 @@ impl Viewer {
         if (layout.is_some() || format == output::Format::Pdf) && self.pane_visible {
             window.focus(&self.focus, cx);
         }
-        let stop = Stop::default();
-        let (abort, registration) = futures::future::AbortHandle::new_pair();
-        self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
-        self.export.estimate = Default::default();
-        self.export.outcome = None;
-        self.export.last_result = None;
         let strings = cx.global::<Settings>().active.strings.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let response = cx.prompt_for_new_path(&folder, Some(&name));
+        let choice = self.choose_destination(
+            &folder,
+            &name,
+            Some(format),
+            count,
+            move |path, closed, words| {
+                let chosen = if let Some(layout) = layout {
+                    source
+                        .choose_copy(closed, path, words)
+                        .map(|copy| output::Chosen::Layout(copy, layout))
+                        .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
+                } else {
+                    request
+                        .choose(&source, &path, words)
+                        .and_then(|chosen| output::in_time(&path, closed, words).map(|()| chosen))
+                };
+                (chosen, source, request)
+            },
+            cx,
+        );
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
-            let response = response.await;
-            let closed = SystemTime::now();
-            let choice = match response {
-                Ok(Ok(Some(path))) if !stop.stopped() => {
-                    let words = strings.clone();
-                    let drive = path.clone();
-                    let check = files::run(path.clone(), cx.background_executor(), move || {
-                        use crate::store::reach;
-                        reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
-                            let chosen = if let Some(layout) = layout {
-                                source.choose_copy(closed, path, &words)
-                                    .map(|copy| output::Chosen::Layout(copy, layout))
-                                    .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
-                            } else {
-                                request.choose(&source, &path, &words).and_then(|chosen| {
-                                    output::in_time(&path, closed, &words).map(|()| chosen)
-                                })
-                            };
-                            (chosen, source, request)
-                        }).ok_or(drive)
-                    });
-                    match futures::future::Abortable::new(check, registration).await {
-                        Ok(answer) => answer.map(Some).map_err(|path| {
-                            let file = path.file_name().unwrap_or_default().to_string_lossy();
-                            strings.text("errors.workspace.driveSilentFileDescription")
-                                .replace("{fileName}", &format!("\u{2068}{file}\u{2069}"))
-                        }),
-                        Err(_) => Ok(None),
-                    }
+            let choice = choice.await;
+            let Ok(Some((stop, (chosen, source, request)))) = viewer.update_in(cx, |viewer, window, cx| {
+                let choice = if matches!(choice, Ok(Some(_))) && layout.is_some() && revision != viewer.pdf_revision(cx) {
+                    Err(strings.text("errors.export.documentChanged").to_owned())
+                } else { choice };
+                if let Some(approved) = viewer.finish_choice(owner, choice, cx)
+                    && viewer.targets_current(generation, cx) {
+                    let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
+                    viewer.export.running = Some((Running::Engine(approved.0.clone(), format), 0, total));
+                    viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
+                    return Some(approved);
                 }
-                Ok(Ok(_)) => Ok(None),
-                _ => Err(strings.text("errors.export.writeFailed").to_owned()),
-            };
-            let Ok(Some((chosen, source, request))) = viewer.update_in(cx, |viewer, window, cx| {
-                cx.notify();
-                if !stop.stopped() && viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
-                    let problem = match choice {
-                        Ok(Some(_)) if layout.is_some() && revision != viewer.pdf_revision(cx) => {
-                            Some(strings.text("errors.export.documentChanged").to_owned())
-                        }
-                        Ok(Some(approved)) if viewer.targets_current(generation, cx) => {
-                            let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
-                            viewer.export.running = Some((Running::Engine(stop.clone(), format), 0, total));
-                            viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
-                            return Some(approved);
-                        }
-                        Err(message) => Some(message),
-                        Ok(_) => None,
-                    };
-                    if let Some(line) = problem {
-                        viewer.export.last_result = Some(Err(line.clone()));
-                        viewer.export.outcome = Some(ExportOutcome {
-                            seq: next_export_outcome_seq(),
-                            line,
-                            description: None,
-                            detail: None,
-                            warn: true,
-                            retry: None,
-                            reveal: None,
-                        });
-                    }
-                }
-                viewer.export.running = None;
                 viewer.finish_pdf(attempt, true, window, cx);
                 None
             }) else { return };
             let pages = request.pages.clone();
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
-            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let (mut tell, rx) = progress_for(stop.run(), format == output::Format::MultipageTiff);
             let queue = stop.clone();
             let work = files::run(
                 source.destination.clone(),
@@ -1385,13 +1428,11 @@ impl Viewer {
                     let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
-                            request.run(source, chosen, &stop, &strings, &mut |done, total| {
-                                let _ = tx.unbounded_send((done, total));
-                            })
+                            request.run(source, chosen, &stop, &strings, &mut tell)
                         }
                         Err(notice) => output::Outcome::Warning(notice),
                     };
-                    drop(tx);
+                    drop(tell);
                     let opened = match &result {
                         output::Outcome::Saved { paths, .. }
                             if format == output::Format::Pdf && open_conversion =>
@@ -1578,16 +1619,12 @@ impl Viewer {
         self.export.outcome = None;
         self.export.print_warning = None;
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
-        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (mut tell, rx) = progress_for(stop.run(), false);
         let worker_stop = stop.clone();
         let (queued, preparing) = files::run(
             source.grant.path.clone(),
             cx.background_executor(),
-            move || {
-                prepare(source, pages, &worker_stop, &mut |done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                })
-            },
+            move || prepare(source, pages, &worker_stop, &mut tell),
         )
         .cancellable();
         self.export.running = Some((Running::PreparingPrint(stop.clone(), queued), 0, count));
@@ -1719,20 +1756,13 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("print.cancelled")
-                .to_owned(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        let line = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("print.cancelled")
+            .to_owned();
+        self.export.outcome = Some(ExportOutcome::plain(line, false));
         cx.notify();
     }
 
@@ -1753,15 +1783,7 @@ impl Viewer {
                 .text(crate::shell::catalog::file_error_key(&error).unwrap_or("print.failed"))
                 .to_owned(),
         };
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: message,
-            warn: true,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(message, true));
         cx.notify();
     }
 }

@@ -29,7 +29,7 @@ use gpui::{
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) enum RailKey {
     Move(isize),
@@ -295,7 +295,7 @@ impl Viewer {
         let title = match targets.pages[..] {
             [] => return Vec::new(),
             [page] => strings
-                .text("pageOps.pageTarget")
+                .text("searchResults.page")
                 .replace("{page}", &format!("\u{2068}{}\u{2069}", label(page))),
             _ => strings.count("pageOps.pagesSelected", targets.pages.len()),
         };
@@ -1003,7 +1003,10 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
+        if self.exporting()
+            || self.editor.busy()
+            || agent.as_ref().is_some_and(|r| r.stale(self, cx))
+        {
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
@@ -1016,43 +1019,30 @@ impl Viewer {
         let Targets { pages, generation } = targets;
         let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
-        let destination = cx.prompt_for_new_path(&directory, Some(&name));
-        self.controls.set_picker(true);
+        let owner = source.owner;
         let id = self.document.as_ref().map(|doc| doc.id);
-        let strings = cx.global::<Settings>().active.strings.clone();
-        cx.spawn(async move |this, cx| {
-            let choice = destination.await;
-            let closed = SystemTime::now();
-            let (choice, source) = match choice {
-                Ok(Ok(Some(path))) => {
-                    // The drive can take its time to tell what is there.
-                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        (source.choose_copy(closed, path, &strings), source)
-                    });
-                    let (copy, source) = chosen.await;
-                    (Ok(Some(copy)), source)
-                }
-                Ok(Ok(None)) => (Ok(None), source),
-                _ => (Err(()), source),
-            };
+        let choice = self.choose_destination(
+            &directory,
+            &name,
+            None,
+            pages.len() as u32,
+            move |path, closed, strings| (source.choose_copy(closed, path, strings), source),
+            cx,
+        );
+        self.export._task = Some(cx.spawn(async move |this, cx| {
+            let choice = choice.await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
+                if matches!(choice, Ok(None)) {
+                    viewer.record(json!({"event": "extract-cancelled"}));
+                }
+                let Some((_, (copy, source))) = viewer.finish_choice(owner, choice, cx) else {
+                    return;
+                };
                 if viewer.document.as_ref().map(|doc| doc.id) != id
                     || agent.as_ref().is_some_and(|r| r.stale(viewer, cx))
                 {
                     return;
                 }
-                let copy = match choice {
-                    Ok(Some(copy)) => copy,
-                    Ok(None) => {
-                        viewer.record(json!({"event": "extract-cancelled"}));
-                        return;
-                    }
-                    Err(()) => {
-                        viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
-                        return;
-                    }
-                };
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
                 let started = copy.and_then(|copy| {
@@ -1071,8 +1061,7 @@ impl Viewer {
                 viewer.follow_extraction(task, agent, cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 

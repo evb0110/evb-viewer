@@ -1,29 +1,8 @@
 use crate::{image::assert_pixel_limit, Result};
-#[cfg(test)]
-use serde::Serialize;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek},
 };
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(test)]
-pub struct NetpbmProbe {
-    pub magic: String,
-    pub width: u32,
-    pub height: u32,
-    pub data_offset: u64,
-    pub non_white_ratio: f64,
-    pub dark_ratio: f64,
-    pub color_ratio: f64,
-    pub max_dark_run_ratio: f64,
-    pub min_channel: u8,
-    pub max_channel: u8,
-    pub black_ratio: f64,
-    pub max_black_run_ratio: f64,
-    pub dominant_color: [u8; 3],
-}
 
 const NETPBM_READER_BUF_CAPACITY: usize = 256 * 1024;
 
@@ -249,102 +228,6 @@ pub(crate) fn read_pbm_p4_reader_admitted<R: Read + Seek>(
         height: image.height,
         row_stride: (image.width as usize).div_ceil(8),
         bitmap: image.pixels,
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn probe_netpbm_reader<R: Read>(input: R, max_pixels: u64) -> Result<NetpbmProbe> {
-    let mut reader = CountingReader::new(input);
-    let header = read_netpbm_header(&mut reader, max_pixels)?;
-    let magic = header.magic;
-    let channels = header.channels as usize;
-    let width = header.width;
-    let height = header.height;
-    let data_offset = reader.offset;
-    let total_pixels = u64::from(width) * u64::from(height);
-    let mut non_white = 0u64;
-    let mut dark = 0u64;
-    let mut color = 0u64;
-    let mut black = 0u64;
-    let mut max_dark_run = 0u32;
-    let mut max_black_run = 0u32;
-    let mut min_channel = 255u8;
-    let mut max_channel = 0u8;
-    let mut dominant_totals = [0u64; 3];
-    let mut dominant_weight = 0u64;
-    let row_bytes = if channels == 0 {
-        (width as usize).div_ceil(8)
-    } else {
-        width as usize * channels
-    };
-    let mut row = vec![0u8; row_bytes];
-    for _ in 0..height {
-        reader.read_exact_counted(&mut row)?;
-        let mut dark_run = 0u32;
-        let mut black_run = 0u32;
-        for x in 0..width as usize {
-            if channels == 0 {
-                if row[x / 8] & (0x80 >> (x % 8)) != 0 {
-                    black += 1;
-                    black_run += 1;
-                    max_black_run = max_black_run.max(black_run);
-                } else {
-                    black_run = 0;
-                }
-                continue;
-            }
-            let (red, green, blue) = if channels == 1 {
-                (row[x], row[x], row[x])
-            } else {
-                (row[x * 3], row[x * 3 + 1], row[x * 3 + 2])
-            };
-            let min = red.min(green).min(blue);
-            let max = red.max(green).max(blue);
-            min_channel = min_channel.min(min);
-            max_channel = max_channel.max(max);
-            let is_non_white = red < 245 || green < 245 || blue < 245;
-            let is_dark = red < 80 && green < 80 && blue < 80;
-            if is_non_white {
-                non_white += 1;
-                if max - min > 12 {
-                    color += 1;
-                }
-            }
-            if is_dark {
-                dark += 1;
-                dark_run += 1;
-                max_dark_run = max_dark_run.max(dark_run);
-            } else {
-                dark_run = 0;
-            }
-            if max < 230 {
-                let weight = u64::from(255 - max);
-                dominant_totals[0] += u64::from(red) * weight;
-                dominant_totals[1] += u64::from(green) * weight;
-                dominant_totals[2] += u64::from(blue) * weight;
-                dominant_weight += weight;
-            }
-        }
-    }
-    let dominant_color = if dominant_weight == 0 {
-        [0, 0, 0]
-    } else {
-        dominant_totals.map(|total| ((total + dominant_weight / 2) / dominant_weight) as u8)
-    };
-    Ok(NetpbmProbe {
-        magic: String::from_utf8(magic.to_vec())?,
-        width,
-        height,
-        data_offset,
-        non_white_ratio: non_white as f64 / total_pixels as f64,
-        dark_ratio: dark as f64 / total_pixels as f64,
-        color_ratio: color as f64 / non_white.max(1) as f64,
-        max_dark_run_ratio: max_dark_run as f64 / f64::from(width),
-        min_channel,
-        max_channel,
-        black_ratio: black as f64 / total_pixels as f64,
-        max_black_run_ratio: max_black_run as f64 / f64::from(width),
-        dominant_color,
     })
 }
 
@@ -689,75 +572,5 @@ mod tests {
         pixels[sparse_color_offset + 1] = 8;
 
         assert!(!is_rgb_data_grayscale(&pixels, total_pixels));
-    }
-
-    #[test]
-    fn wide_rgb_ppm_probe_batches_underlying_reads_with_256k_buffer() {
-        use std::io::Cursor;
-
-        struct ReadCounter<R> {
-            inner: R,
-            read_calls: usize,
-        }
-
-        impl<R: Read> Read for ReadCounter<R> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.read_calls += 1;
-                self.inner.read(buf)
-            }
-        }
-
-        // Width 3000 RGB = 9000 bytes/row (> 8 KiB default BufReader capacity).
-        let width = 3_000u32;
-        let height = 64u32;
-        let header = format!("P6\n{width} {height}\n255\n");
-        let payload_len = width as usize * height as usize * 3;
-        let mut ppm = Vec::with_capacity(header.len() + payload_len);
-        ppm.extend_from_slice(header.as_bytes());
-        ppm.resize(header.len() + payload_len, 240);
-        let total_bytes = ppm.len();
-
-        let mut counter = ReadCounter {
-            inner: Cursor::new(ppm),
-            read_calls: 0,
-        };
-        let probe = probe_netpbm_reader(&mut counter, u64::from(width) * u64::from(height))
-            .expect("probe wide RGB PPM");
-        assert_eq!(probe.width, width);
-        assert_eq!(probe.height, height);
-
-        let expected_max_reads = total_bytes.div_ceil(NETPBM_READER_BUF_CAPACITY) + 1;
-        assert!(
-            counter.read_calls <= expected_max_reads,
-            "expected O(total_bytes / 256 KiB) <= {expected_max_reads} reads, got {} (height={height})",
-            counter.read_calls
-        );
-        assert!(
-            counter.read_calls < height as usize,
-            "expected far fewer reads than height ({height}), got {}",
-            counter.read_calls
-        );
-    }
-
-    #[test]
-    fn rounds_dominant_foreground_color_to_nearest_integer() {
-        use std::io::Cursor;
-
-        let cases: [(&[u8], [u8; 3]); 4] = [
-            // (80,55,55)x2 + (79,55,55) -> weighted mean 79.665 -> rounds to 80
-            (&[80, 55, 55, 80, 55, 55, 79, 55, 55], [80, 55, 55]),
-            // (100,75,75)x2 + (99,75,75) -> weighted mean 99.665 -> rounds to 100
-            (&[100, 75, 75, 100, 75, 75, 99, 75, 75], [100, 75, 75]),
-            (&[105, 75, 75, 105, 75, 75, 105, 75, 75], [105, 75, 75]),
-            // All pixels at or above 230 contribute zero weight -> [0, 0, 0]
-            (&[230, 230, 230, 250, 240, 235, 255, 255, 255], [0, 0, 0]),
-        ];
-
-        for (pixels, expected) in cases {
-            let mut ppm = Vec::from(b"P6\n3 1\n255\n".as_slice());
-            ppm.extend_from_slice(pixels);
-            let probe = probe_netpbm_reader(&mut Cursor::new(ppm), 3).expect("probe 3x1 RGB PPM");
-            assert_eq!(probe.dominant_color, expected);
-        }
     }
 }

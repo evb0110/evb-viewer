@@ -119,7 +119,7 @@ impl EngineVersion {
             let answer = Arc::new(OnceLock::new());
             if let Some(engine) = engine() {
                 let told = answer.clone();
-                std::thread::spawn(move || {
+                let _ = crate::worker::builder("evb-version").spawn(move || {
                     let version = probe_engine_version_within(&engine, limit)
                         .inspect_err(|error| {
                             crate::app_log::warn(&format!("engine version: {error}"))

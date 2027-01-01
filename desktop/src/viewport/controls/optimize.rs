@@ -10,10 +10,11 @@
 //! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
-    jobs::{self, Stop, files},
+    jobs::{self, Ran, Stop, files},
     pilot_edit::optimize::{
         self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized, PRESETS,
         QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
@@ -34,8 +35,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
-    Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, Subscription, Toggled, Window,
+    div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
@@ -471,7 +472,7 @@ impl OptimizeDialog {
             .iter()
             .map(|&page| {
                 let label = strings
-                    .text("optimizePdf.preview.pageOption")
+                    .text("searchResults.page")
                     .replace("{page}", &strings.format_uint(u64::from(page)));
                 SelectOption::new(page, label)
             })
@@ -1077,12 +1078,11 @@ impl Viewer {
             json!({"event": "optimize-started", "preset": preset, "removePdfa": remove_pdfa,
             "settings": choice.settings().overrides()}),
         );
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (reporter, mut reports) = jobs::reports(None);
         let run_choice = choice.clone();
         let run_stop = stop.clone();
         crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
-            let progress = tx.clone();
             let result = refused
                 .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
@@ -1094,9 +1094,7 @@ impl Viewer {
                         &run_choice,
                         remove_pdfa,
                         &run_stop,
-                        &mut |d, t| {
-                            let _ = progress.unbounded_send(Ok((d, t)));
-                        },
+                        &mut |d, t| reporter.progress((d, t)),
                     )
                     .map_err(|error| {
                         error.map(|mut error| {
@@ -1111,23 +1109,24 @@ impl Viewer {
                         })
                     })
                 });
-            let _ = tx.unbounded_send(Err(Box::new(result)));
+            reporter.done(Box::new(result));
         });
         let run = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
-            while let Some(event) = rx.next().await {
+            while let Some(event) = reports.next().await {
                 match event {
-                    Ok((done, total)) => {
+                    Ran::Progress(counts) => {
                         let _ = this.update(cx, |viewer, cx| {
                             if let Some((_, dialog)) = viewer.optimize_dialog()
                                 && let State::Running(run) = &mut dialog.state
+                                && run.stop.same(&stop)
                             {
-                                (run.done, run.total) = (done, total);
+                                (run.done, run.total) = counts;
                                 cx.notify();
                             }
                         });
                     }
-                    Err(result) => {
+                    Ran::Done(result) => {
                         let _ = this.update(cx, |viewer, cx| {
                             let result = if stop.stopped() { Err(None) } else { *result };
                             viewer.optimize_ran(result, choice, revision, cx);
@@ -1885,9 +1884,9 @@ impl Viewer {
                         "optimizePdf.cancelling"
                     } else {
                         match run.stage() {
-                            Stage::Preparing => "optimizePdf.progress.preparing",
+                            Stage::Preparing => "djvu.overlayPreparing",
                             Stage::Rendering => "optimizePdf.progress.rendering",
-                            Stage::Assembling => "optimizePdf.progress.assembling",
+                            Stage::Assembling => "djvu.overlayAssembling",
                             Stage::CompressingImages => "optimizePdf.progress.compressingImages",
                             Stage::Optimizing => "optimizePdf.progress.optimizing",
                             Stage::Validating => "optimizePdf.progress.validating",
@@ -1948,7 +1947,7 @@ impl Viewer {
                                 .text(if sug == "switchToHighQuality" {
                                     "optimizePdf.notice.tryHighQuality"
                                 } else {
-                                    "optimizePdf.notice.customize"
+                                    "optimizePdf.custom.toggle"
                                 })
                                 .to_owned();
                             let sug_entity = entity.clone();
@@ -2116,7 +2115,9 @@ impl Viewer {
                 vec![
                     SegmentOption::new(
                         false,
-                        strings.text("optimizePdf.custom.modeLossless").to_owned(),
+                        strings
+                            .text("optimizePdf.presets.lossless.label")
+                            .to_owned(),
                     ),
                     SegmentOption::new(
                         true,
@@ -2232,7 +2233,7 @@ impl Viewer {
                     } else {
                         let pct = (sc * 100.0).round() as u64;
                         strings
-                            .text("optimizePdf.custom.scaleOption")
+                            .text("activity.percent")
                             .replace("{percent}", &strings.format_uint(pct))
                     };
                     SegmentOption::new(ix, label)
@@ -2274,15 +2275,15 @@ impl Viewer {
             let color_entity = entity.clone();
             let color_control = SegmentedControl::new(
                 "optimize-color",
-                strings.text("optimizePdf.custom.color").to_owned(),
+                strings.text("annotationProperties.color").to_owned(),
                 vec![
                     SegmentOption::new(
                         0usize,
-                        strings.text("optimizePdf.custom.colorOriginal").to_owned(),
+                        strings.text("optimizePdf.custom.keepOriginal").to_owned(),
                     ),
                     SegmentOption::new(
                         1usize,
-                        strings.text("optimizePdf.custom.colorGrayscale").to_owned(),
+                        strings.text("scanCleanup.output.grayscale").to_owned(),
                     ),
                     SegmentOption::new(
                         2usize,
@@ -2305,7 +2306,7 @@ impl Viewer {
             let scope_entity = entity.clone();
             let scope_control = SegmentedControl::new(
                 "optimize-scope",
-                strings.text("optimizePdf.custom.scope").to_owned(),
+                strings.text("crop.applyTo").to_owned(),
                 vec![
                     SegmentOption::new(
                         true,
@@ -2496,14 +2497,14 @@ impl Viewer {
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.color"),
+                    strings.text("annotationProperties.color"),
                     color_control,
                     false,
                     theme,
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.scope"),
+                    strings.text("crop.applyTo"),
                     scope_control,
                     false,
                     theme,
@@ -2517,7 +2518,7 @@ impl Viewer {
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.advanced"),
+                    strings.text("scanCleanup.advanced.title"),
                     advanced_list,
                     false,
                     theme,
@@ -2902,7 +2903,7 @@ impl Viewer {
                 .text_color(theme.muted)
                 .child(
                     strings
-                        .text("optimizePdf.preview.pageOption")
+                        .text("searchResults.page")
                         .replace("{page}", &strings.format_uint(u64::from(current_page))),
                 )
                 .into_any_element()
@@ -3254,7 +3255,7 @@ fn render_summary_header(
             format!(
                 "{} · {}",
                 strings.format_bytes(found.file_bytes),
-                strings.count("optimizePdf.summary.pages", found.page_count as usize),
+                strings.count("export.pageCount", found.page_count as usize),
             )
         });
 
@@ -3482,37 +3483,12 @@ fn render_alert(
 
     if let Some(action) = action {
         let on_click = action.on_click;
-        let disabled = action.disabled;
-        let label = SharedString::from(action.label);
         content = content.child(
             div().flex().pt(s(tokens::SPACE_SM)).child(
-                div()
-                    .id(action.id)
-                    .debug_selector(move || action.id.into())
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(s(tokens::CONTROL_HEIGHT_XS))
-                    .px(s(tokens::SPACE_3XL))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.strong_border)
-                    .bg(theme.overlay)
-                    .text_color(theme.text)
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                    .when(!disabled, |el| {
-                        el.keyboard_control(theme)
-                            .control_states(theme.raised, false)
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(move |_, window, cx| on_click(window, cx))
-                    })
-                    .child(label),
+                Button::outline(action.id, action.label, theme, scale)
+                    .small()
+                    .disabled(action.disabled)
+                    .on_click(move |_, window, cx| on_click(window, cx)),
             ),
         );
     }

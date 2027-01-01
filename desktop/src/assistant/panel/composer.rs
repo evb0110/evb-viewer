@@ -5,6 +5,7 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, header, key_of, picker, selected_instance,
     sign_in_needed, text,
 };
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     application::update,
@@ -236,7 +237,6 @@ fn queue_pending(
         return Some(outgoing);
     };
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
-        && panel.open
         && panel.pending_send.is_none()
     {
         panel.pending_send = Some(PendingSend {
@@ -257,8 +257,7 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
         .panels
         .get(&owner)
         .is_some_and(|p| {
-            p.open
-                && !p.field.read(cx).is_composing()
+            !p.field.read(cx).is_composing()
                 && pending
                     .draft
                     .as_ref()
@@ -303,7 +302,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .filter(|p| p.open && p.pending_send.is_none() && !p.field.read(cx).is_composing())
+        .filter(|p| p.pending_send.is_none() && !p.field.read(cx).is_composing())
         .map(|p| {
             (
                 p.buttons[2].clone(),
@@ -387,7 +386,7 @@ pub(super) fn send_preset(
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .is_none_or(|p| !p.open || p.pending_send.is_some())
+        .is_none_or(|p| p.pending_send.is_some())
     {
         return;
     }
@@ -415,7 +414,7 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .is_none_or(|p| !p.open || p.pending_send.is_some())
+        .is_none_or(|p| p.pending_send.is_some())
     {
         return;
     }
@@ -809,14 +808,7 @@ fn strip_button(
         .control_states(theme.raised, false)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_activate)
-        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            // GPUI makes the click itself when the key is released.
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                cx.stop_propagation();
-            }
-        })
+        .keeps_press_keys()
 }
 
 fn strip_card(id: &'static str, bg: gpui::Hsla, theme: Theme) -> gpui::Stateful<gpui::Div> {
@@ -1068,8 +1060,6 @@ fn composer_round_button(
     theme: Theme,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let act = Rc::new(on_activate);
-    let key_act = act.clone();
     div()
         .id(id)
         .debug_selector(move || selector.to_owned())
@@ -1093,15 +1083,8 @@ fn composer_round_button(
                 .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_act(window, cx);
-                        cx.stop_propagation();
-                    }
-                })
+                .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+                .keeps_press_keys()
         })
         .child(
             svg()
@@ -1121,7 +1104,7 @@ pub(super) fn render_presets(
     cx: &App,
 ) -> AnyElement {
     let disabled = disabled || !update::accepting(cx);
-    let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
+    let scale = crate::ui::text_scale(cx);
     let mut row = div()
         .id("assistant-presets")
         .debug_selector(|| "assistant-presets".to_owned())
@@ -1131,65 +1114,23 @@ pub(super) fn render_presets(
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, preset) in PRESETS.iter().enumerate() {
+    for preset in &PRESETS {
         let label = text(cx, preset.label_key);
         let description = preset.description_key.map(|key| text(cx, key));
         let accessible_name = description.clone().unwrap_or_else(|| label.clone());
         let preset_target = target.clone();
-        let key_target = target.clone();
         let sent = accessible_name.clone();
-        let key_sent = accessible_name.clone();
         let kind = preset.kind;
-        let selector = preset.id;
         row = row.child(
-            div()
-                .id(("assistant-preset", index))
-                .debug_selector(move || selector.to_owned())
-                .role(A11y::Button)
-                .aria_label(SharedString::from(accessible_name))
-                .max_w_full()
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_SM))
-                .px(px(tokens::SPACE_3XL))
-                .h(crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
-                .rounded(px(tokens::RADIUS_SM))
-                .border_1()
-                .border_color(theme.strong_border)
-                .bg(rgba(palette.bg))
-                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
-                .text_color(theme.text)
-                .when(disabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .cursor_default()
-                })
-                .when(!disabled, |el| {
-                    el.keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            send_preset(&preset_target, sent.clone(), kind, window, cx);
-                        })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                send_preset(&key_target, key_sent.clone(), kind, window, cx);
-                                cx.stop_propagation();
-                            }
-                        })
-                })
-                .when_some(description, |el, desc| {
-                    el.app_tooltip(SharedString::from(desc), "")
-                })
-                .child(
-                    svg()
-                        .path(preset.icon)
-                        .size(px(tokens::ICON_SIZE_XS))
-                        .flex_none()
-                        .text_color(theme.text),
-                )
-                .child(div().whitespace_nowrap().child(label)),
+            Button::outline(preset.id, label, theme, scale)
+                .small()
+                .icon(preset.icon)
+                .aria_label(accessible_name)
+                .disabled(disabled)
+                .when_some(description, Button::tooltip)
+                .on_click(move |_, window, cx| {
+                    send_preset(&preset_target, sent.clone(), kind, window, cx);
+                }),
         );
     }
     row.into_any_element()
@@ -1201,7 +1142,7 @@ pub(super) fn provider_disabled_reason(
     cx: &App,
 ) -> Option<String> {
     if !has_document {
-        return Some(text(cx, "assistant.noDocumentDescription"));
+        return Some(text(cx, "assistant.emptyWorkspaceDescription"));
     }
     let Some(instance) = selected_instance(owner, cx) else {
         return Some(text(cx, "assistant.instanceMissing"));
@@ -1310,7 +1251,7 @@ pub(super) fn render_composer(
             },
         )
     });
-    let stop_label = text(cx, "assistant.stop");
+    let stop_label = text(cx, "scanCleanup.stop");
 
     let send_target = target.clone();
     let send_button = composer_round_button(
@@ -1372,9 +1313,7 @@ pub(super) fn render_composer(
 
     for (index, (id, name, thumb)) in pasted.iter().cloned().enumerate() {
         let preview_owner = owner.clone();
-        let preview_key_owner = owner.clone();
         let remove_owner = owner.clone();
-        let remove_key_owner = owner.clone();
         let preview_label = text(cx, "assistant.previewImage").replace("{name}", &name);
         let remove_label = text(cx, "assistant.removeImageAttachment").replace("{name}", &name);
         thumbs = thumbs.child(
@@ -1397,14 +1336,7 @@ pub(super) fn render_composer(
                         .on_click(move |_: &ClickEvent, _, cx| {
                             open_image_preview(&preview_owner, index, cx);
                         })
-                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                open_image_preview(&preview_key_owner, index, cx);
-                                cx.stop_propagation();
-                            }
-                        })
+                        .keeps_press_keys()
                         .child(
                             gpui::img(thumb)
                                 .size(px(THUMBNAIL_SIZE))
@@ -1439,14 +1371,7 @@ pub(super) fn render_composer(
                                 remove_image(&remove_owner, id, window, cx);
                             }
                         })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                remove_image(&remove_key_owner, id, window, cx);
-                                cx.stop_propagation();
-                            }
-                        })
+                        .keeps_press_keys()
                         .child(svg().path("ph:x").size(px(12.0)).text_color(theme.text))
                         .app_tooltip(SharedString::from(remove_label), ""),
                 ),
@@ -1547,13 +1472,13 @@ pub(super) fn render_composer(
                     .message(Voice::Alert, error.clone())
                     .flex_none()
                     .max_h(px(f32::from(window.viewport_size().height) * 0.15))
-                    .overflow_y_scroll()
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_3XL))
                     .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(error),
+                    .child(error)
+                    .map(crate::ui::scroll_y),
             )
         })
         .child(
@@ -1611,8 +1536,8 @@ pub(super) fn render_composer(
                         .min_h_0()
                         .flex_shrink(1.)
                         .max_h(px(f32::from(window.viewport_size().height) * 0.25))
-                        .overflow_y_scroll()
-                        .child(notice),
+                        .child(notice)
+                        .map(crate::ui::scroll_y),
                 )
             })
             .when_some(waiting_strip, |col, strip| col.child(strip))

@@ -4,7 +4,7 @@
 //! The sheet has Stable's own grouping, which is not the application menu's. Each row is a
 //! command of `shell/commands.rs`: availability, checked state and execution path
 //! (`Viewer::chosen`) come from there.
-use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
+use super::{Choice, Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -509,7 +509,7 @@ impl Viewer {
             });
         }
         if focus.assistant_enabled {
-            workspace.extend(check(Action::ToggleAssistant, "menu.assistant"));
+            workspace.extend(check(Action::ToggleAssistant, "assistant.title"));
         }
         if focus.document.is_none() {
             return MoreToolsCatalog {
@@ -633,10 +633,10 @@ impl Viewer {
                 plain(Action::LastPage, "pageDropdown.lastPage"),
             ]),
             set(vec![
-                icon(plain(reader(Command::Zoom), "menu.zoomIn"), "ph:plus"),
-                icon(plain(Action::ZoomOut, "menu.zoomOut"), "ph:minus"),
+                icon(plain(reader(Command::Zoom), "zoom.zoomIn"), "ph:plus"),
+                icon(plain(Action::ZoomOut, "zoom.zoomOut"), "ph:minus"),
                 icon(
-                    plain(reader(Command::ActualSize), "menu.actualSize"),
+                    plain(reader(Command::ActualSize), "zoom.actualSize"),
                     "ph:corners-in",
                 ),
             ]),
@@ -725,7 +725,7 @@ impl Viewer {
             group("toolbar.scanAndOcr", catalog.scan.clone()),
             group("menu.file", file),
             group("menu.edit", catalog.edit.clone()),
-            group("menu.pages", catalog.page.clone()),
+            group("sidebar.pages", catalog.page.clone()),
             group(
                 "menu.view",
                 catalog.view.iter().flatten().cloned().collect(),
@@ -814,7 +814,7 @@ impl Viewer {
             menu_entries_from_sets(vec![keep(catalog.edit)]),
         ));
         submenus.extend(submenu(
-            "menu.pages",
+            "sidebar.pages",
             "ph:files",
             menu_entries_from_sets(vec![keep(catalog.page)]),
         ));
@@ -893,7 +893,7 @@ impl Viewer {
                 "ph:pencil-simple-line",
                 nodes(vec![catalog.edit]),
             ),
-            section("menu.pages", "ph:files", nodes(vec![catalog.page])),
+            section("sidebar.pages", "ph:files", nodes(vec![catalog.page])),
             section("menu.view", "ph:eye", nodes(catalog.view)),
         ];
 
@@ -969,7 +969,7 @@ impl Viewer {
             parts.push(
                 strings
                     .text("status.fileSizeValue")
-                    .replace("{size}", &format_bytes(bytes, strings)),
+                    .replace("{size}", &strings.format_bytes(bytes)),
             );
         }
         let zoom_pct = self.zoom_percent();
@@ -1485,8 +1485,6 @@ impl Viewer {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&sheet.list_scroll)
             .pt(if in_section && !compact {
                 px(tokens::SPACE_3XL * scale).max(ui::focus_ring_bleed(scale))
             } else {
@@ -1621,16 +1619,7 @@ impl Viewer {
         }
 
         // The summary sits above the scrolling rows, which keep their own indices.
-        let list = ui::vertical_scrollbar(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(list),
-            &sheet.list_scroll,
-        );
+        let list = ui::scroll_area(list, &sheet.list_scroll);
         overlay(modal.child(body.children(summary).child(list)))
     }
 }
@@ -1924,8 +1913,8 @@ mod tests {
             assert_eq!(
                 labels,
                 vec![
-                    "Open File...",
-                    "Combine Files to PDF...",
+                    "Open File…",
+                    "Combine Files to PDF…",
                     "Export PDF…",
                     "File >",
                     "Pages >",
@@ -2090,7 +2079,7 @@ mod tests {
                 "collapsed Scan & OCR must appear in ... menu: {labels:?}"
             );
             assert!(
-                labels.iter().any(|l| l == "Save As..."),
+                labels.iter().any(|l| l == "Save As…"),
                 "collapsed Save As must appear in ... menu: {labels:?}"
             );
         });
@@ -2129,7 +2118,7 @@ mod tests {
             let (menu, _) = viewer.controls.menu.as_ref().unwrap();
             assert_eq!(
                 menu.read(cx).active_row_labels(cx),
-                vec!["Open File...", "Combine Files to PDF..."]
+                vec!["Open File…", "Combine Files to PDF…"]
             );
         });
         // Search tools on Start page still finds Settings (which is in the toolbar).
@@ -2176,9 +2165,9 @@ mod tests {
             assert_eq!(
                 labels,
                 vec![
-                    "Open File...",
-                    "Combine Files to PDF...",
-                    "Convert to PDF...",
+                    "Open File…",
+                    "Combine Files to PDF…",
+                    "Convert to PDF…",
                     "File >",
                     "View >",
                 ],

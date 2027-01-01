@@ -57,11 +57,11 @@ impl Render for Bars {
                 .when(scan_sample(f32::from(width) as i32), |root| {
                     root.child(viewer.scan_toolbar_element(width, window, cx))
                 })
-                .child(
-                    div()
-                        .w(px(240.))
-                        .child(viewer.sidebar_tabs(Panel::Annotations, true, cx)),
-                )
+                .child(div().w(px(240.)).child(viewer.sidebar_tabs(
+                    Some(Panel::Annotations),
+                    true,
+                    cx,
+                )))
         })
     }
 }
@@ -149,6 +149,17 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             ]),
             514,
         );
+        doc.edits
+            .as_mut()
+            .unwrap()
+            .import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(vec![
+                    serde_json::json!({"title": "Delta", "pageIndex": 100}),
+                    serde_json::json!({"title": "Delta ".repeat(40), "pageIndex": 350}),
+                ]),
+                ..Default::default()
+            });
+        viewer.prepare_chapter(cx);
         viewer.continuous = true;
         viewer.zoom = Zoom::Manual(1.);
         viewer.jump(1);
@@ -164,6 +175,8 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
     };
     cx.simulate_mouse_down(at(0.), MouseButton::Left, Modifiers::none());
     let mut printed = Vec::new();
+    let mut cards: Vec<(Bounds<Pixels>, gpui::Point<Pixels>)> = Vec::new();
+    // Under a short title, a long one, the short one again, and before the first.
     for fraction in [0.12, 0.27, 0.53, 0.82, 1., 0.79, 0.48, 0.24, 0.] {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(16));
@@ -205,10 +218,31 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             if fraction == 0. {
                 assert_eq!(expected, "f. 227v");
             }
+            if let Some((last, row)) = cards.last() {
+                let moved = bounds.center() - *row;
+                assert!(moved.x.abs() <= px(1.) && moved.y == px(0.), "{number}");
+                assert!(pill.size.width >= last.size.width, "{number}");
+                assert!(pill.size.height >= last.size.height, "{number}");
+            }
+            cards.push((pill, bounds.center()));
             printed.push(number);
         }
     }
+    let (short, widest) = (cards[0].0.size.width, cards.last().unwrap().0.size.width);
+    assert!(
+        short < px(200.) && widest > short * 2.,
+        "{short:?} {widest:?}"
+    );
     cx.simulate_mouse_up(at(0.), MouseButton::Left, Modifiers::none());
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+    }
+    assert_eq!(cx.read(|cx| view.read(cx).quiet.room), Default::default());
     assert!(printed.iter().any(|s| s == "Back cover / 514"));
     assert!(printed.iter().any(|s| s == "f. 227v / 514"));
     assert!(printed.iter().any(|s| s.starts_with("ورقة ")));
@@ -505,7 +539,7 @@ fn settled_chrome_controls_fit() {
                             "scan-title",
                             "scan-status",
                             "scan-advanced",
-                            "scan-cleanup",
+                            "scan-run-button",
                         ],
                         &case,
                         &mut failures,
@@ -540,16 +574,15 @@ impl Render for DetailBars {
             viewer.sidebar_bounds.clear();
             viewer.set_pane(window.viewport_size());
             let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.open = true;
             sidebar.panel = self.1;
-            let (docked, overlay) = viewer.sidebar_elements(window, cx);
+            let size = window.viewport_size();
+            let place = viewer.sidebar_place(size, 1, window, cx);
             let sidebar = div()
                 .relative()
                 .flex_none()
-                .w_full()
                 .h(px(400.))
-                .children(docked)
-                .children(overlay);
+                .w(place.width)
+                .child(viewer.sidebar_element(place, window, cx));
             div()
                 .size_full()
                 .flex()

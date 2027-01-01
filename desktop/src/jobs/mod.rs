@@ -18,7 +18,7 @@ pub mod scratch;
 pub mod shutdown;
 
 use crate::engine::{
-    Error, JobBudget, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, run_budget,
+    Error, JobBudget, Progress, RunEvent, RunProcess, RunScratch, engine_path, run_budget,
 };
 use crate::pilot_edit::combine_progress;
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
@@ -114,7 +114,7 @@ impl Output {
     /// Leaves the finished pages for the next run of the same job.
     pub fn keep(mut self) {
         if let Some(workspace) = self.holder.take() {
-            workspace.release(true, true);
+            workspace.release(true);
         }
     }
 
@@ -139,7 +139,7 @@ static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLo
     let (send, receive) = mpsc::channel::<Workspace>();
     let _ = crate::worker::builder("evb-result-cleanup").spawn(move || {
         for workspace in receive {
-            workspace.release(false, true);
+            workspace.release(false);
         }
     });
     send
@@ -159,7 +159,7 @@ impl Drop for Output {
             && let Err(mpsc::SendError(workspace)) = CLEANUP.send(workspace)
         {
             // With no cleanup thread, leave locked files to the next startup.
-            workspace.release(false, false);
+            workspace.retain();
         }
     }
 }
@@ -178,6 +178,62 @@ impl Output {
     pub fn for_test(root: &Path) -> Self {
         Self::scratch(root, "output").expect("test scratch")
     }
+}
+
+/// One worker's reports to its window. Only the latest value can be pending.
+pub enum Ran<P, T> {
+    Progress(P),
+    Done(T),
+}
+
+pub struct Reporter<P, T> {
+    latest: Arc<Mutex<Option<Ran<P, T>>>>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+}
+
+impl<P, T> Reporter<P, T> {
+    fn send(&self, event: Ran<P, T>) {
+        if self.latest.lock().unwrap().replace(event).is_none() {
+            let _ = self.wake.unbounded_send(());
+        }
+    }
+
+    pub fn progress(&self, at: P) {
+        self.send(Ran::Progress(at));
+    }
+
+    /// Closing the only sender also interrupts a display delay.
+    pub fn done(self, result: T) {
+        self.send(Ran::Done(result));
+    }
+}
+
+pub fn reports<P, T>(
+    pace: Option<(gpui::BackgroundExecutor, Duration)>,
+) -> (
+    Reporter<P, T>,
+    impl futures::Stream<Item = Ran<P, T>> + Unpin,
+) {
+    use futures::{StreamExt as _, future, stream};
+    let (wake, events) = futures::channel::mpsc::unbounded();
+    let latest = Arc::new(Mutex::new(None));
+    let reporter = Reporter {
+        latest: latest.clone(),
+        wake,
+    };
+    let events = stream::unfold(
+        (events, latest, pace),
+        |(mut events, latest, pace)| async move {
+            events.next().await?;
+            // While the slot is full the only other wake is the end of the run.
+            if let Some((executor, step)) = &pace {
+                let _ = future::select(events.next(), executor.timer(*step)).await;
+            }
+            let event = latest.lock().unwrap().take()?;
+            Some((event, (events, latest, pace)))
+        },
+    );
+    (reporter, Box::pin(events))
 }
 
 /// What the caller hears about a job, in order, for its current attempt.
@@ -1291,12 +1347,7 @@ impl Shared {
             Ok(holder) => holder,
             Err(e) => return failed(e.into(), true),
         };
-        let (dir, resumed) = match &holder {
-            Workspace::Checkpoint(_, slot) => (slot.dir.as_path(), slot.resumed),
-            Workspace::Scratch(folder, _) => (folder.path(), false),
-            #[cfg(test)]
-            Workspace::Barrier(_) => unreachable!(),
-        };
+        let resumed = matches!(&holder, Workspace::Checkpoint(_, slot) if slot.resumed);
         let pages = matches!(spec.storage, Storage::Pages);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
@@ -1304,10 +1355,10 @@ impl Shared {
             Storage::Browsing(_, limit) => Some(*limit),
             _ => None,
         };
-        let mut process = match RunProcess::spawn_with_budget(
+        let process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
-            dir,
+            holder,
             &spec.job,
             budget,
             limit,
@@ -1316,11 +1367,7 @@ impl Shared {
             },
         ) {
             Ok(process) => process,
-            Err(error) => {
-                // Nothing ran: a slot keeps what an earlier attempt left.
-                holder.release(true, true);
-                return failed(error, false);
-            }
+            Err(error) => return failed(error, false),
         };
         let engine = process.id();
         self.report(id, attempt, |job| {
@@ -1345,17 +1392,19 @@ impl Shared {
                 Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {
                     let asked = Instant::now();
-                    let proven = process.kill().is_ok();
+                    let Ok(holder) = process.kill() else {
+                        return Ending::Stopped;
+                    };
                     let gone = asked.elapsed();
-                    if pages && proven && !keep_checkpoint {
+                    if pages && !keep_checkpoint {
                         return Ending::Completed {
-                            output: Some(Output::of(dir.to_owned(), holder)),
+                            output: Some(Output::of(holder.path().to_owned(), holder)),
                             report: Value::Null,
                         };
                     }
                     // A one-page correction is not the book the button resumes.
                     let correction = limit.is_some() && spec.job["options"]["pages"].is_array();
-                    holder.release(keep_checkpoint && !correction, proven);
+                    holder.release(keep_checkpoint && !correction);
                     let cleaned = asked.elapsed() - gone;
                     crate::app_log::info(&format!(
                         "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
@@ -1365,8 +1414,9 @@ impl Shared {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // PR-P07: kill stalled engine after inactivity timeout.
-                    let proven = process.kill().is_ok();
-                    holder.release(resumable && limit.is_none(), proven);
+                    if let Ok(holder) = process.kill() {
+                        holder.release(resumable && limit.is_none());
+                    }
                     return failed(
                         Error::new(
                             "timeout",
@@ -1380,25 +1430,24 @@ impl Shared {
                 }
             }
         };
+        let holder = process.finish(&spec.job, &result, &|| inbox.try_recv().is_ok());
         match result {
             Ok(result) => {
-                let proven = process.finish(RUN_EXIT_TIMEOUT).is_ok();
-                if !proven {
-                    holder.release(true, false);
+                let Ok(holder) = holder else {
                     return failed(Error::new("exit", "the engine did not exit"), true);
-                }
+                };
                 let output = if let Some(name) = result.output {
-                    let path = dir.join(name);
+                    let path = holder.path().join(name);
                     if let Workspace::Checkpoint(_, slot) = &holder {
                         slot.finish(&path);
                     } else {
-                        scratch::keep_result(dir, &path);
+                        scratch::keep_result(holder.path(), &path);
                     }
                     Some(Output::of(path, holder))
                 } else if pages {
-                    Some(Output::of(dir.to_owned(), holder))
+                    Some(Output::of(holder.path().to_owned(), holder))
                 } else {
-                    holder.release(false, true);
+                    holder.release(false);
                     None
                 };
                 Ending::Completed {
@@ -1407,27 +1456,50 @@ impl Shared {
                 }
             }
             Err(error) => {
-                process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
-                let proven = process.kill().is_ok();
-                holder.release(limit.is_none(), proven);
+                if let Ok(holder) = holder {
+                    holder.release(limit.is_none());
+                }
                 failed(error, resumable && limit.is_none())
             }
         }
     }
 }
 
-impl Workspace {
-    fn release(self, keep: bool, proven: bool) {
+impl RunScratch for Workspace {
+    fn path(&self) -> &Path {
         match self {
-            Self::Checkpoint(store, slot) if proven => store.settle(slot, keep),
+            Self::Checkpoint(_, slot) => &slot.dir,
+            Self::Scratch(folder, _) => folder.path(),
+            #[cfg(test)]
+            Self::Barrier(_) => unreachable!(),
+        }
+    }
+
+    fn unused(self) {
+        // No request reached the child. Keep any checkpoint from an earlier attempt.
+        self.release(true);
+    }
+
+    fn retain(self) {
+        match self {
             Self::Checkpoint(_, slot) => slot.hold_until_exit(),
-            Self::Scratch(folder, edits) if !proven => {
+            Self::Scratch(folder, edits) => {
                 folder.retain();
                 if let Some(edits) = edits {
-                    edits.keep();
+                    edits.retain();
                 }
             }
+            #[cfg(test)]
+            Self::Barrier(_) => unreachable!(),
+        }
+    }
+}
+
+impl Workspace {
+    fn release(self, keep: bool) {
+        match self {
+            Self::Checkpoint(store, slot) => store.settle(slot, keep),
             Self::Scratch(folder, edits) => drop((edits, folder)),
             #[cfg(test)]
             Self::Barrier(done) => {

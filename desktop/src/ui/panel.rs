@@ -12,6 +12,12 @@ pub(crate) struct Column {
     scale: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Divider {
+    Top,
+    Bottom,
+}
+
 impl Column {
     pub(crate) fn new(width: f32, scale: f32) -> Self {
         let width = width.min(COLUMN_WIDTH * scale);
@@ -35,17 +41,35 @@ impl Column {
             .min_w_0()
     }
 
-    pub(crate) fn toolbar(self, theme: &crate::shell::theme::Theme) -> Div {
-        let gap = px(tokens::SPACE_3XL * self.scale);
-        self.element()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(gap)
-            .pb(gap)
-            .border_b_1()
+    /// Full-width wrapper carrying the panel divider, with the limited-width
+    /// column inside it so dividers never stop at `COLUMN_WIDTH`.
+    pub(crate) fn band<E: IntoElement>(
+        self,
+        theme: &crate::shell::theme::Theme,
+        divider: Divider,
+        build: impl FnOnce(Div) -> E,
+    ) -> Div {
+        let band = div()
+            .w_full()
+            .min_w_0()
             .border_color(theme.border)
+            .child(build(self.element()));
+        match divider {
+            Divider::Top => band.border_t_1(),
+            Divider::Bottom => band.border_b_1(),
+        }
+    }
+
+    pub(crate) fn toolbar<E: IntoElement>(
+        self,
+        theme: &crate::shell::theme::Theme,
+        build: impl FnOnce(Div) -> E,
+    ) -> Div {
+        let gap = px(tokens::SPACE_3XL * self.scale);
+        self.band(theme, Divider::Bottom, |column| {
+            build(column.flex().flex_wrap().items_center().gap(gap).pb(gap))
+        })
+        .flex_none()
     }
 
     pub(crate) fn stacked(self) -> bool {
@@ -126,15 +150,19 @@ pub(crate) fn title(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
 }
 
 /// The list fills the pane independently of the controls above it.
-pub(crate) fn list(id: &'static str, scroll: &gpui::ScrollHandle) -> gpui::Stateful<Div> {
+pub(crate) fn list(
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    content: impl IntoElement,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
         .px(px(15.))
+        .child(content)
+        .map(|d| super::scroll_area(d, scroll))
 }
 
 /// Keep the outline in the layout even when focus or selection changes.

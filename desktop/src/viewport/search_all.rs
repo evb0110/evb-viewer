@@ -7,8 +7,8 @@
 //! activates that document's window and tab, jumps to the hit's page, paints its
 //! marks, and scrolls the match into view (including cold tabs that wake on demand).
 use super::{
-    Source, Status, Viewer,
-    find::resolve,
+    Status, Viewer,
+    find::{connect, resolve, search_failure},
     results::{self, OVERSCAN},
     tab::Panel,
 };
@@ -26,7 +26,6 @@ use crate::{
     },
     workspace::{document::SharedDocument, session},
 };
-use futures::StreamExt;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global, Hsla,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, Styled, WeakEntity, Window, div,
@@ -128,7 +127,12 @@ impl DocEntry {
             || self.viewer.upgrade().is_some()
     }
 
-    fn mark<'a>(&'a self, query: &'a Query, index: usize, current: bool) -> Option<Mark<'a>> {
+    pub(super) fn mark<'a>(
+        &'a self,
+        query: &'a Query,
+        index: usize,
+        current: bool,
+    ) -> Option<Mark<'a>> {
         let hit = self.results.get(index)?;
         Some(Mark {
             page: hit.page_number as usize,
@@ -572,7 +576,7 @@ fn max_concurrent_searches() -> usize {
     }
 }
 
-fn localized_search_error(code: &str, cx: &App) -> String {
+pub(super) fn localized_search_error(code: &str, cx: &App) -> String {
     let key = match code {
         "stale" | "stale-revision" | "revision" => "errors.search.reopen",
         _ => "errors.search.unavailable",
@@ -934,24 +938,13 @@ impl AllSearch {
         cx: &mut Context<Self>,
     ) -> Result<(Search, gpui::Task<()>), crate::engine::Error> {
         let key = entry.key;
-        let revision = entry.revision.clone();
-        let shared = entry.shared.as_ref().and_then(WeakEntity::upgrade);
-        let (worker, mut events) = if let Some(shared) = shared {
-            shared.update(cx, |doc, _| doc.search.subscribe(source, &revision))
-        } else {
-            Search::start(source, &revision)
-        }?;
-        let task = cx.spawn(async move |this, cx| {
-            while let Some(event) = events.next().await {
-                if this
-                    .update(cx, |all, cx| all.on_event(generation, key, event, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        Ok((worker, task))
+        connect(
+            entry.shared.as_ref().and_then(WeakEntity::upgrade),
+            source,
+            &entry.revision,
+            cx,
+            move |all, event, cx| all.on_event(generation, key, event, cx),
+        )
     }
 
     fn pump_queue(&mut self, cx: &mut Context<Self>) {
@@ -990,9 +983,7 @@ impl AllSearch {
                     running += 1;
                 }
                 Err(error) => {
-                    crate::app_log::error(&format!("all-documents search start failed: {error}"));
-                    self.entries[idx].state =
-                        DocState::Failed(localized_search_error(&error.code, cx));
+                    self.entries[idx].state = DocState::Failed(search_failure(&error, cx));
                 }
             }
         }
@@ -1026,11 +1017,6 @@ impl AllSearch {
             cx.notify();
             return;
         }
-        let failure = if let Event::Failed { message, .. } = &event {
-            Some(localized_search_error(&message.code, cx))
-        } else {
-            None
-        };
         let keep_connected_visuals = match &event {
             Event::Results { provisional, .. } => *provisional || !self.entries[idx].from_cold,
             _ => false,
@@ -1060,7 +1046,6 @@ impl AllSearch {
                 generation: event_gen,
                 message,
             } if event_gen == generation => {
-                crate::app_log::error(&format!("all-documents search failed: {message}"));
                 let entry = &mut self.entries[idx];
                 entry.worker = None;
                 entry.visuals = Default::default();
@@ -1073,7 +1058,7 @@ impl AllSearch {
                 if self.header == Some(doc_key) {
                     self.header = None;
                 }
-                entry.state = DocState::Failed(failure.unwrap_or_default());
+                entry.state = DocState::Failed(search_failure(&message, cx));
                 if entry.from_cold {
                     cold_pool_action = Some((true, entry.shared.clone()));
                 }
@@ -1656,7 +1641,7 @@ impl Viewer {
     ) {
         self.tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(false, String::new(), cx))
+            .get_or_insert_with(|| super::tab::Sidebar::new(String::new(), cx))
             .search_scope = SearchScope::All;
         self.focus_search(window, cx);
         self.search_visibility_changed(cx);
@@ -1928,14 +1913,14 @@ impl Viewer {
         let sidebar = self
             .tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(true, String::new(), cx));
-        sidebar.open = true;
+            .get_or_insert_with(|| super::tab::Sidebar::new(String::new(), cx));
         sidebar.panel = Panel::Search;
         sidebar.search_scope = SearchScope::All;
         sidebar.text = query;
         if let Some(field) = &sidebar.query {
             field.update(cx, |f, cx| f.sync_text(&sidebar.text, false, None, cx));
         }
+        self.turn_sidebar(true, cx);
         self.search_visibility_changed(cx);
         self.ensure_all_search_observed(cx);
         self.tab.anchor = None;
@@ -1966,14 +1951,12 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn submit_all_search(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(sidebar) = &mut self.tab.sidebar else {
-            return;
-        };
-        if let Some(query) = &sidebar.query {
-            sidebar.text = query.read(cx).text().to_owned();
-        }
-        let text = sidebar.text.clone();
+    pub(super) fn submit_all_search(
+        &mut self,
+        text: String,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) {
         let needs_run = AllSearch::try_entity(cx).is_none_or(|all| {
             let state = all.read(cx);
             state.query.text != resolve(&text, state.query.use_regex)
@@ -2286,81 +2269,6 @@ impl Viewer {
         }
     }
 
-    pub(super) fn page_to_reveal_in_scope(&self, cx: &App) -> Option<usize> {
-        if !self.in_all_search() {
-            return self.page_to_reveal();
-        }
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.all_reveal) {
-            return None;
-        }
-        let doc_key = self.doc_key(cx)?;
-        let all = AllSearch::try_entity(cx)?;
-        let state = all.read(cx);
-        let (cur_key, cur_idx) = state.current?;
-        if cur_key != doc_key {
-            return None;
-        }
-        let entry = state.entries.iter().find(|e| e.key == doc_key)?;
-        entry
-            .results
-            .get(cur_idx)
-            .map(|hit| hit.page_number as usize)
-    }
-
-    pub(super) fn reveal_match_in_scope(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.in_all_search() {
-            return self.reveal_match();
-        }
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.all_reveal) {
-            return false;
-        }
-        let Some(doc_key) = self.doc_key(cx) else {
-            return false;
-        };
-        let Some(all) = AllSearch::try_entity(cx) else {
-            return false;
-        };
-        let located_or_wait = {
-            let state = all.read(cx);
-            let Some((cur_key, cur_idx)) = state.current else {
-                return false;
-            };
-            if cur_key != doc_key {
-                return false;
-            }
-            let Some(entry) = state.entries.iter().find(|e| e.key == doc_key) else {
-                return false;
-            };
-            let Some(mark) = entry.mark(&state.query, cur_idx, true) else {
-                return false;
-            };
-            let page = mark.page;
-            let Some(document) = &self.document else {
-                return false;
-            };
-            if !document.text.settled(page) {
-                return false;
-            }
-            let located = document.text.mark_fraction(&mark);
-            if located.is_none()
-                && matches!(&document.source, Source::Pdf(_))
-                && entry.visuals.waiting(mark.hit.page_number)
-            {
-                return false;
-            }
-            Some((page, located))
-        };
-        let Some((page, located)) = located_or_wait else {
-            return false;
-        };
-        let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.all_reveal = false;
-        }
-        self.rested = false;
-        moved
-    }
-
     /// Scope switcher ("This document" / "All open") rendered beneath the search options row.
     pub(super) fn search_scope_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -2410,7 +2318,6 @@ impl Viewer {
                     .debug_selector(|| "search-status".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .child(results::empty_state(
                         icon,
                         title,
@@ -2419,6 +2326,7 @@ impl Viewer {
                         scale,
                         column,
                     ))
+                    .map(crate::ui::scroll_y)
                     .into_any_element(),
             )
         };
@@ -2701,15 +2609,15 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(Self::list_key))
-            .child(
-                crate::ui::panel::list("search-results-rows", &handle).child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(total * scale))
-                        .children(built),
-                ),
-            )
+            .child(crate::ui::panel::list(
+                "search-results-rows",
+                &handle,
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(total * scale))
+                    .children(built),
+            ))
             .into_any_element()
     }
 
@@ -3136,6 +3044,8 @@ mod tests {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (options, a, requests) = cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
             let options = test_session(cx);
             let (a, seed, requests) = make_pdf_seed(dir.path(), "a.pdf", 3, cx);
             window::open(options.clone(), vec![seed], None, cx);
@@ -3146,6 +3056,7 @@ mod tests {
         let view = cx.read(|cx| win.read(cx).unwrap().agent_tabs().1[0].3.clone());
         let submit = |cx: &mut gpui::TestAppContext| {
             win.update(cx, |_, window, cx| {
+                window.activate_window();
                 view.update(cx, |v, cx| {
                     v.focus_search(window, cx);
                     v.set_search_scope(SearchScope::All, window, cx);
@@ -3157,9 +3068,24 @@ mod tests {
             cx.run_until_parked();
         };
         submit(cx);
+        let key = DocKey::Shared(a.entity_id());
+        // A caret submits a changed field. F3 below steps the existing snapshot.
+        for (button, old, new) in [
+            ("search-next", "target", "second"),
+            ("search-previous", "second", "third"),
+        ] {
+            deliver_results(key, vec![hit(1, 0, 0, old)], false, cx);
+            let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+            ui.update(|w, cx| view.update(cx, |v, cx| v.sync_query_field_text(new, w, cx)));
+            ui.run_until_parked();
+            let point = ui.read(|cx| view.read(cx).sidebar_bounds[button].center());
+            ui.simulate_click(point, gpui::Modifiers::none());
+            ui.run_until_parked();
+            ui.read(|cx| assert_eq!(AllSearch::try_entity(cx).unwrap().read(cx).query.text, new));
+        }
+        submit(cx);
         assert!(requests().is_some());
         while requests().is_some() {}
-        let key = DocKey::Shared(a.entity_id());
         deliver_results(key, vec![], false, cx);
         let mut added = Vec::new();
         for name in ["b.pdf", "c.pdf"] {
@@ -3732,15 +3658,20 @@ mod tests {
                     cx,
                 );
                 assert_eq!(state.total_hits(), 2);
-                state.on_event(
-                    generation,
-                    key_cold,
-                    Event::Failed {
+                let query = "(?x)SEARCH_PRIVATE_MARKER#end";
+                let diagnostic = regex::Regex::new(&format!(r"\b({query})\b")).unwrap_err();
+                let exported = crate::app_log::capture_export(|| {
+                    state.on_event(
                         generation,
-                        message: crate::engine::Error::new("stale", "changed"),
-                    },
-                    cx,
-                );
+                        key_cold,
+                        Event::Failed {
+                            generation,
+                            message: crate::engine::Error::new("invalid-request", diagnostic),
+                        },
+                        cx,
+                    );
+                });
+                assert!(!exported.contains("SEARCH_PRIVATE_MARKER"), "{exported}");
             });
         });
         cx.run_until_parked();
@@ -4910,7 +4841,7 @@ mod tests {
                 .sidebar
                 .as_ref()
                 .expect("sidebar reopened");
-            assert!(sidebar_a.open && sidebar_a.panel == crate::viewport::tab::Panel::Search);
+            assert!(view_a.read(cx).search_visible());
             assert_eq!(
                 sidebar_a.text, "old",
                 "Escape in All open must keep sidebar.text for Cmd/Ctrl+F recall"

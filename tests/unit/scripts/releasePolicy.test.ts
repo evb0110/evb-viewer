@@ -203,7 +203,7 @@ describe('release policy', () => {
                 draft_nightly: IJob;
                 native_release: IJob;
                 package_android: IJob;
-                prepare_shared: IJob;
+                build_android: IJob;
                 desktop_packages: IJob;
                 finalize: IJob;
             };
@@ -328,7 +328,7 @@ describe('release policy', () => {
         expect(assemble).toBeGreaterThan(0);
         expect(packer.steps.findIndex((step) => step.run?.includes('import-macos-codesign'))).toBeGreaterThan(assemble);
         expect(signed.steps.some((step) => step.run?.includes('mac-release-parts.mjs signed'))).toBe(true);
-        const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
+        const { desktop_packages: selected, build_android: buildAndroid } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
         const toolchainsStep = native.steps.find((step) => step.id === 'toolchains');
         expect(toolchainsStep?.run).toContain('cd native && rustc -Vv');
@@ -358,12 +358,12 @@ describe('release policy', () => {
         expect(native.if).toContain("needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha");
         expect(native.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(selected.needs).toEqual(['gate', 'native_release', 'promote_native']);
-        for (const producer of [native, builders]) {
+        for (const producer of [native, builders, buildAndroid]) {
             expect(producer.if).toContain("inputs.promote_run == ''");
         }
         expect(selected.steps[0]?.env?.NATIVE_RESULT).toContain('inputs.promote_run && needs.promote_native.result');
         expect(selected.steps[0]?.env?.NATIVE_ID).toContain('inputs.promote_run && needs.promote_native.outputs.artifact_id');
-        for (const job of [shared, selected, workflow.jobs.package_android, finalize]) {
+        for (const job of [selected, workflow.jobs.package_android, finalize]) {
             expect(job.if).toContain("needs.gate.outputs.complete == 'true'");
         }
         for (const name of ['Select Android packaging', 'Validate mirror credentials']) {
@@ -712,9 +712,6 @@ ${publicationCheck?.run}`,
                     steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
                 gate: { steps: Array<IWorkflowStep & { with?: Record<string, string> }> };
-                prepare_shared: {
-                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
-                };
             };
         }>(parseYaml(releaseSource));
 
@@ -725,15 +722,6 @@ ${publicationCheck?.run}`,
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
         expect(gateCheckout?.with?.filter).toBe('blob:none');
         expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
-
-        // prepare_shared builds only the shared WASM transfer, without the old
-        // desktop renderer bundle or Sentry source-map upload.
-        const prepareSharedSteps = releaseWorkflow.jobs.prepare_shared.steps;
-        const buildSharedStep = prepareSharedSteps.find((step) => step.name === 'Build shared WASM');
-        expect(buildSharedStep?.run).toBe('node scripts/ensure-wasm-artifacts.mjs');
-        expect(prepareSharedSteps.some((step) => step.name === 'Build shared renderer bundle')).toBe(false);
-        expect(prepareSharedSteps.some((step) => step.name === 'Upload Sentry source maps')).toBe(false);
-        expect(prepareSharedSteps.findIndex((step) => step.name === 'Upload shared build')).toBeGreaterThan(-1);
 
         // Zero-pnpm finalize: plain setup-node, full ancestry checkout, no tsx, and
         // concurrent GitHub draft + S3 mirror staging before atomic promotion.
@@ -790,12 +778,6 @@ ${publicationCheck?.run}`,
 
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
         expect(cleanupRun).toContain('refs/heads/$REF');
-
-        const verifyStoreStep = finalizeSteps.find((step) => step.name === 'Verify shared Store inputs before publication');
-        expect(verifyStoreStep?.env).toMatchObject({
-            PREPARE_SHARED_RESULT: '${{ needs.prepare_shared.result }}',
-        });
-        expect(verifyStoreStep?.run).toContain('shared-build-binding-');
     });
 
     it('requires the complete read-only installed-update matrix beside paired attestation', () => {
@@ -810,7 +792,7 @@ ${publicationCheck?.run}`,
         }
         const jobs = cast<{ jobs: Record<string, IJob> }>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8'))).jobs;
         const installed = jobs.installed_update;
-        expect(installed?.needs).toEqual(jobs.attest_pair?.needs);
+        expect(jobs.attest_pair?.needs).toEqual([...(installed?.needs ?? []), 'build_android']);
         expect(installed?.if).toEqual(jobs.low_package_native?.if);
         expect(installed?.if).toContain('inputs.paired_stable');
         expect(installed?.permissions).toEqual({ actions: 'read', contents: 'read' });
@@ -861,7 +843,7 @@ ${publicationCheck?.run}`,
         expect(jobs.promote_native?.steps.some((step) => step.run === 'bash scripts/release/paired-stable.sh promote')).toBe(true);
     });
 
-    it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
+    it('attests the rehearsed packages once and the final release assets once', () => {
         interface IJob {
             needs?: string | string[];
             outputs?: Record<string, string>;
@@ -871,61 +853,19 @@ ${publicationCheck?.run}`,
         const releaseWorkflow = cast<{ jobs: Record<string, IJob> }>(
             parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8')),
         );
-        const { prepare_shared: prepareShared, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
-        expect(prepareShared?.permissions).toEqual({ contents: 'read' });
-        expect(prepareShared?.outputs).toMatchObject({
-            artifact_id: '${{ steps.upload_shared.outputs.artifact-id }}',
-            sha256: '${{ steps.pack.outputs.sha256 }}',
-        });
-        expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
-        expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
-            archive: false,
-            path: 'release-shared-build-${{ github.run_attempt }}.tar',
-            'if-no-files-found': 'error',
-        });
-
-        expect(packageAndroid?.needs).toEqual(['gate', 'prepare_shared']);
-        const androidPackage = packageAndroid?.steps.find((step) => step.id === 'android_package');
-        expect(androidPackage?.env).toMatchObject({
-            EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
-            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
-            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
-        });
-        expect(packageAndroid?.steps.find((step) => step.id === 'android_restore')?.env).toMatchObject({
-            EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
-            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
-            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
-        });
-        expect(packageAndroid?.steps.find((step) => step.id === 'android_restore')?.run).toContain(
-            'run-wasm-transfer.mjs restore release release-shared-build.tar',
-        );
-        // A rerun keeps the failed attempt's same-named archive. Selecting by
-        // name restored that stale archive and failed the producer digest pin.
-        expect(packageAndroid?.steps.find((step) => step.name === 'Download canonical shared build')?.with).toEqual({
-            'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
-            'github-token': '${{ github.token }}',
-        });
-        expect(finalize?.needs).toEqual(['gate', 'desktop_packages', 'prepare_shared', 'package_android']);
+        const { package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
+        expect(packageAndroid?.needs).toEqual(['gate', 'build_android', 'promote_native']);
+        expect(finalize?.needs).toEqual(['gate', 'desktop_packages', 'package_android']);
         expect(finalize?.steps[1]?.name).toBe('Require selected Android package before any publication');
         expect(finalize?.steps[1]?.if).toContain("needs.package_android.result != 'success'");
-        expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
-            'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
-            'github-token': '${{ github.token }}',
-            path: 'artifacts',
-        });
-        expect(finalize?.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.env).toMatchObject({
-            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
-            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
-        });
 
         const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, { steps }]) =>
             steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({ jobName, step })),
         );
         expect(attestSteps.map(({ jobName, step }) => `${jobName}: ${step.name}`)).toEqual([
-            'attest_pair: Attest paired desktop archive digests',
+            'attest_pair: Attest the paired desktop archives and the unsigned APK',
             'finalize: Attest final release assets',
         ]);
-        expect(releaseWorkflow.jobs.attest_pair?.needs).toEqual(['gate', 'native_release', 'low_native_release']);
         expect(releaseWorkflow.jobs.promote_native?.permissions).toEqual({ actions: 'read', contents: 'read', attestations: 'read' });
         expect(attestSteps[0]?.step.with).toEqual({ 'subject-path': '${{ runner.temp }}/paired-stable.json' });
         expect(attestSteps[1]?.step.with).toEqual({ 'subject-path': 'artifacts/*' });

@@ -136,7 +136,7 @@ export const useAnnotationContextMenu = () => {
             delete: t('annotations.delete'),
             deleteAnnotation: t('contextMenu.deleteAnnotation'),
             deleteImage: t('contextMenu.deleteImage'),
-            deleteStickyNote: t('contextMenu.deleteStickyNote'),
+            deleteStickyNote: t('noteWindow.deleteNote'),
             deleteHighlight: t('contextMenu.deleteHighlight'),
             deleteUnderline: t('contextMenu.deleteUnderline'),
             deleteStrikethrough: t('contextMenu.deleteStrikethrough'),

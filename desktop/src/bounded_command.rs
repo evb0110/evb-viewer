@@ -2,7 +2,7 @@
 //! or leaves a child behind that keeps its output open.
 
 use std::{
-    io::Read,
+    io::{self, Read},
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -12,22 +12,28 @@ use std::{
 const OUTPUT_GRACE: Duration = Duration::from_millis(200);
 
 /// Reads one pipe to its end on its own thread, which nothing waits for after the limit.
-fn read(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+fn read(pipe: Option<impl Read + Send + 'static>) -> io::Result<mpsc::Receiver<Vec<u8>>> {
     let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
+    crate::worker::builder("evb-pipe").spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
         let _ = send.send(bytes);
-    });
-    receive
+    })?;
+    Ok(receive)
 }
 
 /// Ends the program without waiting for it.
-fn stop(mut child: Child) {
+pub(crate) fn stop(mut child: Child) {
     let _ = child.kill();
-    std::thread::spawn(move || child.wait());
+    crate::worker::run("evb-reap", move |refused| {
+        if refused.is_some() {
+            let _ = child.try_wait();
+        } else {
+            let _ = child.wait();
+        }
+    });
 }
 
 /// The output of `command`, or the reason why there is none. Off the UI thread.
@@ -40,9 +46,11 @@ pub fn output(command: &mut Command, limit: Duration) -> Result<Output, String> 
     let mut child = command
         .spawn()
         .map_err(|error| format!("failed to spawn {:?}: {error}", command.get_program()))?;
-    let stdout = read(child.stdout.take());
-    let stderr = read(child.stderr.take());
     let program = command.get_program();
+    let (Ok(stdout), Ok(stderr)) = (read(child.stdout.take()), read(child.stderr.take())) else {
+        stop(child);
+        return Err(format!("could not start reading output from {program:?}"));
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,

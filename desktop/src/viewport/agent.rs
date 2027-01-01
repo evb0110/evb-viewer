@@ -538,12 +538,11 @@ impl Viewer {
                 done(json!({"continuousScroll": self.continuous}))
             }
             "view.set_mode" => {
-                use crate::layout::ViewMode::*;
-                let mode = match input.get("mode").and_then(Value::as_str) {
-                    Some("facing") => Facing,
-                    Some("facing-first-single") => FacingFirstSingle,
-                    _ => Single,
-                };
+                let mode = input
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .and_then(crate::layout::ViewMode::from_json_str)
+                    .unwrap_or_default();
                 let focus = self.focus_state(window, cx);
                 if !Action::Reader(Reader::ViewMode).state(focus).enabled {
                     return Err(format!(
@@ -553,12 +552,7 @@ impl Viewer {
                 }
                 self.set_view_mode(mode);
                 cx.notify();
-                let name = match self.view_mode {
-                    Single => "single",
-                    Facing => "facing",
-                    FacingFirstSingle => "facing-first-single",
-                };
-                done(json!({"viewMode": name}))
+                done(json!({"viewMode": self.view_mode.as_str()}))
             }
             "history.undo" | "history.redo" => {
                 // Another step or page operation is not this one's change.
@@ -725,14 +719,14 @@ impl Viewer {
     }
 
     fn agent_sidebar_open(&self) -> bool {
-        self.tab.sidebar.as_ref().is_some_and(|s| s.open)
+        self.sides.sidebar_open()
     }
 
     fn agent_sidebar_name(&self) -> &'static str {
-        match self.tab.sidebar.as_ref().map(|s| s.panel) {
-            Some(super::tab::Panel::Annotations) => "annotations",
-            Some(super::tab::Panel::Bookmarks) => "bookmarks",
-            Some(super::tab::Panel::Search) => "search",
+        match self.sidebar_panel() {
+            super::tab::Panel::Annotations => "annotations",
+            super::tab::Panel::Bookmarks => "bookmarks",
+            super::tab::Panel::Search => "search",
             _ => "thumbnails",
         }
     }

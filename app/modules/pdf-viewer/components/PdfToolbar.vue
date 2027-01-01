@@ -255,6 +255,18 @@
                         @click="handleToolbarCommand('toggle-fullscreen')"
                     />
                 </span>
+                <span
+                    v-if="showSettingsButton"
+                    class="toolbar-collapsible"
+                    data-collapse-at="edges"
+                >
+                    <ToolbarButton
+                        v-if="isCommandInline('settings')"
+                        :icon="getReaderCommandToolbarIcon('settings')"
+                        :tooltip="t('toolbar.settings')"
+                        @click="handleToolbarCommand('open-settings')"
+                    />
+                </span>
             </div>
         </div>
         <slot name="persistent-actions" />
@@ -292,6 +304,7 @@ const {
     isHistoryBusy,
     isPreparingPrint = false,
     isDjvuMode = false,
+    showSettingsButton = false,
 } = defineProps<{
     hasPdf: boolean;
     documentBusy?: boolean;
@@ -322,11 +335,13 @@ const {
     dragMode: boolean;
     annotationTool: TAnnotationTool;
     isDjvuMode?: boolean;
+    showSettingsButton?: boolean;
     surface?: IReaderCommandSurface;
 }>();
 
 const emit = defineEmits<{
     'open-search': [];
+    'open-settings': [];
     save: [];
     'save-as': [];
     print: [];
@@ -359,7 +374,8 @@ type TToolbarCommand =
     | 'enable-drag'
     | 'disable-drag'
     | 'quick-note'
-    | 'toggle-fullscreen';
+    | 'toggle-fullscreen'
+    | 'open-settings';
 
 const { t } = useTypedI18n();
 
@@ -404,6 +420,7 @@ const toolbarCommandHandlers = {
     'disable-drag': () => emit('disable-drag'),
     'quick-note': () => emit('quick-note'),
     'toggle-fullscreen': () => emit('toggle-fullscreen'),
+    'open-settings': () => emit('open-settings'),
 } satisfies Record<TToolbarCommand, () => void>;
 
 function isCommandInline(command: TReaderCommandId) {

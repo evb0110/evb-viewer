@@ -238,9 +238,10 @@ impl Installer for Mac {
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }
+        let background = attempt.ticket.automatic.unwrap_or(false);
         Ok(Box::new(move || {
             let mut helper = waiting.helper.take().expect("one handoff decision");
-            helper.commit()?;
+            helper.commit(background)?;
             if let Some(placed) = waiting.placed.take() {
                 placed.keep();
             }

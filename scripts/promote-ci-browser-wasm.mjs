@@ -92,7 +92,7 @@ export async function promoteCiBrowserWasm(root, destination) {
         return await restoreWasmTransfer({
             archive: path.join(scratch, BROWSER_WASM_ARCHIVE),
             destination,
-            expected: { kind: 'browser', commits: exact ? [commit] : null, tree, tag: null, runId: String(run.databaseId) },
+            expected: { kind: 'browser', commits: exact ? [commit] : null, tree, runId: String(run.databaseId) },
         });
     } finally {
         rmSync(scratch, { recursive: true, force: true });

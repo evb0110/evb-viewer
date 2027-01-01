@@ -7,6 +7,7 @@
 //! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
@@ -22,7 +23,7 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
@@ -257,12 +258,8 @@ fn contiguous_selection(selected: &BTreeSet<usize>) -> Option<(u32, u32)> {
     }
 }
 
-fn format_range((first, last): (u32, u32)) -> String {
-    if first == last {
-        first.to_string()
-    } else {
-        format!("{first}-{last}")
-    }
+fn format_range(span: (u32, u32)) -> String {
+    page_range::format_runs([span], "-", ", ", |n| n.to_string())
 }
 
 struct Numbering {
@@ -340,7 +337,7 @@ impl Numbering {
                 .text(match self.scope {
                     Scope::Selection if selected_empty => "pageNumbering.targetNone",
                     Scope::Selection => "pageNumbering.targetUnavailableNonContiguous",
-                    Scope::Range => "pageNumbering.targetUnavailableRange",
+                    Scope::Range => "pageNumbering.rangeError",
                     Scope::All => "pageNumbering.targetNone",
                 })
                 .to_owned();
@@ -418,20 +415,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
-            self.toggle_sidebar(window, cx);
-        }
-        if self
-            .tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.panel != crate::viewport::tab::Panel::Pages)
-        {
-            self.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
-        }
-        if let Some(sidebar) = self.tab.sidebar.as_mut() {
-            sidebar.numbering_open = true;
-        }
+        self.open_panel(crate::viewport::tab::Panel::Pages, window, cx);
+        self.sidebar_mut(cx).numbering_open = true;
         if let Some(handle) = self.ensure_sidebar_numbering(cx) {
             window.focus(&handle, cx);
         }
@@ -734,7 +719,6 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let primary_fg = gpui::rgba(crate::ui::contrast::palette(active.dark).primary_fg);
         let total = numbering.total;
         let selected_empty = self.rail.selection.pages.is_empty();
         let target_valid = numbering.ready().is_some();
@@ -745,9 +729,9 @@ impl Viewer {
         let scope_options = vec![
             SegmentOption::new(
                 Scope::All,
-                text(cx, "pageNumbering.scopeAll").replace("{count}", &total.to_string()),
+                text(cx, "print.scopeAll").replace("{count}", &total.to_string()),
             ),
-            SegmentOption::new(Scope::Range, text(cx, "pageNumbering.scopeRange")),
+            SegmentOption::new(Scope::Range, text(cx, "print.scopeRange")),
             SegmentOption::new(Scope::Selection, text(cx, "pageNumbering.scopeSelection")),
         ];
         let entity = cx.entity();
@@ -841,36 +825,12 @@ impl Viewer {
         let clear_label = text(cx, "pageNumbering.clear");
         let apply_label = text(cx, "pageNumbering.applyNumbering");
 
-        let apply = div()
-            .id("sidebar-numbering-apply")
-            .debug_selector(|| "sidebar-numbering-apply".into())
-            .role(Role::Button)
-            .aria_label(SharedString::from(apply_label.clone()))
-            .keyboard_control(theme)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w_full()
-            .flex_none()
-            .px_2()
-            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
-            .rounded_md()
-            .bg(theme.primary)
-            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(primary_fg)
-            .when(!target_valid, |btn| {
-                btn.opacity(ui::tokens::OPACITY_DISABLED)
-            })
-            .when(target_valid, |btn| {
-                btn.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.apply_sidebar_numbering(cx);
-                }))
-            })
-            .child(apply_label);
+        let apply = Button::primary("sidebar-numbering-apply", apply_label, theme, scale)
+            .wide()
+            .disabled(!target_valid)
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                viewer.apply_sidebar_numbering(cx);
+            }));
 
         // The target line stays with Apply: it names the pages Apply will number.
         let footer = div()
@@ -1273,13 +1233,8 @@ mod tests {
                     viewer.controls.dialog_kind().is_none(),
                     "Number Pages must open inline in the Pages sidebar, not as a modal"
                 );
-                let sidebar = viewer
-                    .tab
-                    .sidebar
-                    .as_ref()
-                    .expect("Pages sidebar should open");
-                assert!(sidebar.open);
-                assert_eq!(sidebar.panel, crate::viewport::tab::Panel::Pages);
+                assert!(viewer.panel_open(crate::viewport::tab::Panel::Pages));
+                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
                 assert!(
                     sidebar.numbering_open,
                     "Number Pages collapsible footer should expand inline"

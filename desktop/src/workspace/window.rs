@@ -57,7 +57,7 @@ use crate::{
         tokens,
     },
     viewport::{
-        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, Silent, TabEvent,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, Sides, Silent, TabEvent,
         TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
         losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
@@ -345,6 +345,7 @@ pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
+    restoring: bool,
     cx: &mut App,
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
@@ -355,8 +356,8 @@ fn open_window(
     let (display_id, bounds) =
         Placement::opening(placement, cx.global::<session::Session>().size, cx);
     let initial = Placement::initial(bounds, display_id, cx);
-    let options = window_options(frame, display_id, bounds);
-    let activate = !options.show;
+    let options = window_options(frame, display_id, bounds, restoring);
+    let activate = !options.show && options.focus;
     #[cfg(test)]
     if let Err(error) = crate::store::drill::point("open-workspace-window") {
         return gpui::Task::ready(Err(error.into()));
@@ -601,6 +602,8 @@ pub struct WorkspaceWindow {
     next_notice_id: u64,
     /// Window-owned shared toolbar and status bar entities (R17.1).
     chrome: SharedChrome,
+    /// Whether the sidebar and the Assistant are open, shared with every tab.
+    sides: Sides,
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
@@ -722,11 +725,14 @@ fn window_options(
     frame: Frame,
     display_id: Option<gpui::DisplayId>,
     bounds: gpui::WindowBounds,
+    _restoring: bool,
 ) -> WindowOptions {
     frame.window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(windows)]
+            focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
             show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
             window_bounds: Some(bounds),
@@ -758,7 +764,8 @@ pub fn open(
             .map(Placement::cascade),
         None => cx.global::<Settings>().placement(),
     };
-    let task = open_window(placement, cx, |initial, window, cx| {
+    let first = cx.windows().is_empty();
+    let task = open_window(placement, first, cx, |initial, window, cx| {
         let workspace =
             WorkspaceWindow::new(options, Model::new(), seeds, initial, None, window, cx);
         if let Some(ready) = ready
@@ -892,12 +899,19 @@ pub fn open_restored(
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
+    let (sidebar, assistant) = workspace.sides();
     let task = open_window(
         workspace.native_placement.clone(),
+        true,
         cx,
-        |initial, window, cx| {
+        move |initial, window, cx| {
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
+            workspace.sides.start(sidebar, assistant);
+            if assistant {
+                // Nobody presses its button, which reads the providers.
+                crate::assistant::runtime::recheck_on_return(cx);
+            }
             workspace.not_reopened(notices, cx);
             workspace.write_checkpoint_now(cx);
             workspace
@@ -1014,6 +1028,7 @@ impl WorkspaceWindow {
             notices: Vec::new(),
             next_notice_id: 1,
             chrome,
+            sides: Sides::default(),
             toasts,
             checked_kept_notices: HashMap::new(),
             noticed_missing_pages: BTreeSet::new(),
@@ -1244,6 +1259,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> String {
         let id = tab.tab_id.get_or_insert_with(|| new_id("tab")).clone();
+        tab.sides = self.sides.clone();
         let options = self.options.clone();
         let viewer = cx.new(|cx| Viewer::tab(options, tab, window, cx));
         let events = cx.subscribe_in(&viewer, window, {
@@ -2202,19 +2218,6 @@ impl WorkspaceWindow {
         }
     }
 
-    fn assistant_open(&self, cx: &App) -> bool {
-        self.model
-            .active_tab()
-            .zip(self.active_viewer())
-            .is_some_and(|(tab, viewer)| crate::assistant::panel::is_open(tab, viewer.read(cx), cx))
-    }
-
-    fn open_assistant(&self, tab: &str, cx: &mut App) {
-        self.tabs[tab].update(cx, |v, cx| {
-            crate::assistant::panel::inherit_open(tab, v, cx)
-        });
-    }
-
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if crate::application::update::sealed(cx) {
             return;
@@ -2784,7 +2787,7 @@ impl WorkspaceWindow {
         (has_rested_document, has_other_notice_or_dialog)
     }
 
-    fn has_dialog(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn has_dialog(&self, window: &Window, cx: &App) -> bool {
         self.tabs
             .values()
             .any(|viewer| viewer.read(cx).modal_open(cx))
@@ -2851,7 +2854,7 @@ impl WorkspaceWindow {
     pub(super) fn show_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("emptyState.unavailableRemoved").to_owned();
-        let undo = strings.text("menu.undo").to_owned();
+        let undo = strings.text("toolbar.undo").to_owned();
         let toasts = self.toasts.downgrade();
         let item = ui::ToastItem::new(RECENT_RESTORE_TOAST_ID, ui::ToastTone::Info, title)
             .lifetime(ui::ToastLifetime::SavedFile)
@@ -3520,6 +3523,13 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
+            TabEvent::SidebarTurned => {
+                // A half beside this one that shows Search goes on or waits with it.
+                for viewer in self.tabs.values() {
+                    viewer.update(cx, |viewer, cx| viewer.search_visibility_changed(cx));
+                }
+                self.schedule_checkpoint(cx);
+            }
             TabEvent::ToggleSplitMenu => {
                 if self.split_menu.read(cx).is_open() {
                     self.split_menu
@@ -3842,7 +3852,6 @@ impl WorkspaceWindow {
                         ..TabSeed::default()
                     }),
                 };
-                let was_open = workspace.assistant_open(cx);
                 seed.pane = match target {
                     WhiteboardTarget::Here => None,
                     WhiteboardTarget::Split(pane, direction) => {
@@ -3854,9 +3863,6 @@ impl WorkspaceWindow {
                     }
                 };
                 let id = workspace.add(seed, false, window, cx);
-                if was_open {
-                    workspace.open_assistant(&id, cx);
-                }
                 workspace.activate(&id, window, cx);
             });
         })
@@ -4488,7 +4494,6 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let inherit = !linked && self.assistant_open(cx);
         let seed = if linked {
             self.model
                 .pane(target)
@@ -4508,9 +4513,6 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        if inherit {
-            self.open_assistant(&id, cx);
-        }
         self.activate(&id, window, cx);
         session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
         Some(pane)
@@ -5276,7 +5278,7 @@ impl WorkspaceWindow {
                 Target::NewWindow => {
                     let task = cx.update(|cx| {
                         let options = cx.global::<session::Session>().options.clone();
-                        open_window(placement, cx, move |initial, window, cx| {
+                        open_window(placement, false, cx, move |initial, window, cx| {
                             let mut workspace = WorkspaceWindow::new(
                                 options,
                                 Model::new(),
@@ -5331,6 +5333,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        if created_for_transfer {
+            let from = &seed.tab.sides;
+            self.sides.start(from.sidebar_open(), from.assistant_open());
+        }
         seed.tab.holders += 1;
         if let Some(carryover) = seed.toasts.take() {
             self.toasts.update(cx, |host, _| {
@@ -5695,6 +5701,8 @@ impl WorkspaceWindow {
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
+                sidebar_open: Some(self.sides.sidebar_open()),
+                assistant_open: Some(self.sides.assistant_open()),
                 panes: model
                     .panes
                     .iter()
@@ -5766,23 +5774,25 @@ impl WorkspaceWindow {
         }
     }
 
+    /// The leftmost strip starts at the window's edge: it also covers the `sidebar` below it.
     fn top_strips_element(
         &self,
         node: &Node,
         width: Pixels,
+        sidebar: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_strip(&pane.clone(), width, window, cx),
+                Some(pane) => self.pane_strip(&pane.clone(), width + sidebar, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
                 orientation: Orientation::Vertical,
                 first,
                 ..
-            } => self.top_strips_element(first, width, window, cx),
+            } => self.top_strips_element(first, width, sidebar, window, cx),
             Node::Split {
                 orientation: Orientation::Horizontal,
                 ratio,
@@ -5799,11 +5809,9 @@ impl WorkspaceWindow {
                     .w_full()
                     .min_w_0()
                     .child(
-                        div()
-                            .flex_none()
-                            .w(first_width)
-                            .min_w_0()
-                            .child(self.top_strips_element(first, first_width, window, cx)),
+                        div().flex_none().w(first_width + sidebar).min_w_0().child(
+                            self.top_strips_element(first, first_width, sidebar, window, cx),
+                        ),
                     )
                     .child(
                         div()
@@ -5814,6 +5822,7 @@ impl WorkspaceWindow {
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
+                        px(0.),
                         window,
                         cx,
                     )))
@@ -6821,7 +6830,7 @@ impl WorkspaceWindow {
 }
 
 /// Another window may have been drawn since this one was. What handles the mouse here reads the size
-/// too, so the first listener takes this window's.
+/// too, so the first listener takes this window's. It also keeps each scroll with what it began on.
 fn display_follower() -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -6830,13 +6839,17 @@ fn display_follower() -> impl IntoElement {
                 Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+                evb_pointer::SCROLL_ENDED.set(true);
                 Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
                 Settings::follow_display(window, cx);
             });
-            window.on_mouse_event(|_: &gpui::ScrollEvent, _, window, cx| {
+            window.on_mouse_event(|event: &gpui::ScrollEvent, phase, window, cx| {
                 Settings::follow_display(window, cx);
+                if phase.capture() {
+                    crate::viewport::wheel::route(event, window, cx);
+                }
             });
         },
     )
@@ -6889,7 +6902,12 @@ impl Render for WorkspaceWindow {
             let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
                 break;
             };
-            let pane = source.read(cx).pane();
+            let source = source.read(cx);
+            let mut pane = source.pane();
+            if self.sides.sidebar_open() && !source.sidebar_shown(cx) {
+                // The page in front takes the whole window; the document will stand beside the sidebar.
+                pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
+            }
             if opening.hold.is_some()
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
@@ -6969,16 +6987,19 @@ impl Render for WorkspaceWindow {
         // The assistant sits beside the panes below the shared toolbar; Row 0
         // reserves the matching right-end width so top tab strips align with
         // the panes underneath and clear drawn caption controls.
-        let assistant = (!zen)
-            .then(|| {
-                crate::assistant::panel::mount(
-                    self.model.active_tab().cloned(),
-                    self.active_viewer().cloned(),
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
+        let assistant = (!zen
+            && self
+                .active_viewer()
+                .is_some_and(|viewer| viewer.read(cx).assistant_shown(cx)))
+        .then(|| {
+            crate::assistant::panel::mount(
+                self.model.active_tab().cloned(),
+                self.active_viewer().cloned(),
+                window,
+                cx,
+            )
+        })
+        .flatten();
         self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
         let assistant = assistant.map(|(panel, _)| {
             div()
@@ -7004,6 +7025,10 @@ impl Render for WorkspaceWindow {
                 body.height -= window.pixel_snap(px(bar.round()));
             }
         }
+        let sidebar = self
+            .chrome
+            .place_sidebar(body, layout.columns(), window, cx);
+        body.width -= sidebar;
         let top_strip = (!zen).then(|| {
             let drawn = self.frame.drawn(window);
             let row = (chrome::ROW * scale).max(if drawn { chrome::ROW } else { 0. });
@@ -7032,13 +7057,14 @@ impl Render for WorkspaceWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(self.top_strips_element(&layout, body.width, window, cx)),
+                        .child(self.top_strips_element(&layout, body.width, sidebar, window, cx)),
                 )
                 .children(assistant_stub)
         });
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
         let panes = self.node_element(&layout, body, px(0.), window, cx);
+        let panes = self.chrome.with_sidebar(panes, window, cx);
         // The bars name the active document and show the zoom, which follows pane size.
         cache_chrome &= shown_pane(cx) == old_pane;
         let shared_toolbar = if zen {
@@ -7432,6 +7458,50 @@ impl Render for WorkspaceWindow {
 mod tests {
     use super::{pane_title_row_reserve_end, window_title};
     use gpui::px;
+
+    #[cfg(windows)]
+    #[test]
+    fn restart_keeps_the_foreground_window() {
+        for behind in ["0", "1"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "restart_focus_child"])
+                .env("EVB_RESTORE_BACKGROUND", behind)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(42), "background={behind}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs its own native event loop"]
+    fn restart_focus_child() {
+        use super::*;
+        use gpui::Empty;
+        use gpui::WindowBounds::{Maximized, Windowed};
+        use gpui_platform_windows::is_window_in_front;
+        let behind = std::env::var("EVB_RESTORE_BACKGROUND").unwrap() == "1";
+        gpui_platform::application().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let b = Bounds::new(point(px(60.), px(60.)), size(px(700.), px(480.)));
+                let empty = |_: &mut Window, cx: &mut App| cx.new(|_| Empty);
+                let front = cx.open_window(Default::default(), empty).await.unwrap();
+                let cases = [Windowed(b), Maximized(b)];
+                for &bounds in &cases[..if behind { 2 } else { 1 }] {
+                    let opts = window_options(Frame::System, None, bounds, true);
+                    let restored = cx.open_window(opts, empty).await.unwrap();
+                    let inspect = |_: &mut Empty, w: &mut Window, _: &mut Context<Empty>| {
+                        (w.is_visible(), w.is_maximized(), is_window_in_front(w))
+                    };
+                    let state = restored.update(cx, inspect).unwrap();
+                    assert_eq!(state, (true, matches!(bounds, Maximized(_)), !behind));
+                    assert_eq!(front.update(cx, inspect).unwrap().2, behind);
+                }
+                std::process::exit(42);
+            })
+            .detach();
+        });
+    }
 
     #[gpui::test]
     fn closing_an_opening_restored_tab_settles_the_checkpoint(cx: &mut gpui::TestAppContext) {

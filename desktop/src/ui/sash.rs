@@ -1051,7 +1051,7 @@ mod tests {
                                 v.toggle_review(window, cx);
                                 let id = v.review_sash_id();
                                 let def = v.review_effective_width(cx);
-                                let (min_w, max_w) = v.review_width_limits(cx);
+                                let (min_w, max_w) = v.review_width_limits();
                                 (id, min_w, max_w, def)
                             })
                         })
@@ -1149,9 +1149,11 @@ mod tests {
 
             let read_size = |view: &mut gpui::VisualTestContext| -> f32 {
                 handle
-                    .update(view, |w, _, cx| match kind {
+                    .update(view, |w, window, cx| match kind {
                         EdgeKind::Sidebar => {
-                            w.active_viewer().unwrap().read(cx).docked_widths(cx)[0]
+                            f32::from(window.viewport_size().width)
+                                - f32::from(w.active_viewer().unwrap().read(cx).pane().width)
+                                - Sash::GAP
                         }
                         EdgeKind::TextReview => w
                             .active_viewer()

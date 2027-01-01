@@ -4,14 +4,6 @@ export default {
         description:
             'Offlinegereedschap om ruwe scans en DjVu-bestanden op te schonen, OCR uit te voeren, annotaties toe te voegen en PDF-bestanden te exporteren in de browser en op macOS, Windows, Linux en Android. Gratis en onder de MIT-licentie.',
     },
-    header: {
-        nav: {
-            home: 'Home',
-            features: 'Functies',
-            docs: 'Documentatie',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Overschakelen naar donkere modus',
         switchToLight: 'Overschakelen naar lichte modus',
@@ -236,7 +228,7 @@ export default {
                 },
                 assistant: {
                     question: 'Gebruikt het AI?',
-                    answer: 'EVB Assistant is optioneel en staat standaard uit. Als je hem inschakelt, gebruikt hij je eigen Codex-, Claude- of Pi-account en kan hij een lokale MCP-server beschikbaar maken; het opschonen van scans, OCR, zoeken en exporteren gebruiken hem nooit.',
+                    answer: 'Alleen als je de optionele assistent in de desktop-app inschakelt. Die staat standaard uit. De assistent heeft Codex, Claude of Pi op je computer en je eigen account nodig, en stuurt de pagina’s die nodig zijn voor een antwoord naar die provider. Het opschonen van scans, OCR, zoeken en exporteren gebruiken hem nooit. Met een aparte instelling, die ook standaard uit staat, kunnen andere AI-apps op je computer EVB Viewer gebruiken (MCP).',
                 },
             },
         },
@@ -253,7 +245,6 @@ export default {
                 point3: 'Schoon scans op, herken tekst en bewerk pagina’s',
             },
             chromeExtension: {
-                title: 'Chrome-extensie',
                 description: 'Ideaal wanneer je PDF- en DjVu-links in Chrome opent en wilt dat EVB Viewer de ingebouwde viewer vervangt.',
                 point1: 'Vervangt de PDF-viewer van Chrome en opent DjVu-links',
                 point2: 'Voert zoeken, annotaties, paginabewerking, OCR en scanopschoning lokaal uit',
@@ -351,7 +342,6 @@ export default {
             unsupportedNote:
                 'De desktop-app werkt niet op Windows 7, 8 of 8.1 en niet op Intel-Macs. Gebruik op Windows 7, 8 en 8.1 de webapp in Firefox 115 ESR. In browsers zonder toegang tot het bestandssysteem, zoals Firefox en Safari, downloadt opslaan een kopie.',
             chrome: 'Chrome',
-            chromeExtension: 'Chrome-extensie',
             chromeArch: 'Chrome 128+ en Chromium-browsers',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -389,7 +379,6 @@ export default {
             li4: 'OCR in de browser leest dezelfde talen als de desktop-app. Je kunt scans in de browser opschonen voordat je OCR uitvoert.',
         },
         chromeExtension: {
-            heading: 'Chrome-extensie',
             intro: 'Installeer EVB Viewer uit de Chrome Web Store om de ingebouwde PDF-viewer van Chrome te vervangen en PDF- en DjVu-links direct in de EVB Viewer-werkruimte te openen.',
             li1: 'Opent weblinks naar PDF- en DjVu-bestanden in EVB Viewer en houdt het documentadres in de adresbalk van Chrome.',
             li2: 'Voert zoeken, annotaties, paginabewerking, OCR, scanopschoning en DjVu-naar-PDF-conversie lokaal uit in de browseropslag van de extensie.',
@@ -402,7 +391,6 @@ export default {
         bookmarks: {
             title: 'Op deze pagina',
             browserQuickstart: 'Browser-snelstart',
-            chromeExtension: 'Chrome-extensie',
             workspaceOverview: 'Werkruimteoverzicht',
             unsignedInstallation: 'Installatie',
             openAndCombine: 'Bestanden openen en combineren',

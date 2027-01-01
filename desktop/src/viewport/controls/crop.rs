@@ -267,25 +267,25 @@ impl CropDialog {
     fn scope_option_label(&self, scope: Scope, strings: &Strings) -> String {
         match scope {
             Scope::All => strings
-                .text("crop.scopeAll")
+                .text("print.scopeAll")
                 .replace("{count}", &strings.format_uint(self.count as u64)),
             Scope::Current => strings
-                .text("crop.scopeCurrent")
+                .text("print.scopeCurrent")
                 .replace("{page}", &strings.format_uint(self.current as u64)),
             Scope::Even => strings.text("crop.scopeEven").to_owned(),
             Scope::Odd => strings.text("crop.scopeOdd").to_owned(),
             Scope::Selected if !self.has_selected_scope() => strings
-                .text("crop.scopeSelected")
+                .text("print.scopeSelected")
                 .replace("{count}", &strings.format_uint(0)),
             Scope::Selected => match self.targets.pages.as_slice() {
                 [page] => strings
                     .text("crop.scopeSelectedPage")
                     .replace("{page}", &strings.format_uint(u64::from(*page) + 1)),
                 pages => strings
-                    .text("crop.scopeSelected")
+                    .text("print.scopeSelected")
                     .replace("{count}", &strings.format_uint(pages.len() as u64)),
             },
-            Scope::Range => strings.text("crop.scopeRange").to_owned(),
+            Scope::Range => strings.text("print.scopeRange").to_owned(),
         }
     }
 
@@ -424,7 +424,7 @@ impl Viewer {
         let margins_pt = crop.margins_pt;
         let initial_range = crop.range.clone();
         let (margins, margin_subs) = Self::build_margin_fields(unit, margins_pt, window, cx);
-        let range_label = text(cx, "crop.scopeRange");
+        let range_label = text(cx, "print.scopeRange");
         let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
         let range_focus_handle = range.focus_handle(cx);
         let range_focus = cx.on_focus(&range_focus_handle, window, |viewer, _, cx| {
@@ -1150,7 +1150,9 @@ impl Viewer {
         let mut margins_col = div()
             .id("crop-margins")
             .role(Role::Group)
-            .aria_label(SharedString::from(strings.text("crop.margins").to_owned()))
+            .aria_label(SharedString::from(
+                strings.text("scanCleanup.margins.title").to_owned(),
+            ))
             .flex()
             .flex_1()
             .flex_col()
@@ -1163,7 +1165,7 @@ impl Viewer {
                     .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.strong)
-                    .child(strings.text("crop.margins").to_owned()),
+                    .child(strings.text("scanCleanup.margins.title").to_owned()),
             );
 
         if let Some(fields) = &crop.fields {
@@ -1428,7 +1430,7 @@ impl Viewer {
         let dismiss_view = view.clone();
         let bounds_view = view;
 
-        ui::Dialog::new(&dialog.focus, strings.text("crop.dialogTitle").to_owned())
+        ui::Dialog::new(&dialog.focus, strings.text("toolbar.crop").to_owned())
             .width(tokens::MODAL_MAX_WIDTH)
             .keyboard(false)
             .close_ring(false)

@@ -116,7 +116,7 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
-    /// Since a run was stopped, the page choice each file revision was left with, so an Undo brings
+    /// Since a run left pages out, the page choice each file revision was left with, so an Undo brings
     /// it back, and the reader's own one that returns once its pages are read.
     choices: BTreeMap<u64, (Choice, Choice)>,
     /// The current one of these revisions.
@@ -183,7 +183,7 @@ impl Session {
         self.choose(revision, shown, own);
     }
 
-    /// The page choice shown, and the reader's own one: another if a Stop left the shown one.
+    /// The page choice shown, and the reader's own one: another if a run left the shown one.
     fn choice(&self) -> (Choice, Choice) {
         let shown = (self.settings.page_range, self.settings.custom.clone());
         let kept = (self.choices.get(&self.revision)).filter(|(choice, _)| *choice == shown);
@@ -379,10 +379,6 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-pub fn megabytes(bytes: u64, strings: &Strings) -> String {
-    strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
-}
-
 /// The progress line and percent of a running OCR.
 pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     match status {
@@ -414,8 +410,8 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 strings.text("ocr.modelDownload.progress"),
                 &[
                     ("language", language),
-                    ("received", megabytes(download.received, strings)),
-                    ("total", megabytes(download.total, strings)),
+                    ("received", strings.format_bytes(download.received)),
+                    ("total", strings.format_bytes(download.total)),
                     ("percent", strings.format_uint(percent)),
                 ],
             );
@@ -450,31 +446,12 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
 const MAX_NO_TEXT_PAGE_RUNS: usize = 6;
 
 fn format_page_ranges(pages: &[u32], limit: usize, strings: &Strings) -> (String, usize) {
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    for &page in pages {
-        match runs.last_mut() {
-            Some((_, end)) if page == end.saturating_add(1) => *end = page,
-            Some((_, end)) if page <= *end => {}
-            _ => runs.push((page, page)),
-        }
-    }
-    let visible = runs.len().min(limit);
-    let formatted = runs[..visible]
-        .iter()
-        .map(|&(start, end)| {
-            if start == end {
-                strings.format_uint(u64::from(start))
-            } else {
-                format!(
-                    "{}\u{2013}{}",
-                    strings.format_uint(u64::from(start)),
-                    strings.format_uint(u64::from(end))
-                )
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let shown: usize = runs[..visible]
+    let runs = crate::page_range::runs(pages.iter().copied());
+    let shown_runs = &runs[..runs.len().min(limit)];
+    let formatted = crate::page_range::format_runs(shown_runs.iter().copied(), "–", ", ", |n| {
+        strings.format_uint(u64::from(n))
+    });
+    let shown: usize = shown_runs
         .iter()
         .map(|&(start, end)| (end - start) as usize + 1)
         .sum();

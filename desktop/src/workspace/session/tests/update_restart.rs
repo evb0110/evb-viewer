@@ -1,5 +1,6 @@
 //! W45: the restart for an update keeps unsaved work and asks only about work that is not on disk.
 use super::*;
+use crate::application::update::{StateSummary, test_support};
 use crate::history::metadata::{Metadata, Opening};
 use crate::store::{
     directory::{Change, Init, Mutation, Name, Source},
@@ -42,6 +43,35 @@ impl Profile {
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         (options, writes)
+    }
+
+    fn flush_restart(&self, writes: &mpsc::Receiver<Job>, view: &mut gpui::VisualTestContext) {
+        for _ in 0..10 {
+            view.run_until_parked();
+            write_queued(writes, &self.checkpoints);
+        }
+    }
+
+    fn ready_app(&self, cx: &mut App) -> (Options, mpsc::Receiver<Job>) {
+        let app = self.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        app
+    }
+
+    fn open_changed(&self, cx: &mut gpui::TestAppContext) -> mpsc::Receiver<Job> {
+        let writes = cx.update(|cx| {
+            let (options, writes) = self.ready_app(cx);
+            let (_, seed) = self.changed("one.pdf", cx);
+            window::open(options, vec![seed], None, cx);
+            writes
+        });
+        settle(&writes, &self.checkpoints, cx);
+        writes
     }
 
     /// An open file with one unsaved edit.
@@ -190,9 +220,13 @@ fn settle(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints, cx: &mut gpui
 }
 
 fn ask_restart(cx: &mut gpui::TestAppContext) -> Rc<Cell<Option<bool>>> {
+    cx.update(restart_result)
+}
+
+fn restart_result(cx: &mut App) -> Rc<Cell<Option<bool>>> {
     let ready = Rc::new(Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
+    begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx);
     ready
 }
 
@@ -208,7 +242,6 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
         let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
         assert_eq!(panel.images.len(), 1);
         panel.images.clear();
-        panel.open = false;
     });
     let hidden_text = cx.read(can_restart);
     cx.update(|cx| {
@@ -234,7 +267,7 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{self, Command, StateSummary, test_support};
+    use crate::application::update::{self, Command};
     use crate::assistant::runtime::Assistant;
     use crate::shell::settings::PreferenceEdit::AssistantPanelEnabled;
     let (root, mut view, owner, field) = assistant_with_attachment(cx);
@@ -846,13 +879,7 @@ fn prove_next_edit_during_rechecking_is_not_admitted(cx: &mut gpui::TestAppConte
     let profile = Profile::new("w45-prove-next-rechecking");
     let mut next_app = cx.new_app();
     let (writes, shared) = next_app.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        crate::application::update::test_support::install_mock(
-            crate::application::update::StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let (shared, seed) = profile.changed("one.pdf", cx);
         window::open(options, vec![seed], None, cx);
         (writes, shared)
@@ -865,8 +892,8 @@ fn prove_next_edit_during_rechecking_is_not_admitted(cx: &mut gpui::TestAppConte
 
     // Recheck starts and launches the successor, which opens the preserved snapshot.
     next_app.update(|cx| {
-        crate::application::update::test_support::set_state(
-            crate::application::update::StateSummary::Rechecking {
+        test_support::set_state(
+            StateSummary::Rechecking {
                 version: "0.2.1".into(),
             },
             cx,
@@ -905,13 +932,7 @@ fn prove_stable_edit_between_preservation_and_exit(cx: &mut gpui::TestAppContext
     let profile = Profile::new("w45-prove-stable-unwritable");
     let mut before = cx.new_app();
     let (writes, shared) = before.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        crate::application::update::test_support::install_mock(
-            crate::application::update::StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let (shared, seed) = profile.changed("one.pdf", cx);
         window::open(options, vec![seed], None, cx);
         (writes, shared)
@@ -923,8 +944,8 @@ fn prove_stable_edit_between_preservation_and_exit(cx: &mut gpui::TestAppContext
     assert_eq!(ready.get(), Some(true));
 
     before.update(|cx| {
-        crate::application::update::test_support::set_state(
-            crate::application::update::StateSummary::Rechecking {
+        test_support::set_state(
+            StateSummary::Rechecking {
                 version: "0.2.1".into(),
             },
             cx,
@@ -964,17 +985,11 @@ fn prove_stable_edit_between_preservation_and_exit(cx: &mut gpui::TestAppContext
 fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
 
     let profile = Profile::new("w45-seal-owners-reopen");
     let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let (shared, seed) = profile.changed("one.pdf", cx);
         window::open(options, vec![seed], None, cx);
         (writes, shared)
@@ -1112,18 +1127,12 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
 fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_every_exit(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use crate::shell::commands;
 
     let profile = Profile::new("w45-seal-cover");
     let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let (shared, _) = profile.changed("one.pdf", cx);
         let shown = shared.read(cx).view_path();
         let opened = cx
@@ -1334,23 +1343,11 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
 /// is never dropped by rendering, and survives a started and then cancelled restart untouched.
 #[gpui::test]
 fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-japanese-ime");
-    let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (_, seed) = profile.changed("one.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        writes
-    });
-    settle(&writes, &profile.checkpoints, cx);
+    let _writes = profile.open_changed(cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -1384,12 +1381,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
 
     // Start a restart while Japanese preedit is active: preservation must hold, seal must not
     // close, and rendering must never discard the composition.
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
+    let ready = gpui::TestAppContext::update(&view, restart_result);
     view.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
@@ -1443,24 +1435,12 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
 /// Menu Quit while cancellable cancels the install and starts Quit as on main.
 #[gpui::test]
 fn escape_cancels_before_handoff_and_menu_quit_respects_the_seal(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use crate::pilot_edit::NoteDraft;
     use crate::workspace::actions::Quit;
 
     let profile = Profile::new("w45-seal-cover-cancel-quit");
-    let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (_, seed) = profile.changed("one.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        writes
-    });
-    settle(&writes, &profile.checkpoints, cx);
+    let _writes = profile.open_changed(cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -1585,18 +1565,12 @@ fn escape_cancels_before_handoff_and_menu_quit_respects_the_seal(cx: &mut gpui::
 fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use crate::viewport::RestartState;
 
     let profile = Profile::new("w45-seal-held-stroke");
     let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let (shared, seed) = profile.changed("one.pdf", cx);
         window::open(options, vec![seed], None, cx);
         (writes, shared)
@@ -1614,12 +1588,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
 
     // Start real preservation (waiting on checkpoint write), then begin a stroke
     // before preservation settles.
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
+    let ready = gpui::TestAppContext::update(&view, restart_result);
     assert_eq!(
         ready.get(),
         None,
@@ -1633,10 +1602,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     assert!(view.read(|cx| viewer.read(cx).has_active_stroke_for_test()));
 
     // Let preservation finish while the stroke is still held.
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(false),
@@ -1664,16 +1630,8 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
         "lifting the pen must commit the stroke"
     );
 
-    let ready2 = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready2 = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready2.get(),
         Some(true),
@@ -1688,23 +1646,11 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
 /// succeed once the composition commits.
 #[gpui::test]
 fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-scan-number-ime");
-    let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (_, seed) = profile.changed("one.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        writes
-    });
-    settle(&writes, &profile.checkpoints, cx);
+    let writes = profile.open_changed(cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -1726,17 +1672,9 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
         "IME composition in a focused Scan Cleanup number field must hold is_changing"
     );
 
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
+    let ready = gpui::TestAppContext::update(&view, restart_result);
     view.update(|window, cx| window.draw(cx).clear(cx));
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(false),
@@ -1756,16 +1694,8 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     view.update(|window, cx| {
         field.update(cx, |f, cx| f.unmark_text(window, cx));
     });
-    let ready2 = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready2 = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready2.get(),
         Some(true),
@@ -1783,24 +1713,11 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
 fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, test_support};
     use crate::viewport::RestartState;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-abandoned-ime");
-    let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (_, seed) = profile.changed("one.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        writes
-    });
-    settle(&writes, &profile.checkpoints, cx);
+    let writes = profile.open_changed(cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -1858,16 +1775,8 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
         RestartState::Ready
     );
 
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -1884,19 +1793,13 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
 fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use crate::viewport::RestartState;
     use gpui::{Modifiers, MouseButton, point, px};
 
     let profile = Profile::new("w45-seal-thumb-reorder");
     let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let shown = profile.root.join("three.pdf");
         {
             let mut pdf = b"%PDF-1.7\n".to_vec();
@@ -1956,7 +1859,9 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
 
     // A scrollbar-only drag in the thumbnail rail must NOT hold restart, and sealing cancels it.
     view.update(|_, cx| {
-        viewer.update(cx, |v, _| v.set_rail_thumb_drag_for_test(Some(4.0)));
+        viewer.update(cx, |v, _| {
+            v.set_rail_thumb_drag_for_test(Some(Default::default()))
+        });
     });
     assert!(
         !gpui::TestAppContext::update(&view, is_changing),
@@ -1993,12 +1898,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
 
     // Start real preservation (waiting on checkpoint write), then begin a real page
     // reorder drag in the thumbnail rail before preservation settles.
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
+    let ready = gpui::TestAppContext::update(&view, restart_result);
     assert_eq!(
         ready.get(),
         None,
@@ -2029,10 +1929,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     );
 
     // Let preservation finish while the page reorder drag is still held.
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(false),
@@ -2065,16 +1962,8 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     );
     let _ = shared;
 
-    let ready2 = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready2 = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready2.get(),
         Some(true),
@@ -2092,23 +1981,11 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
 fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels_once(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-ime-deactivate");
-    let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (_, seed) = profile.changed("one.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        writes
-    });
-    settle(&writes, &profile.checkpoints, cx);
+    let writes = profile.open_changed(cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -2160,16 +2037,8 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     );
 
     // An update restart started while the window is inactive must still be held.
-    let held = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let held = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         held.get(),
         Some(false),
@@ -2232,16 +2101,8 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     assert!(!view.read(|cx| search_field.read(cx).is_composing()));
     assert!(!gpui::TestAppContext::update(&view, is_changing));
 
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -2258,19 +2119,12 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
 fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, test_support};
     use crate::viewport::RestartState;
     use gpui::{Modifiers, MouseButton, point, px};
 
     let profile = Profile::new("w45-seal-thumb-tab-switch");
     let writes = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let first_pdf = profile.root.join("three.pdf");
         {
             let mut pdf = b"%PDF-1.7\n".to_vec();
@@ -2391,16 +2245,8 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
         "cancelling drag on tab switch must leave page order unchanged, log={logged:?}"
     );
 
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -2414,19 +2260,13 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
 /// sealing and restarting preserves the exact title the reader saw.
 #[gpui::test]
 fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use gpui::EntityInputHandler as _;
 
     let profile = Profile::new("w45-unfocused-composing-bookmark");
     let mut before = cx.new_app();
     let (writes, shared) = before.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let path = profile.root.join("book.pdf");
         std::fs::write(&path, blank()).unwrap();
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -2478,16 +2318,8 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
     });
     assert!(!gpui::TestAppContext::update(&view, is_changing));
 
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -2512,10 +2344,7 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
 
     gpui::TestAppContext::update(&view, finish_update_restart);
     let preserved = gpui::TestAppContext::update(&view, preserve);
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    profile.flush_restart(&writes, &mut view);
     assert!(futures::executor::block_on(preserved));
 
     // Recover the document in a fresh start and verify the exact bookmark title is restored.
@@ -2567,18 +2396,12 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
 fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_continue_without_duplication(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::application::update::sealed;
     use gpui::EntityInputHandler as _;
 
     let profile = Profile::new("w45-cancelled-after-keep");
     let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
+        let (options, writes) = profile.ready_app(cx);
         let path = profile.root.join("cancel.pdf");
         std::fs::write(&path, blank()).unwrap();
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -2624,16 +2447,8 @@ fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_co
     view.run_until_parked();
 
     // Start restart (which keeps the unfocused composing bookmark title), seal, then cancel.
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
+    let ready = gpui::TestAppContext::update(&view, restart_result);
+    profile.flush_restart(&writes, &mut view);
     assert_eq!(ready.get(), Some(true));
     gpui::TestAppContext::update(&view, |cx| {
         test_support::set_state(
