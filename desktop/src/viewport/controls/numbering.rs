@@ -1387,20 +1387,27 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        let click_toggle = |cx: &mut gpui::VisualTestContext| {
+            let toggle = cx.debug_bounds("sidebar-number-pages-toggle").unwrap();
+            cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
         paging(true, cx);
         assert!(cx.debug_bounds("sidebar-opening-page-row").is_some());
-        let toggle = cx.debug_bounds("sidebar-number-pages-toggle").unwrap();
-        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
+        click_toggle(cx);
         assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
         paging(false, cx);
+        click_toggle(cx);
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_some());
         view.update_in(cx, |viewer, _, cx| {
             viewer.become_djvu_for_test(cx);
             viewer.document.as_mut().unwrap().edits = None;
         });
         cx.run_until_parked();
-        let toggle = cx.debug_bounds("sidebar-number-pages-toggle").unwrap();
-        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
+        click_toggle(cx);
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
         let _ = std::fs::remove_dir_all(dir);

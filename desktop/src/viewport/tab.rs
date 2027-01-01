@@ -2963,6 +2963,8 @@ impl Viewer {
         if doc.pages.is_empty() {
             return None;
         }
+        let editable = self.can_edit_after_paging(cx);
+        let open = open && editable;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -3019,7 +3021,7 @@ impl Viewer {
                         .py_1()
                         .rounded_md()
                         .when_else(
-                            self.can_edit_after_paging(cx),
+                            editable,
                             |d| {
                                 d.keyboard_control(theme)
                                     .control_states(theme.bar, false)
