@@ -258,6 +258,9 @@ fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::Te
     let root = tempfile::tempdir().unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
+        let panel = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
+        Settings::set_preference(panel, cx);
+        crate::assistant::runtime::install_with(Some(root.path().into()), true, vec![], cx);
         crate::application::present_for_test(cx);
         cx.global_mut::<Session>().settled = true;
         let (shared, seed) = seed_dirty_for_restart(root.path(), "note.pdf", false, cx);
@@ -287,11 +290,13 @@ fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::Te
     ready("0.2.6", cx);
     assert!(view.debug_bounds("toast-update-offer").is_none());
     assert!(minute(cx).is_empty());
+    shared.update(cx, |doc, _| assert!(doc.edits.as_mut().unwrap().undo()));
+    assert!(!cx.read(unsaved));
+    assert!(minute(cx).is_empty(), "Redo lives in memory");
     shared.update(cx, |doc, _| {
-        assert!(doc.edits.as_mut().unwrap().undo());
+        doc.edits = None;
         doc.ocr.status = Status::Running(Phase::Preparing);
     });
-    assert!(!cx.read(unsaved));
     assert!(minute(cx).is_empty());
     shared.update(cx, |doc, _| doc.ocr.status = Status::Idle);
     cx.update(|cx| test_support::idle(299., "0.2.5", cx));
@@ -307,6 +312,51 @@ fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::Te
         assert_eq!(minute(cx), [Command::Install]);
         assert_eq!(cx.read(test_support::background), Some(background));
     }
+    // What only memory holds keeps the app running, and the quiet time starts when it is gone.
+    type Hold = fn(&Viewer, bool, &mut App);
+    let holds: [(&str, Hold); 2] = [
+        ("a protected PDF", |viewer, on, cx| {
+            (viewer.shared().unwrap().clone()).update(cx, |doc, _| doc.protected = on);
+        }),
+        ("a conversation", |viewer, on, cx| {
+            use crate::assistant::{chat, providers::Driver, runtime::Assistant};
+            let key = chat::Key {
+                instance: "codex".into(),
+                owner: chat::DocumentTab::of("tab".into(), viewer, cx),
+            };
+            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let chat = chats.open_for_test(&key, Driver::Codex);
+            chat.messages.clear();
+            if on {
+                (chat.messages).push(chat::Message::for_test(
+                    chat::Role::Assistant,
+                    "Answer",
+                    None,
+                    Some(1),
+                ));
+            }
+        }),
+    ];
+    for (name, hold) in holds {
+        ready("0.2.6", cx);
+        let set = |on, cx: &mut gpui::TestAppContext| {
+            view.cx
+                .update(|cx| viewer.update(cx, |v, cx| hold(v, on, cx)));
+            cx.run_until_parked();
+        };
+        set(true, cx);
+        assert!(minute(cx).is_empty(), "{name}");
+        set(false, cx);
+        for _ in 0..4 {
+            assert!(minute(cx).is_empty(), "{name}: too early");
+        }
+        assert_eq!(minute(cx), [Command::Install], "{name}");
+    }
+    let query = view
+        .update(|window, cx| viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx)));
+    ready("0.2.6", cx);
+    view.update(|window, cx| query.update(cx, |f, cx| f.set_text("word", window, cx)));
+    assert!(minute(cx).is_empty(), "a typed search");
     ready("0.2.6", cx);
     view.update(|window, cx| {
         viewer.update(cx, |v, cx| {

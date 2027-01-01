@@ -1275,6 +1275,12 @@ fn retire_documents(cx: &mut App) {
     }
 }
 
+/// Whether any chat has messages. They end with the process.
+pub fn has_conversation(cx: &App) -> bool {
+    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
+    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
+}
+
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {
     let Some(chats) = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref()) else {
         return false;

@@ -631,6 +631,28 @@ impl Viewer {
         }
     }
 
+    /// Whether this view has something that no start brings back. See
+    /// `session::restart_loses_something`.
+    pub(crate) fn keeps_only_in_memory(&self, cx: &App) -> bool {
+        self.shows_unsaved(cx)
+            || self.scan_open()
+            || self.capture.active()
+            || self.editor.selected().is_some()
+            || !self.rail.selection.pages.is_empty()
+            || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
+            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                !sidebar.text.is_empty()
+                    || sidebar.numbering_open
+                    || sidebar.outline.rename.is_some()
+            })
+            || self.owner().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                // It would ask for its password again. The steps of Undo go with a saved file's copy.
+                shared.protected
+                    || (shared.edits.as_ref()).is_some_and(|e| e.can_undo() || e.can_redo())
+            })
+    }
+
     pub(crate) fn can_restart(&self, cx: &App) -> bool {
         self.restart_state(cx) == RestartState::Ready
     }
