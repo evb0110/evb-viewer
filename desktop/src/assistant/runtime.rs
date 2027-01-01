@@ -1196,7 +1196,7 @@ pub fn trace(cx: &App) {
 }
 
 impl DocumentTab {
-    pub(super) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
+    pub(crate) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
         Self {
             tab,
             document: viewer.owner().map(|s| s.read(cx).key),
