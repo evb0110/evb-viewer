@@ -3044,7 +3044,7 @@ mod tests {
             );
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
-            viewer.wheel.fence();
+            viewer.wheel.fence(&mut viewer.scroll);
             assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);

@@ -2649,7 +2649,7 @@ impl Viewer {
             return;
         };
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
@@ -2787,7 +2787,7 @@ impl Viewer {
 
     pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab
