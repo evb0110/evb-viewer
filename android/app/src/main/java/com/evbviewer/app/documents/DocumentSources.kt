@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
@@ -13,13 +12,11 @@ import android.provider.OpenableColumns
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.getcapacitor.JSObject
-import java.io.ByteArrayInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val RECEIPT_TTL_MS = 5 * 60_000L
 private const val PDF_MIME = "application/pdf"
-private val EVB_DOWNLOADS_RELATIVE_PATH = "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR"
 
 internal fun safeName(name: String): String =
     name.replace(Regex("""[\p{Cntrl}/\\]"""), "_").trim().takeLast(180).dropWhile(Char::isLowSurrogate)
@@ -48,10 +45,7 @@ internal class DocumentSources(private val context: Context) {
         if (!isOwnedMediaStoreDownloadsUri(mediaUri)) return null
         val projection = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
         resolver.query(mediaUri, projection, null, null, null)?.use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            val owner = cursor.getString(0)
-            val relative = cursor.getString(1)?.trimEnd('/')
-            if (owner == context.packageName && relative.equals(EVB_DOWNLOADS_RELATIVE_PATH, ignoreCase = true)) {
+            if (cursor.moveToFirst() && isOwnedEvbDownload(context.packageName, cursor.getString(0), cursor.getString(1))) {
                 mediaUri
             } else null
         }
@@ -66,19 +60,12 @@ internal class DocumentSources(private val context: Context) {
         val docId = DocumentsContract.getDocumentId(uri)
         when (uri.authority) {
             "com.android.externalstorage.documents" -> {
-                val prefix = "primary:$EVB_DOWNLOADS_RELATIVE_PATH/"
-                if (!docId.startsWith(prefix, ignoreCase = true)) return null
-                val fileName = docId.substring(prefix.length)
-                if (fileName.isEmpty() || fileName.contains('/')) return null
-                val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
-                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-                val args = arrayOf(fileName, "$EVB_DOWNLOADS_RELATIVE_PATH/")
-                resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                val fileName = evbDownloadsFileNameFromExternalDocId(docId) ?: return null
+                val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
+                resolver.query(collection, projection, "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(fileName), null)?.use { cursor ->
                     while (cursor.moveToNext()) {
-                        val id = cursor.getLong(0)
-                        val owner = cursor.getString(1)
-                        if (owner == context.packageName) {
-                            return ContentUris.withAppendedId(collection, id)
+                        if (isOwnedEvbDownload(context.packageName, cursor.getString(1), cursor.getString(2))) {
+                            return ContentUris.withAppendedId(collection, cursor.getLong(0))
                         }
                     }
                 }
@@ -143,54 +130,19 @@ internal class DocumentSources(private val context: Context) {
     }
 
     fun intercept(request: WebResourceRequest): WebResourceResponse? {
-        val url = request.url
-        val path = url.encodedPath ?: return null
+        val path = request.url.encodedPath ?: return null
         if (!path.startsWith("/_evb/saf/") && !path.startsWith("/_evb/intent/")) return null
-        val headers = mutableMapOf(
-            "Cache-Control" to "no-store",
-            "X-Content-Type-Options" to "nosniff",
-            "Cross-Origin-Resource-Policy" to "same-origin",
-            "Content-Security-Policy" to "default-src 'none'; sandbox",
-        )
-        fun error(status: Int) = WebResourceResponse("text/plain", "utf-8", status, "Unavailable", headers, ByteArrayInputStream(byteArrayOf()))
-        if (url.scheme != "https" || url.encodedAuthority != "localhost" || request.method != "GET" ||
-            request.isForMainFrame || url.query != null) return error(403)
-        val source = sources[path] ?: return error(404)
-        val header = request.requestHeaders.entries.firstOrNull { it.key.equals("Range", true) }?.value
-        if (source.expiresAt != Long.MAX_VALUE) {
-            // Receipt IDs only allow one sequential read, never a reusable range handle.
-            if (header != null) return error(416)
-            if (!sources.remove(path, source) || SystemClock.elapsedRealtime() >= source.expiresAt) return error(404)
-        }
-        val range = header?.let { parseRange(it, source.size) }
-        if (header != null && range == null) {
-            headers["Content-Range"] = "bytes */${source.size}"
-            return error(416)
-        }
-        return try {
-            if (range == null) {
-                // Pipes, cloud documents and transient grants need only one sequential read.
-                val stream = resolver.openInputStream(source.uri) ?: return error(404)
-                sources.remove(path)
-                WebResourceResponse("application/octet-stream", null, 200, "OK", headers, stream)
-            } else {
-                val descriptor = resolver.openFileDescriptor(source.uri, "r") ?: return error(404)
-                val input = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
-                try {
-                    // No skip-and-discard on a pipe. A failed probe requires sequential import.
-                    input.channel.position(range.first)
-                    val length = range.last - range.first + 1
-                    headers["Content-Length"] = length.toString()
-                    headers["Accept-Ranges"] = "bytes"
-                    headers["Content-Range"] = "bytes ${range.first}-${range.last}/${source.size}"
-                    WebResourceResponse("application/octet-stream", null, 206, "Partial Content", headers, LimitedStream(input, length, range.first))
-                } catch (error: Exception) {
-                    input.close()
-                    throw error
-                }
-            }
-        } catch (_: Exception) {
-            error(409)
+        return interceptLocalBinary(request, errorStatus = 409) { matched ->
+            val source = sources[matched] ?: return@interceptLocalBinary null
+            val receipt = source.expiresAt != Long.MAX_VALUE
+            LocalBinarySource(
+                source.size, allowRange = !receipt,
+                openFull = {
+                    if (receipt && (!sources.remove(matched, source) || SystemClock.elapsedRealtime() >= source.expiresAt)) null
+                    else resolver.openInputStream(source.uri)?.also { sources.remove(matched) }
+                },
+                openSeekable = { resolver.openFileDescriptor(source.uri, "r")?.let(ParcelFileDescriptor::AutoCloseInputStream) },
+            )
         }
     }
 

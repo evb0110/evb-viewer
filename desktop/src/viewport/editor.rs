@@ -3139,14 +3139,24 @@ impl Viewer {
 /// The Save As to `path`, which the chooser gave when it `closed`, with the version there that it replaces. A drive
 /// that delivers has as long as it needs. A check that does not finish in time refuses the choice, so the tab can close.
 fn look_at_choice(
-    path: std::path::PathBuf,
+    mut path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
     own: std::path::PathBuf,
     closed: std::time::SystemTime,
 ) -> Result<Option<SaveIntent>, Error> {
     use crate::store::reach;
+    let ending = |path: &std::path::Path| {
+        let ending = path.extension()?.to_str()?.trim_end().to_lowercase();
+        matches!(ending.as_str(), "pdf" | "djvu" | "djv").then_some(ending)
+    };
     let asked = path.clone();
     let look = move || {
+        // A file that is there was chosen as it is, such as the picture this document was made from.
+        let completed = ending(&path).is_none() && matches!(path.try_exists(), Ok(false));
+        if completed {
+            let own = ending(&own).unwrap_or_else(|| "pdf".into());
+            path.as_mut_os_string().push(format!(".{own}"));
+        }
         let version = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
@@ -3156,9 +3166,10 @@ fn look_at_choice(
         // Asks the drive once more, so not on the window thread.
         let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
         // The question of the system was not about this file, so the chooser asks again.
-        if fact.is_some() && witness::came_since(&path, closed) {
+        if fact.is_some() && (completed || witness::came_since(&path, closed)) {
             let mut error = Error::new("conflict", crate::store::replace::changed());
-            error.user_reason = (own != path).then_some(crate::engine::UserReason::OutputNameTaken);
+            error.user_reason =
+                (completed || own != path).then_some(crate::engine::UserReason::OutputNameTaken);
             return Err(error);
         }
         Ok(Some(SaveIntent::SaveAs { path, fact }))
