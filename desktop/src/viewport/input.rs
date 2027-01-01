@@ -1913,6 +1913,12 @@ mod link_tests {
                 source: gpui::ScrollSource::Touch,
                 ..Default::default()
             };
+            // Momentum follows a contact; alone it belongs to no scroll.
+            let contact = ScrollEvent {
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            };
+            viewer.hear(&contact, cx);
             viewer.hear(&packet, cx);
             let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
             assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
