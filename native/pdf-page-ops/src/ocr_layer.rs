@@ -3878,6 +3878,36 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     #[test]
+    fn correcting_text_after_a_background_was_added_preserves_the_artwork() {
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        let mut doc = Document::load_mem(&base).unwrap();
+        let page = doc.get_pages()[&1];
+        let mut contents = doc.get_page_contents(page);
+        let ink = b"q 0 1 0 rg 2 2 4 4 re f Q";
+        let art = doc.add_object(Stream::new(Dictionary::new(), ink.to_vec()));
+        contents.insert(0, art);
+        let mut save = |ids: &[ObjectId]| {
+            let entries = ids.iter().copied().map(Object::Reference).collect();
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Contents", Object::Array(entries));
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+        let saved = correct_word(&save(&contents), 0, "12", "13").unwrap();
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "13");
+        let edited = Document::load_mem(&saved).unwrap();
+        assert_eq!(edited.get_page_contents(page)[0], art);
+        assert_eq!(
+            edited.get_object(art).unwrap().as_stream().unwrap().content,
+            ink
+        );
+        contents.push(contents[1]);
+        assert!(correct_word(&save(&contents), 0, "12", "13").is_err());
+    }
+
+    #[test]
     fn correcting_an_arabic_number_twice_keeps_the_next_word_and_does_not_grow_the_layer() {
         let layer = make_line_layer(&[("(١٠)", 20., true), ("Page", 80., false)]);
         let base = write_layers(&blank_target_pdf(1), &[(1, layer)]);

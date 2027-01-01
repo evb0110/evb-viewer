@@ -1639,14 +1639,15 @@ fn load_page_content_stream_ids<S: ByteSource>(
     Ok(stream_ids)
 }
 
-fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
+pub(crate) fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
     pdf: &SourcePdf<S>,
+    document: &Document,
     stream_id: ObjectId,
 ) -> Result<bool> {
-    let Ok(Object::Stream(stream)) = pdf.document.get_object(stream_id) else {
+    let Ok(Object::Stream(stream)) = document.get_object(stream_id) else {
         return Ok(false);
     };
-    match classify_evb_probe_filter(&pdf.document, &stream.dict) {
+    match classify_evb_probe_filter(document, &stream.dict) {
         EvbProbeFilterKind::Uncompressed => {
             if pdf.raw_stream_range(stream_id).is_some() {
                 let prefix = pdf.raw_stream_prefix(stream_id, EVB_OCR_PREFIX_PROBE_BYTES)?;
@@ -1677,14 +1678,14 @@ fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
         let mut transient = stream.clone();
         transient.set_content(pdf.raw_stream(stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?);
         crate::load_policy::decompressed_stream_with_limit_in_document(
-            &pdf.document,
+            document,
             &transient,
             MAX_OCR_CONTENT_STREAM_BYTES,
         )
         .ok()
     } else {
         crate::load_policy::decompressed_stream_with_limit_in_document(
-            &pdf.document,
+            document,
             stream,
             MAX_OCR_CONTENT_STREAM_BYTES,
         )
@@ -1908,7 +1909,7 @@ pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
     let mut candidate_pages = Vec::new();
     for (page_number, stream_ids) in page_streams {
         for stream_id in stream_ids {
-            if stream_is_evb_ocr_layer_candidate(&pdf, stream_id)? {
+            if stream_is_evb_ocr_layer_candidate(&pdf, &pdf.document, stream_id)? {
                 candidate_pages.push(page_number);
                 break;
             }

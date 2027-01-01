@@ -382,7 +382,14 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
     let (source, mut incremental) = SourcePdf::open_mutation_append_base(source, len, mutations)?;
     let streams = &source as StructuralSource;
     if let Some(edit) = &mutations.ocr_correction {
-        let (_, stream_id) = crate::ocr_layer::correction::target(&incremental, edit)?;
+        let (_, _, stream_id) = crate::ocr_layer::correction::target(&incremental, edit, |id| {
+            let marked = crate::ocr_layer::visibility::stream_is_evb_ocr_layer_candidate(
+                &source,
+                incremental.get_prev_documents(),
+                id,
+            )?;
+            Ok(marked.then_some(id))
+        })?;
         incremental.materialize_base_stream(streams, stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
     }
     materialize_stamp_recovery_sources(
