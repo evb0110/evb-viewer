@@ -488,7 +488,7 @@ fn settled_chrome_controls_fit() {
                     );
                 }
                 cx.read(|cx| {
-                    for id in ["toolbar-annotate", "toolbar-scan-ocr"] {
+                    for id in ["toolbar-pages", "toolbar-annotate", "toolbar-scan-ocr"] {
                         if let Some((full, layout)) = cx.global::<TextLayouts>().0.get(id) {
                             assert_eq!(
                                 layout.text(),
