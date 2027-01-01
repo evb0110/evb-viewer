@@ -2283,8 +2283,8 @@ export default {
             other: 'Rimuovi {count} segnalibri selezionati',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Elimina {count} segnalibro selezionato',
-            other: 'Elimina {count} segnalibri selezionati',
+            one: 'Rimuovi {count} segnalibro selezionato',
+            other: 'Rimuovi {count} segnalibri selezionati',
         }),
         moved: 'Segnalibri spostati',
         removed: 'Segnalibro rimosso',
@@ -2604,9 +2604,6 @@ export default {
         restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',
         readyDescription: 'La versione {version} è stata scaricata. Riavvia ora per installarla.',
-        successorDescription: 'Scarica EVB Viewer. Riprende i documenti aperti, le modifiche non salvate, le lavagne e le impostazioni.',
-        successorReadyDescription: 'EVB Viewer si apre con tutto il tuo lavoro e sostituisce EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer è aperto. Chiudilo e riprova.',
         upToDateTitle: 'Sei aggiornato',
         upToDateDescription: 'Hai già la versione più recente ({version}).',
         noNewerVersionDescription: 'Nessuna versione più recente disponibile.',
@@ -2681,8 +2678,6 @@ export default {
             'Nel frattempo è stata pubblicata o installata un’altra versione, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
         installDidNotStart:
             'La nuova versione non si è avviata, ma la versione attuale continua a funzionare: riavvia il computer, poi cerca di nuovo gli aggiornamenti.',
-        copyKept:
-            'Un passaggio precedente a EVB Viewer ha lasciato una copia dell’app in {path}. La versione attuale continua a funzionare: sposta la copia in un’altra cartella o eliminala, poi cerca di nuovo gli aggiornamenti.',
         installInterrupted:
             'Un aggiornamento precedente non è stato completato, ma la versione attuale continua a funzionare: chiudi l’app, riaprila e cerca gli aggiornamenti.',
         installRestartComputer: 'L’aggiornamento sarà completo solo dopo un riavvio: riavvia il computer, poi riapri l’app.',

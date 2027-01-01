@@ -311,6 +311,49 @@ fn a_print_tile_refuses_a_partial_scan() {
     }
 }
 
+/// The reader sees a few rows at a time. Whatever its decoder can do with that,
+/// the picture is the one that is drawn at once.
+#[test]
+fn a_scan_shown_row_by_row_looks_as_it_does_at_once() {
+    const SIDE: usize = 2560;
+    for codec in &CODECS {
+        let scan = Scan::codec("rows", codec, 1.);
+        let show = |parts: &[(usize, usize)]| {
+            let scale = SIDE / codec.side;
+            let path = scan.dir.join("scan.pdf");
+            let mut lines = format!("{}\n", json!({"open": {"path": path, "revision": "1"}}));
+            for (index, (top, rows)) in parts.iter().enumerate() {
+                let line = json!({"render": {
+                    "generation": index + 1, "page": 1, "width": SIDE, "height": rows,
+                    "matrix": [scale, 0, 0, -(scale as i64), 0, SIDE - top],
+                    "opaque": true, "slice": {"intent": "display"},
+                }});
+                lines += &format!("{line}\n");
+            }
+            let mut out = Vec::new();
+            evb_engine::view::serve(lines.as_bytes(), &mut out).unwrap();
+            let mut rest = out.as_slice();
+            let mut pixels = Vec::new();
+            while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+                let header: Value = serde_json::from_slice(&rest[..end]).unwrap();
+                assert_ne!(header["type"], "error", "{}: {header}", codec.name);
+                let (payload, next) =
+                    rest[end + 1..].split_at(header["bytes"].as_u64().unwrap() as usize);
+                pixels.extend((header["type"] == "tile").then(|| payload.to_vec()));
+                rest = next;
+            }
+            pixels
+        };
+        let whole = show(&[(0, SIDE)]).remove(0);
+        // In the middle, below it, above both, and away from all of them.
+        let parts = [(900, 300), (1200, 500), (500, 450), (2300, 260)];
+        for ((top, rows), part) in parts.into_iter().zip(show(&parts)) {
+            let same = &whole[top * SIDE * 4..(top + rows) * SIDE * 4];
+            assert!(part == same, "{} from row {top}", codec.name);
+        }
+    }
+}
+
 #[test]
 fn scan_cleanup_refuses_a_partial_scan() {
     let settings = json!({

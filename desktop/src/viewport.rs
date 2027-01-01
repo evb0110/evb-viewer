@@ -16,7 +16,6 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
-mod changed;
 pub(crate) mod chrome;
 mod comments;
 mod context_menu;
@@ -36,6 +35,7 @@ mod marked_words;
 mod page_entry;
 mod page_raster;
 mod pages;
+mod place;
 mod quiet;
 mod reader;
 mod results;
@@ -1027,6 +1027,8 @@ pub struct Viewer {
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The text of the page under the mouse, so that the cursor changes over it without a redraw.
+    text_hitboxes: Vec<Hitbox>,
     /// The cursor last shown over the page. It stays until the page under a still mouse is read.
     page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
@@ -1353,6 +1355,7 @@ impl Viewer {
             gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
+            text_hitboxes: Vec::new(),
             page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
@@ -1549,7 +1552,7 @@ impl Viewer {
         let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
-            name: document.name.clone(),
+            name: (shared.as_ref()).map_or_else(|| document.name.clone(), |s| s.name()),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,
@@ -3133,6 +3136,7 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.wheel.glide.settle(&mut self.scroll);
         self.margins.zoom_before = None;
         self.editor.note_tooltip.dismiss_on_viewport_change();
         if matches!(
@@ -3158,7 +3162,7 @@ impl Viewer {
                 let before = self.held_before(focus);
                 self.zoom = zoom;
                 self.clear_quiet();
-                self.wheel.fence();
+                self.wheel.fence(&mut self.scroll);
                 let count = self.pages().len();
                 if count > 0 {
                     let page = self.page.clamp(1, count);
@@ -3284,7 +3288,7 @@ impl Viewer {
 
     fn jump(&mut self, page: usize) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
     }
@@ -3405,7 +3409,7 @@ impl Viewer {
         cx: &gpui::App,
     ) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab
@@ -3506,7 +3510,7 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.step_row(forward);
     }
 
@@ -3625,7 +3629,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         self.scroll_delta(dx, dy, None);
@@ -3650,7 +3654,7 @@ impl Viewer {
             })
         });
         if whole {
-            self.wheel.fence();
+            self.wheel.fence(&mut self.scroll);
             if self.continuous {
                 self.step_row(forward);
             } else {
@@ -3784,15 +3788,31 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
-                let before = self.scroll;
+                let shown = self.scroll;
+                (self.wheel.glide).resume(now, [dx, dy], &mut self.scroll);
+                let (before, page) = (self.scroll, self.page);
                 self.scroll_delta(dx, dy, Some((now, notches)));
                 evb_pointer::frames::applied(
                     [self.scroll.left - before.left, self.scroll.top - before.top],
                     notches.is_some(),
                 );
+                // A notch and a turned page show at once.
+                if notches.is_none() && (self.continuous || page == self.page) {
+                    (self.wheel.glide).hear(now, before, shown, &mut self.scroll);
+                }
             }
         }
         cx.notify();
+    }
+
+    /// The frame about to be drawn shows a precise scroll where it is now.
+    fn glide(&mut self, cx: &mut Context<Self>) {
+        if let Some(geometry) = &self.geometry {
+            let now = cx.background_executor().now();
+            self.wheel.glide.step(now, geometry, &mut self.scroll);
+            self.rested = false;
+            cx.notify();
+        }
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
@@ -4174,7 +4194,7 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         let mut scale_changed = false;
         if first_layout {
@@ -4225,7 +4245,6 @@ impl Viewer {
                 self.rested = false;
             }
         }
-        self.show_changed_places(cx);
         let geometry = self.layout(viewport, scale_factor);
         self.scroll = geometry.settled(self.scroll);
         if scale_changed {
@@ -4263,10 +4282,8 @@ impl Viewer {
         // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
-        // Pages read again after an Undo can lie elsewhere, and the toolbar names the page gone to.
-        let moves = self.changed_places_ready();
-        if area.0 > 0.0 && area.1 > 0.0 && (!same || moves) {
-            self.geometry = Some(self.fit(area, window.scale_factor(), cx));
+        if area.0 > 0.0 && area.1 > 0.0 && !same {
+            self.geometry = Some(self.fit(area, window.scale_factor()));
         } else if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -4315,7 +4332,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
         let layout_started = Instant::now();
-        let geometry = self.fit(viewport, scale_factor, cx);
+        let geometry = self.fit(viewport, scale_factor);
         let mut layout_plan_secs = layout_started.elapsed().as_secs_f64();
         if let Some(hold) = &mut self.page_turn_hold {
             hold.rescale(scale_factor);
@@ -6733,7 +6750,7 @@ impl Render for Viewer {
         )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
-        let conversion = self.conversion_dialog(window, cx);
+        let conversion = self.conversion_dialog(cx);
         #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
@@ -6841,6 +6858,11 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                let mouse = window.mouse_position();
+                                viewer.text_hitboxes = (viewer.document.iter())
+                                    .flat_map(|doc| doc.text.text_boxes(mouse))
+                                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                                    .collect();
                                 viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
@@ -7113,6 +7135,12 @@ impl Render for Viewer {
                         let busy = entity.read(cx).busy();
                         if busy || quiet {
                             window.request_animation_frame();
+                        }
+                        if entity.update(cx, |viewer, _| viewer.wheel.glide.asks()) {
+                            let pages = entity.clone();
+                            window.on_next_frame(move |_, cx| {
+                                pages.update(cx, |viewer, cx| viewer.glide(cx));
+                            });
                         }
                     },
                 )

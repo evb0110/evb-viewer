@@ -9,7 +9,7 @@
 use super::{
     Status, Viewer,
     find::{connect, resolve, search_failure},
-    results::{self, HIT_ROW, OVERSCAN, PAGE_ROW},
+    results::{self, Drawn, PAGE_ROW, Rows, hit_height},
     tab::Panel,
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
@@ -31,7 +31,7 @@ use gpui::{
     prelude::*, px, svg,
 };
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Row heights in unscaled pixels for the virtualized all-documents list.
 const ERROR_ROW: f32 = 54.;
@@ -101,6 +101,8 @@ pub(super) struct DocEntry {
     pub shared: Option<WeakEntity<SharedDocument>>,
     pub viewer: WeakEntity<Viewer>,
     pub results: Vec<Hit>,
+    /// Lines of the text of each match. Zero means not yet drawn.
+    lines: Vec<u8>,
     pub visuals: search::visual::Visuals,
     pub truncated: bool,
     pub coverage: Option<search::Coverage>,
@@ -165,140 +167,36 @@ pub(super) enum AllRow {
     },
 }
 
-impl AllRow {
-    fn height(self) -> f32 {
-        match self {
-            Self::Doc { .. } => PAGE_ROW,
-            Self::Hit { .. } => HIT_ROW,
-            Self::DocError { .. } => ERROR_ROW,
-        }
-    }
-}
-
-/// Computes total virtualized list height in O(documents) with zero allocations.
-pub(super) fn total_height(entries: &[DocEntry]) -> f32 {
-    let mut total = 0.;
-    for entry in entries {
-        if !entry.results.is_empty() {
-            total += PAGE_ROW;
-            if !entry.folded {
-                total += entry.results.len() as f32 * HIT_ROW;
-            }
-        }
-    }
-    for entry in entries {
-        if entry.show_status() {
-            total += ERROR_ROW;
-        }
-    }
-    total
-}
-
-/// Computes only the visible rows intersecting `[scrolled - overscan, scrolled + height + overscan]`
-/// in O(documents + visible_rows), avoiding O(total_hits) allocations on every frame.
-pub(super) fn visible_rows(
-    entries: &[DocEntry],
-    scale: f32,
-    scrolled: f32,
-    height: f32,
-    overscan: f32,
-) -> (Vec<(AllRow, f32)>, f32) {
-    let total = total_height(entries);
-    if total <= 0. || scale <= 0. {
-        return (Vec::new(), total);
-    }
-    let min_px = scrolled - overscan;
-    let max_px = scrolled + height + overscan;
-    let mut rows = Vec::new();
-    let mut top = 0.;
+/// The rows of the list: each document with its matches unless folded, then those that are not read.
+pub(super) fn all_rows(entries: &[DocEntry]) -> Rows<AllRow> {
+    let (mut rows, mut top) = (Vec::new(), 0.);
     for (doc_idx, entry) in entries.iter().enumerate() {
-        if entry.results.is_empty() {
+        let count = entry.results.len();
+        if count == 0 {
             continue;
         }
-        let doc_bottom = top + PAGE_ROW;
-        if doc_bottom * scale >= min_px && top * scale <= max_px {
-            rows.push((
-                AllRow::Doc {
-                    doc_idx,
-                    count: entry.results.len(),
-                    truncated: entry.truncated,
-                },
-                top,
-            ));
-        }
-        top = doc_bottom;
-        if !entry.folded {
-            let hits_len = entry.results.len();
-            let hits_bottom = top + hits_len as f32 * HIT_ROW;
-            if hits_bottom * scale >= min_px && top * scale <= max_px {
-                let min_unscaled = min_px / scale;
-                let mut first = if min_unscaled <= top {
-                    0
-                } else {
-                    (((min_unscaled - top) / HIT_ROW).floor() as usize).min(hits_len)
-                };
-                while first > 0 && (top + first as f32 * HIT_ROW) * scale >= min_px {
-                    first -= 1;
-                }
-                while first < hits_len && (top + (first + 1) as f32 * HIT_ROW) * scale < min_px {
-                    first += 1;
-                }
-                for hit_idx in first..hits_len {
-                    let row_top = top + hit_idx as f32 * HIT_ROW;
-                    if row_top * scale > max_px {
-                        break;
-                    }
-                    rows.push((AllRow::Hit { doc_idx, hit_idx }, row_top));
-                }
-            }
-            top = hits_bottom;
-        }
-    }
-    for (doc_idx, entry) in entries.iter().enumerate() {
-        if entry.show_status() {
-            let err_bottom = top + ERROR_ROW;
-            if err_bottom * scale >= min_px && top * scale <= max_px {
-                rows.push((AllRow::DocError { doc_idx }, top));
-            }
-            top = err_bottom;
-        }
-    }
-    (rows, total)
-}
-
-/// Finds `(row_top, row_height, total_height)` for a document header (`target_hit = None`)
-/// or a specific hit row in O(documents) with zero allocations.
-fn row_vertical_span(
-    entries: &[DocEntry],
-    target_doc: DocKey,
-    target_hit: Option<usize>,
-) -> Option<(f32, f32, f32)> {
-    let mut found = None;
-    let mut top = 0.;
-    for entry in entries {
-        if entry.results.is_empty() {
-            continue;
-        }
-        if entry.key == target_doc && target_hit.is_none() {
-            found = Some((top, PAGE_ROW));
-        }
+        let truncated = entry.truncated;
+        rows.push((
+            AllRow::Doc {
+                doc_idx,
+                count,
+                truncated,
+            },
+            top,
+        ));
         top += PAGE_ROW;
-        if !entry.folded {
-            if entry.key == target_doc
-                && let Some(hit_idx) = target_hit
-                && hit_idx < entry.results.len()
-            {
-                found = Some((top + hit_idx as f32 * HIT_ROW, HIT_ROW));
-            }
-            top += entry.results.len() as f32 * HIT_ROW;
+        for hit_idx in (0..count).filter(|_| !entry.folded) {
+            rows.push((AllRow::Hit { doc_idx, hit_idx }, top));
+            top += hit_height(&entry.lines, hit_idx);
         }
     }
-    for entry in entries {
+    for (doc_idx, entry) in entries.iter().enumerate() {
         if entry.show_status() {
+            rows.push((AllRow::DocError { doc_idx }, top));
             top += ERROR_ROW;
         }
     }
-    found.map(|(row_top, row_height)| (row_top, row_height, top))
+    (rows, top)
 }
 
 /// Steps to the next or previous hit across all entries in O(documents) with zero allocations.
@@ -492,38 +390,6 @@ fn same_source(a: &search::Source, b: &search::Source) -> bool {
     }
 }
 
-/// Reference row builder used in tests to cross-check `visible_rows` and `total_height`.
-#[cfg(test)]
-pub(super) fn all_rows(entries: &[DocEntry]) -> (Vec<(AllRow, f32)>, f32) {
-    let mut rows = Vec::new();
-    let mut top = 0.;
-    let mut push = |row: AllRow| {
-        rows.push((row, top));
-        top += row.height();
-    };
-    for (doc_idx, entry) in entries.iter().enumerate() {
-        if entry.results.is_empty() {
-            continue;
-        }
-        push(AllRow::Doc {
-            doc_idx,
-            count: entry.results.len(),
-            truncated: entry.truncated,
-        });
-        if !entry.folded {
-            for hit_idx in 0..entry.results.len() {
-                push(AllRow::Hit { doc_idx, hit_idx });
-            }
-        }
-    }
-    for (doc_idx, entry) in entries.iter().enumerate() {
-        if entry.show_status() {
-            push(AllRow::DocError { doc_idx });
-        }
-    }
-    (rows, top)
-}
-
 /// Global holder for the single session-wide all-documents search entity.
 struct AllSearchHost(Entity<AllSearch>);
 impl Global for AllSearchHost {}
@@ -548,7 +414,7 @@ pub(super) struct AllSearch {
     /// `MAX_RETAINED_COLD_POOLS` so searching 30 cold books never leaves 30 index threads
     /// and scratch directories alive.
     retained_cold_pools: Vec<WeakEntity<SharedDocument>>,
-    pub cut: HashSet<String>,
+    pub(super) drawn: Drawn<AllRow>,
 }
 
 struct DocCandidate {
@@ -875,7 +741,7 @@ impl AllSearch {
         self.header = None;
         self.cancelled = false;
         self.error = error.clone();
-        self.cut.clear();
+        self.drawn = Drawn::default();
         let run = !query.text.is_empty() && error.is_none();
         self.pending_scan = run;
         cx.notify();
@@ -902,6 +768,7 @@ impl AllSearch {
                         shared: c.shared,
                         viewer: c.viewer,
                         results: Vec::new(),
+                        lines: Vec::new(),
                         visuals: Default::default(),
                         truncated: false,
                         coverage: None,
@@ -1009,7 +876,7 @@ impl AllSearch {
             if self.header == Some(doc_key) {
                 self.header = None;
             }
-            self.cut.clear();
+            self.drawn = Drawn::default();
             self.pump_queue(cx);
             cx.notify();
             return;
@@ -1071,6 +938,7 @@ impl AllSearch {
                 entry.truncated = window.truncated;
                 entry.coverage = window.coverage;
                 entry.results = window.results;
+                entry.lines.clear();
                 let new_len = entry.results.len();
                 if !provisional {
                     entry.state = DocState::Done;
@@ -1181,6 +1049,28 @@ impl AllSearch {
         });
     }
 
+    /// Takes a closed document off the list and gives its place in the queue to the next one.
+    fn remove(&mut self, key: DocKey, cx: &mut Context<Self>) {
+        let Some(pos) = self.entries.iter().position(|e| e.key == key) else {
+            return;
+        };
+        self.entries[pos].cancel_worker();
+        self.entries.remove(pos);
+        self.membership_changed = true;
+        self.drawn = Drawn::default();
+        if self.current.is_some_and(|(current, _)| current == key) {
+            self.current = None;
+        }
+        if self.header == Some(key) {
+            self.header = None;
+        }
+        if self.origin == Some(key) {
+            self.origin = None;
+        }
+        self.pump_queue(cx);
+        cx.notify();
+    }
+
     /// Synchronously cancels and purges a closed document from `AllSearch` when its
     /// last view closes (freeing the concurrency slot immediately and dropping any
     /// protected excerpts), or rebinds the viewer weak handle when another split stays open.
@@ -1199,23 +1089,7 @@ impl AllSearch {
                 if let DocKey::Shared(id) = closed_key {
                     state.drop_retained_cold_pool(id);
                 }
-                if let Some(pos) = state.entries.iter().position(|e| e.key == closed_key) {
-                    state.entries[pos].cancel_worker();
-                    state.entries.remove(pos);
-                    state.membership_changed = true;
-                    state.cut.clear();
-                    if state.current.is_some_and(|(key, _)| key == closed_key) {
-                        state.current = None;
-                    }
-                    if state.header == Some(closed_key) {
-                        state.header = None;
-                    }
-                    if state.origin == Some(closed_key) {
-                        state.origin = None;
-                    }
-                    state.pump_queue(cx);
-                    cx.notify();
-                }
+                state.remove(closed_key, cx);
             });
             return;
         }
@@ -1326,7 +1200,7 @@ impl AllSearch {
         let removed = self.entries.len() != before;
         if removed {
             self.membership_changed = true;
-            self.cut.clear();
+            self.drawn = Drawn::default();
         }
         removed
     }
@@ -1416,20 +1290,7 @@ impl AllSearch {
             return;
         }
         // Document was closed: prune stale entry cleanly.
-        all_entity.update(cx, |all, cx| {
-            if let Some(pos) = all.entries.iter().position(|e| e.key == doc_key) {
-                all.entries[pos].cancel_worker();
-                all.entries.remove(pos);
-                all.cut.clear();
-            }
-            if all.current.is_some_and(|(key, _)| key == doc_key) {
-                all.current = None;
-            }
-            if all.header == Some(doc_key) {
-                all.header = None;
-            }
-            cx.notify();
-        });
+        all_entity.update(cx, |all, cx| all.remove(doc_key, cx));
     }
 }
 
@@ -1440,14 +1301,17 @@ pub(super) struct ColdSearchInfo {
     pub revision: String,
 }
 
-fn record_cut(all: Entity<AllSearch>, key: String) -> impl FnOnce(bool, usize, &mut App) -> bool {
-    move |cut, _, cx| {
+fn record_cut(
+    all: Entity<AllSearch>,
+    key: String,
+    hit: Option<(usize, usize)>,
+) -> impl FnOnce(bool, usize, &mut App) -> bool {
+    move |cut, count, cx| {
         all.update(cx, |state, _| {
-            if cut {
-                state.cut.insert(key)
-            } else {
-                state.cut.remove(&key)
-            }
+            let hit =
+                hit.and_then(|(doc, hit)| Some((&mut state.entries.get_mut(doc)?.lines, hit)));
+            state.drawn.record(key, cut)
+                | hit.is_some_and(|(lines, hit)| results::measure(lines, hit, count))
         })
     }
 }
@@ -1703,7 +1567,7 @@ impl Viewer {
                 entry.shared = Some(shared.downgrade());
                 entry.protected = protected;
                 entry.state = DocState::Opening;
-                state.cut.clear();
+                state.drawn = Drawn::default();
             }
             cx.notify();
         });
@@ -1763,7 +1627,7 @@ impl Viewer {
             if state.header == Some(doc_key) {
                 state.header = None;
             }
-            state.cut.clear();
+            state.drawn = Drawn::default();
             state.pump_queue(cx);
             cx.notify();
         });
@@ -1877,7 +1741,7 @@ impl Viewer {
             if state.origin == Some(old_key) {
                 state.origin = Some(new_key);
             }
-            state.cut.clear();
+            state.drawn = Drawn::default();
             if !state.query.text.is_empty() && !state.cancelled && state.error.is_none() {
                 state.entries[pos].state = DocState::Deferred;
                 AllSearch::reconcile_consumers(cx);
@@ -2131,29 +1995,19 @@ impl Viewer {
         let Some(all) = AllSearch::try_entity(cx) else {
             return;
         };
-        let entries = &all.read(cx).entries;
-        let Some((top, row_height, total)) = row_vertical_span(entries, target_doc, target_hit)
-        else {
-            return;
+        let state = all.read(cx);
+        let wanted = |row| match row {
+            AllRow::Doc { doc_idx, .. } => {
+                target_hit.is_none() && state.entries[doc_idx].key == target_doc
+            }
+            AllRow::Hit { doc_idx, hit_idx } => {
+                target_hit == Some(hit_idx) && state.entries[doc_idx].key == target_doc
+            }
+            AllRow::DocError { .. } => false,
         };
-        let scale = sidebar.focuses.rows_scale.get();
-        let handle = &sidebar.focuses.scroll;
-        let height = f32::from(handle.bounds().size.height);
-        if height <= 0. {
-            return;
-        }
-        let max_scroll = (total * scale - height).max(0.);
-        let scrolled = (-f32::from(handle.offset().y)).clamp(0., max_scroll);
-        let row_top = top * scale;
-        let row_bottom = (top + row_height) * scale;
-        let next = if row_top < scrolled {
-            row_top
-        } else if row_bottom > scrolled + height {
-            row_bottom - height
-        } else {
-            return;
-        };
-        handle.set_offset(gpui::point(px(0.), px(-next.clamp(0., max_scroll))));
+        let list = all_rows(&state.entries);
+        let (scale, handle) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
+        (state.drawn).reveal(&list, target_hit.is_some(), wanted, scale, handle);
     }
 
     pub(super) fn all_list_key(
@@ -2363,7 +2217,7 @@ impl Viewer {
                 state.any_errors(),
                 state.any_truncated(),
                 state.any_incomplete_text(),
-                state.cut.contains("summary"),
+                state.drawn.cut.contains("summary"),
             )
         };
         if query_text.is_empty() {
@@ -2409,9 +2263,7 @@ impl Viewer {
                 "{} {} {}",
                 strings.count("searchResults.resultCount", total_hits),
                 strings.count("searchResults.inDocuments", matching_docs),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &query_text)
+                results::for_query(&strings, &query_text)
             )
         };
         let progress = (searching && total_docs > 0).then_some((done_docs, total_docs));
@@ -2443,7 +2295,7 @@ impl Viewer {
                     .child(results::cut_probe(
                         vec![(summary.clone().into(), 0..0)],
                         1,
-                        record_cut(all_entity.clone(), "summary".into()),
+                        record_cut(all_entity.clone(), "summary".into(), None),
                     ))
                     .child(summary),
             )
@@ -2465,14 +2317,12 @@ impl Viewer {
         });
         let incomplete_notice = (!searching && any_incomplete)
             .then(|| strings.text("searchResults.incompleteText").to_owned());
-        let show_progress = searching && self.search_loading.is_shown();
-        let fraction = if show_progress {
-            progress.map_or(0., |(done, total)| {
-                (done as f32 / total.max(1) as f32).min(1.)
-            })
-        } else {
-            0.
-        };
+        let progress = results::progress_line(
+            &strings,
+            progress.map(|(done, total)| done as f32 / total as f32),
+            searching && self.search_loading.is_shown(),
+            scale,
+        );
         let has_rows = total_hits > 0 || any_errors;
         Some(
             div()
@@ -2508,18 +2358,7 @@ impl Viewer {
                             .child(text),
                     )
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(3. * scale))
-                        .when(show_progress, |bar| bar.bg(theme.border))
-                        .child(ui::motion::glide(
-                            div().h_full().bg(theme.primary),
-                            "search-fill",
-                            fraction,
-                            |fill, fraction| fill.w(gpui::relative(fraction)),
-                        )),
-                )
+                .child(progress)
                 .when(has_rows, |panel| {
                     panel.child(self.all_result_rows(&all_entity, ring, &strings, theme, scale, cx))
                 })
@@ -2543,23 +2382,20 @@ impl Viewer {
         sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
-        let height = match f32::from(handle.bounds().size.height) {
-            h if h > 0. => h,
-            _ => 1200.,
-        };
-        let (total_hits, rows, total) = {
+        let (total_hits, list, shown) = {
             let state = all_entity.read(cx);
-            let total_hits = state.total_hits();
-            let total = total_height(&state.entries);
-            let scrolled =
-                (-f32::from(handle.offset().y)).clamp(0., (total * scale - height).max(0.));
-            let (rows, _) = visible_rows(&state.entries, scale, scrolled, height, OVERSCAN);
-            (total_hits, rows, total)
+            let list = all_rows(&state.entries);
+            let current = state.current.and_then(|(key, hit_idx)| {
+                let doc_idx = state.entries.iter().position(|entry| entry.key == key)?;
+                Some(AllRow::Hit { doc_idx, hit_idx })
+            });
+            let shown = state.drawn.place(&list, current, scale, &handle);
+            (state.total_hits(), list, shown)
         };
-        let built: Vec<AnyElement> = rows
-            .iter()
-            .map(|&(row, top)| {
-                let content = match row {
+        let total = list.1;
+        let built: Vec<AnyElement> = shown
+            .map(|at| {
+                let content = match list.0[at].0 {
                     AllRow::Doc {
                         doc_idx,
                         count,
@@ -2574,12 +2410,7 @@ impl Viewer {
                         self.all_error_row(all_entity, doc_idx, theme, scale, cx)
                     }
                 };
-                div()
-                    .absolute()
-                    .top(px(top * scale))
-                    .left_0()
-                    .right_0()
-                    .h(px(row.height() * scale))
+                results::slot(&list, at, scale)
                     .child(content)
                     .into_any_element()
             })
@@ -2641,7 +2472,7 @@ impl Viewer {
                 !entry.folded,
                 state.header == Some(entry.key),
                 entry.title.clone(),
-                state.cut.contains(&cut_key),
+                state.drawn.cut.contains(&cut_key),
             )
         };
         let count_badge = if truncated {
@@ -2666,7 +2497,7 @@ impl Viewer {
                 cursor && ring,
                 theme,
                 scale,
-                record_cut(all_entity.clone(), cut_key),
+                record_cut(all_entity.clone(), cut_key, None),
             )
             .debug_selector(move || format!("search-all-doc-{doc_idx}"))
             .aria_label(a11y_label)
@@ -2694,6 +2525,16 @@ impl Viewer {
         let entry = &state.entries[doc_idx];
         let doc_key = entry.key;
         let doc_title = &entry.title;
+        // This view is being drawn, so it cannot be read through its handle.
+        let labels = if entry.viewer.entity_id() == cx.entity_id() {
+            self.page_labels()
+        } else {
+            entry
+                .viewer
+                .upgrade()
+                .map(|viewer| viewer.read(cx).page_labels())
+                .unwrap_or_default()
+        };
         let hit = &entry.results[hit_idx];
         let current = state.current == Some((doc_key, hit_idx));
         let cursor = current && state.header.is_none();
@@ -2705,7 +2546,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let page = strings
             .text("searchResults.page")
-            .replace("{page}", &hit.page_number.to_string());
+            .replace("{page}", &results::printed_page(&labels, hit.page_number));
         let match_label = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
@@ -2716,14 +2557,14 @@ impl Viewer {
             title: subtitle,
             excerpt,
             current,
-            cut: state.cut.contains(&key),
+            cut: state.drawn.cut.contains(&key),
         };
         row.row(
             ("search-all-hit", flat_pos),
             cursor && ring,
             theme,
             scale,
-            record_cut(all_entity.clone(), key),
+            record_cut(all_entity.clone(), key, Some((doc_idx, hit_idx))),
             cx,
         )
         .debug_selector(move || format!("search-all-hit-{doc_idx}-{hit_idx}"))
@@ -3152,6 +2993,7 @@ mod tests {
                 shared: None,
                 viewer: WeakEntity::new_invalid(),
                 results,
+                lines: Vec::new(),
                 visuals: Default::default(),
                 truncated: false,
                 coverage: None,
@@ -3212,10 +3054,14 @@ mod tests {
                 AllRow::DocError { doc_idx: 1 },
             ]
         );
-        assert_eq!(total, PAGE_ROW * 2. + HIT_ROW * 2. + ERROR_ROW);
-        assert_eq!(total_height(&entries), total);
-        // End must skip trailing documents without matches, including failed ones.
+        assert_eq!(total, PAGE_ROW * 2. + hit_height(&[], 0) * 2. + ERROR_ROW);
+        // A match takes the lines its text has.
         let mut entries = entries;
+        entries[2].lines = vec![1];
+        let (_, fitted) = all_rows(&entries);
+        let spare = hit_height(&[], 0) - hit_height(&[1], 0);
+        assert!(spare > 0. && (total - fitted - spare).abs() < 0.01);
+        // End must skip trailing documents without matches, including failed ones.
         entries.rotate_left(2);
         assert_eq!(nav_end(&entries), Some(NavPos::Hit(0, 1)));
     }
@@ -3744,6 +3590,35 @@ mod tests {
         );
         assert_eq!(cx.read(|cx| view_b.read(cx).page), 3);
 
+        // Both books print "iv" on their first page: the one drawing the list, and the other.
+        for view in [&view_a, &view_b] {
+            cx.update(|cx| {
+                view.update(cx, |viewer, cx| {
+                    let first = crate::history::metadata::LabelRange {
+                        start_page: 1,
+                        style: Some("r".into()),
+                        prefix: String::new(),
+                        start_number: 4,
+                    };
+                    viewer.set_page_labels_for_test(crate::page_labels::PageLabels::from_ranges(
+                        &[first],
+                        3,
+                    ));
+                    cx.notify();
+                })
+            });
+        }
+        let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+        ui.simulate_accessibility_activation();
+        ui.run_until_parked();
+        ui.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for row in ["first.pdf, Page iv (1), ", "second.pdf, Page v (2), "] {
+                assert!(tree.contains(row), "missing {row} in {tree}");
+            }
+        });
+
         // A pending jump to the selected hit can still land after a wake.
         let pending = cx.read(|cx| PendingAllJump {
             doc_key: key_b,
@@ -3787,6 +3662,7 @@ mod tests {
                     shared: None,
                     viewer: WeakEntity::new_invalid(),
                     results: vec![hit(1, 0, 0, "word")],
+                    lines: Vec::new(),
                     visuals: Default::default(),
                     truncated: false,
                     coverage: None,
@@ -3964,8 +3840,7 @@ mod tests {
             deliver_results(keys[i], make_500_hits(), true, cx);
         }
 
-        // Verify all 30 books finished (15,000 hits), cold workers dropped, cold pools bounded <= 4,
-        // and O(D + visible) row/span/step helpers match the reference `all_rows` exactly.
+        // Verify all 30 books finished (15,000 hits), cold workers dropped, cold pools bounded <= 4.
         cx.read(|cx| {
             let all = AllSearch::try_entity(cx).unwrap();
             let state = all.read(cx);
@@ -3989,45 +3864,9 @@ mod tests {
                 "retained cold search pools ({live_cold_pools}) exceeded cap ({MAX_RETAINED_COLD_POOLS})"
             );
 
-            let (ref_rows, ref_total) = all_rows(&state.entries);
-            assert_eq!(total_height(&state.entries), ref_total);
-            for scale in [1.0f32, 1.25] {
-                let height = 700.0f32;
-                let max_scroll = (ref_total * scale - height).max(0.0);
-                for scrolled in [0.0f32, 12_345.0, max_scroll * 0.5, max_scroll] {
-                    let from = ref_rows.partition_point(|(row, top)| {
-                        (top + row.height()) * scale < scrolled - OVERSCAN
-                    });
-                    let to = ref_rows
-                        .partition_point(|(_, top)| top * scale <= scrolled + height + OVERSCAN);
-                    let (vis, total) =
-                        visible_rows(&state.entries, scale, scrolled, height, OVERSCAN);
-                    assert_eq!(total, ref_total);
-                    assert_eq!(vis, ref_rows[from..to]);
-                    assert!(
-                        vis.len() < 30,
-                        "visible_rows should stay bounded (got {} of {})",
-                        vis.len(),
-                        ref_rows.len()
-                    );
-                }
-            }
-            // Spot-check row_vertical_span and step_hit across document boundaries.
+            // Steps cross document boundaries.
             let last_key = keys[book_count - 1];
             let last_hit = search::RESULT_LIMIT - 1;
-            let (span_top, span_h, span_total) =
-                row_vertical_span(&state.entries, last_key, Some(last_hit)).unwrap();
-            let &(ref_last_row, ref_last_top) = ref_rows.last().unwrap();
-            assert_eq!(
-                ref_last_row,
-                AllRow::Hit {
-                    doc_idx: book_count - 1,
-                    hit_idx: last_hit,
-                }
-            );
-            assert_eq!(span_top, ref_last_top);
-            assert_eq!(span_h, HIT_ROW);
-            assert_eq!(span_total, ref_total);
             assert_eq!(
                 step_hit(&state.entries, Some((last_key, last_hit)), true),
                 Some((keys[0], 0))

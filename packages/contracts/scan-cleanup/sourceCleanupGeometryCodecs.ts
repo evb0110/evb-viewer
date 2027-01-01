@@ -15,7 +15,7 @@ export const SCAN_CLEANUP_PRINT_LANDMARK_KINDS = [
     'body-right',
     'head-center',
 ] as const satisfies readonly TScanCleanupPrintLandmarkKind[];
-export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION = 1;
+export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION = 2;
 export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_MAX_BYTES = 4096;
 export const SCAN_CLEANUP_OWNERSHIP_MAX_RIBBONS = 32;
 export const SCAN_CLEANUP_OWNERSHIP_MAX_KNOTS = 32;
@@ -24,7 +24,7 @@ export const SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS = 14_400;
 /** Native caps every reported landmark row count at this. */
 export const SCAN_CLEANUP_PRINT_LANDMARK_MAX_ROWS = 4096;
 
-const CUTTER_CERTIFICATIONS = ['kept', 'fold-collapsed', 'repaired'] as const satisfies readonly NonNullable<
+const CUTTER_CERTIFICATIONS = ['kept', 'repaired'] as const satisfies readonly NonNullable<
     IScanCleanupSourceCleanupGeometry['leafBoundaries']
 >['certification'][];
 /** Native's tolerance on certified leaf boundaries. */

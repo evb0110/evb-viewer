@@ -2283,8 +2283,8 @@ export default {
             other: 'Remover {count} marcadores selecionados',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Eliminar {count} marcador selecionado',
-            other: 'Eliminar {count} marcadores selecionados',
+            one: 'Remover {count} marcador selecionado',
+            other: 'Remover {count} marcadores selecionados',
         }),
         moved: 'Marcadores movidos',
         removed: 'Marcador removido',
@@ -2605,10 +2605,6 @@ export default {
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi transferida. Reinicie agora para instalar.',
-        successorDescription:
-            'Transfira o EVB Viewer. Recebe os seus documentos abertos, alterações não guardadas, quadros brancos e definições.',
-        successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
-        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Está atualizado',
         upToDateDescription: 'Já tem a versão mais recente ({version}).',
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
@@ -2683,8 +2679,6 @@ export default {
             'Entretanto foi publicada ou instalada outra versão, mas a sua versão atual continua a funcionar: procure atualizações novamente.',
         installDidNotStart:
             'A nova versão não arrancou, mas a sua versão atual continua a funcionar: reinicie o computador e depois procure atualizações novamente.',
-        copyKept:
-            'Uma mudança anterior para o EVB Viewer deixou uma cópia da aplicação em {path}. A sua versão atual continua a funcionar: mova essa cópia para outra pasta ou elimine-a e procure atualizações novamente.',
         installInterrupted:
             'Uma atualização anterior não foi concluída, mas a sua versão atual continua a funcionar: feche a aplicação, abra-a novamente e procure atualizações.',
         installRestartComputer:

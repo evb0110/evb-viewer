@@ -180,7 +180,7 @@ internal object UpdateDownloads {
             var finishDelay = 0L
             val result = try {
                 signal.throwIfCanceled()
-                check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1)
+                check(isSignedUpdateBuild())
                 val store = Ota.store(app)
                 fun openFeed(track: UpdateTrack) = ReleaseFeed(app, Ota.verifier, network, signal, ::progress, track)
                 val feed = channelFeed(request.selection.track, ::openFeed)

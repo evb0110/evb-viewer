@@ -16,6 +16,8 @@ fn take_choice_gate() -> Option<futures::channel::oneshot::Receiver<()>> {
 
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod step_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer};
 use crate::{
     field::Field,
@@ -487,8 +489,14 @@ impl Editor {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
     /// A page operation that failed: the document is as it was before it.
-    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
-        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    /// `file` is the one among several that could not be read.
+    pub(super) fn feedback_unchanged(
+        &mut self,
+        key: &'static str,
+        detail: Option<String>,
+        file: Option<String>,
+    ) {
+        self.feedback_notice(NoticeText::Unchanged(key, file), detail, false);
     }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
         self.feedback_refused(NoticeText::from_error(error, fallback), error);
@@ -964,7 +972,7 @@ impl Viewer {
         self.step_history(redo, None, cx);
     }
 
-    /// One Undo or Redo. Only a reader step takes the view to what changed.
+    /// One Undo or Redo. The view stays where it is.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
@@ -993,7 +1001,6 @@ impl Viewer {
             (shared.has_open_note(), shared.has_open_picture())
         });
         use crate::pilot_edit::Step;
-        let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
                 if !self.commit_edits(edits, cx) {
@@ -1008,10 +1015,6 @@ impl Viewer {
                     self.drop_missing(&edits);
                 }
                 self.stepped(redo, cx);
-                if !by_agent {
-                    self.tab.changed_places = Some((self.shown_generation(), places));
-                    self.show_changed_places(cx);
-                }
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, cx),
@@ -1048,13 +1051,7 @@ impl Viewer {
                 }
                 match result {
                     Ok(()) => {
-                        let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if !by_agent {
-                                // This view reads the new bytes first.
-                                viewer.tab.changed_places =
-                                    Some((generation, edits.stepped_places()));
-                            }
                             viewer.rested = false;
                             if !viewer.note_waits_for_pages(cx) {
                                 viewer.drop_missing(&edits);
@@ -3148,14 +3145,24 @@ impl Viewer {
 /// The Save As to `path`, which the chooser gave when it `closed`, with the version there that it replaces. A drive
 /// that delivers has as long as it needs. A check that does not finish in time refuses the choice, so the tab can close.
 fn look_at_choice(
-    path: std::path::PathBuf,
+    mut path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
     own: std::path::PathBuf,
     closed: std::time::SystemTime,
 ) -> Result<Option<SaveIntent>, Error> {
     use crate::store::reach;
+    let ending = |path: &std::path::Path| {
+        let ending = path.extension()?.to_str()?.trim_end().to_lowercase();
+        matches!(ending.as_str(), "pdf" | "djvu" | "djv").then_some(ending)
+    };
     let asked = path.clone();
     let look = move || {
+        // A file that is there was chosen as it is, such as the picture this document was made from.
+        let completed = ending(&path).is_none() && matches!(path.try_exists(), Ok(false));
+        if completed {
+            let own = ending(&own).unwrap_or_else(|| "pdf".into());
+            path.as_mut_os_string().push(format!(".{own}"));
+        }
         let version = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
@@ -3165,9 +3172,10 @@ fn look_at_choice(
         // Asks the drive once more, so not on the window thread.
         let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
         // The question of the system was not about this file, so the chooser asks again.
-        if fact.is_some() && witness::came_since(&path, closed) {
+        if fact.is_some() && (completed || witness::came_since(&path, closed)) {
             let mut error = Error::new("conflict", crate::store::replace::changed());
-            error.user_reason = (own != path).then_some(crate::engine::UserReason::OutputNameTaken);
+            error.user_reason =
+                (completed || own != path).then_some(crate::engine::UserReason::OutputNameTaken);
             return Err(error);
         }
         Ok(Some(SaveIntent::SaveAs { path, fact }))

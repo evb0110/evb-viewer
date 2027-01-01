@@ -4,10 +4,14 @@ import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import type { IPdfSemanticAnchor, IPdfViewportGeometry } from '@app/modules/document-viewer/public';
 import type { IDocumentNavigationRequest, TDocumentNavigationTarget } from '@app/modules/document-viewer/public/navigation';
 import {
+    assembleTextLayerSearchText,
     createTextLayerRangesForSearchMatch,
-    createTextLayerRangesForSearchOccurrence,
-    createTextLayerRangesForUniqueLiteralSearchTarget,
+    createTextLayerRangesForSearchMatchFromIndex,
+    getCachedTextLayerIndex,
+    type ITextLayerSearchMatchRanges,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import { resolveSearchTargetRangeInAssembledLayer } from '@app/modules/pdf-viewer/engine/search/buildVisualMatchesWithCurrent';
+import { isAbortError } from '@contracts/isAbortError';
 import { normalizeSearchText } from '@pdf-core';
 import { resolveBookmarkDestinationTarget } from '@app/utils/pdfOutlineHelpers';
 
@@ -193,10 +197,11 @@ export function resolvePdfNavigationAnchor(
     };
 }
 
-export function resolveTextAnchorRect(
+export async function resolveTextAnchorRect(
     container: HTMLElement,
     target: Extract<TDocumentNavigationTarget, { kind: 'text-anchor' }>,
-): IAnnotationMarkerRect | null {
+    signal?: AbortSignal,
+): Promise<IAnnotationMarkerRect | null> {
     const page = container.querySelector<HTMLElement>(`.page_container[data-page="${target.page}"]`);
     const textLayer = page?.querySelector<HTMLElement>('.text-layer');
     if (!page || !textLayer) {
@@ -205,28 +210,34 @@ export function resolveTextAnchorRect(
     const spans = Array.from(textLayer.querySelectorAll<HTMLElement>('span'));
     if (target.searchRange) {
         const matchCase = target.searchOptions?.matchCase ?? false;
-        const pageLocalMatch =
-            !target.searchOptions?.useRegex &&
-            Number.isSafeInteger(target.pageMatchIndex) &&
-            Number.isSafeInteger(target.expectedPageMatchCount)
-                ? createTextLayerRangesForSearchOccurrence(textLayer, target)
-                : null;
         const exactMatch = createTextLayerRangesForSearchMatch(textLayer, target.searchRange);
-        const match =
-            pageLocalMatch && matchedTextMatchesSearchTarget(pageLocalMatch.matchedText, target.text, matchCase)
-                ? pageLocalMatch
-                : exactMatch && matchedTextMatchesSearchTarget(exactMatch.matchedText, target.text, matchCase)
-                  ? exactMatch
-                  : target.searchOptions?.useRegex
-                    ? createTextLayerRangesForUniqueLiteralSearchTarget(textLayer, {
-                          text: target.text,
-                          prefix: target.prefix,
-                          suffix: target.suffix,
-                          matchCase,
-                      })
-                    : !Number.isSafeInteger(target.expectedPageMatchCount)
-                      ? createTextLayerRangesForSearchOccurrence(textLayer, target)
-                      : null;
+        const exactValid = exactMatch && matchedTextMatchesSearchTarget(exactMatch.matchedText, target.text, matchCase) ? exactMatch : null;
+        const canReconcileInWorker = Boolean(target.searchQuery || Number.isSafeInteger(target.pageMatchIndex));
+        // A multi-hit page's canonical range may drift onto an earlier identical hit;
+        // reconcile through the worker match owner whenever duplicates are possible or exact mapping misses.
+        const preferWorker =
+            canReconcileInWorker &&
+            (!exactValid ||
+                (Number.isSafeInteger(target.pageMatchIndex) &&
+                    (target.expectedPageMatchCount === undefined || target.expectedPageMatchCount > 1)));
+        let match: ITextLayerSearchMatchRanges | null = preferWorker ? null : exactValid;
+        if (preferWorker) {
+            try {
+                const index = getCachedTextLayerIndex(textLayer);
+                const reconciled = await resolveSearchTargetRangeInAssembledLayer(assembleTextLayerSearchText(index), target, signal);
+                const candidate = reconciled
+                    ? createTextLayerRangesForSearchMatchFromIndex(index, reconciled.assembled, reconciled.range)
+                    : null;
+                if (candidate && matchedTextMatchesSearchTarget(candidate.matchedText, target.text, matchCase)) {
+                    match = candidate;
+                }
+            } catch (error) {
+                if (isAbortError(error)) {
+                    throw error;
+                }
+            }
+            match ??= exactValid;
+        }
         const rect = match ? collectRangesClientRectBox(match.ranges, container) : null;
         if (rect && (rect.width > 0 || rect.height > 0)) {
             const pageRect = page.getBoundingClientRect();

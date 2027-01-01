@@ -294,4 +294,44 @@ describe('createAnnotationOverlayRuntime', () => {
             bottom: 788,
         });
     });
+
+    it('clamps edge-anchored note connectors to the same 1%..99% bounds as the note anchor indicator', async () => {
+        const harness = setupViewportHarness(1);
+        harness.pageRects.set(1, new DOMRect(100, 50, 600, 800));
+        const notePosition = { x: 400, y: 200, width: 220, height: 140 };
+        const edgeNote = createNoteEntry({
+            annotationId: 'note-edge',
+            pageIndex: 0,
+            pageNumber: 1,
+            markerRect: { left: 0, top: 0, width: 0.002, height: 0.002 },
+            isMinimized: false,
+        });
+        const clampedNote = createNoteEntry({
+            annotationId: 'note-clamped',
+            pageIndex: 0,
+            pageNumber: 1,
+            markerRect: { left: 0.008, top: 0.01, width: 0.002, height: 0.002 },
+            isMinimized: false,
+        });
+        harness.positions.value = {
+            'note-edge': notePosition,
+            'note-clamped': notePosition,
+        };
+        harness.notes.push(edgeNote, clampedNote);
+        await nextTick();
+        await flushAnimationFrames();
+        await nextTick();
+
+        const edgeStyle = harness.runtime.getMinimizedIndicatorStyle(edgeNote);
+        const clampedStyle = harness.runtime.getMinimizedIndicatorStyle(clampedNote);
+        expect(edgeStyle.left).toBe('1%');
+        expect(edgeStyle.top).toBe('1%');
+        expect(edgeStyle.left).toBe(clampedStyle.left);
+        expect(edgeStyle.top).toBe(clampedStyle.top);
+
+        const edgeLine = harness.runtime.connectorLines.value.find((line) => line.annotationId === 'note-edge');
+        const clampedLine = harness.runtime.connectorLines.value.find((line) => line.annotationId === 'note-clamped');
+        expect(edgeLine).toBeDefined();
+        expect(edgeLine?.path).toBe(clampedLine?.path);
+    });
 });

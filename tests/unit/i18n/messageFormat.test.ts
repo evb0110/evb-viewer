@@ -1,4 +1,4 @@
-import { formatTranslationLeaf, getNestedTranslationLeaf, plural } from '@i18n-core';
+import { formatTranslationLeaf, getNestedTranslationLeaf, isSupportedLocale, plural, resolveLocale } from '@i18n-core';
 import { LOCALE_MESSAGES, type TTranslateFn } from '@i18n-app';
 import { formatBytes } from '@app/utils/formatters';
 import { describe, expect, it } from 'vitest';
@@ -95,6 +95,13 @@ describe('message formatting', () => {
         expect(getNestedTranslationLeaf(messages, 'nested.hit')).toBe('Hello');
         expect(getNestedTranslationLeaf(messages, 'nested.missing')).toBeNull();
         expect(getNestedTranslationLeaf(messages, 'nested.object')).toBeNull();
+    });
+
+    it('normalizes underscore locale tags like pt_BR identically to BCP-47 hyphen tags', () => {
+        expect(isSupportedLocale('pt_BR')).toBe(true);
+        expect(resolveLocale('pt_BR')).toBe('pt-BR');
+        expect(resolveLocale('ru_RU')).toBe('ru');
+        expect(resolveLocale('en_US')).toBe('en');
     });
 });
 

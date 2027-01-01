@@ -407,6 +407,11 @@ function pasteImageFromClipboard() {
         0 0 0 3px var(--app-text);
 }
 
+.annotation-context-menu-color-button:focus-visible {
+    outline: 2px solid var(--app-toolbar-focus-ring);
+    outline-offset: 2px;
+}
+
 @media (pointer: coarse) {
     .annotation-context-menu-color-swatches {
         --app-annotation-context-swatch-size: var(--app-space-16xl);

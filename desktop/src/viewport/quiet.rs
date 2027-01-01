@@ -301,6 +301,7 @@ mod tests {
             if dy != 0.0 {
                 wheel(viewer, dy, cx);
             }
+            viewer.glide(cx);
             next(viewer, cx)
         })
     }
@@ -725,6 +726,7 @@ mod tests {
                         wheel(viewer, dy, cx);
                         cx.notify();
                     });
+                    window.simulate_next_frame(cx);
                     window.draw(cx).clear(cx);
                 });
                 let (shown, page, quiet) = cx.read(|cx| {

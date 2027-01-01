@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
+    self, HandoffManifest, HelperHandle, Image, Journal, MacVerifier, Placed, Recovery,
 };
 
 pub(super) struct Mac {
@@ -100,8 +100,7 @@ impl Installer for Mac {
     }
 
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
-        let place = macos::image_place(self.verifier.installed())?;
-        Some(Arc::new(successor::ByHand(place)))
+        Some(Arc::new(ByHand(Image::of(self.verifier.installed())?)))
     }
 
     fn has_own_copy(&self) -> bool {
@@ -121,13 +120,13 @@ impl Installer for Mac {
     }
 
     /// Both copies share the profile, so the other one starts after the quit.
-    fn start(&self, app: &Path, tag: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, tag: &ReleaseTag) -> Release {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
         let tag = tag.clone();
-        Ok(Box::new(move || {
+        Box::new(move || {
             macos::open_copy(&app, &running, &tag)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
-        }))
+        })
     }
 
     fn running(&self) -> bool {
@@ -253,5 +252,33 @@ impl Installer for Mac {
             }
             Ok(())
         }))
+    }
+}
+
+/// Opens the verified release after the quit, for a person to install. Its end
+/// is seen only when the new version starts.
+struct ByHand(Image);
+
+impl Installer for ByHand {
+    fn dir(&self) -> &Path {
+        self.0.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &self.0
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        _: CheckRequest<'_>,
+        _: &PublisherPolicy,
+        _: &Attempt,
+    ) -> Result<Release, Blocked> {
+        self.0.open(stage)
     }
 }
