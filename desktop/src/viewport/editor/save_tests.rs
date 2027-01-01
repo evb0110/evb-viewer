@@ -428,6 +428,7 @@ fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| view.update(cx, leave_open_edit));
     for (code, suffix) in [
         ("conflict", "originalChanged"),
+        ("original-missing", "originalUnreadable"),
         ("file-busy", "fileBusy"),
         ("file-read-only", "fileReadOnly"),
         ("permission-denied", "permissionDenied"),
