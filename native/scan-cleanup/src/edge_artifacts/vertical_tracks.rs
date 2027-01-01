@@ -31,6 +31,8 @@ const APPENDAGE_CORE_TOLERANCE: u8 = 24;
 const BINDING_CORRIDOR_MM: f64 = 8.0;
 const BINDING_CORRIDOR_FRACTION: f64 = 0.035;
 const OUTER_CORRIDOR_MM: f64 = 8.0;
+/// How far a leaning outer strip is followed past its corridor.
+const OUTER_LEAN_MM: f64 = 4.0;
 /// A solid bilevel binding band, or a bundle of parallel leaf-edge strokes,
 /// runs past the 3 mm starting value along its whole height; 5 mm keeps outer
 /// edge bundles one track, while a certified book-binding gutter shadow can
@@ -1406,10 +1408,15 @@ fn link_tracks(
     let max_gap = scale.px(MAX_GAP_MM);
     let residual = scale.mm(LINK_RESIDUAL_MM);
     let keep_floor = scale.px(MIN_RIBBON_MM);
+    let lean = match kind {
+        TrackKind::Binding => 0,
+        TrackKind::OuterLeft | TrackKind::OuterRight => scale.px(OUTER_LEAN_MM),
+    };
+    let (from, to) = (start.saturating_sub(lean), (end + lean).min(ink.width()));
     let mut active: Vec<Track> = Vec::new();
     let mut finished: Vec<Track> = Vec::new();
     for y in 0..ink.height() {
-        let runs = narrow_runs(ink, y, start, end, max_run);
+        let runs = narrow_runs(ink, y, from, to, max_run);
         let (live, done): (Vec<Track>, Vec<Track>) = active
             .into_iter()
             .partition(|track| y - track.bottom() <= max_gap);
@@ -1456,6 +1463,13 @@ fn link_tracks(
             .into_iter()
             .filter(|track| track.span() >= keep_floor),
     );
+    let corridor = start as f64..end as f64;
+    finished.retain(|track| {
+        track
+            .runs
+            .iter()
+            .any(|run| corridor.contains(&run.center()))
+    });
     for track in &mut finished {
         track.segments = vec![(track.top(), track.bottom())];
     }
