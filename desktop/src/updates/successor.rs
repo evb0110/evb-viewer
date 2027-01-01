@@ -94,10 +94,6 @@ impl Installer for ByHand {
         false
     }
 
-    fn read(&self, _: &ReleaseTag) -> Result<Settled, String> {
-        Ok(Settled::default())
-    }
-
     fn occupied(&self) -> Result<bool, String> {
         self.0.occupied()
     }

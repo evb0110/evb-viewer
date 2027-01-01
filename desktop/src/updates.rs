@@ -360,7 +360,9 @@ trait Installer: Send + Sync {
     }
     /// Settles an earlier handoff, but never counts this start as successful. Its
     /// result stays until it is applied.
-    fn read(&self, running: &ReleaseTag) -> Result<Settled, String>;
+    fn read(&self, _running: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled::default())
+    }
     /// Whether a setup that this app did not start is at work on it. Nothing is
     /// staged or handed over beside it.
     fn setup_runs(&self) -> bool {

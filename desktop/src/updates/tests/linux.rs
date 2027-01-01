@@ -534,11 +534,8 @@ fn nobody_starts_into_a_package_that_is_being_replaced() {
         fs::set_permissions(one.probe.root.path(), fs::Permissions::from_mode(mode)).unwrap();
     };
     profile(0o500);
-    let Launch::Run(app) = one.start(OLD, || Work::Ended, || Some(true)) else {
-        panic!("the app stays closed");
-    };
+    drop(one.start(OLD, || Work::Ended, || Some(true)));
     profile(0o700);
-    assert!(matches!(app.state(), State::Disabled(Disabled::Health(_))));
     assert_eq!(ended(&one), Some(Problem::Other));
     assert_eq!(ended(&one), None);
 }

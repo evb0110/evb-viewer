@@ -433,14 +433,13 @@ impl Installer for Linux {
             problem,
             detail: detail.into(),
         };
-        let incomplete = || refused(Problem::Incomplete, INCOMPLETE);
         if !waits && !traces {
             if self.packaged
                 && (self.complete)() == Some(false)
                 && matches!(self.package_manager_idle(), Ok(true))
             {
                 return Ok(Settled::kept(
-                    PreviousHandoff::Linux(incomplete()),
+                    PreviousHandoff::Linux(refused(Problem::Incomplete, INCOMPLETE)),
                     Some(running.clone()),
                 ));
             }
@@ -462,7 +461,7 @@ impl Installer for Linux {
             )
         } else {
             match ((self.complete)(), reply) {
-                (Some(false), _) => incomplete(),
+                (Some(false), _) => refused(Problem::Incomplete, INCOMPLETE),
                 // It is in place whatever answer got lost, or a newer one came
                 // another way since.
                 (Some(true), Some(_)) if tag.as_ref().is_some_and(|tag| tag <= running) => {
