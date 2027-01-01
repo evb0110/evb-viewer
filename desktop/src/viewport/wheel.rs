@@ -488,7 +488,7 @@ pub(super) fn pinch_factor(delta: f32) -> Option<f64> {
 impl super::Viewer {
     pub(super) fn hear(&mut self, event: &ScrollEvent, cx: &mut gpui::Context<Self>) {
         if place(event, 0, cx.background_executor().now()).is_some() {
-            self.on_wheel(event, cx);
+            self.on_wheel(event, None, cx);
         }
     }
 }

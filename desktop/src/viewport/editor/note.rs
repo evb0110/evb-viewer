@@ -356,6 +356,7 @@ impl Viewer {
     pub(in crate::viewport) fn note_tooltip_hover(
         &mut self,
         position: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.capture.active()
@@ -386,7 +387,7 @@ impl Viewer {
         if self.editor.note_tooltip.suppressed.as_deref() != Some(id.as_str()) {
             self.editor.note_tooltip.suppressed = None;
         }
-        ui::arm_tooltips(cx);
+        ui::WindowOverlays::arm_tooltips(window, cx);
         if self.editor.note_tooltip.suppressed.as_deref() == Some(id.as_str())
             || self.note_is_open(&id)
         {
@@ -394,14 +395,14 @@ impl Viewer {
             return;
         }
         let target = id.clone();
-        self.editor.note_tooltip.delay = Some(cx.spawn(async move |viewer, cx| {
+        self.editor.note_tooltip.delay = Some(cx.spawn_in(window, async move |viewer, cx| {
             cx.background_executor().timer(ui::TOOLTIP_DELAY).await;
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
                 if viewer.editor.note_tooltip.hovered.as_deref() != Some(target.as_str())
                     || viewer.editor.note_tooltip.suppressed.as_deref() == Some(target.as_str())
                     || viewer.note_is_open(&target)
-                    || ui::is_dismissed(cx)
-                    || ui::menu::any_open(cx)
+                    || ui::WindowOverlays::tooltips_dismissed(window, cx)
+                    || ui::WindowOverlays::menu_open(window, cx)
                 {
                     return;
                 }
@@ -427,29 +428,39 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(in crate::viewport) fn suppress_note_tooltip(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn suppress_note_tooltip(
+        &mut self,
+        id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editor.note_tooltip.suppressed = Some(id.to_owned());
         self.editor.note_tooltip.shown = None;
         self.editor.note_tooltip.keyboard_focused = None;
         self.editor.note_tooltip.delay = None;
-        ui::dismiss_active_tooltips(cx);
+        ui::WindowOverlays::dismiss_tooltips(window, cx);
         cx.notify();
     }
 
-    pub(in crate::viewport) fn dismiss_note_tooltip(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn dismiss_note_tooltip(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editor.note_tooltip.dismiss_on_viewport_change();
-        ui::dismiss_active_tooltips(cx);
+        ui::WindowOverlays::dismiss_tooltips(window, cx);
     }
 
     pub(in crate::viewport) fn focus_note_marker_keyboard(
         &mut self,
         id: String,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         self.editor.note_tooltip.delay = None;
         self.editor.note_tooltip.shown = None;
         self.editor.note_tooltip.suppressed = None;
-        ui::arm_tooltips(cx);
+        ui::WindowOverlays::arm_tooltips(window, cx);
         self.editor.note_tooltip.keyboard_focused = Some(id);
         cx.notify();
     }
@@ -471,7 +482,10 @@ impl Viewer {
             .as_deref()
             .filter(|_| self.focus.is_focused(window))
             .or(self.editor.note_tooltip.shown.as_deref())?;
-        if self.note_is_open(id) || ui::is_dismissed(cx) || ui::menu::any_open(cx) {
+        if self.note_is_open(id)
+            || ui::WindowOverlays::tooltips_dismissed(window, cx)
+            || ui::WindowOverlays::menu_open(window, cx)
+        {
             return None;
         }
         let doc = self.document.as_ref()?;
