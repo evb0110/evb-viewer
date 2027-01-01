@@ -1586,6 +1586,7 @@ impl Viewer {
                             .id("ocr-doubtful-pages")
                             .flex()
                             .flex_wrap()
+                            .gap(pad(tokens::SPACE_XS))
                             .items_center()
                             .justify_center()
                             .w_full()
@@ -1595,7 +1596,7 @@ impl Viewer {
                             .children(doubtful.into_iter().take(DOUBTFUL_SHOWN).map(|page| {
                                 let act = Act::GoTo(page);
                                 let number = strings.format_uint(u64::from(page));
-                                ui::Button::quiet(act.id(), number.clone(), theme, scale)
+                                ui::Button::outline(act.id(), number.clone(), theme, scale)
                                     .small()
                                     .navigates()
                                     .hosted(active_target == Some(act))
