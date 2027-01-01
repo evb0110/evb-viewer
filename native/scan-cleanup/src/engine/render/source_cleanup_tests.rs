@@ -127,8 +127,8 @@ fn sealed_boundaries_replay_without_remeasurement() {
         grid_width_px: WIDTH as u32,
         grid_height_px: HEIGHT as u32,
         leaf_boundaries: Some(CertifiedLeafBoundaries {
-            left_end_x_normalized: 686.0 / WIDTH as f64,
-            right_start_x_normalized: 714.0 / WIDTH as f64,
+            left_end_x_normalized: 700.0 / WIDTH as f64,
+            right_start_x_normalized: 700.0 / WIDTH as f64,
             certification: CutterCertification::Kept,
         }),
         vertical_ownership: Vec::new(),
@@ -140,8 +140,8 @@ fn sealed_boundaries_replay_without_remeasurement() {
         .iter()
         .map(|output| output.source_region)
         .collect();
-    assert_eq!(regions[0].width, 686.0);
-    assert_eq!(regions[1].x, 714.0);
+    assert_eq!(regions[0].width, 700.0);
+    assert_eq!(regions[1].x, 700.0);
     // The record's empty ownership is a verdict: nothing is owned.
     assert!(result
         .source_cleanup_geometry

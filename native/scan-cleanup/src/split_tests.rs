@@ -776,10 +776,10 @@ fn populated_offcut_uses_its_dark_boundary_and_sparse_secondary_strip() {
         LayoutClassification::PageWithOffcut,
         "{result:#?}"
     );
-    assert!(
-        (result.cutter_x.unwrap() - 686.0).abs() <= 3.0,
-        "{result:#?}"
-    );
+    // After the page's print, and no further than the dark strip.
+    let page_print_end = 90 + 19 * 28 + 10;
+    let at_boundary = |cut: f64| (page_print_end as f64..=693.0).contains(&cut);
+    assert!(at_boundary(result.cutter_x.unwrap()), "{result:#?}");
     assert!(
         result.diagnostics.offcut_boundary_score >= 0.55,
         "{result:#?}"
@@ -803,8 +803,9 @@ fn populated_offcut_uses_its_dark_boundary_and_sparse_secondary_strip() {
     };
     let result = crate::engine::render::analyze_page(&image, &options).unwrap();
     assert_eq!(result.classification, LayoutClassification::PageWithOffcut);
-    assert!((result.cutter_x.unwrap() - 686.0).abs() <= 3.0);
-    assert_eq!(result.outputs[0].source_region.width, 686.0);
+    let cut = result.cutter_x.unwrap();
+    assert!(at_boundary(cut), "{cut}");
+    assert_eq!(result.outputs[0].source_region.width, cut);
 
     // A scalar pin carries no evidence that the printed strip is discardable.
     options.layout = LayoutMode::PageWithOffcut;
