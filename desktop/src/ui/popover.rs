@@ -108,7 +108,7 @@ impl Popover {
                     }
                     // Keep the popover open while a child popup (e.g. a menu opened
                     // from inside this popover) holds focus above it.
-                    if this.overlay.as_ref().is_some_and(|h| h.has_popup_above(cx)) {
+                    if this.overlay.as_ref().is_some_and(|h| h.has_popup_above()) {
                         return;
                     }
                     // Let a pointer click on the trigger toggle via its own click handler
@@ -336,7 +336,16 @@ impl RenderOnce for PopoverElement {
                     if dismiss_bounds.get().contains(&event.position) {
                         return;
                     }
-                    dismiss_entity.update(cx, |this, cx| this.close(false, window, cx));
+                    dismiss_entity.update(cx, |this, cx| {
+                        if this
+                            .overlay
+                            .as_ref()
+                            .is_some_and(|h| h.popup_above_contains(event.position))
+                        {
+                            return;
+                        }
+                        this.close(false, window, cx);
+                    });
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key.as_str() == "escape" {
@@ -679,7 +688,29 @@ mod tests {
             "opening nested Select inside Popover must keep Popover open"
         );
 
-        // Escape closes Select first while Popover stays open.
+        // Clicking an option inside the nested Select picks it and keeps the Popover open.
+        let listbox = cx.debug_bounds("select-listbox").unwrap();
+        let second_option = point(listbox.center().x, listbox.bottom() - px(10.));
+        cx.simulate_click(second_option, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()));
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.nested.read(cx).selected().copied()),
+            Some(2)
+        );
+        assert!(
+            view.read_with(&cx, |h, cx| h.first.read(cx).is_open()),
+            "choosing an option in a nested Select must keep its Popover open"
+        );
+        // Mouse click must not leave a keyboard focus ring on the Select trigger.
+        assert!(cx.update(|window, _| !window.last_input_was_keyboard()));
+
+        // Reopen nested Select and press Escape: closes Select first while Popover stays open.
+        cx.simulate_click(nested_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

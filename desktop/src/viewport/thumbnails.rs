@@ -8,8 +8,7 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
-    stretched::StretchedPictures,
+    Placed, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -355,50 +354,6 @@ struct DropTarget {
     bar: Bounds<Pixels>,
 }
 
-/// Cached page-to-section lookup matching Stable's `createDocumentSectionLookup`.
-/// As in the outline tree, the last bookmark in document order wins ties at a page,
-/// and pages before the first bookmark destination have no section.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct SectionIndex {
-    entries: Vec<(usize, String)>,
-}
-
-impl SectionIndex {
-    pub(super) fn from_outline(items: &[serde_json::Value]) -> Self {
-        use std::collections::BTreeMap;
-
-        fn walk(items: &[serde_json::Value], titles: &mut BTreeMap<usize, String>) {
-            for item in items {
-                if let Some(page_index) = item["pageIndex"].as_u64() {
-                    let page = page_index as usize + 1;
-                    if let Some(raw) = item["title"].as_str() {
-                        let title = raw.trim();
-                        if !title.is_empty() {
-                            titles.insert(page, title.to_owned());
-                        }
-                    }
-                }
-                if let Some(children) = item["items"].as_array() {
-                    walk(children, titles);
-                }
-            }
-        }
-
-        let mut titles = BTreeMap::new();
-        walk(items, &mut titles);
-        Self {
-            entries: titles.into_iter().collect(),
-        }
-    }
-
-    pub(super) fn title_for_page(&self, page: usize) -> Option<&str> {
-        let pos = self.entries.partition_point(|(start, _)| *start <= page);
-        pos.checked_sub(1)
-            .and_then(|idx| self.entries.get(idx))
-            .map(|(_, title)| title.as_str())
-    }
-}
-
 impl StretchedPictures<TileKey> {
     pub(super) fn fade_rows<'a>(
         &mut self,
@@ -473,7 +428,7 @@ pub(super) struct Rail {
     wanted_overscan: Vec<TileKey>,
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
-    pub(super) selection: Selection,
+    pub(super) selection: ui::Selection<usize>,
     /// Uniform single-column row geometry (R07.5): one sampled aspect ratio sets the
     /// card size for every page in O(1).
     layout_key: Option<RailLayoutKey>,
@@ -501,8 +456,6 @@ pub(super) struct Rail {
     blank_rows: usize,
     /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
     reveal: ThumbnailReveal,
-    /// Cached `(document_id, edits_generation)` and section index for thumbnail cards.
-    section_cache: Option<((u64, u64), SectionIndex)>,
 }
 
 impl Rail {
@@ -599,7 +552,7 @@ impl Rail {
 
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
     fn settle_footer(&mut self, height: f32, full_height: f64, previous: Option<f32>) {
-        let bar = !self.selection.pages.is_empty();
+        let bar = !self.selection.is_empty();
         let ticked = self.ticked.take();
         if bar == self.bar_shown {
             if previous.is_some_and(|previous| previous != height) {
@@ -1321,7 +1274,7 @@ impl Viewer {
         }
         // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
         if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
-            self.rail.selection.select_all(count);
+            pages::select(&mut self.rail.selection, 1..=count);
             self.rail.ticked = Some(self.page);
             self.rested = false;
             cx.notify();
@@ -1330,7 +1283,7 @@ impl Viewer {
         }
         if key == "escape"
             && !m.modified()
-            && (self.rail.drag.row().is_some() || !self.rail.selection.pages.is_empty())
+            && (self.rail.drag.row().is_some() || !self.rail.selection.is_empty())
         {
             if self.rail.finish_reorder().is_none() {
                 self.rail.selection.clear();
@@ -1364,7 +1317,7 @@ impl Viewer {
             Some(First) => 1,
             Some(Last) => count,
             Some(Extend(forward)) => {
-                let end = self.rail.selection.extend(page, forward, count);
+                let end = pages::extend(&mut self.rail.selection, page, forward, count);
                 self.rail.ticked = Some(end);
                 self.rested = false;
                 self.sidebar_jump(end, cx);
@@ -1381,7 +1334,7 @@ impl Viewer {
             }
             None => return,
         };
-        self.rail.selection.move_cursor(target);
+        self.rail.selection.move_to(Some(target));
         self.sidebar_jump(target, cx);
         cx.stop_propagation();
     }
@@ -1424,7 +1377,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected_count = self.rail.selection.pages.len();
+        let selected_count = self.rail.selection.len();
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let selected_label = strings.count("pageOps.pagesSelected", selected_count);
@@ -1565,48 +1518,6 @@ impl Viewer {
         )
     }
 
-    /// Synchronizes the cached section-name index against the active document's outline.
-    pub(super) fn sync_rail_sections(&mut self) {
-        let Some(document) = &self.document else {
-            self.rail.section_cache = None;
-            return;
-        };
-        let (key, items): ((u64, u64), Option<&[serde_json::Value]>) = match &document.source {
-            Source::Djvu(view) => ((document.id, 0), view.outline.as_deref().map(Vec::as_slice)),
-            Source::Pdf(_) => {
-                let Some(edits) = document.edits.as_ref() else {
-                    self.rail.section_cache = None;
-                    return;
-                };
-                (
-                    (document.id, edits.generation()),
-                    edits.metadata().bookmarks.as_deref(),
-                )
-            }
-        };
-        let Some(items) = items else {
-            self.rail.section_cache = None;
-            return;
-        };
-        if self
-            .rail
-            .section_cache
-            .as_ref()
-            .is_some_and(|(cached_key, _)| *cached_key == key)
-        {
-            return;
-        }
-        self.rail.section_cache = Some((key, SectionIndex::from_outline(items)));
-    }
-
-    /// The nearest preceding outline section name for a 1-based page number.
-    pub(super) fn rail_section_title(&self, page: usize) -> Option<&str> {
-        self.rail
-            .section_cache
-            .as_ref()
-            .and_then(|(_, index)| index.title_for_page(page))
-    }
-
     /// The 1-based configured opening page of the open PDF document, if any.
     pub(super) fn rail_opening_page(&self) -> Option<usize> {
         let document = self.document.as_ref()?;
@@ -1649,7 +1560,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         // Files dropped, let go of or carried out of the window end without another move.
         self.rail.files_over = self.rail.files_over.filter(|_| cx.has_active_drag());
-        self.sync_rail_sections();
+        self.prepare_chapter(cx);
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
         let count = self.pages().len();
@@ -1680,7 +1591,7 @@ impl Viewer {
             .rail
             .drag
             .row()
-            .map(|page| (*page, self.rail.selection.pages.contains(page)));
+            .map(|page| (*page, self.rail.selection.contains(page)));
         let dragged = move |page, selected| {
             drag.is_some_and(|(source, group)| source == page || (group && selected))
         };
@@ -1694,7 +1605,7 @@ impl Viewer {
                 return Vec::new();
             };
             let layout = viewer.rail.layout;
-            let any_selected = !viewer.rail.selection.pages.is_empty();
+            let any_selected = !viewer.rail.selection.is_empty();
             let rail_focused = row_focus.is_focused(window);
             viewer
                 .rail
@@ -1702,7 +1613,7 @@ impl Viewer {
                 .iter()
                 .map(|item| {
                     let page = item.page;
-                    let is_selected = viewer.rail.selection.pages.contains(&page);
+                    let is_selected = viewer.rail.selection.contains(&page);
                     let is_current = page == viewer.page;
                     let is_opening = opening_page == Some(page);
                     let printed_label = document
@@ -1717,7 +1628,7 @@ impl Viewer {
                     let printed_detail = printed_label
                         .as_deref()
                         .map(|printed| page_label_tpl.replace("{label}", printed));
-                    let section_detail = viewer.rail_section_title(page);
+                    let section_detail = viewer.chapter_title(page);
                     let accessible_page = format!("{page_word} {page}");
                     let name = match &printed_detail {
                         Some(detail) => format!("{accessible_page}, {detail}"),
@@ -1729,9 +1640,6 @@ impl Viewer {
                     }
                     if is_opening {
                         desc_parts.push(opening_badge_label.as_str());
-                    }
-                    if is_selected {
-                        desc_parts.push(selected_word.as_str());
                     }
                     let description = desc_parts.join(", ");
                     let label_tooltip = match (printed_detail, section_detail) {
@@ -1759,7 +1667,12 @@ impl Viewer {
                         .id(("thumbnail", page))
                         .role(Role::ListItem)
                         .aria_label(name)
-                        .aria_selected(is_current)
+                        // What the page commands act on: the ticked pages, else the current one.
+                        .aria_selected(if any_selected {
+                            is_selected
+                        } else {
+                            is_current
+                        })
                         // AccessKit counts positions from 0 and reads the
                         // size from the list.
                         .aria_position_in_set(page - 1)
@@ -1814,7 +1727,7 @@ impl Viewer {
                                 return;
                             }
                             let modifiers = event.modifiers();
-                            viewer.rail.selection.click(page, modifiers);
+                            pages::click(&mut viewer.rail.selection, page, viewer.page, modifiers);
                             viewer.rail.ticked = Some(page);
                             // The selection shows: the next settled frame is a new rest.
                             viewer.rested = false;
@@ -2233,52 +2146,21 @@ impl Viewer {
                             spread_radius: px(0.0),
                             inset: false,
                         }];
-                        let row_radius = Corners::all(px(crate::ui::tokens::CONTROL_RADIUS));
                         let thumb_radius = Corners::all(px(2.0));
                         for item in &viewer.rail.items {
                             if !item.visible {
                                 continue;
                             }
                             let is_current = item.page == viewer.page;
-                            let is_selected = viewer.rail.selection.pages.contains(&item.page);
+                            let is_selected = viewer.rail.selection.contains(&item.page);
                             let hovered =
                                 viewer.rail.hovered == Some(item.page) && dropping.is_none();
-                            // Current page carries the soft "on" fill; selected pages carry a
-                            // crisp primary outline + checked box so both states stay distinct.
-                            theme.bar.paint(
-                                item.row_bounds,
-                                row_radius,
-                                is_current.into(),
-                                hovered,
-                                window,
-                            );
-                            if is_selected {
-                                // In high-contrast themes `theme.bar.paint` draws a 1 px solid
-                                // primary border on `row_bounds` for the current page, so selected
-                                // pages draw an inset 2 px dashed outline that stays distinct even
-                                // when a page is both current and selected.
-                                let (outline_bounds, outline_radius, border_style) =
-                                    if crate::ui::contrast::active() {
-                                        (
-                                            item.row_bounds.inset(px(2.0)),
-                                            Corners::all(px((crate::ui::tokens::CONTROL_RADIUS
-                                                - 2.0)
-                                                .max(0.0))),
-                                            gpui::BorderStyle::Dashed,
-                                        )
-                                    } else {
-                                        (item.row_bounds, row_radius, gpui::BorderStyle::Solid)
-                                    };
-                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
-                                window.paint_quad(gpui::quad(
-                                    outline_bounds,
-                                    outline_radius,
-                                    gpui::transparent_black(),
-                                    px(2.0),
-                                    theme.primary,
-                                    border_style,
-                                ));
-                            }
+                            let mark = crate::ui::RowMark {
+                                here: is_current,
+                                chosen: is_selected,
+                                keys: false,
+                            };
+                            mark.paint(item.row_bounds, &theme, hovered, window);
                             // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
                             // revealed; while loading, draw Stable's muted accented placeholder.
                             if show_set.contains(&item.page)
@@ -2609,7 +2491,7 @@ mod tests {
             let count = viewer.pages().len();
             assert!(count > 0);
             viewer.platform(Action::SelectAll, window, cx);
-            assert_eq!(viewer.rail.selection.pages.len(), count);
+            assert_eq!(viewer.rail.selection.len(), count);
         });
     }
 
@@ -2632,7 +2514,6 @@ mod tests {
                     viewer
                         .rail
                         .selection
-                        .pages
                         .iter()
                         .copied()
                         .eq(pages.iter().copied())
@@ -2709,7 +2590,7 @@ mod tests {
             cx.simulate_keystrokes(key);
             settle(cx);
             let shown: Vec<usize> =
-                cx.update(|_, cx| view.read(cx).rail.selection.pages.iter().copied().collect());
+                cx.update(|_, cx| view.read(cx).rail.selection.iter().copied().collect());
             assert_eq!(shown, pages, "{key}");
         }
         assert_eq!(
@@ -3259,48 +3140,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// R19.3: `SectionIndex` matches Stable's `createDocumentSectionLookup` rules.
-    #[test]
-    fn section_index_matches_stable_create_document_section_lookup() {
-        use serde_json::json;
-
-        let items = vec![
-            json!({
-                "title": "   ",
-                "pageIndex": 0,
-                "items": [
-                    {"title": "Preface", "pageIndex": 0, "items": []}
-                ]
-            }),
-            json!({
-                "title": "Unresolved",
-                "pageIndex": null,
-                "items": [
-                    {"title": "Appendix", "pageIndex": 1, "items": []}
-                ]
-            }),
-        ];
-        let index = SectionIndex::from_outline(&items);
-        assert_eq!(index.title_for_page(1), Some("Preface"));
-        assert_eq!(index.title_for_page(2), Some("Appendix"));
-        assert_eq!(index.title_for_page(3), Some("Appendix"));
-
-        // Tie-breaking at the same page: last bookmark in document order wins,
-        // and pages before the first bookmark have no section.
-        let tied = vec![json!({
-            "title": "Chapter 1",
-            "pageIndex": 2,
-            "items": [
-                {"title": "1.1 Intro", "pageIndex": 2, "items": []}
-            ]
-        })];
-        let tied_index = SectionIndex::from_outline(&tied);
-        assert_eq!(tied_index.title_for_page(1), None);
-        assert_eq!(tied_index.title_for_page(2), None);
-        assert_eq!(tied_index.title_for_page(3), Some("1.1 Intro"));
-        assert_eq!(tied_index.title_for_page(5), Some("1.1 Intro"));
-    }
-
     /// R19.3: compact thumbnail rows show the opening-page badge independently of the
     /// active page, resolve outline section names per page, and mount the selection bar
     /// below the rail so checking page 1 does not shift thumbnails under the pointer.
@@ -3325,7 +3164,9 @@ mod tests {
                     .import_metadata(Metadata {
                         bookmarks: Some(vec![
                             json!({"title": "Preface", "pageIndex": 0, "items": []}),
-                            json!({"title": "Appendix", "pageIndex": 1, "items": []}),
+                            json!({"title": "Appendix", "pageIndex": 1, "items": [
+                                {"title": "First table", "pageIndex": 1, "items": []},
+                            ]}),
                         ]),
                         opening: Some(Opening(Some(1))),
                         ..Default::default()
@@ -3359,9 +3200,9 @@ mod tests {
             let viewer = view.read(cx);
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.rail_opening_page(), Some(2));
-            assert_eq!(viewer.rail_section_title(1), Some("Preface"));
-            assert_eq!(viewer.rail_section_title(2), Some("Appendix"));
-            assert_eq!(viewer.rail_section_title(3), Some("Appendix"));
+            assert_eq!(viewer.chapter_title(1), Some("Preface"));
+            assert_eq!(viewer.chapter_title(2), Some("Appendix"));
+            assert_eq!(viewer.chapter_title(3), Some("Appendix"));
 
             let nodes = crate::ui::a11y_nodes(window);
             let opening_badges = nodes
@@ -3392,11 +3233,11 @@ mod tests {
             viewer.rail.items[0].row_bounds.origin.y
         });
 
-        // Checking page 1 mounts the selection bar in the footer, below the rail,
+        // Ticking page 3 mounts the selection bar in the footer, below the rail,
         // so page 1's top coordinate must not shift downward.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
                 cx.notify();
             });
             window.refresh();
@@ -3413,6 +3254,13 @@ mod tests {
             );
             // The "1 selected" line is plain text; the bar's buttons are what the tree names.
             let nodes = crate::ui::a11y_nodes(window);
+            let chosen: Vec<_> = nodes
+                .values()
+                .map(|n| &n["aria"])
+                .filter(|aria| aria["role"] == "ListItem" && aria["selected"] == true)
+                .map(|aria| (aria["label"].as_str(), aria["description"].as_str()))
+                .collect();
+            assert_eq!(chosen, [(Some("Page 3"), Some("Appendix"))]);
             assert!(
                 nodes.values().any(|n| {
                     n["aria"]["role"] == "Button" && n["aria"]["label"] == "Deselect All"
@@ -3778,7 +3626,7 @@ mod tests {
             cx.simulate_click(check_after.center(), gpui::Modifiers::none());
             settle(cx);
             let (unticked, whole) = last(cx);
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.is_empty()));
             assert_eq!(whole.size.height, list.size.height, "{scale}");
             assert_eq!(
                 unticked.origin, ticked.origin,
@@ -3813,7 +3661,7 @@ mod tests {
                 selected.bottom() <= shorter.bottom() + px(1.),
                 "{scale}: keyboard"
             );
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 10));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.len() == 10));
             assert!(selected.origin.y < row.origin.y, "{scale}: keyboard");
             cx.simulate_keystrokes("escape");
             settle(cx);
@@ -4373,13 +4221,7 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, page, "{key}");
                 assert_eq!(
-                    viewer
-                        .rail
-                        .selection
-                        .pages
-                        .iter()
-                        .copied()
-                        .collect::<Vec<_>>(),
+                    viewer.rail.selection.iter().copied().collect::<Vec<_>>(),
                     selected,
                     "{key}"
                 );
@@ -4509,7 +4351,7 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, 1);
-                assert!(viewer.rail.selection.pages.contains(&2));
+                assert!(viewer.rail.selection.contains(&2));
                 assert!(
                     viewer
                         .tab
@@ -4920,7 +4762,7 @@ mod tests {
             settle(cx);
             let narrow_selected_h = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 rail.shown.unwrap().size.height
             });
             let narrow_footer_h = narrow_open_h - narrow_selected_h;
@@ -4930,7 +4772,7 @@ mod tests {
             settle(cx);
             let (wide_selected_h, wide_selected_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,
@@ -4942,7 +4784,7 @@ mod tests {
             settle(cx);
             let (wide_cleared_h, wide_cleared_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.is_empty());
+                assert!(rail.selection.is_empty());
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,

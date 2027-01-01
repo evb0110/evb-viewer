@@ -346,7 +346,7 @@ impl RenderOnce for IconButton {
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
-            .on_hover(|entered, _, cx| {
+            .on_hover(|entered, window, cx| {
                 if *entered {
                     WindowOverlays::arm_tooltips(window, cx);
                 }

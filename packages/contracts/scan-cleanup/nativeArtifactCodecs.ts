@@ -249,30 +249,6 @@ const analysisOutputSchema = v.looseObject({
     pdfPlacement: v.optional(losslessPlacementSchema),
     printLandmarks: v.optional(SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA),
 });
-const splitDiagnosticsArtifactSchema = v.pipe(
-    v.unknown(),
-    v.rawCheck(({ dataset, addIssue }) => {
-        const value = dataset.value;
-        if (!isRecord(value)) {
-            return;
-        }
-        const foldBand = value.foldBand;
-        if (!isRecord(foldBand)) {
-            addIssue({ message: 'splitDiagnostics.foldBand must be an object' });
-            return;
-        }
-        const allowedKeys = foldBand.status === 'measured' ? ['status', 'leftXPx', 'rightXPx'] : ['status', 'reason', 'nominalHalfWidthPx'];
-        const unsupported = Object.keys(foldBand).find((key) => !allowedKeys.includes(key));
-        if (unsupported !== undefined) {
-            addIssue({ message: `splitDiagnostics.foldBand.${unsupported} is not supported` });
-            return;
-        }
-        if (foldBand.status === 'unmeasured' && typeof foldBand.reason !== 'string') {
-            addIssue({ message: 'splitDiagnostics.foldBand.reason has an unknown discriminant' });
-        }
-    }),
-    NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA,
-);
 const pageMetadataShapeSchema = v.looseObject({
     version: v.optional(v.message(v.literal(SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION), 'unsupported protocol version')),
     sourcePageIndex: v.optional(nonNegativeInteger),
@@ -290,7 +266,7 @@ const pageMetadataShapeSchema = v.looseObject({
     tier1Verdict: v.optional(isLayout),
     reconciled: v.optional(v.boolean()),
     clusterAgreement: v.optional(v.pipe(finite, v.minValue(-1), v.maxValue(1))),
-    splitDiagnostics: v.optional(splitDiagnosticsArtifactSchema),
+    splitDiagnostics: v.optional(NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA),
     documentPrior: v.optional(v.nullable(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA)),
     textAxis: v.optional(
         v.nullable(
@@ -331,7 +307,7 @@ export const SCAN_DETECTION_RECORD_SCHEMA = v.object({
     recommendedOutputModeReason: v.exactOptional(v.picklist(SCAN_CLEANUP_OUTPUT_MODE_RECOMMENDATION_REASONS)),
     softAlphaForegroundRecommendation: v.exactOptional(v.boolean()),
     outputModeDiagnostics: v.exactOptional(NATIVE_SCAN_CLEANUP_OUTPUT_MODE_DIAGNOSTICS_SCHEMA),
-    splitDiagnostics: v.exactOptional(splitDiagnosticsArtifactSchema),
+    splitDiagnostics: v.exactOptional(NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA),
     layoutDecisionBasis: v.exactOptional(v.picklist(SCAN_CLEANUP_LAYOUT_DECISION_BASES)),
     firstPassConfidence: v.exactOptional(unit),
     cohortConflict: v.exactOptional(SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA),

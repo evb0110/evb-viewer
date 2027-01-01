@@ -559,6 +559,14 @@ impl Controls {
 }
 
 impl Choice {
+    fn action(&self) -> Option<Action> {
+        match self {
+            Self::Command { action, .. } => Some(*action),
+            Self::Dispatch(action) => Action::from_gpui_action(action.0.as_ref()),
+            _ => None,
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Self::Command { action, .. } => action.descriptor().0,
@@ -639,7 +647,7 @@ impl Viewer {
             || self.scan_open()
             || self.capture.active()
             || self.editor.selected().is_some()
-            || !self.rail.selection.pages.is_empty()
+            || !self.rail.selection.is_empty()
             || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
             || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
                 !sidebar.text.is_empty()
@@ -1177,7 +1185,7 @@ impl Viewer {
             can_maximize_pane: self.tab.context.can_maximize_pane,
             pane_maximized: self.tab.context.pane_maximized,
             moving: self.tab.context.moving,
-            target_pages: self.rail.selection.pages.len(),
+            target_pages: self.rail.selection.len(),
             ..focus
         }
     }
@@ -1560,9 +1568,24 @@ impl Viewer {
 
     /// The application menu: Stable's menu bar menus (C4's, `shell::menus`), each a submenu.
     fn app_menu_entries(&self, window: &Window, cx: &App) -> Vec<ui::MenuEntry<Choice>> {
+        self.app_menu_commands(true, window, cx)
+    }
+
+    /// `listed` adds the rows that name recent files and other windows.
+    fn app_menu_commands(
+        &self,
+        listed: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<ui::MenuEntry<Choice>> {
         let strings = cx.global::<Settings>().active.strings.clone();
         let label = |key| strings.text(key).to_owned();
         let mut context = crate::workspace::actions::context(cx, label);
+        if !listed {
+            context.recent.clear();
+            context.move_targets.clear();
+            context.merge_targets.clear();
+        }
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
@@ -1751,14 +1774,14 @@ impl Viewer {
         entries: Vec<ui::MenuEntry<Choice>>,
         search: ui::MenuSearch<Choice>,
         anchor: ui::MenuAnchor,
-        min_width: f32,
+        width: f32,
         trigger: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let menu = self.menu_to_open(&label, &entries, Some(trigger), window, cx);
         menu.update(cx, |menu, cx| {
-            menu.open_searchable(label, entries, search, anchor, min_width, window, cx)
+            menu.open_searchable(label, entries, search, anchor, width, window, cx)
         });
         cx.notify();
     }
@@ -1844,9 +1867,12 @@ impl Viewer {
                 }
                 let count = self.pages().len();
                 if choice == Choice::SelectAllPages {
-                    self.rail.selection.select_all(count);
+                    crate::viewport::pages::select(&mut self.rail.selection, 1..=count);
                 } else {
-                    self.rail.selection.invert(count);
+                    let chosen = &mut self.rail.selection;
+                    let others: Vec<_> =
+                        (1..=count).filter(|page| !chosen.contains(page)).collect();
+                    crate::viewport::pages::select(chosen, others);
                 }
                 self.rested = false;
                 cx.notify();
@@ -2908,7 +2934,7 @@ impl Viewer {
                 {
                     let count = self.pages().len();
                     if count > 0 {
-                        self.rail.selection.select_all(count);
+                        crate::viewport::pages::select(&mut self.rail.selection, 1..=count);
                         self.rested = false;
                         self.input("select-all", json!({}));
                     }
@@ -2968,7 +2994,6 @@ impl Viewer {
                 self.paste_image(cx);
             }
             Reader(Undo | Redo) => {
-                // The Assistant's step does not take the reader away from the page.
                 let turn = (source == Origin::Agent).then(|| turn.unwrap_or_default());
                 self.step_history(action == Reader(Redo), turn, cx)
             }

@@ -175,6 +175,7 @@ impl RenderOnce for Switch {
 pub(crate) mod tests {
     use super::*;
     use crate::shell::settings::Settings;
+    pub(crate) use evb_ui::press::activate_key;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
     use std::{cell::Cell, rc::Rc};
 
@@ -201,18 +202,6 @@ pub(crate) mod tests {
                     })),
             )
         }
-    }
-
-    /// A whole key press: `simulate_keystrokes` never releases the key.
-    pub(crate) fn activate_key(cx: &mut VisualTestContext, key: &str) {
-        let keystroke =
-            cx.update(|_, cx| gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
     }
 
     #[gpui::test]

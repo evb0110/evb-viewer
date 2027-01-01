@@ -530,10 +530,10 @@ export default {
             menuScanOcr: 'Digitalização e OCR',
             menuScanOcrActions: 'Limpar digitalização, Reconhecer texto (OCR), Rever texto',
             menuWindow: 'Janela',
-            menuWindowActions: 'Mover um separador para uma janela nova ou existente ou juntar janelas',
+            menuWindowActions: 'Mover um separador para uma janela nova ou existente ou juntar janelas, e abrir o Gestor de tarefas',
             menuHelp: 'Ajuda',
             menuHelpActions:
-                'Guia do utilizador, Atalhos de teclado, Comunicar um problema, Resolução de problemas (Gestor de tarefas e registos), Agradecimentos e Verificar atualizações / Sobre o EVB Viewer (Windows/Linux)',
+                'Guia do utilizador, Atalhos de teclado, Comunicar um problema, Resolução de problemas (registos), Agradecimentos e Verificar atualizações / Sobre o EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Abrir ficheiro',
             shortcutSave: 'Guardar',
             shortcutSaveAs: 'Guardar como',

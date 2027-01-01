@@ -83,6 +83,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     scroll: ScrollHandle,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the press that opened the list went down, until its release.
     pressed_at: Option<Point<Pixels>>,
     overlay: Option<evb_ui::OverlayHandle>,
@@ -107,6 +108,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             list_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            surface_bounds: Rc::new(Cell::new(Bounds::default())),
             pressed_at: None,
             overlay: None,
         })
@@ -156,7 +158,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             evb_ui::OverlayKind::Select,
             evb_ui::PopupScope {
                 focus: Some(self.list_focus.clone()),
-                surface_bounds: None,
+                surface_bounds: Some(self.surface_bounds.clone()),
             },
             anchor,
             window,
@@ -181,6 +183,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         }
         self.open = false;
         self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         if restore_focus {
             window.focus(&self.trigger_focus, cx);
@@ -247,6 +250,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.selected = Some(value.clone());
         self.open = false;
         self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         window.focus(&self.trigger_focus, cx);
         cx.emit(SelectChanged(value));
@@ -352,6 +356,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let trigger_focus = read.trigger_focus.clone().tab_stop(!self.disabled);
         let list_focus = read.list_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
+        let surface_bounds_cell = read.surface_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
         let scroll = read.scroll.clone();
         let highlighted = read.highlighted;
@@ -835,6 +840,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 );
                             }
                             surface.prepaint_at(point(x, y), window, cx);
+                            surface_bounds_cell.set(Bounds::new(point(x, y), measured));
                             surface
                         },
                         |_, mut list, window, cx| list.paint(window, cx),

@@ -11,6 +11,6 @@ trap 'rm -f "$log"' EXIT
 cargo build --locked -p evb-desktop --example fake-provider
 EVB_TESTS="$*" cargo test --locked -p evb-desktop --bin evb-viewer-next -- "$@" | tee "$log"
 for filter in "$@"; do
-  grep -E '^test .* \.\.\. ' "$log" | grep -v '\.\.\. ignored' | grep -qF -- "$filter" ||
+  grep -E '^test .* \.\.\. ' "$log" | grep -v '\.\.\. ignored' | grep -F -- "$filter" >/dev/null ||
     { echo "No test ran for: $filter" >&2; exit 1; }
 done

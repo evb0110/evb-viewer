@@ -896,7 +896,7 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
     const original = new Blob([(await frontier.save({ useObjectStreams: false })) as BlobPart]);
     const optimized = await finishBrowserPdfCandidate(original, { fileName: 'frontier.pdf' });
     const signatures = [];
-    for (const kind of ['plain', 'signed'] as const) {
+    for (const kind of ['plain', 'signed', 'reserved-signature'] as const) {
         const bytes = await createPdfConformanceFixture(kind);
         const marker = new TextDecoder('latin1').decode(bytes).lastIndexOf('startxref');
         const broken = new Blob([bytes.slice(0, marker), 'startxref\n9\n%%EOF\n']);

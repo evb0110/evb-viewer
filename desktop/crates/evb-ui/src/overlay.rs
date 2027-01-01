@@ -83,7 +83,7 @@ pub struct OverlayHandle {
 
 impl OverlayHandle {
     /// Whether another popup in the same window sits above this one (e.g. a menu inside a popover).
-    pub fn has_popup_above(&self, cx: &App) -> bool {
+    pub fn has_popup_above(&self) -> bool {
         let entries = self.entries.borrow();
         let Some(pos) = entries.iter().position(|e| Rc::ptr_eq(e, &self.entry)) else {
             return false;
@@ -91,6 +91,21 @@ impl OverlayHandle {
         entries[pos + 1..]
             .iter()
             .any(|e| e.window == self.entry.window)
+    }
+
+    /// Whether `point` falls inside a popup sitting above this one in the same window.
+    pub fn popup_above_contains(&self, point: Point<Pixels>) -> bool {
+        let entries = self.entries.borrow();
+        let Some(pos) = entries.iter().position(|e| Rc::ptr_eq(e, &self.entry)) else {
+            return false;
+        };
+        entries[pos + 1..].iter().any(|e| {
+            e.window == self.entry.window
+                && e.surface_bounds.as_ref().is_some_and(|cell| {
+                    let bounds = cell.get();
+                    !bounds.is_empty() && bounds.contains(&point)
+                })
+        })
     }
 }
 
@@ -207,7 +222,11 @@ impl WindowOverlays {
 
     pub fn dismiss_tooltips(window: &Window, cx: &mut App) {
         let here = window.window_handle().window_id();
+        let live: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
         let state = cx.default_global::<Self>();
+        state
+            .dismissed_windows
+            .retain(|id| *id == here || live.contains(id));
         if !state.dismissed_windows.contains(&here) {
             state.dismissed_windows.push(here);
         }
@@ -215,8 +234,11 @@ impl WindowOverlays {
 
     pub fn arm_tooltips(window: &Window, cx: &mut App) {
         let here = window.window_handle().window_id();
+        let live: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
         let state = cx.default_global::<Self>();
-        state.dismissed_windows.retain(|id| *id != here);
+        state
+            .dismissed_windows
+            .retain(|id| *id != here && live.contains(id));
         state.dismissed_all = false;
     }
 
@@ -357,13 +379,7 @@ mod tests {
             )
         });
         assert!(!closed.get());
-        win.update(|_, cx| {
-            assert!(
-                slot.borrow()
-                    .as_ref()
-                    .is_some_and(|h| h.has_popup_above(cx))
-            )
-        });
+        assert!(slot.borrow().as_ref().is_some_and(|h| h.has_popup_above()));
         drop(nested);
         let _outside = win.update(|window, cx| {
             WindowOverlays::open_popup(
@@ -398,6 +414,47 @@ mod tests {
         second.update(|window, cx| {
             assert!(!WindowOverlays::menu_open(window, cx));
             assert!(!WindowOverlays::tooltips_dismissed(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn closing_a_window_clears_its_overlays_and_tooltip_state(cx: &mut TestAppContext) {
+        struct Owner {
+            _handle: Option<OverlayHandle>,
+        }
+        impl Render for Owner {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let first_handle = cx.open_window(size(px(300.), px(200.)), |window, cx| Owner {
+            _handle: Some(WindowOverlays::open_popup(
+                OverlayKind::Menu,
+                PopupScope::default(),
+                None,
+                window,
+                cx,
+                |_, _| {},
+            )),
+        });
+        let mut second = open_window(cx);
+        assert!(cx.read(WindowOverlays::any_menu_open));
+
+        first_handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            !cx.read(WindowOverlays::any_menu_open),
+            "closing the window must drop its view and unregister its overlay"
+        );
+        second.update(|window, cx| {
+            WindowOverlays::arm_tooltips(window, cx);
+            assert!(
+                cx.global::<WindowOverlays>().dismissed_windows.is_empty(),
+                "stale closed window IDs must be pruned"
+            );
         });
     }
 }

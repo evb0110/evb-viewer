@@ -892,7 +892,7 @@ impl Viewer {
             return false;
         };
         let page = entity.page_index as usize + 1;
-        let place = crate::pilot_edit::Place {
+        let place = super::place::Place {
             page: entity.page_index,
             bounds: kinds::bounds(entity),
         };
@@ -1751,7 +1751,7 @@ impl Viewer {
                 "sidebar.search",
                 "ph:magnifying-glass",
             ))
-            .children(self.has_attachments().then(|| {
+            .children(self.has_attachments(cx).then(|| {
                 tab(
                     "sidebar-attachments",
                     Panel::Attachments,
@@ -2586,6 +2586,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                 });
                 for action in ["annotation.list", "annotation.list_notes"] {
@@ -2619,6 +2620,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                     cx.notify();
                 });

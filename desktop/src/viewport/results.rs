@@ -18,16 +18,21 @@ use crate::{
 };
 use evb_ui::Look;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
-    MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, Role, ScrollHandle, SharedString, Stateful,
+    StyledText, Window, canvas, div, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+};
 use unicode_bidi::{BidiClass, bidi_class};
 
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
-const PAGE_ROW: f32 = 36.;
-const HIT_ROW: f32 = 100.;
+pub(super) const PAGE_ROW: f32 = 36.;
+pub(super) const HIT_ROW: f32 = 100.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
 /// Rows built beyond each edge of the list.
@@ -42,16 +47,21 @@ pub(super) enum Row {
 }
 
 impl Row {
-    fn height(self, measured: &[u8]) -> f32 {
+    fn height(self, lines: &[u8]) -> f32 {
         match self {
             Self::Page { .. } => PAGE_ROW,
-            Self::Hit(index) => match measured.get(index) {
-                Some(lines @ 1..=3) => {
-                    16. + tokens::SPACE_SM + 2. * tokens::SPACE_2XL + 2. + 18. * f32::from(*lines)
-                }
-                _ => HIT_ROW,
-            },
+            Self::Hit(index) => hit_height(lines, index),
         }
+    }
+}
+
+/// A match takes the one to three lines of its text, or the most of them until it is drawn.
+pub(super) fn hit_height(lines: &[u8], index: usize) -> f32 {
+    match lines.get(index) {
+        Some(lines @ 1..=3) => {
+            16. + tokens::SPACE_SM + 2. * tokens::SPACE_2XL + 2. + 18. * f32::from(*lines)
+        }
+        _ => HIT_ROW,
     }
 }
 
@@ -83,14 +93,21 @@ impl Folds {
     }
 }
 
+/// The rows of a list with their tops, and the height of the list, unscaled.
+pub(super) type Rows<R> = (Vec<(R, f32)>, f32);
+
+fn end<R>((rows, total): &Rows<R>, index: usize) -> f32 {
+    rows.get(index + 1).map_or(*total, |(_, top)| *top)
+}
+
 /// The list's rows with their tops, unscaled: one header per page of `results`
 /// (which are in page order), each followed by its matches unless folded.
-pub(super) fn rows(results: &[Hit], folded: &Folds, measured: &[u8]) -> (Vec<(Row, f32)>, f32) {
+pub(super) fn rows(results: &[Hit], folded: &Folds, lines: &[u8]) -> Rows<Row> {
     let mut rows = Vec::new();
     let mut top = 0.;
     let mut push = |row: Row| {
         rows.push((row, top));
-        top += row.height(measured);
+        top += row.height(lines);
     };
     let mut start = 0;
     for group in results.chunk_by(|a, b| a.page_number == b.page_number) {
@@ -124,7 +141,7 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     (text.replace(['\n', '\r', '\t'], " "), matched)
 }
 
-pub(super) fn preview_element(
+fn preview_element(
     block: gpui::Stateful<gpui::Div>,
     (text, matched): (String, Range<usize>),
     highlight: Hsla,
@@ -217,6 +234,148 @@ fn incomplete_text(coverage: &search::Coverage, strings: &Strings) -> Option<Str
     (!text.is_empty()).then(|| text.join(" "))
 }
 
+/// What the last drawing of a list of matches found out, for the next one. Other matches start anew.
+pub(super) struct Drawn<R> {
+    /// The texts that are painted cut short: hovering one shows it whole.
+    pub(super) cut: HashSet<String>,
+    /// First visible row, its content position and the scroll offset at layout.
+    top_row: Cell<Option<(R, f32, f32)>>,
+    /// Offset requested by a match jump, until the destination has been measured.
+    match_offset: Cell<Option<f32>>,
+}
+
+impl<R> Default for Drawn<R> {
+    fn default() -> Self {
+        Self {
+            cut: HashSet::new(),
+            top_row: Cell::new(None),
+            match_offset: Cell::new(None),
+        }
+    }
+}
+
+/// Takes the lines the text of the match at `index` has. Says whether that is new.
+pub(super) fn measure(lines: &mut Vec<u8>, index: usize, count: usize) -> bool {
+    if lines.len() <= index {
+        lines.resize(index + 1, 0);
+    }
+    let count = count.clamp(1, 3) as u8;
+    std::mem::replace(&mut lines[index], count) != count
+}
+
+impl<R: Copy + PartialEq> Drawn<R> {
+    /// Takes whether a text was cut short. Says whether that is new.
+    pub(super) fn record(&mut self, key: String, cut: bool) -> bool {
+        if cut {
+            self.cut.insert(key)
+        } else {
+            self.cut.remove(&key)
+        }
+    }
+
+    /// Scrolls the list to where it belongs and says which rows to build.
+    pub(super) fn place(
+        &self,
+        list: &Rows<R>,
+        current: Option<R>,
+        scale: f32,
+        handle: &ScrollHandle,
+    ) -> Range<usize> {
+        let (rows, total) = list;
+        // The handle knows its height after the first frame.
+        let height = match f32::from(handle.bounds().size.height) {
+            h if h > 0. => h,
+            _ => 1200.,
+        };
+        // Keep the first visible row at its screen position when overscan
+        // measurements or folding change the space above it. An offset changed
+        // by a wheel, thumb or explicit navigation belongs to that input.
+        let offset = -f32::from(handle.offset().y);
+        let mut scrolled = offset;
+        if let Some((anchor, previous, last_offset)) = self.top_row.get()
+            && last_offset == offset
+            && let Some((_, top)) = rows.iter().find(|(row, _)| *row == anchor)
+        {
+            scrolled += top * scale - previous;
+        }
+        // The first layout after a jump builds the destination rows. On the
+        // next layout their actual heights can push the match below the fold.
+        // A wheel or thumb move cancels the correction immediately.
+        if self.match_offset.take() == Some(offset) {
+            if self.top_row.get().is_none() {
+                self.match_offset.set(Some(offset));
+            } else if let Some(at) = rows.iter().position(|(row, _)| Some(*row) == current) {
+                let (top, bottom) = (rows[at].1 * scale, end(list, at) * scale);
+                scrolled = scrolled.max(bottom - height).min(top);
+            }
+        }
+        scrolled = scrolled.clamp(0., (total * scale - height).max(0.));
+        if scrolled != offset {
+            handle.set_offset(gpui::point(px(0.), px(-scrolled)));
+        }
+        let first = rows
+            .partition_point(|(_, top)| top * scale <= scrolled)
+            .saturating_sub(1);
+        self.top_row.set(
+            rows.get(first)
+                .map(|&(row, top)| (row, top * scale, scrolled)),
+        );
+        // The row before the first one that starts in reach can still end in it.
+        let from = rows
+            .partition_point(|(_, top)| top * scale < scrolled - OVERSCAN)
+            .saturating_sub(1);
+        let to = rows.partition_point(|(_, top)| top * scale <= scrolled + height + OVERSCAN);
+        from..to
+    }
+
+    /// Scrolls the list the least that shows the rows `wanted` picks, or their
+    /// start when they are taller than the list.
+    pub(super) fn reveal(
+        &self,
+        list: &Rows<R>,
+        is_match: bool,
+        wanted: impl Fn(R) -> bool,
+        scale: f32,
+        handle: &ScrollHandle,
+    ) {
+        let (rows, _) = list;
+        let Some(first) = rows.iter().position(|(row, _)| wanted(*row)) else {
+            return;
+        };
+        let last = rows.iter().rposition(|(row, _)| wanted(*row));
+        let height = f32::from(handle.bounds().size.height);
+        // A list not yet laid out starts at its top.
+        if height <= 0. {
+            return;
+        }
+        let scrolled = -f32::from(handle.offset().y);
+        let start = rows[first].1 * scale;
+        let end = end(list, last.unwrap_or(first)) * scale;
+        let to = if start < scrolled || end - start > height {
+            start
+        } else if end > scrolled + height {
+            end - height
+        } else {
+            return;
+        };
+        let to = to.max(0.);
+        self.top_row.set(None);
+        self.match_offset.set(is_match.then_some(to));
+        handle.set_offset(gpui::point(px(0.), px(-to)));
+    }
+}
+
+/// One row of a list in its place.
+pub(super) fn slot<R>(list: &Rows<R>, index: usize, scale: f32) -> Div {
+    let top = list.0[index].1;
+    div()
+        .absolute()
+        .top(px(top * scale))
+        .left_0()
+        .right_0()
+        .h(px((end(list, index) - top) * scale))
+}
+
 fn record_cut(
     viewer: Entity<Viewer>,
     key: String,
@@ -224,25 +383,139 @@ fn record_cut(
 ) -> impl FnOnce(bool, usize, &mut gpui::App) -> bool {
     move |cut, count, cx| {
         viewer.update(cx, |viewer, _| {
-            let Some(found) = viewer.found_mut() else {
-                return false;
-            };
-            let changed = if cut {
-                found.cut.insert(key)
-            } else {
-                found.cut.remove(&key)
-            };
-            let mut resized = false;
-            if let Some(index) = index
-                && index < found.results.len()
-            {
-                found.excerpt_lines.resize(found.results.len(), 0);
-                let measured = count.clamp(1, 3) as u8;
-                resized = found.excerpt_lines[index] != measured;
-                found.excerpt_lines[index] = measured;
-            }
-            changed || resized
+            viewer.found_mut().is_some_and(|found| {
+                found.drawn.record(key, cut)
+                    | index.is_some_and(|index| measure(&mut found.lines, index, count))
+            })
         })
+    }
+}
+
+/// The header over a group of matches: a page of this document, or one of all open documents.
+pub(super) struct Header {
+    pub(super) icon: Option<&'static str>,
+    pub(super) title: String,
+    pub(super) count: Option<String>,
+    pub(super) open: bool,
+    /// The title did not fit when it was last drawn.
+    pub(super) cut: bool,
+}
+
+impl Header {
+    pub(super) fn row(
+        self,
+        id: impl Into<ElementId>,
+        keys: bool,
+        theme: Theme,
+        scale: f32,
+        record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
+    ) -> Stateful<Div> {
+        let Self { title, open, .. } = self;
+        let icon = |color| {
+            svg()
+                .size(px(tokens::ICON_SIZE_MD * scale))
+                .flex_none()
+                .text_color(color)
+        };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_expanded(open)
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_MD * scale))
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .border_2()
+            .border_color(if keys { theme.primary } else { theme.border })
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .bg(theme.bg_muted)
+            .control_states(theme.bar, false)
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.text)
+            .child(crate::ui::motion::caret(icon(theme.text), open))
+            .children(self.icon.map(|path| icon(theme.muted).path(path)))
+            .child(
+                div()
+                    .id("title")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(self.cut, |d| d.app_tooltip(title.clone(), ""))
+                    .child(cut_probe(vec![(title.clone().into(), 0..0)], 1, record))
+                    .child(title),
+            )
+            .children(self.count.map(|count| {
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SIZE_META * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted)
+                    .child(count)
+            }))
+    }
+}
+
+/// A match in either list: where it is, and the text around it.
+pub(super) struct Match {
+    pub(super) title: String,
+    pub(super) excerpt: (String, Range<usize>),
+    pub(super) current: bool,
+    /// The text did not fit when it was last drawn.
+    pub(super) cut: bool,
+}
+
+impl Match {
+    pub(super) fn row(
+        self,
+        id: (&'static str, usize),
+        keys: bool,
+        theme: Theme,
+        scale: f32,
+        record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
+        cx: &gpui::App,
+    ) -> Stateful<Div> {
+        let current = self.current;
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+        let highlight: Hsla = rgba(if current {
+            palette.search_highlight_current_bg
+        } else {
+            palette.document_search_result_highlight_bg
+        })
+        .into();
+        crate::ui::panel::row(id, &theme, current, keys)
+            .role(Role::ListItem)
+            .aria_selected(current)
+            // AccessKit counts positions from 0 and reads the size from the list.
+            .aria_position_in_set(id.1)
+            .flex_col()
+            .gap(px(tokens::SPACE_SM * scale))
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .py(px(tokens::SPACE_2XL * scale))
+            .map(crate::ui::navigation_cursor)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SIZE_META * scale))
+                    .line_height(px(16. * scale))
+                    .font_weight(hit_title_weight(current))
+                    .text_color(if current { theme.primary } else { theme.muted })
+                    .child(self.title),
+            )
+            .child(preview_element(
+                div()
+                    .id("excerpt")
+                    .debug_selector(move || format!("search-excerpt-{}", id.1)),
+                self.excerpt,
+                highlight,
+                theme,
+                scale,
+                self.cut,
+                record,
+            ))
     }
 }
 
@@ -573,7 +846,7 @@ impl Viewer {
                     .min_w_0()
                     .flex()
                     .gap(px(tokens::SPACE_XS * scale))
-                    .when(found.cut.contains("summary"), |d| {
+                    .when(found.drawn.cut.contains("summary"), |d| {
                         d.app_tooltip(summary, "")
                     })
                     .child(
@@ -625,7 +898,7 @@ impl Viewer {
                                     .map(|hit| hit.page_number);
                             }
                             let cursor = found.header;
-                            viewer.reveal_rows(|row, _| match row {
+                            viewer.reveal_rows(cursor.is_none(), |row, _| match row {
                                 Row::Page { page, .. } => cursor == Some(page),
                                 Row::Hit(i) => cursor.is_none() && Some(i) == current,
                             });
@@ -712,54 +985,13 @@ impl Viewer {
         sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
-        let (rows, total) = rows(&found.results, &found.folded, &found.excerpt_lines);
-        // The handle knows its height after the first frame.
-        let height = match f32::from(handle.bounds().size.height) {
-            h if h > 0. => h,
-            _ => 1200.,
-        };
-        // Keep the first visible row at its screen position when overscan
-        // measurements or folding change the space above it. An offset changed
-        // by a wheel, thumb or explicit navigation belongs to that input.
-        let offset = -f32::from(handle.offset().y);
-        let mut scrolled = offset;
-        if let Some((anchor, previous, last_offset)) = found.top_row.get()
-            && last_offset == offset
-            && let Some((_, top)) = rows.iter().find(|(row, _)| *row == anchor)
-        {
-            scrolled += top * scale - previous;
-        }
-        // The first layout after a jump builds the destination rows. On the
-        // next layout their actual heights can push the match below the fold.
-        // A wheel or thumb move cancels the correction immediately.
-        if found.match_offset.take() == Some(offset) {
-            if found.top_row.get().is_none() {
-                found.match_offset.set(Some(offset));
-            } else if let Some(index) = found.current
-                && let Some(&(row, top)) = rows.iter().find(|(row, _)| *row == Row::Hit(index))
-            {
-                let bottom = (top + row.height(&found.excerpt_lines)) * scale;
-                scrolled = scrolled.max(bottom - height).min(top * scale);
-            }
-        }
-        scrolled = scrolled.clamp(0., (total * scale - height).max(0.));
-        if scrolled != offset {
-            handle.set_offset(gpui::point(px(0.), px(-scrolled)));
-        }
-        let first = rows
-            .partition_point(|(_, top)| top * scale <= scrolled)
-            .saturating_sub(1);
-        found.top_row.set(
-            rows.get(first)
-                .map(|&(row, top)| (row, top * scale, scrolled)),
-        );
-        let from = rows.partition_point(|(row, top)| {
-            (top + row.height(&found.excerpt_lines)) * scale < scrolled - OVERSCAN
-        });
-        let to = rows.partition_point(|(_, top)| top * scale <= scrolled + height + OVERSCAN);
-        let built: Vec<AnyElement> = rows[from..to]
-            .iter()
-            .map(|&(row, top)| {
+        let list = rows(&found.results, &found.folded, &found.lines);
+        let current = found.current.map(Row::Hit);
+        let shown = found.drawn.place(&list, current, scale, &handle);
+        let total = list.1;
+        let built: Vec<AnyElement> = shown
+            .map(|at| {
+                let (row, top) = list.0[at];
                 let content = match row {
                     Row::Page { page, count } => {
                         self.page_row(found, page, count, ring, strings, theme, scale, cx)
@@ -773,12 +1005,7 @@ impl Viewer {
                         .get(i + 1)
                         .is_none_or(|next| next.page_number != found.results[i].page_number),
                 };
-                div()
-                    .absolute()
-                    .top(px(top * scale))
-                    .left_0()
-                    .right_0()
-                    .h(px(row.height(&found.excerpt_lines) * scale))
+                slot(&list, at, scale)
                     .when(top > 0. && matches!(row, Row::Page { .. }), |slot| {
                         slot.pt(px(tokens::SPACE_SM * scale))
                     })
@@ -853,65 +1080,28 @@ impl Viewer {
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
-        let muted: Hsla = theme.bg_muted;
         let open = !found.folded.contains(&page);
         let cursor = found.header == Some(page);
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        div()
-            .id(("search-page", page as usize))
+        let key = format!("page-{page}");
+        let header = Header {
+            icon: None,
+            title: title.clone(),
+            count: None,
+            open,
+            cut: found.drawn.cut.contains(&key),
+        };
+        header
+            .row(
+                ("search-page", page as usize),
+                cursor && ring,
+                theme,
+                scale,
+                record_cut(cx.entity(), key, None),
+            )
             .debug_selector(move || format!("search-page-{page}"))
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_expanded(open)
+            .aria_label(title)
             .when(cursor, |row| row.aria_active_descendant())
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_MD * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .border_2()
-            .border_color(theme.border)
-            .when(cursor && ring, |row| row.border_color(theme.primary))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .bg(muted)
-            .control_states(theme.bar, false)
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.text)
-            .child(crate::ui::motion::caret(
-                svg()
-                    .size(px(tokens::ICON_SIZE_MD * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-                open,
-            ))
-            .child({
-                let key = format!("page-{page}");
-                div()
-                    .id(("search-page-label", page as usize))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(found.cut.contains(&key), |d| {
-                        d.app_tooltip(title.clone(), "")
-                    })
-                    .child(cut_probe(
-                        vec![(title.clone().into(), 0..0)],
-                        1,
-                        record_cut(cx.entity(), key, None),
-                    ))
-                    .child(title)
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &list_focus {
-                    window.focus(focus, cx);
-                }
-            })
+            .on_mouse_down(MouseButton::Left, self.focus_results())
             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 viewer.input("search-page", json!({"page": page}));
                 viewer.fold_page(page, open, cx);
@@ -933,74 +1123,52 @@ impl Viewer {
         let hit = &found.results[index];
         let current = found.current == Some(index);
         let cursor = current && found.header.is_none();
-        let dark = cx.global::<Settings>().active.dark;
-        let palette = crate::ui::contrast::palette(dark);
-        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
-        let highlight: Hsla = rgba(if current {
-            palette.search_highlight_current_bg
-        } else {
-            palette.document_search_result_highlight_bg
-        })
-        .into();
         let title = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
         let page = strings
             .text("searchResults.page")
             .replace("{page}", &hit.page_number.to_string());
-        let (excerpt, matched) = preview(&hit.excerpt);
+        let excerpt = preview(&hit.excerpt);
+        let label = format!("{page}, {title}: {}", excerpt.0);
         let ordinal = hit.match_index;
         let key = format!("hit-{ordinal}");
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        let focused = list_focus.clone();
-        crate::ui::panel::row(("search-result", ordinal), &theme, current, cursor && ring)
-            .debug_selector(move || format!("search-hit-{ordinal}"))
-            .role(Role::ListItem)
-            .aria_label(format!("{page}, {title}: {excerpt}"))
-            .aria_selected(current)
-            // AccessKit counts positions from 0 and reads the size from the list.
-            .aria_position_in_set(ordinal)
-            .when(cursor, |row| row.aria_active_descendant())
-            .flex_col()
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .py(px(tokens::SPACE_2XL * scale))
-            .map(crate::ui::navigation_cursor)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .line_height(px(16. * scale))
-                    .font_weight(hit_title_weight(current))
-                    .text_color(if current { theme.primary } else { theme.muted })
-                    .child(title),
-            )
-            .child(preview_element(
-                div()
-                    .id(("search-excerpt", ordinal))
-                    .debug_selector(move || format!("search-excerpt-{ordinal}")),
-                (excerpt, matched),
-                highlight,
-                theme,
-                scale,
-                found.cut.contains(&key),
-                record_cut(cx.entity(), key, Some(index)),
-            ))
-            // The list takes the keys after a click.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &focused {
-                    window.focus(focus, cx);
-                }
-            })
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                viewer.input("search-row", json!({"index": index}));
-                viewer.select_match(index, cx)
-            }))
-            .into_any_element()
+        let row = Match {
+            title,
+            excerpt,
+            current,
+            cut: found.drawn.cut.contains(&key),
+        };
+        row.row(
+            ("search-result", ordinal),
+            cursor && ring,
+            theme,
+            scale,
+            record_cut(cx.entity(), key, Some(index)),
+            cx,
+        )
+        .debug_selector(move || format!("search-hit-{ordinal}"))
+        .aria_label(label)
+        .when(cursor, |row| row.aria_active_descendant())
+        .on_mouse_down(MouseButton::Left, self.focus_results())
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+            viewer.input("search-row", json!({"index": index}));
+            viewer.select_match(index, cx)
+        }))
+        .into_any_element()
+    }
+
+    /// The list of results takes the keys after a press on one of its rows.
+    pub(super) fn focus_results(
+        &self,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + use<> {
+        let sidebar = self.tab.sidebar.as_ref();
+        let list = sidebar.map(|sidebar| sidebar.focuses.list.clone());
+        move |_, window, cx| {
+            if let Some(list) = &list {
+                window.focus(list, cx);
+            }
+        }
     }
 
     /// Folds or unfolds a page's matches; unfolding brings them into view.
@@ -1013,7 +1181,7 @@ impl Viewer {
             found.header = Some(page);
         }
         if !fold {
-            self.reveal_rows(|row, results| match row {
+            self.reveal_rows(false, |row, results| match row {
                 Row::Page { page: p, .. } => p == page,
                 Row::Hit(index) => results[index].page_number == page,
             });
@@ -1021,44 +1189,15 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Scrolls the list the least that shows the rows `wanted` picks, or their
-    /// start when they are taller than the list.
-    pub(super) fn reveal_rows(&self, wanted: impl Fn(Row, &[Hit]) -> bool) {
+    /// Brings the rows `wanted` picks into view.
+    pub(super) fn reveal_rows(&self, is_match: bool, wanted: impl Fn(Row, &[Hit]) -> bool) {
         let (Some(found), Some(sidebar)) = (self.found(), self.tab.sidebar.as_ref()) else {
             return;
         };
-        let scale = sidebar.focuses.rows_scale.get();
-        let (rows, _) = rows(&found.results, &found.folded, &found.excerpt_lines);
-        let mut span = rows.iter().filter(|(row, _)| wanted(*row, &found.results));
-        let Some(&(first, start)) = span.next() else {
-            return;
-        };
-        let end = span
-            .last()
-            .map_or(start + first.height(&found.excerpt_lines), |&(row, top)| {
-                top + row.height(&found.excerpt_lines)
-            });
-        let handle = &sidebar.focuses.scroll;
-        let height = f32::from(handle.bounds().size.height);
-        // A list not yet laid out starts at its top.
-        if height <= 0. {
-            return;
-        }
-        let scrolled = -f32::from(handle.offset().y);
-        let (start, end) = (start * scale, end * scale);
-        let to = if start < scrolled || end - start > height {
-            start
-        } else if end > scrolled + height {
-            end - height
-        } else {
-            return;
-        };
-        let to = to.max(0.);
-        found.top_row.set(None);
-        found
-            .match_offset
-            .set(matches!(first, Row::Hit(_)).then_some(to));
-        handle.set_offset(gpui::point(px(0.), px(-to)));
+        let list = rows(&found.results, &found.folded, &found.lines);
+        let (scale, handle) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
+        let wanted = |row| wanted(row, &found.results);
+        found.drawn.reveal(&list, is_match, wanted, scale, handle);
     }
 }
 
@@ -1576,7 +1715,7 @@ mod tests {
         cx.run_until_parked();
         cx.refresh().unwrap();
         cx.run_until_parked();
-        let cut = cx.update(|_, cx| view.read(cx).found().unwrap().cut.clone());
+        let cut = cx.update(|_, cx| view.read(cx).found().unwrap().drawn.cut.clone());
         assert!(cut.contains("hit-1"), "{cut:?}");
         assert!(!cut.contains("hit-0") && !cut.contains("page-1"), "{cut:?}");
         let _ = std::fs::remove_dir_all(dir);

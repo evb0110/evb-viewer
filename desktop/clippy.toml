@@ -34,7 +34,7 @@ disallowed-methods = [
     { path = "gpui::InteractiveElement::interactivity", reason = "Its style field goes around every owner. Use the methods of the element, or add the part to ui/." },
     { path = "gpui::StatefulInteractiveElement::active", reason = "Use control_states, ui::Button or ui::IconButton." },
     { path = "gpui::StatefulInteractiveElement::group_active", reason = "Use control_states, ui::Button or ui::IconButton." },
-    # Pointer shapes. Owners: ui::navigation_cursor, ui/sash.rs, evb_ui::handle.
+    # Pointer shapes. Owners: ui::navigation_cursor, evb_ui::sash, evb_ui::handle.
     { path = "gpui::Styled::cursor", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
     { path = "gpui::Styled::cursor_pointer", reason = "Use ui::navigation_cursor, for a link only." },
     { path = "gpui::Styled::cursor_col_resize", reason = "Use ui::Sash." },
