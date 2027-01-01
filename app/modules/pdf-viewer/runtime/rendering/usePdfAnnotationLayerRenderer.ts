@@ -1,3 +1,4 @@
+import { caretFromPoint } from '@app/utils/caretFromPoint';
 import type { IPdfAnnotation, IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import type { MaybeRefOrGetter, Ref } from 'vue';
 import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
@@ -27,28 +28,7 @@ interface ICaretPoint {
 }
 
 function resolveTextLayerCaretAt(viewer: HTMLElement, x: number, y: number): ICaretPoint | null {
-    const doc = document as Document & {
-        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-    };
-    let candidate: ICaretPoint | null = null;
-    if (typeof doc.caretPositionFromPoint === 'function') {
-        const position = doc.caretPositionFromPoint(x, y);
-        if (position?.offsetNode) {
-            candidate = {
-                node: position.offsetNode,
-                offset: position.offset,
-            };
-        }
-    } else if (typeof doc.caretRangeFromPoint === 'function') {
-        const range = doc.caretRangeFromPoint(x, y);
-        if (range) {
-            candidate = {
-                node: range.startContainer,
-                offset: range.startOffset,
-            };
-        }
-    }
+    const candidate = caretFromPoint(x, y);
     if (!candidate) {
         return null;
     }

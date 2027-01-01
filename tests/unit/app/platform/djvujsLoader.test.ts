@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
 import { createDjvuEngine } from '@djvu-core/djvuEngine';
-import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import { matchPdfSearchPageWindow } from '@tests/helpers/pdfSearchWasm';
 import { FakeIndexedDbFactory, FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';

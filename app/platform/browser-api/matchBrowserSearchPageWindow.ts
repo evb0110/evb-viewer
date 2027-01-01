@@ -1,4 +1,4 @@
-import { SearchRegexLimitError, type IResolvedSearchMatchOptions } from '@pdf-core/pdfSearchCore';
+import { SearchRegexError, type IResolvedSearchMatchOptions } from '@pdf-core/pdfSearchCore';
 import { SEARCH_REGEX_MAX_EXECUTION_MS, type TSearchResultOffset } from '@contracts/search';
 import type { IPdfSearchMatchPageResponse } from '@contracts/searchIndexWire';
 import {
@@ -11,7 +11,7 @@ import {
 } from '@app/platform/browser-api/browserSearchWorkerClient';
 
 function createRegexBudgetError() {
-    return new SearchRegexLimitError(`Search regex exceeded the ${SEARCH_REGEX_MAX_EXECUTION_MS}ms matching budget`);
+    return new SearchRegexError('SEARCH_REGEX_LIMIT', `Search regex exceeded the ${SEARCH_REGEX_MAX_EXECUTION_MS}ms matching budget`);
 }
 
 /**

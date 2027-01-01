@@ -27,6 +27,7 @@ export const STAGED_WASM_TESTS = Object.freeze([
     'tests/integration/native/desktopImageCombineEngine.test.ts',
     'tests/integration/native/desktopSearchSemanticsParity.test.ts',
     'tests/integration/native/desktopViewerDataAndLabels.test.ts',
+    'tests/unit/app/modules/pdf-viewer/composables/usePdfSearchHighlight.test.ts',
     'tests/unit/app/modules/pdf-viewer/engine/renderPdfPageTiles.test.ts',
     'tests/unit/app/modules/pdf-viewer/runtime/pdfPageIdentityScope.test.ts',
     'tests/unit/app/modules/pdf-viewer/runtime/pdfTextLayer.test.ts',

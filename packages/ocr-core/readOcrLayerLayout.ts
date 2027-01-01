@@ -14,10 +14,11 @@ import {
 } from '@contracts/ocrStructuredPageLayer';
 import type { IPdfOcrLayerLine } from '@contracts/pdfOcrTextVisibility';
 
-// Letters of the scripts written right to left, and of the left-to-right
-// scripts OCR reads beside them. Other letters, digits and marks are neutral.
-export const RTL_STRONG_CHARACTER_RE = /(?=\p{L})[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
-export const LTR_STRONG_CHARACTER_RE = /(?=\p{L})[A-Za-z\u00C0-\u02AF\u0370-\u052F\u1E00-\u1EFF\p{Script=Georgian}]/u;
+// Letters by Unicode bidi class, as desktop reads them: R and AL, and L. A few
+// modifier letters are neutral, as are digits and marks.
+export const RTL_STRONG_CHARACTER_RE = /(?=\p{L})[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+export const LTR_STRONG_CHARACTER_RE =
+    /(?=\p{L})[^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}\u02B9\u02BA\u02C6-\u02CF\u02EC\u0374\u2E2F\uA67F\uA717-\uA71F\uA788]/u;
 
 /** The direction of the first strongly directional letter of `text`, or null when it has none. */
 export function strongTextDirection(text: string): TDocumentTextDirection | null {
