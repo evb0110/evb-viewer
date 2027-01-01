@@ -70,7 +70,7 @@
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "fcf137411ee2eff786bd523bb9b5a2733c8b3a38959a1192ae2a3ba6ccec82a6"
+    "sourceSha256": "2b0fb1a1588f0353649bdcbb0e339a811267ab812d4d4f90843ee3d2282a54b9"
   },
   "verification": {
     "requiredForkMarkers": 23,

@@ -81,29 +81,8 @@ function hasKey(dictionary, key) {
     return dictionary.get(key) !== undefined;
 }
 
-function dictionaryValue(dictionary, key, context) {
-    const value = dictionary.get(key);
-    return value instanceof PDFRef ? context.lookup(value) : value;
-}
-
-function rectSize(dictionary, context) {
-    const rect = asArray(dictionaryValue(dictionary, PDF_NAME_KEYS.rect, context), context);
-    if (!rect || rect.size() < 4) {
-        return undefined;
-    }
-    const values = [];
-    for (let index = 0; index < 4; index += 1) {
-        const value = rect.get(index);
-        values.push(value?.numberValue ?? Number.NaN);
-    }
-    return {
-        width: Math.abs(values[2] - values[0]),
-        height: Math.abs(values[3] - values[1]),
-    };
-}
-
 function rectValues(dictionary, context) {
-    const rect = asArray(dictionaryValue(dictionary, PDF_NAME_KEYS.rect, context), context);
+    const rect = asArray(dictionary.get(PDF_NAME_KEYS.rect), context);
     if (!rect || rect.size() < 4) {
         return null;
     }
@@ -125,27 +104,27 @@ function rectValues(dictionary, context) {
 }
 
 function isBlankAppearance(dictionary, context) {
-    const appearance = asDictionary(dictionaryValue(dictionary, PDF_NAME_KEYS.ap, context), context);
+    const appearance = asDictionary(dictionary.get(PDF_NAME_KEYS.ap), context);
     if (!appearance) {
         return false;
     }
-    const normal = dictionaryValue(appearance, PDFName.of('N'), context);
+    const normal = context.lookup(appearance.get(PDFName.of('N')));
     return normal instanceof PDFRawStream && normal.contents.length === 0;
 }
 
 function isLegacyFreeTextPopup(dictionary, context) {
-    if (asName(dictionaryValue(dictionary, PDF_NAME_KEYS.subtype, context), context) !== 'FreeText') {
+    if (asName(dictionary.get(PDF_NAME_KEYS.subtype), context) !== 'FreeText') {
         return false;
     }
     if (!hasKey(dictionary, PDF_NAME_KEYS.popup)) {
         return false;
     }
-    const size = rectSize(dictionary, context);
-    return Boolean(size && size.width <= 2 && size.height <= 2 && isBlankAppearance(dictionary, context));
+    const rect = rectValues(dictionary, context);
+    return Boolean(rect && rect.right - rect.left <= 2 && rect.top - rect.bottom <= 2 && isBlankAppearance(dictionary, context));
 }
 
 export function annotationKind(dictionary, context) {
-    const subtype = asName(dictionaryValue(dictionary, PDF_NAME_KEYS.subtype, context), context);
+    const subtype = asName(dictionary.get(PDF_NAME_KEYS.subtype), context);
     if (!subtype) {
         return undefined;
     }
@@ -185,7 +164,7 @@ function pageAnnotationDictionaries(document) {
 }
 
 function inspectAnnotation(dictionary, context) {
-    const subtype = asName(dictionaryValue(dictionary, PDF_NAME_KEYS.subtype, context), context);
+    const subtype = asName(dictionary.get(PDF_NAME_KEYS.subtype), context);
     const kind = annotationKind(dictionary, context);
     const preservedKeys = [];
     for (const [key, pdfName] of Object.entries(PDF_NAME_KEYS)) {
@@ -200,7 +179,7 @@ function inspectAnnotation(dictionary, context) {
         kind,
         legacyFreeTextPopup: isLegacyFreeTextPopup(dictionary, context),
         missingName: !hasKey(dictionary, PDF_NAME_KEYS.nm),
-        name: asText(dictionaryValue(dictionary, PDF_NAME_KEYS.nm, context), context) ?? null,
+        name: asText(dictionary.get(PDF_NAME_KEYS.nm), context) ?? null,
         preservedKeys,
         rect: rectValues(dictionary, context),
         replyChain: hasKey(dictionary, PDF_NAME_KEYS.irt) || hasKey(dictionary, PDF_NAME_KEYS.rt),
@@ -214,8 +193,7 @@ function inspectAnnotation(dictionary, context) {
     };
 }
 
-export async function inspectPdf(filePath) {
-    const bytes = await readFile(filePath);
+export async function inspectPdf(bytes) {
     const document = await PDFDocument.load(bytes, {
         ignoreEncryption: false,
         updateMetadata: false,
@@ -340,7 +318,7 @@ export async function validateManifest({ corpusDirectory, manifest, runQpdf = tr
         if (entry.bytes !== bytes.length || entry.sha256 !== sha256) {
             throw error(`${entry.file} bytes or sha256 do not match the manifest`);
         }
-        const inventory = await inspectPdf(filePath);
+        const inventory = await inspectPdf(bytes);
         if (entry.pages !== inventory.pages) {
             throw error(`${entry.file} page count does not match the manifest`);
         }

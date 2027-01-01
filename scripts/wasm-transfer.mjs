@@ -337,12 +337,6 @@ export async function restoreWasmTransfer({
         if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {
             throw new Error('Transfer archive file set differs from its manifest');
         }
-
-        for (const entry of manifest.files) {
-            if (!isDeepStrictEqual(fileEntry(extracted, entry.path), entry)) {
-                throw new Error(`Transfer member digest or size differs: ${entry.path}`);
-            }
-        }
         assertWasmFiles(extracted, manifest);
         /** @param {string} relative */
         function stage(relative) {

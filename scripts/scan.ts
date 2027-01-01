@@ -8,6 +8,7 @@ import * as v from 'valibot';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { SCAN_DETECTION_RECORD_SCHEMA } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { parsePageSelector } from './scanCleanupPageSelector';
 import { runEngine } from './lib/runEngine';
 
 const DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH = '.devkit/tmp/detection-cache';
@@ -47,43 +48,6 @@ function printUsage() {
             '  --diagnostic-mask-pages <output-page-list-or-ranges>',
         ].join('\n') + '\n',
     );
-}
-
-function parsePageList(value: string) {
-    const pages: number[] = [];
-    for (const token of value.split(',')) {
-        const range = token.trim();
-        if (!range) {
-            continue;
-        }
-        const separator = range.indexOf('-');
-        if (separator < 0) {
-            const page = Number.parseInt(range, 10);
-            if (!Number.isSafeInteger(page) || page < 1) {
-                throw new Error(`Invalid page selector: ${range}`);
-            }
-            pages.push(page);
-            continue;
-        }
-        const first = Number.parseInt(range.slice(0, separator), 10);
-        const last = Number.parseInt(range.slice(separator + 1), 10);
-        if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) {
-            throw new Error(`Invalid page range: ${range}`);
-        }
-        for (let page = first; page <= last; page += 1) {
-            pages.push(page);
-        }
-    }
-    if (pages.length === 0) {
-        throw new Error('The --pages selector is empty');
-    }
-    const orderedPages = pages.sort((left, right) => left - right);
-    for (let index = 1; index < orderedPages.length; index += 1) {
-        if (orderedPages[index] === orderedPages[index - 1]) {
-            throw new Error(`Duplicate page selector: ${String(orderedPages[index])}`);
-        }
-    }
-    return orderedPages;
 }
 
 function parseMargins(value: string) {
@@ -160,7 +124,7 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
                 break;
             }
             case '--pages':
-                pages = parsePageList(valueFor(index, argument));
+                pages = parsePageSelector(valueFor(index, argument), argument).sort((left, right) => left - right);
                 index += 1;
                 break;
             case '--preserve-original-quality':
@@ -254,7 +218,7 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
                 index += 1;
                 break;
             case '--diagnostic-mask-pages':
-                diagnosticMaskPages = parsePageList(valueFor(index, argument));
+                diagnosticMaskPages = parsePageSelector(valueFor(index, argument), argument).sort((left, right) => left - right);
                 index += 1;
                 break;
             case '--help':

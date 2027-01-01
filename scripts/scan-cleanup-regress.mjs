@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { parsePageSelector } from './scanCleanupPageSelector.ts';
 import { resolveExternalPdfOracle } from './externalPdfOracle.mjs';
 import { spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
@@ -85,7 +86,7 @@ function configuredPath(value, env, label) {
     return isAbsolute(expanded) ? expanded : resolve(projectRoot, expanded);
 }
 
-function parsePageSelector(value, label) {
+function configuredPages(value, label) {
     if (Array.isArray(value)) {
         if (value.length === 0 || value.some((page) => !Number.isSafeInteger(page) || page < 1) || new Set(value).size !== value.length) {
             throw new Error(`Invalid pages for ${label}`);
@@ -95,30 +96,7 @@ function parsePageSelector(value, label) {
     if (typeof value !== 'string' || value.trim() === '') {
         throw new Error(`Missing pages for ${label}`);
     }
-    const pages = value.split(',').flatMap((part) => {
-        const trimmed = part.trim();
-        if (trimmed === '') {
-            return [];
-        }
-        const range = /^(\d+)-(\d+)$/u.exec(trimmed);
-        if (!range) {
-            const page = Number(trimmed);
-            if (!Number.isSafeInteger(page) || page < 1) {
-                throw new Error(`Invalid pages for ${label}`);
-            }
-            return [page];
-        }
-        const from = Number(range[1]);
-        const to = Number(range[2]);
-        if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) {
-            throw new Error(`Invalid pages for ${label}`);
-        }
-        return Array.from({ length: to - from + 1 }, (_, index) => from + index);
-    });
-    if (pages.length === 0 || new Set(pages).size !== pages.length) {
-        throw new Error(`Invalid pages for ${label}`);
-    }
-    return pages;
+    return parsePageSelector(value, label);
 }
 
 async function readableFile(filePath) {
@@ -222,7 +200,7 @@ async function runCorpus({ entry, env, name, workDir, allowMissingExpectations =
 function cliPages(entry, name, env) {
     const value = entry.pages ?? entry.pageRange;
     if (entry.pagesEnv) {
-        return parsePageSelector(env[entry.pagesEnv], `${name} pages`);
+        return configuredPages(env[entry.pagesEnv], `${name} pages`);
     }
     if (entry.pageRange && !Array.isArray(entry.pageRange)) {
         const from = entry.pageRange.from;
@@ -232,7 +210,7 @@ function cliPages(entry, name, env) {
         }
         return Array.from({ length: to - from + 1 }, (_, index) => from + index);
     }
-    return value === undefined ? undefined : parsePageSelector(value, `${name} pages`);
+    return value === undefined ? undefined : configuredPages(value, `${name} pages`);
 }
 
 function assertObject(value, label) {
