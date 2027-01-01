@@ -681,8 +681,10 @@ fn recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window(
                 "at width {width} ({locale}): Clear History moved when Remove unavailable disappeared: before={clear_before:?} after={clear_after:?}"
             );
 
-            // Restore the removed entry for the next width iteration.
-            start.view.update(|_, cx| restore_removed_recent(cx));
+            // Use Undo so its notice leaves too. Restoring the list directly leaves
+            // the old notice over the controls when the window narrows again.
+            let undo = start.view.debug_bounds("toast-action-undo").unwrap();
+            start.view.simulate_click(undo.center(), Modifiers::none());
             start.until(
                 &format!("removed entry restored after width {width} ({locale})"),
                 |start| start.recent().len() == 2,
