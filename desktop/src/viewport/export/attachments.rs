@@ -1,7 +1,7 @@
 //! The Attachments tab of the sidebar: the files attached to the document, each to be saved alone or all
 //! into a folder. Nothing here opens one.
 use super::*;
-use crate::output::attachments::{Attachments, Place, Saved};
+use crate::output::attachments::{Attachments, Place, Saved, save_label};
 use crate::ui::{Button, Press};
 use evb_ui::Look;
 use gpui::{Role, SharedString, uniform_list};
@@ -63,6 +63,28 @@ impl Viewer {
                 })
             },
         );
+    }
+
+    /// Makes the names of attached files in the page text links, once the list is here.
+    pub(in crate::viewport) fn link_attachments(&mut self, cx: &mut Context<Self>) {
+        if !self.has_attachments() {
+            return;
+        }
+        self.sidebar_mut(cx);
+        self.read_attachments(cx);
+        if let Some(list) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .unwrap()
+            .attachments
+            .current_entry()
+            && let Some(doc) = &mut self.document
+            && *list.0 == (doc.id, doc.revision.clone())
+        {
+            let names = list.1.files.iter().map(|file| file.name.as_str());
+            doc.text.link_files(names);
+        }
     }
 
     pub(in crate::viewport) fn attachments_element(
@@ -151,8 +173,7 @@ impl Viewer {
         let file = list.files.get(at)?;
         let name = file.name.clone();
         let size = file.size.map(|size| active.strings.format_bytes(size));
-        let save = active.strings.text("toolbar.saveAs");
-        let save = format!("{} {name}", save.trim_end_matches(['…', '.']));
+        let save = save_label(&name, &active.strings);
         // The ending says what a file is. It stays in view however long the name is.
         let ending = name.rfind('.').filter(|dot| name.len() - dot <= MAX_ENDING);
         let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
@@ -199,7 +220,11 @@ impl Viewer {
     }
 
     /// Asks where, then saves the attached file at `one` of the list, or all of them.
-    fn save_attachments(&mut self, one: Option<usize>, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn save_attachments(
+        &mut self,
+        one: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(list) = self.savable_attachments() else {
             return;
         };
