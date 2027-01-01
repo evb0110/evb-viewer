@@ -2007,7 +2007,7 @@ export default {
             title: 'Cópia otimizada pronta',
             sizes: '{original} → {optimized}',
             reduction: '{percent} menor',
-            switchNote: 'Ao salvar a cópia, ela é aberta nesta aba. O arquivo original não é alterado.',
+            switchNote: 'O arquivo original não é alterado.',
             pagesOptimized: plural({
                 one: '{count} página otimizada',
                 other: '{count} páginas otimizadas',

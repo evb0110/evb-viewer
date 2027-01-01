@@ -2010,7 +2010,7 @@ export default {
             title: 'Copia ottimizzata pronta',
             sizes: '{original} → {optimized}',
             reduction: '{percent} in meno',
-            switchNote: 'Quando salvi la copia, si apre in questa scheda. Il file originale resta invariato.',
+            switchNote: 'Il file originale resta invariato.',
             pagesOptimized: plural({
                 one: '{count} pagina ottimizzata',
                 other: '{count} pagine ottimizzate',

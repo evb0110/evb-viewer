@@ -2022,7 +2022,7 @@ export default {
             title: 'Optimierte Kopie bereit',
             sizes: '{original} → {optimized}',
             reduction: '{percent} kleiner',
-            switchNote: 'Beim Speichern wird die Kopie in diesem Tab geöffnet. Die Originaldatei bleibt unverändert.',
+            switchNote: 'Die Originaldatei bleibt unverändert.',
             pagesOptimized: plural({
                 one: '{count} Seite optimiert',
                 other: '{count} Seiten optimiert',

@@ -1982,7 +1982,7 @@ export default {
             title: 'Optimized copy ready',
             sizes: '{original} → {optimized}',
             reduction: '{percent} smaller',
-            switchNote: 'Saving the copy opens it in this tab. The original file stays unchanged.',
+            switchNote: 'The original file stays unchanged.',
             pagesOptimized: plural({
                 one: '{count} page optimized',
                 other: '{count} pages optimized',

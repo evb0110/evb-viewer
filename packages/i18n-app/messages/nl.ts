@@ -2008,7 +2008,7 @@ export default {
             title: 'Geoptimaliseerde kopie klaar',
             sizes: '{original} → {optimized}',
             reduction: '{percent} kleiner',
-            switchNote: 'Bij het opslaan wordt de kopie in dit tabblad geopend. Het originele bestand blijft ongewijzigd.',
+            switchNote: 'Het originele bestand blijft ongewijzigd.',
             pagesOptimized: plural({
                 one: '{count} pagina geoptimaliseerd',
                 other: '{count} pagina’s geoptimaliseerd',

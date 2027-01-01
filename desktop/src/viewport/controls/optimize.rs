@@ -7,8 +7,7 @@
 //! Optimize runs with `ui::ProgressBar` and Cancel. Unsaved edits are saved first
 //! (`saveIfDirty`). A ready copy shows localized sizes, reduction badge, diagnostic
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
-//! and fixed-height stage; Save Copy… writes it to a new file that this tab then
-//! opens, leaving the source unchanged.
+//! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -1546,7 +1545,7 @@ impl Viewer {
         );
     }
 
-    /// Save Copy…: a new file the reader names, then this tab opens it.
+    /// Save Copy… writes a new file. `optimize_written` decides whether to open it.
     fn optimize_save_copy(&mut self, cx: &mut Context<Self>) {
         let Some(shared) = self.shared() else {
             return;

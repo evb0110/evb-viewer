@@ -2009,7 +2009,7 @@ export default {
             title: 'Cópia otimizada pronta',
             sizes: '{original} → {optimized}',
             reduction: '{percent} mais pequeno',
-            switchNote: 'Ao guardar a cópia, esta abre neste separador. O ficheiro original não é alterado.',
+            switchNote: 'O ficheiro original não é alterado.',
             pagesOptimized: plural({
                 one: '{count} página otimizada',
                 other: '{count} páginas otimizadas',
