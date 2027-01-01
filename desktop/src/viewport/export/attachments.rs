@@ -189,6 +189,9 @@ impl Viewer {
             .gap_2()
             .h(px(ROW_HEIGHT * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .pr(px(
+                (tokens::SIDEBAR_ROW_PADDING_INLINE * scale).max(ui::Scrollbar::width())
+            ))
             .child(
                 div()
                     .id(("attachment-name", at))

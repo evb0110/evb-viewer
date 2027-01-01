@@ -1350,6 +1350,8 @@ impl Viewer {
                 div()
                     .id((gpui::ElementId::from("note-delete-slot"), id.clone()))
                     .flex_none()
+                    // Beside the scrollbar. The card keeps its padding, so its text wraps as before.
+                    .mr(px(ui::Scrollbar::width()) - window.rem_size() * 0.5)
                     .size(px(tokens::SIDEBAR_ACTION_SIZE))
                     .when(!reveal_delete, |slot| {
                         slot.opacity(0.0)
