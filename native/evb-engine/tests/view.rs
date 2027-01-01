@@ -1411,7 +1411,7 @@ fn a_highlight_over_a_64mp_scan_renders_and_prints() {
 }
 
 #[test]
-fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_renders() {
+fn a_large_flate_form_photo_prints_and_a_64mp_scan_renders_under_any_mark() {
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write as _;
 
@@ -1467,7 +1467,7 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         &[255, 255, 255, 255]
     );
 
-    // 2. Hostile highlight (dash array + clip) over the 64.8 MP scan is refused.
+    // 2. Under a highlight that cannot be drawn with the rows, the scan is decoded whole.
     let hostile_path = scratch.0.join("hostile-mark.pdf");
     let hostile_objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1490,12 +1490,16 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
     ]);
     assert_eq!(
-        hostile_replies[1].header["type"], "error",
+        hostile_replies[1].header["type"], "tile",
         "{}",
         hostile_replies[1].header
     );
+    assert_eq!(
+        &hostile_replies[1].payload[(50 * 100 + 50) * 4..(50 * 100 + 51) * 4],
+        &[255, 255, 0, 255]
+    );
 
-    // 3. Large Flate picture inside a Form XObject is refused in a job (0.2.0 behavior).
+    // 3. A large Flate picture inside a Form XObject prints.
     let form_photo_path = scratch.0.join("form-photo.pdf");
     let photo_data = flate(&vec![0u8; 6000 * 3], 4000);
     let form_photo_objects = [
@@ -1528,11 +1532,11 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         &|_, _| {},
     ))
     .unwrap();
-    assert_eq!(event["type"], "error", "{event}");
+    assert_eq!(event["type"], "result", "{event}");
 }
 
 #[test]
-fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_fail() {
+fn markups_at_all_rotations_and_foreign_forms_over_64mp_scan_render_and_print() {
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write as _;
 
@@ -1632,7 +1636,7 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
         assert_has_markups(&rgb, 3, &format!("rot {rotation} print"));
     }
 
-    // 2. Foreign Form under huge caller matrix or huge line width is refused (as in 0.2.0).
+    // 2. Foreign Form under huge caller matrix or huge line width.
     for (label, page_ops) in [
         (
             "huge-matrix",
@@ -1664,8 +1668,8 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
             render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
         ]);
         assert_eq!(
-            replies[1].header["type"], "error",
-            "{label} display should fail: {}",
+            replies[1].header["type"], "tile",
+            "{label} display: {}",
             replies[1].header
         );
         let print_scratch = scratch.0.join(format!("print-foreign-{label}"));
@@ -1683,10 +1687,10 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
             &|_, _| {},
         ))
         .unwrap();
-        assert_eq!(event["type"], "error", "{label} print should fail: {event}");
+        assert_eq!(event["type"], "result", "{label} print: {event}");
     }
 
-    // 3. Annotation with extreme placement scale (tiny BBox stretched to huge scale) is refused.
+    // 3. Annotation with extreme placement scale (tiny BBox stretched to huge scale).
     let stretched_path = scratch.0.join("stretched-placement.pdf");
     let stretched_objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1709,8 +1713,8 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
         render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
     ]);
     assert_eq!(
-        stretched_replies[1].header["type"], "error",
-        "extreme placement scale should fail: {}",
+        stretched_replies[1].header["type"], "tile",
+        "extreme placement scale: {}",
         stretched_replies[1].header
     );
 }
