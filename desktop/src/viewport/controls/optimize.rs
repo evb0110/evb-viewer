@@ -10,8 +10,8 @@
 //! and fixed-height stage. Save Copy… leaves the source unchanged.
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, ButtonLook, Press};
 use crate::{
     engine::Error,
     jobs::{self, Ran, Stop, files},
@@ -1716,21 +1716,25 @@ impl Viewer {
             ));
             let adjust_entity = entity.clone();
             footer_buttons.push(
-                DialogButton::secondary(
+                DialogButton::with(
+                    ButtonLook::Outline,
                     strings.text("optimizePdf.adjustAction").to_owned(),
-                    move |_, cx| adjust_entity.update(cx, |v, cx| v.optimize_adjust(cx)),
+                    Press::task(!dialog.is_saving, move |_, cx| {
+                        adjust_entity.update(cx, |v, cx| v.optimize_adjust(cx))
+                    }),
                 )
-                .icon("ph:sliders-horizontal")
-                .disabled(dialog.is_saving),
+                .icon("ph:sliders-horizontal"),
             );
             let save_entity = entity.clone();
             footer_buttons.push(
-                DialogButton::primary(
+                DialogButton::with(
+                    ButtonLook::Primary,
                     strings.text("optimizePdf.saveCopyAction").to_owned(),
-                    move |_, cx| save_entity.update(cx, |v, cx| v.optimize_save_copy(cx)),
+                    Press::task(!dialog.is_saving, move |_, cx| {
+                        save_entity.update(cx, |v, cx| v.optimize_save_copy(cx))
+                    }),
                 )
-                .icon("ph:floppy-disk")
-                .disabled(dialog.is_saving),
+                .icon("ph:floppy-disk"),
             );
         } else {
             // PDF/A warning with embedded consent checkbox
@@ -1934,10 +1938,11 @@ impl Viewer {
                         theme,
                         scale,
                     ));
-                    footer_buttons.push(
-                        DialogButton::ghost(strings.text("common.cancel").to_owned(), |_, _| {})
-                            .disabled(true),
-                    );
+                    footer_buttons.push(DialogButton::with(
+                        ButtonLook::Quiet,
+                        strings.text("common.cancel").to_owned(),
+                        Press::Refused(None),
+                    ));
                 }
                 State::Choosing | State::Notice(..) => {
                     if let State::Notice(title_key, message, suggestion) = &dialog.state {
@@ -2020,12 +2025,14 @@ impl Viewer {
                     ));
                     let start_entity = entity.clone();
                     footer_buttons.push(
-                        DialogButton::primary(
+                        DialogButton::with(
+                            ButtonLook::Primary,
                             strings.text("optimizePdf.optimizeAction").to_owned(),
-                            move |_, cx| start_entity.update(cx, |v, cx| v.optimize_start(cx)),
+                            Press::task(dialog.can_optimize(), move |_, cx| {
+                                start_entity.update(cx, |v, cx| v.optimize_start(cx))
+                            }),
                         )
-                        .icon("ph:gauge")
-                        .disabled(!dialog.can_optimize()),
+                        .icon("ph:gauge"),
                     );
                 }
                 State::Ready(..) => {}
@@ -3487,8 +3494,7 @@ fn render_alert(
             div().flex().pt(s(tokens::SPACE_SM)).child(
                 Button::outline(action.id, action.label, theme, scale)
                     .small()
-                    .disabled(action.disabled)
-                    .on_click(move |_, window, cx| on_click(window, cx)),
+                    .press(Press::task(!action.disabled, on_click)),
             ),
         );
     }

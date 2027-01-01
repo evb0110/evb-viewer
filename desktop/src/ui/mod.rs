@@ -21,6 +21,7 @@ pub mod motion;
 pub mod number_field;
 pub(crate) mod panel;
 pub mod popover;
+pub mod press;
 pub mod progress_bar;
 pub mod sash;
 pub mod scrollbar;
@@ -70,6 +71,7 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
+pub use press::Press;
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};

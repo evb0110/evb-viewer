@@ -12,8 +12,8 @@
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
 use super::{Source, Viewer, results::Row};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     field::Field,
     search::{self, Event, Hit, Offset, Query, Request, Search},
@@ -3509,24 +3509,26 @@ impl Viewer {
             .tooltip(run_hint)
             .focus_handle(&focuses.action)
             .stops(cancels)
-            .disabled(!has_query && !cancels)
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                let Some(sidebar) = &viewer.tab.sidebar else {
-                    return;
-                };
-                let query = sidebar.query.clone();
-                if cancels {
-                    viewer.cancel_search_run(cx);
-                } else if cancelled {
-                    let text = sidebar.text.clone();
-                    viewer.run_search(&text, cx);
-                } else {
-                    viewer.submit_search(true, cx);
-                }
-                if let Some(query) = query {
-                    window.focus(&query.focus_handle(cx), cx);
-                }
-            }));
+            .press(Press::when(
+                !(!has_query && !cancels),
+                cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    let Some(sidebar) = &viewer.tab.sidebar else {
+                        return;
+                    };
+                    let query = sidebar.query.clone();
+                    if cancels {
+                        viewer.cancel_search_run(cx);
+                    } else if cancelled {
+                        let text = sidebar.text.clone();
+                        viewer.run_search(&text, cx);
+                    } else {
+                        viewer.submit_search(true, cx);
+                    }
+                    if let Some(query) = query {
+                        window.focus(&query.focus_handle(cx), cx);
+                    }
+                }),
+            ));
         let entity = cx.entity();
         controls = controls
             .child(run_button)

@@ -2,7 +2,7 @@
 //! into a folder. Nothing here opens one.
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
-use crate::ui::Button;
+use crate::ui::{Button, Press};
 use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
@@ -92,8 +92,10 @@ impl Viewer {
                         scale,
                     )
                     .wide()
-                    .disabled(self.exporting())
-                    .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
+                    .press(Press::when(
+                        !self.exporting(),
+                        cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)),
+                    )),
                 )
         });
         let scroll = self

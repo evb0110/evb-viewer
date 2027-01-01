@@ -6,6 +6,7 @@
 use super::{Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
+use crate::ui::Press;
 use crate::{
     field::{self, Field},
     ocr::{
@@ -2255,11 +2256,10 @@ impl Viewer {
         for action in footer_buttons {
             let entity = entity.clone();
             let act = action.act;
-            let mut button = DialogButton::new(action.look, action.label, move |window, cx| {
+            let press = Press::task(action.enabled, move |window, cx| {
                 entity.update(cx, |viewer, cx| viewer.ocr_activate(act, window, cx))
-            })
-            .icon(action.icon)
-            .disabled(!action.enabled);
+            });
+            let mut button = DialogButton::with(action.look, action.label, press).icon(action.icon);
             if action.leading {
                 button = button.leading();
             }

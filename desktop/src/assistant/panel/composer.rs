@@ -5,8 +5,8 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, header, key_of, picker, selected_instance,
     sign_in_needed, text,
 };
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     application::update,
     assistant::{
@@ -1126,11 +1126,10 @@ pub(super) fn render_presets(
                 .small()
                 .icon(preset.icon)
                 .aria_label(accessible_name)
-                .disabled(disabled)
                 .when_some(description, Button::tooltip)
-                .on_click(move |_, window, cx| {
+                .press(Press::when(!disabled, move |_, window, cx| {
                     send_preset(&preset_target, sent.clone(), kind, window, cx);
-                }),
+                })),
         );
     }
     row.into_any_element()

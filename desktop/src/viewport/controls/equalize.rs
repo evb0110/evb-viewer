@@ -16,6 +16,8 @@
 //! expandable virtualized (`uniform_list`) breakdown of individual sizes.
 
 use super::{Dialog, Panel, Targets, Viewer};
+use crate::ui::ButtonLook;
+use crate::ui::Press;
 use crate::{
     jobs::{self, Ran, Stop},
     layout::PageBox,
@@ -1182,10 +1184,11 @@ impl Viewer {
                                 .value(Some(fraction)),
                         ),
                 )
-                .button(
-                    DialogButton::secondary(text(cx, "common.cancel"), cancel_action)
-                        .disabled(stopping),
-                )
+                .button(DialogButton::with(
+                    ButtonLook::Outline,
+                    text(cx, "common.cancel"),
+                    Press::task(!stopping, cancel_action),
+                ))
                 .into_any_element();
         }
 
@@ -1595,10 +1598,11 @@ impl Viewer {
             .keyboard(false)
             .on_dismiss(text(cx, "common.close"), dismiss_action.clone())
             .child(body)
-            .button(
-                DialogButton::primary(text(cx, "equalizeSizes.apply"), apply_action)
-                    .disabled(apply_count == 0),
-            )
+            .button(DialogButton::with(
+                ButtonLook::Primary,
+                text(cx, "equalizeSizes.apply"),
+                Press::task(apply_count > 0, apply_action),
+            ))
             .button(DialogButton::secondary(
                 text(cx, "common.close"),
                 dismiss_action,

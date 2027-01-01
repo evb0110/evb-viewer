@@ -6,6 +6,8 @@ mod selection;
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ButtonLook;
+use crate::ui::Press;
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -1437,14 +1439,14 @@ impl Viewer {
             .selected(selected_button)
             .child(layout)
             .button(
-                DialogButton::secondary(
+                DialogButton::with(
+                    ButtonLook::Outline,
                     strings.text("crop.removeCrop").to_owned(),
-                    move |w, cx| {
+                    Press::task(has_pages, move |w, cx| {
                         remove_view.update(cx, |viewer, cx| viewer.crop_remove(w, cx));
-                    },
+                    }),
                 )
-                .leading()
-                .disabled(!has_pages),
+                .leading(),
             )
             .button(DialogButton::ghost(
                 strings.text("common.cancel").to_owned(),
@@ -1452,12 +1454,13 @@ impl Viewer {
                     cancel_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
                 },
             ))
-            .button(
-                DialogButton::primary(strings.text("crop.apply").to_owned(), move |w, cx| {
+            .button(DialogButton::with(
+                ButtonLook::Primary,
+                strings.text("crop.apply").to_owned(),
+                Press::task(is_valid, move |w, cx| {
                     apply_view.update(cx, |viewer, cx| viewer.crop_apply(w, cx));
-                })
-                .disabled(!is_valid),
-            )
+                }),
+            ))
             .on_dismiss(strings.text("common.close").to_owned(), move |w, cx| {
                 dismiss_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
             })

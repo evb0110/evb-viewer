@@ -14,7 +14,7 @@ mod settings_providers;
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::{Button, ButtonLook};
+use crate::ui::{Button, ButtonLook, Press};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -1763,8 +1763,9 @@ impl Viewer {
                     let busy = crate::default_app::is_setting(cx);
                     let btn =
                         Button::outline("settings-default-app-set", default_app_set, theme, scale)
-                            .disabled(busy)
-                            .on_click(|_, _, cx| crate::default_app::request_make_default(cx));
+                            .press(Press::when(!busy, |_, _, cx| {
+                                crate::default_app::request_make_default(cx)
+                            }));
                     let button_control = div().flex().items_center().child(btn).into_any_element();
                     general_rows.push(form_row(
                         default_app_label,
@@ -2300,11 +2301,12 @@ impl Viewer {
                     ButtonLook::Outline
                 };
                 let shown = update::offer_frame(cx);
-                Button::new(look, id, label, theme, scale)
-                    .disabled(!enabled)
-                    .on_click(move |_, _, cx| {
+                Button::new(look, id, label, theme, scale).press(Press::when(
+                    enabled,
+                    move |_, _, cx| {
                         update::perform_shown(command, &shown, cx);
-                    })
+                    },
+                ))
             };
 
             let mut actions = div()
