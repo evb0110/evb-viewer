@@ -422,6 +422,8 @@ fn decode_sub_band_bitplanes(
         num_bitplanes as u8
     };
 
+    let levels = component_info.num_resolution_levels() - 1 - header.skipped_resolution_levels;
+    let rows = header.rows_below(levels + 1 - resolution.max(1));
     let sb_rect = sub_band.rect;
     let sb_width = sb_rect.width() as usize;
     let sb_height = sb_rect.height() as usize;
@@ -449,7 +451,9 @@ fn decode_sub_band_bitplanes(
         }
     }
     if !storage.coefficients_dirty {
-        storage.coefficients_dirty = blocks.iter().any(|block| block.number_of_coding_passes != 0);
+        storage.coefficients_dirty = blocks
+            .iter()
+            .any(|block| block.number_of_coding_passes != 0);
     }
 
     let decode_rows = |tile_ctx: &mut TileDecodeContext,
@@ -460,6 +464,9 @@ fn decode_sub_band_bitplanes(
         for code_block in blocks {
             cancel.check()?;
             let cb_rect = code_block.rect;
+            if cb_rect.y1 <= rows.start || cb_rect.y0 >= rows.end {
+                continue;
+            }
             let x_offset = (cb_rect.x0 - sb_rect.x0) as usize;
             let y_offset = (cb_rect.y0 - top) as usize;
             let cb_w = cb_rect.width() as usize;

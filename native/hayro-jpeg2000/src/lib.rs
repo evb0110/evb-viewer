@@ -114,6 +114,8 @@ pub struct DecodeSettings {
     pub strict: bool,
     /// A hint for the target resolution that the image should be decoded at.
     pub target_resolution: Option<(u32, u32)>,
+    /// The rows of the decoded picture that are wanted. The others may hold anything.
+    pub rows: Option<core::ops::Range<u32>>,
     /// A check for cancelling decoding.
     pub cancel: Option<CancelHandle>,
 }
@@ -124,6 +126,7 @@ impl Default for DecodeSettings {
             resolve_palette_indices: true,
             strict: false,
             target_resolution: None,
+            rows: None,
             cancel: None,
         }
     }
@@ -352,7 +355,11 @@ impl<'a> Image<'a> {
         )?;
 
         let n = expected_width as usize * expected_height as usize;
-        let mut out = vec![0_u8; n * components];
+        let mut picture = vec![0_u8; n * components];
+        let rows = self.header.rows.clone();
+        let wanted = rows.start.min(expected_height) as usize * expected_width as usize
+            ..rows.end.min(expected_height) as usize * expected_width as usize;
+        let out = &mut picture[wanted.start * components..wanted.end * components];
 
         #[inline(always)]
         fn to_poppler_byte(v: f32, prec: u8, sgnd: bool, irreversible: bool) -> u8 {
@@ -390,12 +397,12 @@ impl<'a> Image<'a> {
             let prec = info.size_info.precision;
             let sgnd = info.size_info.is_signed;
             let irrev = info.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
-            let s0 = ctx.channel_data[c0].samples();
+            let s0 = &ctx.channel_data[c0].samples()[wanted.clone()];
             let start = if prec == 8 {
                 if irrev {
-                    math::pack_poppler_8bit_gray_simd::<true>(s0, &mut out)
+                    math::pack_poppler_8bit_gray_simd::<true>(s0, out)
                 } else {
-                    math::pack_poppler_8bit_gray_simd::<false>(s0, &mut out)
+                    math::pack_poppler_8bit_gray_simd::<false>(s0, out)
                 }
             } else {
                 0
@@ -419,24 +426,24 @@ impl<'a> Image<'a> {
             let ir0 = i0.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
             let ir1 = i1.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
             let ir2 = i2.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
-            let s0 = ctx.channel_data[c0].samples();
-            let s1 = ctx.channel_data[c1].samples();
-            let s2 = ctx.channel_data[c2].samples();
+            let s0 = &ctx.channel_data[c0].samples()[wanted.clone()];
+            let s1 = &ctx.channel_data[c1].samples()[wanted.clone()];
+            let s2 = &ctx.channel_data[c2].samples()[wanted.clone()];
             if let Some(mct_transform) = deferred_mct {
                 match mct_transform {
                     j2c::WaveletTransform::Irreversible97 => {
-                        math::pack_poppler_8bit_rgb_mct_simd::<true>(s0, s1, s2, &mut out);
+                        math::pack_poppler_8bit_rgb_mct_simd::<true>(s0, s1, s2, out);
                     }
                     j2c::WaveletTransform::Reversible53 => {
-                        math::pack_poppler_8bit_rgb_mct_simd::<false>(s0, s1, s2, &mut out);
+                        math::pack_poppler_8bit_rgb_mct_simd::<false>(s0, s1, s2, out);
                     }
                 }
             } else {
                 let start = if p0 == 8 && p1 == 8 && p2 == 8 && ir0 == ir1 && ir1 == ir2 {
                     if ir0 {
-                        math::pack_poppler_8bit_rgb_simd::<true>(s0, s1, s2, &mut out)
+                        math::pack_poppler_8bit_rgb_simd::<true>(s0, s1, s2, out)
                     } else {
-                        math::pack_poppler_8bit_rgb_simd::<false>(s0, s1, s2, &mut out)
+                        math::pack_poppler_8bit_rgb_simd::<false>(s0, s1, s2, out)
                     }
                 } else {
                     0
@@ -454,7 +461,7 @@ impl<'a> Image<'a> {
             }
         }
 
-        Ok(Some(out))
+        Ok(Some(picture))
     }
 }
 
