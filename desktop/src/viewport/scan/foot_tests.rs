@@ -2151,7 +2151,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     let (_, scope_walks_after_settle, _) = counts(cx);
     assert_eq!(scope_walks_after_settle, 0);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         Some((500, 750))
     );
 
@@ -2238,7 +2238,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     assert_eq!(scope_after_edit, 2);
     assert_eq!(plan_after_edit, plan_rebuilds_after_settle + 1);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         Some((499, 748))
     );
     for _ in 0..5 {
@@ -2256,7 +2256,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     draw(cx);
     assert_eq!(counts(cx).0, walks_after_edit + 1);
     assert_eq!(
-        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        view.update(cx, |v, cx| v.scan_exact_output_counts(cx)),
         None
     );
 
@@ -3106,6 +3106,64 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         crate::scan::settings::detection_signature_calls() - before_stale,
         0,
         "redraws while loading with stale records must not build detection_signature"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The top bar counts the pages the cleanup makes, and Reading Order answers to the same rule.
+#[gpui::test]
+fn the_count_and_reading_order_follow_a_hand_cut_a_kept_half_and_a_left_out_page(
+    cx: &mut TestAppContext,
+) {
+    use crate::scan::settings::{Options, PageLayout, ReadingOrder};
+    let (dir, view, cx) = open("foot-output-halves", 3, cx);
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    view.update(cx, |viewer, _| viewer.scan.advanced_open = true);
+    // A changed cut makes the page check stale, so every change comes with its new results.
+    let change = |cx: &mut VisualTestContext, edit: fn(&mut Options)| {
+        scan(&view, cx, |review, generation| {
+            review.edit(edit);
+            let serial = review.begin(basis(generation), 3).serial;
+            let mut spread = record(3, false);
+            spread.layout = Layout::Spread;
+            let records = Records::for_test(
+                &dir,
+                basis(generation),
+                review.options.detection_signature(),
+                vec![record(1, false), record(2, false), spread],
+            );
+            assert!(review.settle(serial, Ok(records)));
+        });
+    };
+    change(cx, |o| {
+        o.edit_page(1, |p| {
+            p.manual_split = Some(Split {
+                x_normalized: 0.48,
+                rotation_degrees: 0,
+            })
+        });
+        o.edit_page(2, |p| p.layout_override = PageLayout::KeepLeft);
+        o.edit_page(3, |p| p.excluded = true);
+    });
+    let counts =
+        |cx: &mut VisualTestContext| view.update(cx, |v, cx| v.scan_exact_output_counts(cx));
+    let order =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_options(cx).reading_order);
+    assert_eq!(counts(cx), Some((2, 3)));
+    let place = cx.debug_bounds("scan-doc-reading-order-2");
+    click(cx, "scan-doc-reading-order-2");
+    assert_eq!(order(cx), ReadingOrder::Rtl);
+
+    // With the cut gone, only the page that is left out has two halves.
+    change(cx, |o| o.edit_page(1, |p| p.manual_split = None));
+    assert_eq!(counts(cx), Some((2, 2)));
+    assert_eq!(cx.debug_bounds("scan-doc-reading-order-2"), place);
+    click(cx, "scan-doc-reading-order-1");
+    assert_eq!(
+        order(cx),
+        ReadingOrder::Rtl,
+        "nothing to order, so it is grey"
     );
 
     let _ = std::fs::remove_dir_all(dir);

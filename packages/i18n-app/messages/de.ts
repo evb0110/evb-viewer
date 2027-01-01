@@ -1511,6 +1511,7 @@ export default {
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         emptyPages: 'Leere Seiten: {pages}',
+        doubtfulPages: 'Der Text dieser Seiten ist möglicherweise fehlerhaft ({count}):',
         noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
         noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
         noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',
@@ -1613,6 +1614,7 @@ export default {
         split: 'Teilen',
         splitSummary: '{count} von {total} Seiten werden in zwei geteilt.',
         splitNone: 'Keine Doppelseiten gefunden. Um Seiten trotzdem zu teilen, wählen Sie sie oben aus.',
+        splitScan: 'Ungleichmäßig gescannte Seiten?',
         missingCombined: 'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Wählen Sie andere Seiten.',
         firstPageSingle: 'Erste Seite einzeln lassen',
         composedNote:
@@ -2622,6 +2624,13 @@ export default {
         downloadingTitle: 'Update wird heruntergeladen',
         downloadingDescription: 'Lade {version} herunter: {percent} %',
         readyNotice: 'Version {version} ist bereit',
+        waitsForSave: 'Neustart, sobald Ihre Änderungen gespeichert sind.',
+        waitsForWork: 'Neustart, sobald die laufende Arbeit beendet ist.',
+        waitsForDialog: 'Neustart, sobald der Dialog oder das Menü geschlossen ist.',
+        waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
+        waitsForChat: 'Neustart, sobald kein Chat mit dem Assistant mehr offen ist.',
+        waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
+        waitsForPause: 'Neustart nach zehn Minuten Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
@@ -2760,8 +2769,6 @@ export default {
             temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         },
         capture: {
-            smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
-            smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
             failed: 'Der Screenshot konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         copy: {

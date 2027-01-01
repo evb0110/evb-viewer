@@ -1,75 +1,46 @@
-# `desktop/src/ui` — Design-System Layer Conventions
+# Viewer UI
 
-`desktop/src/ui` is EVB Viewer Next's component wrapper layer over GPUI and `gpui-component` 1.1.0. Six tracks build on it; follow these rules for every new wrapper or edit.
+Feature code imports controls through `crate::ui`. [mod.rs](mod.rs)
+re-exports [evb-ui](../../crates/evb-ui/) and connects GPUI and
+`gpui_component` to the Viewer. Start in the crate for shared controls.
+Keep application settings, commands and window integration here.
 
-## 1. Layering (D32)
-`GPUI` → `gpui-component` → `desktop/src/ui/` → feature code (`shell/`, `workspace/`, `viewport/`).
-- A part that needs nothing of this app lives in the crate `desktop/crates/evb-ui`; `crate::ui` passes it on. The crate takes its choices as `Look`, its words as arguments and its icons through the asset source. It must build on GPUI from crates.io. `cargo run -p evb-ui --example gallery` shows every part that draws in every state: a new one is added there too.
-- `desktop/clippy.toml` lists what has one owner (scrolling, painted boxes, colours, states, pointer shapes, threads) and says what to use instead. `#[expect(.., reason = "to move: ..")]` marks one place that still has to go: add none. `reason = "document: .."` is for the content of a document. A new owner adds its line there and deletes the copies in the same change.
-- Only files under `desktop/src/ui/` may import `gpui_component`. Feature code imports `crate::ui::…` only (`desktop/src/ui/mod.rs`).
-- Each workspace window is wrapped in `ui::Root` (`ui::root(...)`); discover views through `ui::content::<V>(&root)` (`desktop/src/ui/mod.rs`).
+## Set up a window
 
-## 2. Wrapper Shape
-- **Stateful controls** expose an owned `Entity<W>`, a constructor `W::new(.., cx) -> Entity<W>`, a free render helper (`ui::slider`, `ui::color_picker`, `ui::select`, `ui::search_field`, `ui::number_field`, `ui::popover`), and `EventEmitter` events using the `XChanged` (live preview), `XCommitted` / `XReleased` (one undoable commit), and `XCancelled` / `XCleared` / `XClosed` (dismiss) naming (`desktop/src/ui/slider.rs`, `desktop/src/ui/color_picker.rs`, `desktop/src/ui/select.rs`, `desktop/src/ui/search_field.rs`, `desktop/src/ui/number_field.rs`, `desktop/src/ui/popover.rs`).
-- **Stateless inline controls** (`ui::Switch`, `ui::Checkbox`, `ui::SegmentedControl`, `ui::Disclosure`, `ui::ProgressBar`, `ui::Badge`, `ui::RadioCardGroup`, `ui::text_field`, `ui::IconButton`) implement `RenderOnce` over caller-owned state with an `on_change`/`on_click`/`on_toggle` callback. A control that may be grey takes `.press(Press::when(may, action))`, so that what is grey has no action and keeps the click from what lies behind it (`desktop/crates/evb-ui/src/press.rs`, `desktop/src/ui/switch.rs`, `desktop/crates/evb-ui/src/checkbox.rs`, `desktop/crates/evb-ui/src/segmented.rs`, `desktop/crates/evb-ui/src/disclosure.rs`, `desktop/crates/evb-ui/src/progress_bar.rs`, `desktop/crates/evb-ui/src/choice.rs`, `desktop/src/ui/search_field.rs`, `desktop/src/ui/icon_button.rs`). `SegmentedControl` defaults to content-aware wrapping (`flex: 1 0 auto`, Stable's `.settings-choice-group`); pass `.equal_widths(true)` for equal-width segments (Stable's `.settings-theme-options`), `.stacked()` for full-width stacked rows, or `.tabs()` for borderless tabs.
-- **No-shift rule:** every interactive control keeps fixed geometry across hover, focus, press, selection, icon changes, and numeric updates using permanent borders, inset `BoxShadow` focus rings, reserved slots, and monospace digits (`tokens::FONT_MONO[0]`).
-- **Icon-only controls & tooltips:** every icon-only clickable outside `ui/` must use `ui::IconButton::new(id, icon, label)` (or `IconButton::custom(id, label, content)`), whose required localized `label` provides both its accessible name and tooltip (400 ms delay, hover + keyboard focus + refused, with the reason of `Press::Refused`, platform-formatted shortcut via `Action::hint()`). Controls with visible text omit redundant tooltips unless text truncates or adds context (`desktop/src/ui/icon_button.rs`, `desktop/src/ui/tooltip.rs`).
-- **Menus & checked icons:** in-app `ui::Menu` sections must never mix rows with and without icons (`ui::menu::validate_section_icons`). Checked rows keep their leading icon and display `ph:check` on the trailing side while exposing `checked` to accessibility (`desktop/src/ui/menu.rs`).
-- Use `ui::navigation_cursor` for navigation destinations. Controls and menu rows use the arrow, including over a surface with its own cursor.
-- **Accessibility activation:** every interactive control with `Role::Button`, `Role::ComboBox`, `Role::ListBoxOption`, `Role::RadioButton`, or `Role::Switch` must wire `.on_click(...)` (not `on_mouse_down` alone) so GPUI registers the press/invoke action for AT-SPI, UIA, and macOS AX without double-firing on pointer clicks. GPUI also turns Enter and Space into that click, once, on release: add no `on_key_down` that does the same. A combo box or a list that opens or chooses with these keys keeps its own. Inside a form or list with its own Enter, add `.keeps_press_keys()`; `ui::Button` has it.
-- **Accessible names:** every control, heading, list and menu has an `aria_label`. `viewport/controls/a11y_tests.rs` opens every screen, menu and dialog and lists what has none; add a new screen there.
-- **Anchored overlays** expose `Entity<W>`, `W::new(cx)`, imperative `open(...)` / `close(...)`, `EventEmitter` events (`MenuChosen`, `MenuClosed`), and a single `*_layer` render function (`desktop/src/ui/menu.rs`).
-- **Scrolling lists** finish a column with `ui::scroll_y(column)` or `ui::scroll_area(column, &handle)` when the caller needs to reveal a row. Horizontal strips use `ui::scroll_x`. A virtual list mounts `ui::list_bar(&handle)` after the list. A canvas uses the same `ui::Scrollbar` value directly. Keep the offset with the content and the grip with its other pointer gestures. Only `ui/scrollbar.rs` sizes, hits, moves and paints a thumb.
-- **Rows that move** in their list use `ui::RowDrag` (`desktop/crates/evb-ui/src/drag.rs`): it owns the 6 px start, the click that ends a drag, and the scrolling while the row is held near an edge. `ui::drag::line` is the one line where a drop lands, `ui::drag::pointer` hears the pointer also beside the list. The list keeps its offset and decides where a drop lands.
-- **Resizable edges** between panels use `ui::Sash` (`desktop/crates/evb-ui/src/sash.rs`) for look, catching area, cursor, drag state, Escape restore, double-click reset, and keyboard steps, leaving `ui::Sash::placeholder(axis)` (`Sash::GAP = 1 px`) between panels and removing any duplicate panel border on that seam. Draggable handles on pages and floating frames use `ui::handle` (`desktop/crates/evb-ui/src/handle.rs`) for look, catching size, and resize cursors.
-- **Stateless modal frames** implement `RenderOnce` and are built from caller-owned state each frame (`desktop/src/ui/dialog.rs`).
-- **Dialog chrome** follows Stable's AppModal padding, balanced scrollbar gutter and initial close outline. Use `.panel_layout()` for panels with custom geometry, `.fullscreen(true)` to fill the covered view edge-to-edge, `.header_border(false)` for borderless headers, `.scrollbar_gutter(false)` for Stable's `scrollbar-gutter: auto` side padding, `.body_vertical_padding(top, bottom)` and `.description_size(size)` for custom body/subtitle sizing, `.close_ring(false)` when a field owns the initial focus cue, and `.footer_leading(..)` or `DialogButton::leading()` for leading-edge footer status or actions. `DialogButton` says what a footer button does and where it stands; `ui::Button` draws it.
-- **Buttons with words** are `ui::Button` (`desktop/src/ui/button.rs`): `primary`, `outline`, `quiet`, `danger`, in two sizes, with an optional icon. Give it the theme and the scale; it owns geometry, states, ring and keys. `.disabled(true)` keeps its place, `.tooltip(..)` says why, `.place()` holds the place of one that comes later, `.hosted(ringed)` is for a dialog or panel that keeps the focus itself. Never build one from `div` and `Role::Button`.
-- **Controlled choices** use `ui::ChoiceRow::new(id, label, selected, on_press)` for a wrapping toggle, `ui::RadioGroup` for circular radios, and `ui::RadioCardGroup` (`.spaced(true)` for spaced outer-rounded `Table` groups, `RadioCard::title_meta(..)` for inline DPI/metadata next to the title) with `ui::Badge` (`FONT_SIZE_3XS` / `2XS` / `XS`). `ui::SelectElement::borderless()` provides Stable's right-aligned inline dropdown trigger. The caller supplies the checked state and keyboard cursor separately for `ChoiceRow`/`RadioGroup`. The group keeps the dialog's focus handle and uses a dot in place of the library radio's checkmark.
-  Use `.keyboard_focus(active)` on a standalone choice to show Stable's inset outline while navigating by keyboard. The caller keeps its focus handle.
-- **Windows DLL safety:** never import `gpui_component::input` or `gpui_component::native_menu` (both pull `gdiplus.dll`, rejected by `desktop/scripts/windows-dll-policy.mjs`). Build text/search inputs on Next's native `Field` (`Field::with_inline_style()`) and dropdowns on GPUI `anchored` popovers (`ui::Select`, `ui::SearchField`).
+- Install `Settings` before `ui::install(cx)`, including in GPUI tests.
+  `sync` updates the global `Look` and component theme when settings change.
+  Use `Look::of(cx).scale(window)` for controls and `self.ui_scale(cx)`
+  where the Viewer has no window at hand.
+- Wrap the workspace in `ui::root`. Use `ui::content::<V>(&root)` to get its
+  view. Installation removes window-wide library bindings so workspace
+  shortcuts stay with the app.
+- Pass translated labels from the caller. `ui::Assets` serves Phosphor icons
+  from [the icon registry](../shell/icons.rs). Give icon buttons a label
+  for the accessible name and tooltip.
+- Use the Viewer's `Field` for text entry and anchored popovers for choices.
+  The library input and native menu pull in a DLL excluded by the
+  [Windows policy](../../scripts/windows-dll-policy.mjs).
 
-## 3. Tokens
-- All colours, radii, spacing, type sizes, heights, shadows and opacities live in `desktop/crates/evb-ui/src/tokens.rs`, generated from Stable's `app/assets/css/main.css` by `node desktop/scripts/tokens.mjs`.
-- Never hand-edit `tokens.rs` or hard-code colours/sizes outside it. `tests/unit/scripts/desktopTokens.test.ts` fails CI if `tokens.rs` drifts from `main.css`.
+## Handle input and focus
 
-## 4. Theme
-- Feature code reads semantic colours from `crate::shell::theme::Theme::new(dark)` (`desktop/crates/evb-ui/src/theme.rs`).
-- **States of a control** have one owner, `desktop/crates/evb-ui/src/state.rs`. Gray is now: the pointer is on it, it is pressed, or its menu is open (`Held::Open`). Blue is on: it stays until it is changed (`Held::On`). Call `.control_states(theme.bar, held)`, or `IconButton::pressed`, `selected` and `open`, and never write `.hover(.. bg ..)` for a state.
-  - Take the set of the surface the control lies on: `theme.bar` (toolbar, panels, pages), `theme.strip` (tab strip), `theme.raised` (menus, popovers, dialogs, cards) or `theme.row` (a control inside a row that shows states itself).
-  - What is on has blue ink and a quiet soft blue fill while keeping the ordinary thin outline icon (controls where the shape itself is the information, such as a filled star or crossed-out eye, pass that icon directly). In a contrast theme it also gets a thin frame.
-  - The current row of a list and the current page are "on": one soft blue shape with round corners and bold blue text, no stripe. A row chosen for the next command (ticked pages, pages to clean up, chosen bookmarks) has a 2 px blue line around it, also when it is the current one. `RowMark` draws both and the ring of the keys. In a menu or list box the pointed row is gray and the chosen one has its check.
-  - There is one keyboard ring, `state::focus_ring`: inset, so it shifts nothing. `KeyboardControl::keyboard_control` draws it, over whatever state the control is in. A dialog's main button, a switch and a tick box keep their solid blue.
-- `ui::contrast::palette(dark)` is the only place that picks a palette. A Windows contrast theme replaces light and dark there, so never name `tokens::DARK` or `tokens::LIGHT` in other code.
-- Code inside `ui/` reads `cx.theme()` (`gpui_component::ActiveTheme`), which `ui/mod.rs::sync()` keeps synchronized with `Settings` (light/dark mode, locale, palette, font family, and radii) via `cx.observe_global::<Settings>(sync)`.
+- Keep stateful controls in entities. Observe changes for live previews and
+  commit once on release or confirmation. See [slider.rs](slider.rs) and
+  [number_field.rs](number_field.rs).
+- Mount `ui::menu_layer` once at the window root. Keep icons consistent
+  within a menu section. Put the check on the trailing side of a checked row.
+- Build [dialogs](dialog.rs) from caller state. If the caller handles
+  navigation, use `.keyboard(false)` and `.selected(..)`. Mark the active
+  control with `.active(true)` so a screen reader can follow it. Restore
+  focus on dismissal.
+- Wire activation through `.on_click(..)` so keyboard and accessibility
+  actions work. Avoid handling the same Enter or Space press twice.
+  Use `.keeps_press_keys()` inside a form that handles Enter itself.
+- Put [spoken messages](../shell/status.rs) on the text alone. Children
+  inherit the live setting. Use `Voice::Quiet` for progress and counters.
 
-## 5. Strings
-- `ui/` holds no user-facing English literals and never calls `rust-i18n` directly.
-- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `TooltipExt::app_tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
+## Verify a change
 
-## 6. Icons
-- Every icon uses a `ph:<name>` identifier backed by byte-exact Phosphor SVGs in `desktop/src/shell/icons.rs`, served through `ui::Assets` (`gpui::AssetSource`).
-- `ui/mod.rs::library_icon()` maps `gpui-component`'s internal icon paths (`chevron-right`, `chevron-left`, `check`) onto `ph:` names so Lucide icons never reach users. `every_icon_named_in_the_source_has_an_asset` (`desktop/src/ui/mod.rs`) enforces registration.
-
-## 7. Layers
-- Floating popups render through `deferred(anchored().position(..).anchor(..).snap_to_window_with_margin(..)).with_priority(100)` (`MENU_PRIORITY` in `desktop/src/ui/menu.rs`).
-- Mount each `*_layer` (e.g. `ui::menu_layer(&menu, cx)`) once per window at the window/view root so coordinates and z-order stay unambiguous.
-
-## 8. Keyboard and Focus
-- `ui::install(cx)` strips window-wide (`Root` or unscoped) key bindings installed by `gpui_component::init(cx)` so workspace shortcuts stay owned by Next (`desktop/src/ui/mod.rs::window_wide`). Component-scoped bindings remain active inside their component.
-- Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
-- `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
-- Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
-- **Spoken messages** use `.message(Voice::Status, text)` or `Voice::Alert` (`desktop/src/shell/status.rs`) on the element that only draws the text, never on a box with buttons in it: children inherit the live setting. Counters and progress are `Voice::Quiet`. F8 moves the focus to the toasts, and their countdown waits while it is there.
-
-## 9. Tests
-- Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).
-- Draw a fresh frame (`cx.update(|window, cx| window.draw(cx).clear(cx))`) before each `cx.simulate_keystrokes(...)` so key bindings match the latest dispatch tree (`desktop/src/ui/menu.rs::tests::press`).
-
-## 10. Real-Input and AT-SPI Verification (BGK)
-- Verify visible behaviour, keyboard reach, and light/dark appearance on BGK via `fleet-preland --pin bgk --raw --portable --snapshot ... -- bgk-visible-run --private -- <script>` with `evdev.UInput` pointer/key events. `--private` gives each run its own hidden desktop. Leave it out only to measure speed or record video (never open windows or send synthetic input on the Mac).
-- Before inspecting AT-SPI roles and accessible names (`menu`, `menu item`, `dialog`, `button`, `checkbox`), enable the bus flag on BGK:
-  `gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'`.
-
----
-*Extraction note (D42):* When `desktop/src/ui/` is later extracted into its own crate, the only app-specific dependencies to decouple are the generated token source (`app/assets/css/main.css` via `desktop/scripts/tokens.mjs`) and the app's `Settings`/locale string catalog (`shell::settings` / `shell::catalog`).
+Draw a fresh frame before simulating keys so the dispatch tree is current.
+See the [menu tests](menu.rs) and [screen accessibility tests](../viewport/controls/a11y_tests.rs).
+Check pointer and keyboard activation, focus return, accessible names and
+light and dark themes with real input.

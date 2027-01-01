@@ -6,7 +6,11 @@ use crate::{
         codex_registration::State as Registration,
         runtime::{self, Assistant},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        status::{Message as _, Voice},
+        theme::Theme,
+    },
     ui::{Dialog, DialogButton, tokens},
 };
 use evb_ui::Look;
@@ -266,9 +270,6 @@ pub(super) fn guide(window_id: u64, window: &Window, cx: &App) -> Option<AnyElem
         .child(section_heading(t("settings.agentMcpCodex")))
         .child(
             div()
-                .id("mcp-guide-status")
-                .role(A11y::Status)
-                .aria_label(SharedString::from(status.clone()))
                 .flex()
                 .items_start()
                 .gap(px(tokens::SPACE_SM * scale))
@@ -282,6 +283,8 @@ pub(super) fn guide(window_id: u64, window: &Window, cx: &App) -> Option<AnyElem
                 )
                 .child(
                     div()
+                        .id("mcp-guide-status")
+                        .message(Voice::Status, status.clone())
                         .flex_1()
                         .min_w_0()
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
@@ -294,12 +297,15 @@ pub(super) fn guide(window_id: u64, window: &Window, cx: &App) -> Option<AnyElem
             d.child(note(t("settings.agentMcpStatusServerStopped")))
         })
         .when_some(g.error.clone(), |d, error| {
+            let error = format!("{}: {error}", t("settings.agentMcpStatusError"));
             d.child(
                 div()
+                    .id("guide-error")
+                    .message(Voice::Alert, error.clone())
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(format!("{}: {error}", t("settings.agentMcpStatusError"))),
+                    .child(error),
             )
         })
         .when(

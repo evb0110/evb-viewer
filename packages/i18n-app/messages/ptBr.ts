@@ -1505,6 +1505,7 @@ export default {
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
         emptyPages: 'Páginas vazias: {pages}',
+        doubtfulPages: 'O texto destas páginas pode conter erros ({count}):',
         noTextPagesOne: 'Nenhum texto encontrado na página {page}.',
         noTextPagesMany: 'Nenhum texto encontrado em {count} páginas: {pages}.',
         noTextPagesMore: 'Nenhum texto encontrado em {count} páginas: {pages} e mais {more}.',
@@ -1605,6 +1606,7 @@ export default {
         split: 'Dividir',
         splitSummary: '{count} de {total} páginas serão divididas em duas.',
         splitNone: 'Nenhuma página dupla encontrada. Para dividir páginas mesmo assim, escolha-as acima.',
+        splitScan: 'Páginas digitalizadas irregulares?',
         missingCombined: 'Não é possível mostrar um campo ou uma marca na página {page}. Escolha outras páginas.',
         firstPageSingle: 'Manter a primeira página única',
         composedNote:
@@ -2597,6 +2599,13 @@ export default {
         downloadingTitle: 'Baixando atualização',
         downloadingDescription: 'Baixando {version}: {percent}%',
         readyNotice: 'A versão {version} está pronta',
+        waitsForSave: 'Reinicia quando as alterações forem salvas.',
+        waitsForWork: 'Reinicia quando o trabalho em andamento terminar.',
+        waitsForDialog: 'Reinicia quando a caixa de diálogo ou o menu for fechado.',
+        waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',
+        waitsForChat: 'Reinicia quando não houver nenhum chat do Assistant aberto.',
+        waitsForCombine: 'Reinicia quando a lista para combinar estiver vazia.',
+        waitsForPause: 'Reinicia após dez minutos de pausa.',
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi baixada. Reinicie agora para instalar.',
@@ -2733,8 +2742,6 @@ export default {
             temporaryFull: 'O disco para arquivos temporários está cheio. Libere espaço e tente novamente.',
         },
         capture: {
-            smallerPixels: 'Selecione uma área menor (no máximo {limit} pixels de cada lado).',
-            smallerFile: 'Selecione uma área menor (no máximo {limit} MiB em PNG).',
             failed: 'Não foi possível copiar a captura de tela. Tente novamente.',
         },
         copy: {

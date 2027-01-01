@@ -783,6 +783,14 @@ fn finalize_page_checkpoint(
         let sum: f64 = checkpoint_words.iter().map(|w| w.confidence).sum();
         Some(sum / checkpoint_words.len() as f64)
     };
+    if mean_confidence.is_some_and(|mean| mean < SURE) {
+        page_diagnostics.push(OcrDiagnostic {
+            code: OcrDiagnosticCode::LowConfidence,
+            severity: OcrDiagnosticSeverity::Info,
+            page_number: Some(page_number),
+            message: "The recognized text of the page may be wrong".into(),
+        });
+    }
 
     Ok(PageCpuOutcome::Done(Box::new(OcrCheckpoint {
         version: CHECKPOINT_VERSION,
@@ -968,12 +976,17 @@ fn read_lone_characters(
     Ok(None)
 }
 
+/// A word is sure from here on. A page whose words lie below on average had 6 to 99 % wrong characters
+/// on the public test pages, and no page with fewer wrong ones lay below.
+const SURE: f64 = 75.;
+
 /// Whether nearly every word of a doubtful reading is a sure one.
 fn certain(page: &Page) -> bool {
     let (mut words, mut sure) = (0, 0);
     for word in page.words() {
         words += 1;
-        sure += usize::from(word.confidence >= 75. && word.text.chars().any(char::is_alphanumeric));
+        sure +=
+            usize::from(word.confidence >= SURE && word.text.chars().any(char::is_alphanumeric));
     }
     words >= 3 && sure * 10 >= words * 9
 }

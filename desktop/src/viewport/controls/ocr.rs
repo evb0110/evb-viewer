@@ -68,7 +68,12 @@ enum Act {
     Acknowledge,
     ExportDocx,
     CopyLogs,
+    /// A page whose text may be wrong.
+    GoTo(u32),
 }
+
+/// A longer list is a wrong language, not pages to look at one by one.
+const DOUBTFUL_SHOWN: usize = 12;
 
 /// The rows that pick one of several values.
 const CHOICES: [Act; 5] = [
@@ -112,6 +117,7 @@ impl Act {
             Self::Promote(code) => format!("ocr-promote-{code}").into(),
             Self::Remove(code) => format!("ocr-remove-{code}").into(),
             Self::Toggle(code) => format!("ocr-language-{code}").into(),
+            Self::GoTo(page) => format!("ocr-page-{page}").into(),
             other => format!("ocr-{other:?}").to_lowercase().into(),
         }
     }
@@ -577,6 +583,8 @@ impl Viewer {
                     targets.push(Act::CopyLogs);
                 }
                 targets.push(Act::Acknowledge);
+                let doubtful = outcome.doubtful_pages().into_iter();
+                targets.extend(doubtful.take(DOUBTFUL_SHOWN).map(Act::GoTo));
                 if !self.exporting() {
                     targets.push(Act::ExportDocx);
                 }
@@ -830,6 +838,23 @@ impl Viewer {
                 }
             }
             Act::CopyLogs => self.copy_ocr_logs(cx),
+            Act::GoTo(page) => {
+                let Some(document) = self.ocr_document() else {
+                    return;
+                };
+                let (key, status) = {
+                    let document = document.read(cx);
+                    (document.key, document.ocr.status.clone())
+                };
+                self.dismiss(window, cx);
+                // The notice comes back with the way to the other pages.
+                document.update(cx, |document, cx| {
+                    document.ocr.status = status;
+                    document.ocr.unseen = true;
+                    cx.notify();
+                });
+                self.follow_page_reference(key, page as usize, cx);
+            }
             Act::Defaults => {
                 if let Some(dialog) = self.ocr_dialog_mut()
                     && dialog.draft.is_some()
@@ -1117,7 +1142,6 @@ impl Viewer {
         ocr: &OcrDialog,
         act: Act,
         label: String,
-        value: String,
         help: Option<String>,
         selected: bool,
         theme: Theme,
@@ -1125,18 +1149,19 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
             return div().into_any_element();
+        };
+        let select = ui::select(select, act.id(), label.clone(), cx)
+            .borderless()
+            .active(selected);
+        let select = match &help {
+            Some(help) => select.aria_description(help.clone()),
+            None => select,
         };
         div()
             .id(SharedString::from(format!("ocr-setting-{}", act.id())))
             .debug_selector(|| format!("ocr-setting-{}", act.id()))
-            .role(Role::Group)
-            .aria_label(name.clone())
-            .aria_selected(selected)
-            .when(selected, |s| s.aria_active_descendant())
-            .when_some(help.clone(), |s, h| s.aria_description(h))
             .flex()
             .flex_col()
             .flex_none()
@@ -1165,12 +1190,7 @@ impl Viewer {
                             .whitespace_normal()
                             .child(label),
                     )
-                    .child(
-                        div()
-                            .max_w(relative(0.69))
-                            .min_w_0()
-                            .child(ui::select(select, act.id(), name, cx).borderless()),
-                    ),
+                    .child(div().max_w(relative(0.69)).min_w_0().child(select)),
             )
             .when_some(help, |s, help| {
                 s.child(
@@ -1553,6 +1573,39 @@ impl Viewer {
                             .child(lines.join("\n")),
                     );
                 }
+                let doubtful = outcome.doubtful_pages();
+                if !doubtful.is_empty() {
+                    let more = doubtful.len() > DOUBTFUL_SHOWN;
+                    panel = panel.child(
+                        div()
+                            .id("ocr-doubtful-pages")
+                            .flex()
+                            .flex_wrap()
+                            .gap(pad(tokens::SPACE_XS))
+                            .items_center()
+                            .justify_center()
+                            .w_full()
+                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.text)
+                            .child(outcome.doubtful_label(&strings))
+                            .children(doubtful.into_iter().take(DOUBTFUL_SHOWN).map(|page| {
+                                let act = Act::GoTo(page);
+                                let number = strings.format_uint(u64::from(page));
+                                ui::Button::outline(act.id(), number.clone(), theme, scale)
+                                    .small()
+                                    .navigates()
+                                    .hosted(active_target == Some(act))
+                                    .aria_label(session::fill(
+                                        strings.text("documentSourceSidebar.goToPage"),
+                                        &[("page", number)],
+                                    ))
+                                    .on_click(cx.listener(move |viewer, _, window, cx| {
+                                        viewer.ocr_activate(act, window, cx)
+                                    }))
+                            }))
+                            .when(more, |line| line.child("…")),
+                    );
+                }
                 body = body.child(panel);
                 footer_buttons.push(FooterAction::new(
                     Act::Acknowledge,
@@ -1645,14 +1698,10 @@ impl Viewer {
                     );
                 }
 
-                let range_value = self.ocr_choice_labels(Act::PageRange, cx)
-                    [choice_index(Act::PageRange, form)]
-                .clone();
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
                     t("sidebar.pages"),
-                    range_value,
                     None,
                     active_target == Some(Act::PageRange),
                     theme,
@@ -1737,12 +1786,11 @@ impl Viewer {
                     );
                 }
                 ocr.drawn.replace(ocr.start_state(form));
-                let (policy_val, policy_help) = form.policy.label();
+                let (_, policy_help) = form.policy.label();
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::Policy,
                     t("ocr.supersession.label"),
-                    t(policy_val),
                     Some(t(policy_help)),
                     active_target == Some(Act::Policy),
                     theme,
@@ -2170,7 +2218,7 @@ impl Viewer {
                 }
             }
             (_, Page::Options) => {
-                for (act, label_key, (value_key, help_key)) in [
+                for (act, label_key, (_, help_key)) in [
                     (
                         Act::Quality,
                         "ocr.qualityProfile.label",
@@ -2191,7 +2239,6 @@ impl Viewer {
                         ocr,
                         act,
                         t(label_key),
-                        t(value_key),
                         Some(t(help_key)),
                         active_target == Some(act),
                         theme,
@@ -2370,6 +2417,11 @@ impl Viewer {
                     };
                 }
                 let has_empty = !outcome.empty_pages().is_empty();
+                let doubtful: Vec<_> = outcome.doubtful_pages().into_iter().collect();
+                if !doubtful.is_empty() && !warn {
+                    let (pages, _) = crate::page_range::listed(&doubtful, DOUBTFUL_SHOWN, strings);
+                    lines.insert(0, format!("{} {pages}", outcome.doubtful_label(strings)));
+                }
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2403,7 +2455,11 @@ impl Viewer {
                         move |w, cx| save(true, w, cx),
                     ));
                 }
-                if warn || has_empty {
+                if !doubtful.is_empty() {
+                    // It is the way to these pages until the reader closes it.
+                    toast = toast.lifetime(ToastLifetime::Persistent);
+                }
+                if warn || has_empty || !doubtful.is_empty() {
                     toast = toast.action(details);
                 }
                 let generation = session.generation;
@@ -2814,6 +2870,43 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
         open(&view, cx);
         assert!(start(cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_doubtful_page_is_one_click_away_and_the_notice_stays(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-doubtful", cx);
+        cx.executor().allow_parking();
+        cx.update(|_, cx| {
+            let document = view.read(cx).ocr_document().unwrap();
+            document.update(cx, |document, _| {
+                let doubtful = crate::ocr::run::Diagnostic {
+                    code: "OCR_LOW_CONFIDENCE".into(),
+                    info: true,
+                    page: Some(2),
+                };
+                document.ocr.status = Status::Finished(Outcome::Applied {
+                    outline: Outline {
+                        diagnostics: vec![doubtful],
+                        ..Default::default()
+                    },
+                });
+                document.ocr.unseen = true;
+            });
+            assert_eq!(view.read(cx).page, 1);
+        });
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let page = cx.debug_bounds("ocr-page-2").expect("the page is named");
+        cx.simulate_click(page.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).page, 2);
+            let notice = view.read(cx).ocr_toast(|_, _, _| {}, cx).unwrap();
+            assert_eq!(notice.lifetime, ui::ToastLifetime::Persistent);
+            assert_eq!(notice.actions.last().unwrap().label.as_ref(), "Details");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -43,6 +43,11 @@ pub trait KeyboardControl: StatefulInteractiveElement {
 
 impl KeyboardControl for gpui::Stateful<gpui::Div> {}
 
+/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
+pub fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// The workspace colours of one mode, each taken from Stable's token of the
 /// same role (`ui::tokens`, generated from main.css).
 #[derive(Clone, Copy, Debug, PartialEq)]

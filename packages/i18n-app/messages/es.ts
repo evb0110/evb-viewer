@@ -1501,6 +1501,7 @@ export default {
         partialComplete: 'OCR completado con advertencias',
         existingTextKept: 'Páginas que conservaron su texto existente: {count}',
         emptyPages: 'Páginas vacías: {pages}',
+        doubtfulPages: 'El texto de estas páginas puede contener errores ({count}):',
         noTextPagesOne: 'No se encontró texto en la página {page}.',
         noTextPagesMany: 'No se encontró texto en {count} páginas: {pages}.',
         noTextPagesMore: 'No se encontró texto en {count} páginas: {pages} y {more} más.',
@@ -1601,6 +1602,7 @@ export default {
         split: 'Dividir',
         splitSummary: 'Se dividirán en dos {count} de {total} páginas.',
         splitNone: 'No se encontraron páginas dobles. Para dividir páginas de todos modos, elígelas arriba.',
+        splitScan: '¿Páginas escaneadas desiguales?',
         missingCombined: 'No se puede mostrar un campo o una marca de la página {page}. Elige otras páginas.',
         firstPageSingle: 'Dejar sola la primera página',
         composedNote:
@@ -2594,6 +2596,13 @@ export default {
         downloadingTitle: 'Descargando actualización',
         downloadingDescription: 'Descargando {version}: {percent} %',
         readyNotice: 'La versión {version} está lista',
+        waitsForSave: 'Se reiniciará cuando guardes los cambios.',
+        waitsForWork: 'Se reiniciará cuando termine el trabajo en curso.',
+        waitsForDialog: 'Se reiniciará cuando cierres el diálogo o el menú.',
+        waitsForDraft: 'Se reiniciará cuando envíes o borres el mensaje al Assistant.',
+        waitsForChat: 'Se reiniciará cuando no haya ningún chat del Assistant abierto.',
+        waitsForCombine: 'Se reiniciará cuando la lista para combinar esté vacía.',
+        waitsForPause: 'Se reiniciará tras diez minutos de pausa.',
         restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
@@ -2732,8 +2741,6 @@ export default {
             temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
         },
         capture: {
-            smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',
-            smallerFile: 'Selecciona una zona más pequeña (máximo {limit} MiB en formato PNG).',
             failed: 'No se pudo copiar la captura de pantalla. Vuelve a intentarlo.',
         },
         copy: {

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { parsePageSelector } from '../scanCleanupPageSelector.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -136,35 +137,6 @@ function expandCorpusEnvironmentValue(value, label, optional = false) {
     return environmentValue;
 }
 
-function parseCorpusPageSelector(value, label) {
-    const pages = String(value)
-        .split(',')
-        .flatMap((part) => {
-            const trimmed = part.trim();
-            if (trimmed === '') {
-                return [];
-            }
-            const rangeMatch = /^(\d+)-(\d+)$/u.exec(trimmed);
-            if (!rangeMatch) {
-                const page = Number(trimmed);
-                if (!Number.isSafeInteger(page) || page < 1) {
-                    throw new Error(`Invalid page selector ${String(value)} for ${label}`);
-                }
-                return [page];
-            }
-            const from = Number(rangeMatch[1]);
-            const to = Number(rangeMatch[2]);
-            if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) {
-                throw new Error(`Invalid page selector ${String(value)} for ${label}`);
-            }
-            return Array.from({ length: to - from + 1 }, (_, index) => from + index);
-        });
-    if (pages.length === 0 || new Set(pages).size !== pages.length) {
-        throw new Error(`Invalid page selector ${String(value)} for ${label}`);
-    }
-    return pages;
-}
-
 function materializeFixtureConfig(fixture) {
     if (fixture === null || typeof fixture !== 'object' || Array.isArray(fixture)) {
         throw new Error(`Invalid corpus fixture config: ${JSON.stringify(fixture)}`);
@@ -172,7 +144,7 @@ function materializeFixtureConfig(fixture) {
     const pdfPath = expandCorpusEnvironmentValue(fixture.pdfPath, `fixture ${String(fixture.id)} PDF path`, fixture.optional === true);
     let pages = fixture.pages;
     if (typeof fixture.pages === 'string') {
-        pages = parseCorpusPageSelector(
+        pages = parsePageSelector(
             expandCorpusEnvironmentValue(fixture.pages, `fixture ${String(fixture.id)} pages`),
             `fixture ${String(fixture.id)}`,
         );
@@ -181,7 +153,7 @@ function materializeFixtureConfig(fixture) {
         if (!pagesValue) {
             throw new Error(`Missing required environment variable ${fixture.pagesEnv} for fixture ${String(fixture.id)} pages`);
         }
-        pages = parseCorpusPageSelector(pagesValue, `fixture ${String(fixture.id)}`);
+        pages = parsePageSelector(pagesValue, `fixture ${String(fixture.id)}`);
     }
     return {
         ...fixture,
@@ -1535,14 +1507,11 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const outputBytes = (await stat(outputPdfPath)).size;
     const sourceBytes = (await stat(fixture.pdfPath)).size;
     const outputToSourceRatio = outputBytes / sourceBytes;
-    const actualModeDistribution = Object.fromEntries(
-        OUTPUT_MODES.map((mode) => [mode, combinedPages.filter((page) => page.mode === mode).length]),
+    const modeDistribution = compareModeDistribution(
+        combinedPages.map((page) => page.mode),
+        expectedFixture?.expectedModeDistribution ?? {},
     );
     if (expectedFixture?.expectedModeDistribution) {
-        const modeDistribution = compareModeDistribution(
-            combinedPages.map((page) => page.mode),
-            expectedFixture.expectedModeDistribution,
-        );
         const formatDistribution = (distribution) =>
             OUTPUT_MODES.filter((mode) => distribution[mode] > 0)
                 .map((mode) => `${mode}=${String(distribution[mode])}`)
@@ -1595,7 +1564,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     await writeFile(join(fixtureDir, 'page-evidence.json'), `${JSON.stringify(pageEvidence, null, 2)}\n`);
     const fixtureReport = {
         ...report,
-        actualModeDistribution,
+        actualModeDistribution: modeDistribution.actual,
         actualSha256: sourceAdmission.actualSha256,
         admissionStatus: sourceAdmission.admissionStatus,
         fixturePath: fixture.pdfPath,
@@ -1734,14 +1703,16 @@ function checkMarkers(sheet, row, { pixels, width }) {
     }
     const [w, h] = sheet.dimensions;
     const [a, b] = g.forwardTransform.matrix;
-    const sx = g.outputWidthPx / (g.intrinsicRasterWidthPx ?? g.outputWidthPx);
-    const sy = g.outputHeightPx / (g.intrinsicRasterHeightPx ?? g.outputHeightPx);
+    const sx = (g.matchedCanvasContentWidthPx ?? g.outputWidthPx) / (g.intrinsicRasterWidthPx ?? g.outputWidthPx);
+    const sy = (g.matchedCanvasContentHeightPx ?? g.outputHeightPx) / (g.intrinsicRasterHeightPx ?? g.outputHeightPx);
+    const left = g.placementOffsetXPx - (g.matchedCanvasIntrinsicOverflowLeftPx ?? 0);
+    const top = g.placementOffsetYPx - (g.matchedCanvasIntrinsicOverflowTopPx ?? 0);
     const height = pixels.length / width;
     for (const [x, y, radius] of sheet.markers) {
         const u = ((x + 0.5) * g.inputWidthPx) / w;
         const v = ((y + 0.5) * g.inputHeightPx) / h;
-        const px = ((g.placementOffsetXPx + sx * (a[0] * u + a[1] * v + a[2])) * width) / g.canvasWidthPx;
-        const py = ((g.placementOffsetYPx + sy * (b[0] * u + b[1] * v + b[2])) * height) / g.canvasHeightPx;
+        const px = ((left + sx * (a[0] * u + a[1] * v + a[2])) * width) / g.canvasWidthPx;
+        const py = ((top + sy * (b[0] * u + b[1] * v + b[2])) * height) / g.canvasHeightPx;
         const r = Math.ceil((((radius * g.inputWidthPx) / w) * sx * width) / g.canvasWidthPx) + 1;
         let found = false;
         for (let j = Math.max(0, Math.floor(py - r)); j <= Math.min(height - 1, py + r); j++) {

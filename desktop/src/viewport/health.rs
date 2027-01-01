@@ -232,7 +232,8 @@ impl Health {
 impl Viewer {
     /// Briefly defer a failed plan, never a new page or zoom. A cancelled
     /// request the view already withdrew does not start this timer.
-    pub(super) fn retry_delayed(&self) -> bool {
+    /// The reader refused the last request: until it is asked again no picture is on its way.
+    pub(crate) fn retry_delayed(&self) -> bool {
         self.health
             .retry
             .as_ref()

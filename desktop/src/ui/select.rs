@@ -83,8 +83,10 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     scroll: ScrollHandle,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the press that opened the list went down, until its release.
     pressed_at: Option<Point<Pixels>>,
+    overlay: Option<evb_ui::OverlayHandle>,
 }
 
 impl<T: Clone + PartialEq + 'static> EventEmitter<SelectChanged<T>> for Select<T> {}
@@ -106,7 +108,9 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             list_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            surface_bounds: Rc::new(Cell::new(Bounds::default())),
             pressed_at: None,
+            overlay: None,
         })
     }
 
@@ -147,7 +151,24 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if self.open {
             return;
         }
+        let select = cx.entity().downgrade();
+        let bounds = self.trigger_bounds.get();
+        let anchor = (!bounds.is_empty()).then(|| bounds.center());
+        let handle = evb_ui::WindowOverlays::open_popup(
+            evb_ui::OverlayKind::Select,
+            evb_ui::PopupScope {
+                focus: Some(self.list_focus.clone()),
+                surface_bounds: Some(self.surface_bounds.clone()),
+            },
+            anchor,
+            window,
+            cx,
+            move |window, cx| {
+                let _ = select.update(cx, |this, cx| this.close(false, window, cx));
+            },
+        );
         self.open = true;
+        self.overlay = Some(handle);
         self.highlighted = self.selected_index().or_else(|| self.first_enabled());
         if let Some(ix) = self.highlighted {
             self.scroll.scroll_to_item(ix);
@@ -161,6 +182,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             return;
         }
         self.open = false;
+        self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         if restore_focus {
             window.focus(&self.trigger_focus, cx);
@@ -226,6 +249,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         let value = option.value.clone();
         self.selected = Some(value.clone());
         self.open = false;
+        self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         self.highlighted = None;
         window.focus(&self.trigger_focus, cx);
         cx.emit(SelectChanged(value));
@@ -256,6 +281,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         borderless: false,
         whole_label: false,
         reserve_label_height: false,
+        active: false,
     }
 }
 
@@ -272,9 +298,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     borderless: bool,
     whole_label: bool,
     reserve_label_height: bool,
+    active: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// The dialog around it keeps the focus and has its keyboard cursor here.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
     /// Wraps a long label in the control and its list instead of cutting it.
     pub fn whole_label(mut self) -> Self {
         self.whole_label = true;
@@ -331,6 +364,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let trigger_focus = read.trigger_focus.clone().tab_stop(!self.disabled);
         let list_focus = read.list_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
+        let surface_bounds_cell = read.surface_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
         let scroll = read.scroll.clone();
         let highlighted = read.highlighted;
@@ -338,7 +372,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let options = read.options.clone();
         let selected_val = read.selected.clone();
 
-        let focused = trigger_focus.is_focused(window);
+        let focused = trigger_focus.is_focused(window) && window.last_input_was_keyboard();
         let disabled = self.disabled;
         let click_entity = self.entity.clone();
         let press_entity = self.entity.clone();
@@ -361,6 +395,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             })
             .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
             .aria_expanded(is_open)
+            .when(self.active && !focused, |el| el.aria_active_descendant())
             .track_focus(&trigger_focus)
             .relative()
             .flex()
@@ -814,6 +849,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 );
                             }
                             surface.prepaint_at(point(x, y), window, cx);
+                            surface_bounds_cell.set(Bounds::new(point(x, y), measured));
                             surface
                         },
                         |_, mut list, window, cx| list.paint(window, cx),

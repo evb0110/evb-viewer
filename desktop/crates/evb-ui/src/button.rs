@@ -2,11 +2,13 @@
 //! the caller says what it is for and gives the theme and the scale.
 //!
 //! The dialog's footer buttons are the model, since readers meet them most.
-use super::{
-    ControlStates as _, Held, Press, TooltipExt as _, motion, press::refuse, state::focus_ring,
+use crate::{
+    ControlStates as _, Held, KeyboardControl as _, Press, Theme, TooltipExt as _, motion,
+    press::{navigation_cursor, refuse},
+    state::focus_ring,
+    stop_place::StopPlace,
     tokens,
 };
-use crate::shell::theme::{KeyboardControl as _, Theme};
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
@@ -219,7 +221,7 @@ impl Button {
         self
     }
 
-    /// It stops a running task: see [`super::stop_place`].
+    /// It stops a running task: see [`crate::stop_place`].
     pub fn stops(mut self, stops: bool) -> Self {
         self.stops = stops;
         self
@@ -313,9 +315,9 @@ impl RenderOnce for Button {
             .when_some(description, |el, text| el.aria_description(text))
             .when_some(self.opens, |el, open| el.aria_expanded(open))
             .when(self.hosted == Some(true), |el| el.aria_active_descendant())
-            .when(self.navigates && !refused, super::navigation_cursor)
+            .when(self.navigates && !refused, navigation_cursor)
             .when_some(fill, |el, fill| el.bg(fill))
-            .children(self.stops.then_some(super::stop_place::StopPlace))
+            .children(self.stops.then_some(StopPlace))
             .when_some(tooltip, |el, tooltip| el.app_tooltip(tooltip, ""));
         let el = match self.hosted {
             // A press on the panel around it may move that choice before the click comes.
@@ -350,7 +352,6 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
     use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke, Render, TestAppContext};
 
     struct Host {
@@ -387,10 +388,6 @@ mod tests {
     /// leaves it to the form, a panel that hosts the button does not hear the mouse on it, and the ring moves nothing.
     #[gpui::test]
     fn the_keyboard_presses_once_and_its_ring_moves_nothing(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             focus: cx.focus_handle(),
             disabled: false,

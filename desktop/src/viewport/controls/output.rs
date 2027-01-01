@@ -100,6 +100,8 @@ enum Row {
     Conversion,
     AdvancedRaster,
     Bookmarks,
+    /// Split's way to Clean up scan, which finds the fold on every page of an uneven scan.
+    CleanUpScan,
     Apply,
     Cancel,
 }
@@ -467,7 +469,7 @@ impl OutputDialog {
                 }
                 rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
-            Target::Split => rows.push(Row::Order),
+            Target::Split => rows.extend([Row::Order, Row::CleanUpScan]),
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(print) => {
@@ -537,6 +539,7 @@ impl OutputDialog {
             Row::Conversion => s.text(self.conversion.label()).to_owned(),
             Row::AdvancedRaster => s.text("djvu.convertDialog.advancedRaster").to_owned(),
             Row::Bookmarks => s.text("djvu.convertDialog.preserveBookmarks").to_owned(),
+            Row::CleanUpScan => s.text("toolbar.cleanUpScan").to_owned(),
             Row::Apply => s
                 .text(match self.target {
                     Target::Docx => "toolbar.exportDocx",
@@ -1532,6 +1535,14 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
+                Row::CleanUpScan => {
+                    self.dismiss(window, cx);
+                    let target = self.document.as_ref().map(|doc| doc.id);
+                    let action = Action::Reader(Command::ScanCleanup);
+                    let origin = crate::shell::commands::Origin::Menu;
+                    self.dispatch(action, origin, target, window, cx);
+                    return;
+                }
                 Row::Format | Row::Paper | Row::Order | Row::Marks => return,
                 Row::FirstSingle => {
                     d.layout.print.layout = match d.layout.print.layout {
@@ -2259,6 +2270,7 @@ impl Viewer {
                 div()
                     .id("output-format-row")
                     .debug_selector(|| "output-format-row".into())
+                    .control_states(theme.raised, active_row == Some(Row::Format))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2272,12 +2284,12 @@ impl Viewer {
                             .text_color(theme.text)
                             .child(format_label.clone()),
                     )
-                    .child(div().w(pad(140.0)).child(ui::select(
-                        &select.field,
-                        "output-image-format",
-                        format_label,
-                        cx,
-                    ))),
+                    .child(
+                        div().w(pad(140.0)).child(
+                            ui::select(&select.field, "output-image-format", format_label, cx)
+                                .active(active_row == Some(Row::Format)),
+                        ),
+                    ),
             );
         }
         let select_row = |row: Row| {
@@ -2306,13 +2318,34 @@ impl Viewer {
                         div().min_w_0().flex_1().child(
                             ui::select(&select.field, ("pdf-select", row as usize), label, cx)
                                 .whole_label()
+                                .active(active_row == Some(row))
                                 .access(Access::when(row != Row::Marks || !d.layout.imposed())),
                         ),
                     ),
             )
         };
         if split {
-            body = body.children(select_row(Row::Order));
+            body = body.children(select_row(Row::Order)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_MD))
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .text_color(theme.muted)
+                    .child(div().min_w_0().child(s.text("print.splitScan").to_owned()))
+                    .child(
+                        Button::quiet(
+                            "split-clean-up-scan",
+                            d.caption(Row::CleanUpScan, &s),
+                            theme,
+                            scale,
+                        )
+                        .hosted(active_row == Some(Row::CleanUpScan))
+                        .on_click(cx.listener(
+                            |v, _: &ClickEvent, w, cx| v.choose_row(Row::CleanUpScan, 1, w, cx),
+                        )),
+                    ),
+            );
         }
         if !djvu && (!pdf || show_range_error) {
             let narrow_summary = window.viewport_size().width < px(27.0 * tokens::FONT_SIZE_BASE);
@@ -2346,6 +2379,7 @@ impl Viewer {
                     "ph:caret-right"
                 };
                 ui::IconButton::new(("pdf-nav", row as usize), icon, d.caption(row, &s))
+                    .active(active_row == Some(row))
                     .size(pad(tokens::CONTROL_HEIGHT_SM))
                     .icon_size(pad(tokens::CONTROL_ICON_SM))
                     .bg(if active_row == Some(row) {
@@ -2381,6 +2415,7 @@ impl Viewer {
                             .child(
                                 Checkbox::new(("pdf-extras", row as usize), checked)
                                     .label(d.caption(row, &s))
+                                    .active(active_row == Some(row))
                                     .on_change(move |_, w, cx| {
                                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
                                     }),
@@ -3189,7 +3224,7 @@ mod tests {
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
                 d.ids(),
-                "Close All Current Selected Range Order Cancel Apply"
+                "Close All Current Selected Range Order CleanUpScan Cancel Apply"
                     .split(' ')
                     .collect::<Vec<_>>()
             );

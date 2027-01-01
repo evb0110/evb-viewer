@@ -149,21 +149,22 @@ fn trim() {
     }
 }
 
-/// Keeps glibc returning a freed pixel buffer to the system at once, whichever thread allocated
-/// it. By default the first large buffer freed raises the size up to which buffers share an
-/// arena, and `malloc_trim` leaves the free end of every arena but the first alone, so each
-/// thread's arena keeps the pictures of closed tabs. Setting the size, here to glibc's own start
-/// value, turns the raising off. Call it before the first thread starts.
+/// Lets the next tile use the memory of the last one: fresh memory for every tile is a quarter to
+/// a half of the app's work while pages move. `trim_allocator` gives it back at rest. All threads
+/// share one arena, because `malloc_trim` leaves the free end of every other arena alone. Larger
+/// pictures still go back to the system at once. Call it before the first thread starts.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn return_freed_buffers() {
+pub fn reuse_tile_buffers() {
     // SAFETY: mallopt only changes allocator settings.
     unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 4 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 << 20);
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub fn return_freed_buffers() {}
+pub fn reuse_tile_buffers() {}
 
 const INLINE_READINESS_ROWS: usize = 16;
 
@@ -2464,6 +2465,12 @@ impl<I> Tiles<I> {
     /// Whether the whole view can be painted sharp, whatever the page list still lacks.
     pub fn viewport_ready(&self) -> bool {
         self.all_ready(&self.plan[..self.viewport_plan_len])
+    }
+
+    /// Whether nothing more can come for the view: each of its tiles is ready or refused.
+    pub fn viewport_answered(&self) -> bool {
+        let plan = self.viewport_plan();
+        !plan.is_empty() && (plan.iter()).all(|key| self.image(key).is_some() || self.refused(key))
     }
 
     /// Whether `key` is currently tracked as a sidebar/rail thumbnail entry.
@@ -7183,7 +7190,7 @@ mod tests {
                 .unwrap()
                 / 1024
         };
-        return_freed_buffers();
+        reuse_tile_buffers();
         // A decoded page is freed first, as in a reading session, then tiles in another thread.
         drop(std::hint::black_box(vec![1u8; 24 << 20]));
         let before = resident_mib();

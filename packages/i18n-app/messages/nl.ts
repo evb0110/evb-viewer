@@ -1503,6 +1503,7 @@ export default {
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         emptyPages: 'Lege pagina’s: {pages}',
+        doubtfulPages: 'De tekst van deze pagina’s bevat mogelijk fouten ({count}):',
         noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
         noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
         noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',
@@ -1604,6 +1605,7 @@ export default {
         split: 'Splitsen',
         splitSummary: '{count} van {total} pagina’s worden in tweeën gesplitst.',
         splitNone: 'Geen dubbele pagina’s gevonden. Kies hierboven pagina’s om ze toch te splitsen.',
+        splitScan: 'Ongelijk gescande pagina’s?',
         missingCombined: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Kies andere pagina’s.',
         firstPageSingle: 'Eerste pagina los houden',
         composedNote:
@@ -2602,6 +2604,13 @@ export default {
         downloadingTitle: 'Update downloaden',
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyNotice: 'Versie {version} staat klaar',
+        waitsForSave: 'Start opnieuw op zodra je wijzigingen zijn opgeslagen.',
+        waitsForWork: 'Start opnieuw op zodra het lopende werk klaar is.',
+        waitsForDialog: 'Start opnieuw op zodra het dialoogvenster of menu is gesloten.',
+        waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
+        waitsForChat: 'Start opnieuw op zodra er geen Assistant-chat meer open is.',
+        waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
+        waitsForPause: 'Start opnieuw op na tien minuten pauze.',
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
@@ -2738,8 +2747,6 @@ export default {
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
         },
         capture: {
-            smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
-            smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
             failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         copy: {

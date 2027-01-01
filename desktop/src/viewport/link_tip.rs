@@ -40,6 +40,7 @@ impl Viewer {
         &mut self,
         position: Point<Pixels>,
         pressed: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = if pressed {
@@ -56,11 +57,13 @@ impl Viewer {
             return;
         };
         self.link_tip.hovered = Some(key);
-        ui::arm_tooltips(cx);
-        self.link_tip.delay = Some(cx.spawn(async move |viewer, cx| {
+        ui::WindowOverlays::arm_tooltips(window, cx);
+        self.link_tip.delay = Some(cx.spawn_in(window, async move |viewer, cx| {
             cx.background_executor().timer(ui::TOOLTIP_DELAY).await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                if viewer.link_tip.hovered == Some(key) && !ui::is_dismissed(cx) {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
+                if viewer.link_tip.hovered == Some(key)
+                    && !ui::WindowOverlays::tooltips_dismissed(window, cx)
+                {
                     viewer.link_tip.shown = Some((key, bounds));
                     cx.notify();
                 }
@@ -201,13 +204,15 @@ mod tests {
                 let doc = view.read(cx).document.as_ref().unwrap();
                 let active = doc.text.active_descendant.take().expect("focused link");
                 let active = active.0.to_string();
-                let node = document["children"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|id| &tree["nodes"][id.as_str().unwrap()])
+                let children = |node: &serde_json::Value| {
+                    let ids = node["children"].as_array().cloned().unwrap_or_default();
+                    ids.into_iter()
+                        .map(|id| &tree["nodes"][id.as_str().unwrap()])
+                };
+                let node = children(document)
+                    .flat_map(children)
                     .find(|node| node["accesskit_id"] == active.as_str())
-                    .expect("active child of the focused document");
+                    .expect("active link on a page of the focused document");
                 let node = &node["aria"];
                 assert_eq!(node["role"], "Link");
                 assert_eq!(node["label"], expected);

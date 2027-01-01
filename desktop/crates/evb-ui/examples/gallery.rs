@@ -2,16 +2,20 @@
 //! `cargo run -p evb-ui --example gallery`, from `desktop/`.
 use evb_ui::{
     ControlStates as _, Held, KeyboardControl as _, Look, Press, StateColors, Theme,
+    button::{Button, ButtonLook},
     checkbox::{Checkbox, CheckboxState},
     choice::{Badge, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup, RadioGroup},
     contrast,
     disclosure::Disclosure,
-    handle, list_bar, motion, panel,
+    handle,
+    icon_button::IconButton,
+    list_bar, motion, panel,
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashPanel},
     scroll_x, scroll_y,
     segmented::{SegmentOption, SegmentedControl},
     swatch::swatch,
+    switch::Switch,
     tokens,
 };
 use gpui::{
@@ -114,6 +118,24 @@ fn badges() -> Div {
                 tones.map(|tone| Badge::new("Badge").tone(tone).variant(variant))
             }),
     )
+}
+
+fn buttons(theme: Theme) -> Div {
+    use ButtonLook::{Danger, Outline, Primary, Quiet, QuietDanger};
+    let looks = [Primary, Outline, Quiet, Danger, QuietDanger];
+    line("buttons")
+        .children(looks.into_iter().enumerate().flat_map(|(at, look)| {
+            let button = |kind| Button::new(look, (kind, at), "Button", theme, 1.);
+            [
+                button("button").on_click(|_, _, _| ()),
+                button("small").small().on_click(|_, _, _| ()),
+                button("refused").icon("ph:check"),
+            ]
+        }))
+        .children((0..3_usize).map(|at| {
+            let button = IconButton::new(("icon", at), "ph:check", "Icon button").pressed(at == 1);
+            button.press(Press::when(at < 2, |_, _, _| ()))
+        }))
 }
 
 fn progress() -> Div {
@@ -225,6 +247,14 @@ impl Gallery {
             });
             Checkbox::new(("box", at), state).label("Box").press(press)
         });
+        let switches = (0..2_usize).map(|at| {
+            let choose = choose(true);
+            let press = Press::when(at < 1, move |&on: &bool, window, cx| {
+                choose.go(&usize::from(on), window, cx);
+            });
+            let switch = Switch::new(("switch", at), self.chosen == 1);
+            switch.label("Switch").press(press)
+        });
         let toggle = cx.listener(|this, &open: &bool, _, cx| {
             this.open = open;
             cx.notify();
@@ -238,6 +268,7 @@ impl Gallery {
             .child(div().w(px(240.)).child(segments.press(choose(true))))
             .child(div().w(px(200.)).child(cards.press(choose(true))))
             .children(boxes)
+            .children(switches)
             .child(div().w(px(120.)).child(more.child("Opened")))
     }
 
@@ -325,6 +356,7 @@ impl Render for Gallery {
             .child(handles(theme))
             .child(self.motion(theme, cx))
             .child(progress())
+            .child(buttons(theme))
             .child(badges())
             .child(self.choices(cx))
             .child(form(theme))

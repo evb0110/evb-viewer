@@ -1510,6 +1510,10 @@ impl Viewer {
                 if hidden && let Some(doc) = &mut viewer.document {
                     retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
                 }
+                if retired.is_empty() {
+                    // The memory of tiles that went while pages moved still waits for reuse.
+                    crate::tiles::trim_allocator(cx);
+                }
                 viewer.drop_on_owner_window(retired, cx);
                 if hidden && reader_too {
                     viewer.request_engine_release(false);
@@ -3756,7 +3760,7 @@ impl Viewer {
         }
     }
 
-    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
@@ -3764,22 +3768,27 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
+        let continuing = self.wheel.motion(now).moving;
         if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
-        self.dismiss_note_tooltip(cx);
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        if let Some(window) = window {
+            crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+        }
         self.cancel_reveal();
         self.input(
             "wheel",
             json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
         );
         match intent {
-            wheel::Intent::Zoom { rate } => self.zoom_by(
-                (dy * rate).exp(),
-                event.position,
-                wheel_zoom_grace(event.delta),
-                cx,
-            ),
+            wheel::Intent::Zoom { rate } => {
+                let factor = (dy * rate).exp();
+                if self.zoom_refused(continuing, factor) {
+                    return;
+                }
+                self.zoom_by(factor, event.position, wheel_zoom_grace(event.delta), cx);
+            }
             wheel::Intent::Scroll => {
                 // Wheel deltas follow the content: positive moves it down.
                 let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
@@ -3816,7 +3825,7 @@ impl Viewer {
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
-    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+    fn on_pinch(&mut self, event: &PinchEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let factor = wheel::pinch_factor(event.delta);
         self.input(
             "pinch",
@@ -3828,18 +3837,25 @@ impl Viewer {
             let now = cx.background_executor().now();
             let continuing = self.wheel.motion(now).moving;
             self.wheel.zoom(now);
-            // Don't retry a refused spread on every packet. Reversing is immediate.
-            if continuing
-                && factor > 1.0
-                && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
-            {
+            if self.zoom_refused(continuing, factor) {
                 return;
             }
-            self.dismiss_note_tooltip(cx);
+            self.editor.note_tooltip.dismiss_on_viewport_change();
+            if let Some(window) = window {
+                crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+            }
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }
+    }
+
+    /// The rest of a gesture does not ask again for a zoom that had not enough memory.
+    /// Reversing is immediate.
+    fn zoom_refused(&self, continuing: bool, factor: f64) -> bool {
+        continuing
+            && factor > 1.0
+            && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
     }
 
     /// Keep the point under `position` in place as the zoom changes.
@@ -3867,7 +3883,6 @@ impl Viewer {
             geometry.scale_for_page(anchor.page, fallback)
         });
         let next = layout::clamp_manual_zoom(base_scale * factor);
-        crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             if self.page_turn_hold.is_some() && self.zoom_hold_before().is_none() {
                 self.clear_page_turn_hold();
@@ -4107,10 +4122,10 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_focus(cx);
+                    self.release_annotation_focus(window, cx);
                     cx.stop_propagation();
                     cx.notify();
-                } else if self.step_note_marker(modifiers.shift, bounds, cx) {
+                } else if self.step_note_marker(modifiers.shift, bounds, window, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -4523,18 +4538,51 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.presenting_first_picture() {
+        // What it has may be for another size: the window can have changed since.
+        if self.shows_pages() {
             self.set_pane(pane);
             let (w, h) = self.shown_area(window, cx);
             let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
             self.prepare(bounds, window.scale_factor(), false, cx);
+            // A view that asks for no picture has none to wait for.
+            if (self.document.as_ref()).is_some_and(|doc| doc.tiles.viewport_plan().is_empty()) {
+                return true;
+            }
         }
         self.tab_ready()
     }
 
+    /// Whether choosing this tab shows it whole at once.
     pub(crate) fn tab_ready(&self) -> bool {
         self.silent().is_some()
-            || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
+            || !(self.is_cold()
+                || matches!(self.status, Status::Opening)
+                || self.shows_pages() && self.waits_for_page())
+    }
+
+    /// Whether this tab shows the pages of a document it has read.
+    fn shows_pages(&self) -> bool {
+        self.silent().is_none()
+            && !self.is_cold()
+            && !matches!(self.status, Status::Opening)
+            && !self.scan_open()
+            && !self.is_tool_page()
+            && self.document.is_some()
+    }
+
+    /// Whether the page to show here still lacks a part of its picture, and nothing stands in for it.
+    fn waits_for_page(&self) -> bool {
+        self.health.problem.is_none()
+            && !self.opening_page_ready()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
+    }
+
+    /// Whether the picture before a change stays until the new one is whole.
+    pub(super) fn holds_last_view(&self) -> bool {
+        self.page_turn_hold.is_some()
     }
 
     /// The page area as last drawn, and its scale factor, once the first page is in it.
@@ -6329,13 +6377,13 @@ impl Viewer {
             .collect()
     }
 
-    /// Whether the visible opening plan already has its complete tiles uploaded
-    /// and ready to paint on this render frame. The page list fills in later.
+    /// Whether every tile of the visible plan is ready to paint on this render frame, or the
+    /// reader refused to draw it. The page list fills in later.
     pub(in crate::viewport) fn opening_page_ready(&self) -> bool {
         let Some(document) = &self.document else {
             return false;
         };
-        document.tiles.viewport_ready()
+        document.tiles.viewport_answered()
     }
 
     /// The one commit of an open, as a browser commits a navigation. Until it
@@ -6415,13 +6463,7 @@ impl Viewer {
     /// document (so an empty white sheet must not replace the prior Start surface
     /// or show a premature page number).
     pub(in crate::viewport) fn presenting_first_picture(&self) -> bool {
-        matches!(self.status, Status::Presenting)
-            && self.health.problem.is_none()
-            && !self.opening_page_ready()
-            && self
-                .document
-                .as_ref()
-                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
+        matches!(self.status, Status::Presenting) && self.waits_for_page()
     }
 
     pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
@@ -6633,7 +6675,7 @@ impl Viewer {
                 self.editor.feedback_key("common.selectionUnavailable");
             }
             doc.text.leave_link();
-            self.release_annotation_focus(cx);
+            self.release_annotation_focus(window, cx);
             window.focus(&self.focus, cx);
             if accepted {
                 // SetTextSelection submits a range atomically. A caret has no markup.
@@ -6817,7 +6859,7 @@ impl Render for Viewer {
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, window, cx| {
                 // AppKit uses Touch for trackpad momentum.
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
@@ -6827,7 +6869,7 @@ impl Render for Viewer {
                     && viewer.editor.eraser.is_none()
                     && !palm
                 {
-                    viewer.on_wheel(event, cx);
+                    viewer.on_wheel(event, Some(window), cx);
                 }
             }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
@@ -6842,7 +6884,7 @@ impl Render for Viewer {
                         .as_ref()
                         .is_some_and(|page| page.is_hovered_at(event.position, window))
                 {
-                    viewer.on_pinch(event, cx);
+                    viewer.on_pinch(event, Some(window), cx);
                 }
             }))
             .child(
@@ -6908,10 +6950,12 @@ impl Render for Viewer {
                     move |_area, (frame, notices, strip), window, cx| {
                         // A note card that passes under the pointer does not take the scroll.
                         let pages = entity.clone();
-                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             let here = phase.capture() && _area.contains(&event.position);
                             if here && pages.read(cx).wheel.holds() {
-                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                pages.update(cx, |viewer, cx| {
+                                    viewer.on_wheel(event, Some(window), cx)
+                                });
                                 cx.stop_propagation();
                             }
                         });
@@ -7592,7 +7636,12 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
-    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// Whether this view has something whole that can stay while another tab loads.
+    pub(crate) fn shows_something_whole(&self) -> bool {
+        self.last_complete_frame.is_some() || self.tab_ready()
+    }
+
+    /// Whether this view shows something whole that can stay while a new file loads. Scan Cleanup
     /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
         self.scan_open() || self.last_complete_frame.is_some()
@@ -9436,7 +9485,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
+    fn only_a_page_that_has_no_text_says_so_and_only_to_a_screen_reader(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::selection::{
@@ -9520,6 +9569,11 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(
+                tree.contains("No text found on page 1."),
+                label == "empty",
+                "{label}: {tree}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(dir);
@@ -11405,18 +11459,42 @@ mod tests {
                     modifiers: Default::default(),
                     phase: gpui::TouchPhase::Moved,
                 },
+                None,
                 cx,
             );
         });
-        let output = shown.borrow();
-        let (label, notices) = output.as_ref().unwrap();
-        assert_eq!(label, &before);
-        assert!(
-            notices
-                .iter()
-                .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
-        );
+        {
+            let output = shown.borrow();
+            let (label, notices) = output.as_ref().unwrap();
+            assert_eq!(label, &before);
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
+            );
+        }
         other.release(lease);
+
+        // The rest of the gesture asks for no more, whether it comes as a pinch or as a wheel.
+        let mut wheel = |by: f32| {
+            view.update(cx, |v, cx| {
+                let event = ScrollEvent {
+                    position: v.page_hitbox.as_ref().unwrap().bounds.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                    modifiers: gpui::Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    touch_phase: gpui::TouchPhase::Moved,
+                    ..Default::default()
+                };
+                let before = v.zoom;
+                v.hear(&event, cx);
+                v.zoom != before
+            })
+        };
+        assert!(!wheel(40.), "zooms in again during the refused gesture");
+        assert!(wheel(-40.), "the other direction works at once");
         let _ = std::fs::remove_dir_all(dir);
     }
 

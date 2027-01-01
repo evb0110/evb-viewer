@@ -105,6 +105,23 @@ impl SharedChrome {
             if let Some(viewer) = &sidebar.viewer {
                 let view = viewer.read(cx);
                 let (shown, live) = (view.sidebar_shown(cx), !view.without_sidebar(cx));
+                // Closed, it goes once the page beside it has its new picture (`with_sidebar`).
+                if live
+                    && !view.sides.sidebar_open()
+                    && sidebar.place.is_some_and(|place| !place.overlay)
+                {
+                    sidebar.leaving.get_or_insert_with(|| {
+                        cx.spawn(async move |this, cx| {
+                            (cx.background_executor().timer(super::PAGE_TURN_HOLD_LIMIT)).await;
+                            let _ = this.update(cx, |sidebar, cx| {
+                                sidebar.place = None;
+                                cx.notify();
+                            });
+                        })
+                    });
+                    return px(0.0);
+                }
+                sidebar.leaving = None;
                 let place = view.sidebar_place(body, columns, window, cx);
                 // Over a half without a document it would only be in the way.
                 sidebar.place = Some(place).filter(|place| shown && (live || !place.overlay));
@@ -129,15 +146,37 @@ impl SharedChrome {
         let halves = div().flex_1().min_w_0().h_full().child(halves);
         let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
         let (place, viewer) = (*place, viewer.clone());
-        let Some(place) = place else {
-            return row.child(halves);
-        };
         // GPUI rebuilds accessibility nodes during prepaint only.
         let sidebar = if window.is_a11y_active() {
             self.sidebar.clone().into_any_element()
         } else {
             let size = gpui::StyleRefinement::default().size_full();
             self.sidebar.clone().cached(size).into_any_element()
+        };
+        let leaving = (self.sidebar.read(cx).leaving.as_ref()).and(place.zip(viewer.clone()));
+        let Some(place) = place.filter(|_| leaving.is_none()) else {
+            let shared = self.sidebar.clone();
+            let leaving = gpui::canvas(
+                move |bounds, window, cx| {
+                    let (place, viewer) = leaving?;
+                    if !viewer.read(cx).holds_last_view() {
+                        shared.update(cx, |sidebar, _| sidebar.place = None);
+                        viewer.update(cx, |viewer, _| viewer.leave_sidebar());
+                        return None;
+                    }
+                    let size = gpui::size(place.width, bounds.size.height);
+                    let column = div().w(size.width).h(size.height).child(sidebar);
+                    let mut column = column.into_any_element();
+                    column.prepaint_as_root(bounds.origin, size.into(), window, cx);
+                    Some(column)
+                },
+                |_, column, window, cx| {
+                    if let Some(mut column) = column {
+                        column.paint(window, cx);
+                    }
+                },
+            );
+            return row.child(halves).child(leaving.absolute().inset_0());
         };
         let column = div().flex_none().h_full().w(place.width).child(sidebar);
         if !place.overlay {
@@ -521,7 +560,7 @@ impl Render for SharedToolbar {
             .w_full()
             .on_key_down(move |event, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "tab" => crate::ui::arm_tooltips(cx),
+                    "tab" => crate::ui::WindowOverlays::arm_tooltips(window, cx),
                     "escape" => window.refresh(),
                     _ => {}
                 }
@@ -622,13 +661,23 @@ pub(crate) struct SharedSidebar {
     _viewer_sub: Option<Subscription>,
     /// `None` while it is closed or the page in use takes the whole window.
     place: Option<super::tab::SidebarPlace>,
+    /// Closed, but drawn until the page beside it has its new size, or this ends.
+    leaving: Option<gpui::Task<()>>,
 }
 
 impl SharedSidebar {
     fn set_viewer(&mut self, next: Option<Entity<Viewer>>, cx: &mut Context<Self>) {
-        self._viewer_sub = next
-            .as_ref()
-            .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
+        self._viewer_sub = next.as_ref().map(|viewer| {
+            cx.observe(viewer, |sidebar, _, cx| {
+                // On its way out it is only the picture it was.
+                if sidebar.leaving.is_none() {
+                    cx.notify();
+                }
+            })
+        });
+        if self.leaving.take().is_some() {
+            self.place = None;
+        }
         self.viewer = next;
         cx.notify();
     }

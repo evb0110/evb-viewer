@@ -60,13 +60,14 @@ const ALIGNMENT_MIN_RELIABLE_OVERLAP = 0.4;
 // contain invented ink. A strong source-side match is therefore sufficient;
 // otherwise require both directions to agree before classifying differences.
 const ALIGNMENT_STRONG_SOURCE_OVERLAP = 0.75;
+const REFINEMENT_RADIUS_FULL_PX = 4;
+const REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX = 8;
 const QUARTER_DOWNSAMPLE = 4;
 const BROAD_DOWNSAMPLE = 16;
 const MAX_BROAD_ALIGNMENT_SAMPLES = 30_000;
 const MAX_QUARTER_ALIGNMENT_SAMPLES = 30_000;
 const MAX_FULL_ALIGNMENT_SAMPLES = 4_000;
 const LOCAL_ALIGNMENT_RADIUS_FULL_PX = 8;
-const MAX_COMPONENT_PIXELS_FOR_LOCAL_SEARCH = 50_000;
 const SOURCE_SUPPORT_PAPER_DELTA = 0;
 const SOURCE_SUPPORT_PERCENTILE = 0.75;
 const INVENTED_UNSUPPORTED_AREA_FACTOR = 1;
@@ -77,6 +78,7 @@ const INVENTED_UNSUPPORTED_AREA_FACTOR = 1;
 // component; standalone invented shapes remain 100% unsupported.
 const INVENTED_MIN_UNSUPPORTED_FRACTION = 0.25;
 const SILHOUETTE_MIN_SIZE_MM = 3;
+const SILHOUETTE_MIN_FILL_RATIO = 0.8;
 const SILHOUETTE_COARSE_DOWNSAMPLE = 24;
 const SILHOUETTE_COARSE_MAX_BBOX_PX = 600;
 const SILHOUETTE_COARSE_MIN_BBOX_PX = 120;
@@ -1018,80 +1020,20 @@ function searchInverseMappedPoints({ maxDx, maxDy, minDx, minDy, points, preferr
     return best;
 }
 
-function makeAlignmentBitmap(source, minArea, collectComponents = false) {
+function makeAlignmentBitmap(source, minArea, components) {
     const maxAlignmentArea = 3_500;
     const maxAlignmentWidth = 180;
     const maxAlignmentHeight = 60;
     const minAlignmentDensity = 0.18;
-    const visited = new Uint8Array(source.pixels.length);
     const pixels = new Uint8Array(source.pixels.length);
-    const stack = [];
-    const candidateComponents = [];
-    const metricComponents = [];
     const plateRegions = [];
-    const componentLabels = collectComponents ? new Int32Array(source.pixels.length) : null;
-    let nextComponentId = 0;
-    for (let start = 0; start < source.pixels.length; start += 1) {
-        if (!source.pixels[start] || visited[start]) {
-            continue;
-        }
-        stack.length = 0;
-        stack.push(start);
-        visited[start] = 1;
-        nextComponentId += 1;
-        const componentId = nextComponentId;
-        let area = 0;
-        let minX = source.width;
-        let minY = source.height;
-        let maxX = -1;
-        let maxY = -1;
-        let keepPixels = true;
-        let componentPixels = [];
-        let metricPixelsAvailable = true;
-        while (stack.length > 0) {
-            const current = stack.pop();
-            const currentX = current % source.width;
-            const currentY = Math.floor(current / source.width);
-            area += 1;
-            minX = Math.min(minX, currentX);
-            minY = Math.min(minY, currentY);
-            maxX = Math.max(maxX, currentX);
-            maxY = Math.max(maxY, currentY);
-            if (componentLabels) {
-                componentLabels[current] = componentId;
-            }
-            if (keepPixels || (collectComponents && metricPixelsAvailable)) {
-                componentPixels.push(current);
-            }
-            if (area > maxAlignmentArea || maxX - minX + 1 > maxAlignmentWidth || maxY - minY + 1 > maxAlignmentHeight) {
-                keepPixels = false;
-                if (!collectComponents) {
-                    componentPixels = [];
-                }
-            }
-            if (collectComponents && componentPixels.length > MAX_COMPONENT_PIXELS_FOR_LOCAL_SEARCH) {
-                componentPixels = [];
-                metricPixelsAvailable = false;
-            }
-            for (let neighborY = Math.max(0, currentY - 1); neighborY <= Math.min(source.height - 1, currentY + 1); neighborY += 1) {
-                const neighborOffset = neighborY * source.width;
-                for (let neighborX = Math.max(0, currentX - 1); neighborX <= Math.min(source.width - 1, currentX + 1); neighborX += 1) {
-                    const neighbor = neighborOffset + neighborX;
-                    if (source.pixels[neighbor] && !visited[neighbor]) {
-                        visited[neighbor] = 1;
-                        stack.push(neighbor);
-                    }
-                }
-            }
-        }
-        const componentWidth = maxX - minX + 1;
-        const componentHeight = maxY - minY + 1;
-        if (componentHeight > 220 || componentHeight > 40 || (componentWidth > 500 && componentHeight > 50)) {
+    for (const { height, width, x, y } of components) {
+        if (height > 40) {
             const padding = 160;
-            const regionX = Math.max(0, minX - padding);
-            const regionY = Math.max(0, minY - padding);
-            const regionRight = Math.min(source.width, maxX + 1 + padding);
-            const regionBottom = Math.min(source.height, maxY + 1 + padding);
+            const regionX = Math.max(0, x - padding);
+            const regionY = Math.max(0, y - padding);
+            const regionRight = Math.min(source.width, x + width + padding);
+            const regionBottom = Math.min(source.height, y + height + padding);
             plateRegions.push({
                 height: regionBottom - regionY,
                 width: regionRight - regionX,
@@ -1099,27 +1041,16 @@ function makeAlignmentBitmap(source, minArea, collectComponents = false) {
                 y: regionY,
             });
         }
-        if (keepPixels && area >= minArea && componentHeight >= 8 && area / (componentWidth * componentHeight) >= minAlignmentDensity) {
-            candidateComponents.push({
-                height: componentHeight,
-                pixels: componentPixels,
-                width: componentWidth,
-                x: minX,
-                y: minY,
-            });
-        }
-        if (collectComponents && area >= minArea && componentHeight >= 8 && componentHeight <= 220) {
-            metricComponents.push({
-                area,
-                height: componentHeight,
-                id: componentId,
-                pixels: metricPixelsAvailable ? componentPixels : null,
-                width: componentWidth,
-                x: minX,
-                y: minY,
-            });
-        }
     }
+    const candidateComponents = components.filter(
+        ({ area, fillRatio, height, width }) =>
+            area >= minArea &&
+            area <= maxAlignmentArea &&
+            width <= maxAlignmentWidth &&
+            height >= 8 &&
+            height <= maxAlignmentHeight &&
+            fillRatio >= minAlignmentDensity,
+    );
     for (const component of candidateComponents) {
         const centerX = component.x + component.width / 2;
         const centerY = component.y + component.height / 2;
@@ -1138,9 +1069,6 @@ function makeAlignmentBitmap(source, minArea, collectComponents = false) {
     const alignment = makeBitmap(source.width, source.height, pixels);
     return {
         bitmap: alignment.blackCount === 0 ? source : alignment,
-        componentCount: nextComponentId,
-        componentLabels,
-        components: metricComponents,
         plateRegions,
     };
 }
@@ -1225,11 +1153,12 @@ function alignAtScale(source, cleaned, scale, alignmentSource = source, alignmen
                 ? Math.round(cleanedFullBounds.minY - Math.floor((sourceFullBounds.minY + 0.5) * scaleY))
                 : quarter.dy * QUARTER_DOWNSAMPLE
             : Math.round(preferredFullDy);
+    const refinementRadius = usesUniformFitAlignment ? REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX : REFINEMENT_RADIUS_FULL_PX;
     const full = searchInverseMappedPoints({
-        maxDx: fullCenterDx + (usesUniformFitAlignment ? 8 : 4),
-        maxDy: fullCenterDy + (usesUniformFitAlignment ? 8 : 4),
-        minDx: fullCenterDx - (usesUniformFitAlignment ? 8 : 4),
-        minDy: fullCenterDy - (usesUniformFitAlignment ? 8 : 4),
+        maxDx: fullCenterDx + refinementRadius,
+        maxDy: fullCenterDy + refinementRadius,
+        minDx: fullCenterDx - refinementRadius,
+        minDy: fullCenterDy - refinementRadius,
         points: fullPoints,
         preferredDx: fullCenterDx,
         preferredDy: fullCenterDy,
@@ -1749,23 +1678,6 @@ function alignAtDewarpGrid(source, cleaned, alignment) {
     };
 }
 
-function ensureComponentPixels(component, componentLabels, sourceWidth) {
-    if (component.pixels || !componentLabels) {
-        return component.pixels ?? [];
-    }
-    const pixels = [];
-    for (let y = component.y; y <= component.y + component.height - 1; y += 1) {
-        const offset = y * sourceWidth;
-        for (let x = component.x; x <= component.x + component.width - 1; x += 1) {
-            if (componentLabels[offset + x] === component.id) {
-                pixels.push(offset + x);
-            }
-        }
-    }
-    component.pixels = pixels;
-    return pixels;
-}
-
 function mapSourcePixel(sourceX, sourceY, alignment, xMap, yMap) {
     if (typeof alignment.mapSourcePoint === 'function') {
         const mapped = alignment.mapSourcePoint({
@@ -1786,8 +1698,8 @@ function mapSourcePixel(sourceX, sourceY, alignment, xMap, yMap) {
     };
 }
 
-function mapComponentPixels(component, componentLabels, sourceWidth, xMap, yMap, alignment, targetWidth, targetHeight) {
-    const sourcePixels = ensureComponentPixels(component, componentLabels, sourceWidth);
+function mapComponentPixels(component, sourceWidth, xMap, yMap, alignment, targetWidth, targetHeight) {
+    const sourcePixels = component.pixels;
     const mappedPixels = new Int32Array(sourcePixels.length);
     let count = 0;
     let minX = targetWidth;
@@ -1821,31 +1733,6 @@ function mapComponentPixels(component, componentLabels, sourceWidth, xMap, yMap,
         pixels: mappedPixels.subarray(0, count),
         sourcePixels,
     };
-}
-
-function countComponentCoverage(component, componentLabels, sourceWidth, xMap, yMap, alignment, target) {
-    const sourcePixels = ensureComponentPixels(component, componentLabels, sourceWidth);
-    let overlap = 0;
-    for (const pixelIndex of sourcePixels) {
-        const sourceX = pixelIndex % sourceWidth;
-        const sourceY = Math.floor(pixelIndex / sourceWidth);
-        const mapped = mapSourcePixel(sourceX, sourceY, alignment, xMap, yMap);
-        if (mapped === null) {
-            continue;
-        }
-        const targetX = mapped.x;
-        const targetY = mapped.y;
-        if (
-            targetX >= 0 &&
-            targetX < target.width &&
-            targetY >= 0 &&
-            targetY < target.height &&
-            target.pixels[targetY * target.width + targetX]
-        ) {
-            overlap += 1;
-        }
-    }
-    return overlap;
 }
 
 function countMappedComponentCoverage(mapped, target, deltaX = 0, deltaY = 0) {
@@ -1907,20 +1794,22 @@ function searchLocalComponentCoverage(mapped, target, initialCount, radiusX, rad
     return best;
 }
 
+function isSupportedPixel(pixelIndex, sourceSupport, deltaX, deltaY) {
+    const supportX = (pixelIndex % sourceSupport.width) - deltaX;
+    const supportY = Math.floor(pixelIndex / sourceSupport.width) - deltaY;
+    return (
+        supportX >= 0 &&
+        supportX < sourceSupport.width &&
+        supportY >= 0 &&
+        supportY < sourceSupport.height &&
+        sourceSupport.pixels[supportY * sourceSupport.width + supportX] === 1
+    );
+}
+
 function countComponentSupport(component, sourceSupport, deltaX = 0, deltaY = 0) {
     let supported = 0;
     for (const pixelIndex of component.pixels) {
-        const baseX = pixelIndex % sourceSupport.width;
-        const baseY = Math.floor(pixelIndex / sourceSupport.width);
-        const supportX = baseX - deltaX;
-        const supportY = baseY - deltaY;
-        if (
-            supportX >= 0 &&
-            supportX < sourceSupport.width &&
-            supportY >= 0 &&
-            supportY < sourceSupport.height &&
-            sourceSupport.pixels[supportY * sourceSupport.width + supportX]
-        ) {
+        if (isSupportedPixel(pixelIndex, sourceSupport, deltaX, deltaY)) {
             supported += 1;
         }
     }
@@ -1949,7 +1838,7 @@ function searchLocalComponentSupport(component, sourceSupport, initialCount, rad
 }
 
 function evaluateGrayPreservation({ alignment, cleanedGray, component, localDx, localDy, mapped, source, sourceGray, xMap, yMap }) {
-    if (!cleanedGray || !sourceGray || !mapped || mapped.pixels.length === 0) {
+    if (mapped.pixels.length === 0) {
         return null;
     }
     let sourceSum = 0;
@@ -2028,21 +1917,12 @@ function evaluateGrayPreservation({ alignment, cleanedGray, component, localDx, 
     };
 }
 
-function analyzeComponents(
-    source,
-    cleanedDilated,
-    alignment,
-    minArea,
-    plateRegions = [],
-    sourceComponents = [],
-    componentLabels = null,
-    cleanedGray = null,
-    sourceGray = null,
-) {
+function analyzeComponents(source, cleanedDilated, alignment, minArea, plateRegions, sourceComponents) {
     const sourceWidth = source.width;
     const components = [];
     const dustArea = Math.max(minArea, 200);
     const eligibleComponents = [];
+    const lostComponents = [];
     let ignoredDustCount = 0;
     let ignoredDustInkPixels = 0;
     let lostCount = 0;
@@ -2050,8 +1930,6 @@ function analyzeComponents(
     let lostInkPixels = 0;
     let globalLostCount = 0;
     let globalLostInkPixels = 0;
-    let grayPreservedCount = 0;
-    let grayPreservedInkPixels = 0;
     let textInkPixels = 0;
     let localSearchCount = 0;
     let localImprovedCount = 0;
@@ -2080,12 +1958,12 @@ function analyzeComponents(
     }
     for (const component of eligibleComponents) {
         const { area, height: componentHeight, width: componentWidth, x: minX, y: minY } = component;
-        const globalCoveredPixels = countComponentCoverage(component, componentLabels, sourceWidth, xMap, yMap, alignment, cleanedDilated);
+        const mapped = mapComponentPixels(component, sourceWidth, xMap, yMap, alignment, cleanedDilated.width, cleanedDilated.height);
+        const globalCoveredPixels = countMappedComponentCoverage(mapped, cleanedDilated);
         let localDx = 0;
         let localDy = 0;
         let coveredPixels = globalCoveredPixels;
         let coverage = area === 0 ? 0 : coveredPixels / area;
-        let mapped = null;
         const isDust = area < dustArea;
         if (!isDust && coverage < 0.25) {
             globalLostCount += 1;
@@ -2093,16 +1971,6 @@ function analyzeComponents(
         }
         if (coverage < 0.6) {
             localSearchCount += 1;
-            mapped = mapComponentPixels(
-                component,
-                componentLabels,
-                sourceWidth,
-                xMap,
-                yMap,
-                alignment,
-                cleanedDilated.width,
-                cleanedDilated.height,
-            );
             const local = searchLocalComponentCoverage(mapped, cleanedDilated, globalCoveredPixels, localRadiusX, localRadiusY);
             localDx = local.dx;
             localDy = local.dy;
@@ -2116,41 +1984,15 @@ function analyzeComponents(
                 localImprovedCount += 1;
             }
         }
-        let classification = isDust ? 'ignored-dust' : coverage < 0.25 ? 'lost' : coverage < 0.6 ? 'damaged' : 'preserved';
-        let gray = null;
-        if (classification === 'lost') {
-            gray = evaluateGrayPreservation({
-                alignment,
-                cleanedGray,
-                localDx,
-                localDy,
-                mapped,
-                component,
-                source,
-                sourceGray,
-                xMap,
-                yMap,
-            });
-            if (gray?.preserved) {
-                classification = 'gray-preserved';
-            }
-        }
+        const classification = isDust ? 'ignored-dust' : coverage < 0.25 ? 'lost' : coverage < 0.6 ? 'damaged' : 'preserved';
         if (isDust) {
             ignoredDustCount += 1;
             ignoredDustInkPixels += area;
         }
-        if (classification === 'lost') {
-            lostCount += 1;
-            lostInkPixels += area;
-        }
         if (classification === 'damaged') {
             damagedCount += 1;
         }
-        if (classification === 'gray-preserved') {
-            grayPreservedCount += 1;
-            grayPreservedInkPixels += area;
-        }
-        components.push({
+        const record = {
             area,
             bbox: {
                 height: componentHeight,
@@ -2168,20 +2010,27 @@ function analyzeComponents(
                       },
                   }
                 : {}),
-            ...(gray ? { gray } : {}),
-        });
+        };
+        components.push(record);
+        if (classification === 'lost') {
+            lostCount += 1;
+            lostInkPixels += area;
+            lostComponents.push({ component, localDx, localDy, mapped, record });
+        }
     }
     return {
         components,
         damagedCount,
         globalLostCount,
         globalLostInkFraction: textInkPixels === 0 ? 0 : globalLostInkPixels / textInkPixels,
-        grayPreservedCount,
-        grayPreservedInkPixels,
+        grayPreservedCount: 0,
+        grayPreservedInkPixels: 0,
         ignoredDustCount,
         ignoredDustInkPixels,
+        lostComponents,
         lostCount,
         lostInkFraction: textInkPixels === 0 ? 0 : lostInkPixels / textInkPixels,
+        lostInkPixels,
         localRealignment: {
             improvedComponents: localImprovedCount,
             maxCoverageGain: roundNumber(maxLocalCoverageGain),
@@ -2194,6 +2043,38 @@ function analyzeComponents(
         textInkPixels,
         totalTextComponents: components.length,
     };
+}
+
+/** Keeps a lost component whose print survives as gray in the rendered cleaned page. */
+function restoreGrayPreserved(metrics, { alignment, cleanedGray, source, sourceGray }) {
+    const xMap = makeScaleMap(source.width, alignment.scaleX ?? alignment.scale);
+    const yMap = makeScaleMap(source.height, alignment.scaleY ?? alignment.scale);
+    for (const { component, localDx, localDy, mapped, record } of metrics.lostComponents) {
+        const gray = evaluateGrayPreservation({
+            alignment,
+            cleanedGray,
+            component,
+            localDx,
+            localDy,
+            mapped,
+            source,
+            sourceGray,
+            xMap,
+            yMap,
+        });
+        if (gray === null) {
+            continue;
+        }
+        record.gray = gray;
+        if (gray.preserved) {
+            record.classification = 'gray-preserved';
+            metrics.lostCount -= 1;
+            metrics.lostInkPixels -= component.area;
+            metrics.grayPreservedCount += 1;
+            metrics.grayPreservedInkPixels += component.area;
+        }
+    }
+    metrics.lostInkFraction = metrics.textInkPixels === 0 ? 0 : metrics.lostInkPixels / metrics.textInkPixels;
 }
 
 function collectBinaryComponents(bitmap, includePixels = false) {
@@ -2425,12 +2306,12 @@ function markSourceSupportForComponent({
     };
 }
 
-function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
+function analyzeInventedInk(cleaned, sourceGray, alignment, minArea, cleanedComponents) {
     const { areaScale, localRadiusX, localRadiusY } = resolveOutputGridTolerances(alignment);
     const minimumComponentArea = Math.ceil(minArea * areaScale);
     const dustArea = Math.ceil(Math.max(minArea, 200) * areaScale);
     const inventedUnsupportedArea = dustArea * INVENTED_UNSUPPORTED_AREA_FACTOR;
-    const components = collectBinaryComponents(cleaned, true).filter((component) => component.area >= minimumComponentArea);
+    const components = cleanedComponents.filter((component) => component.area >= minimumComponentArea);
     const scaleX = alignment.scaleX ?? alignment.scale;
     const scaleY = alignment.scaleY ?? alignment.scale;
     const supportPixels = new Uint8Array(cleaned.width * cleaned.height);
@@ -2477,21 +2358,10 @@ function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
                       dy: 0,
                       score: globalSupportedPixels,
                   };
-        let unsupportedPixels = 0;
-        for (const pixelIndex of component.pixels) {
-            const baseX = pixelIndex % cleaned.width;
-            const baseY = Math.floor(pixelIndex / cleaned.width);
-            const supportX = baseX - local.dx;
-            const supportY = baseY - local.dy;
-            const supported =
-                supportX >= 0 &&
-                supportX < cleaned.width &&
-                supportY >= 0 &&
-                supportY < cleaned.height &&
-                sourceSupport.pixels[supportY * cleaned.width + supportX];
-            if (!supported) {
+        const unsupportedPixels = component.area - local.score;
+        for (const pixelIndex of unsupportedPixels > 0 ? component.pixels : []) {
+            if (!isSupportedPixel(pixelIndex, sourceSupport, local.dx, local.dy)) {
                 unsupportedBitmap[pixelIndex] = 1;
-                unsupportedPixels += 1;
             }
         }
         cleanedComponentInkPixels += component.area;
@@ -2575,15 +2445,15 @@ function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
     };
 }
 
-function collectSilhouetteComponents(cleaned, cleanedRow) {
+function collectSilhouetteComponents(cleaned, cleanedRow, cleanedComponents) {
     if (cleanedRow.type !== 'stencil') {
         return [];
     }
     const xPpi = cleanedRow.xPpi || 360;
     const yPpi = cleanedRow.yPpi || xPpi;
     const minArea = ((SILHOUETTE_MIN_SIZE_MM * xPpi) / 25.4) * ((SILHOUETTE_MIN_SIZE_MM * yPpi) / 25.4);
-    const fullResolutionComponents = collectBinaryComponents(cleaned)
-        .filter((component) => component.area >= minArea && component.fillRatio >= 0.8)
+    const fullResolutionComponents = cleanedComponents
+        .filter((component) => component.area >= minArea && component.fillRatio >= SILHOUETTE_MIN_FILL_RATIO)
         .map((component) => ({
             component,
             factor: 1,
@@ -2591,7 +2461,10 @@ function collectSilhouetteComponents(cleaned, cleanedRow) {
     return fullResolutionComponents.length > 0
         ? fullResolutionComponents
         : collectBinaryComponents(downsampleBitmap(cleaned, SILHOUETTE_COARSE_DOWNSAMPLE))
-              .filter((component) => component.area * SILHOUETTE_COARSE_DOWNSAMPLE ** 2 >= minArea && component.fillRatio >= 0.8)
+              .filter(
+                  (component) =>
+                      component.area * SILHOUETTE_COARSE_DOWNSAMPLE ** 2 >= minArea && component.fillRatio >= SILHOUETTE_MIN_FILL_RATIO,
+              )
               .filter(
                   (component) =>
                       component.width * SILHOUETTE_COARSE_DOWNSAMPLE <= SILHOUETTE_COARSE_MAX_BBOX_PX &&
@@ -2608,11 +2481,7 @@ function collectSilhouetteComponents(cleaned, cleanedRow) {
               }));
 }
 
-function detectSilhouettes(cleaned, cleanedRow, sourceGray, alignment, candidates = null) {
-    if (cleanedRow.type !== 'stencil' || !sourceGray) {
-        return [];
-    }
-    const candidateComponents = candidates ?? collectSilhouetteComponents(cleaned, cleanedRow);
+function detectSilhouettes(cleaned, cleanedRow, sourceGray, alignment, candidateComponents) {
     const xPpi = cleanedRow.xPpi || 360;
     const yPpi = cleanedRow.yPpi || xPpi;
     const minimumDimensionPx = ((SILHOUETTE_MIN_SIZE_MM * Math.min(xPpi, yPpi)) / 25.4) * SILHOUETTE_MIN_DIMENSION_FACTOR;
@@ -2678,14 +2547,13 @@ async function analyzePage({
     pageNumber,
     renderGeometry,
     splitIndex,
-    sourceRowsByPage,
-    sourcePdf,
+    sourceRow,
+    readSourceMask,
+    renderSource,
     cleanedPdf,
     workDirectory,
 }) {
-    const sourceRows = sourceRowsByPage.get(pageNumber) ?? [];
     const cleanedRows = cleanedRowsByPage.get(outputPageNumber) ?? [];
-    const sourceRow = selectSourceMaskRow(sourceRows);
     if (!sourceRow) {
         return {
             flagged: false,
@@ -2712,18 +2580,7 @@ async function analyzePage({
         };
     }
     try {
-        let source = await extractPngMask({
-            includeGray: sourceRow.color === 'rgb',
-            pageNumber,
-            pdfPath: sourcePdf,
-            role: 'source',
-            row: sourceRow,
-            rows: sourceRows,
-            workDirectory,
-        });
-        if (sourceRow.color === 'rgb') {
-            source = makeConservativeRgbSupport(source);
-        }
+        const source = await readSourceMask();
         const cleaned = await extractPngMask({
             pageNumber: outputPageNumber,
             pdfPath: cleanedPdf,
@@ -2762,8 +2619,10 @@ async function analyzePage({
         if (dewarpGeometry.kind === 'malformed') {
             return pageError(pageNumber, outputPageNumber, dewarpGeometry.reason);
         }
-        const sourceAlignment = makeAlignmentBitmap(sourceForAudit, minArea, true);
-        const cleanedAlignment = makeAlignmentBitmap(cleaned, minArea);
+        const sourceComponents = collectBinaryComponents(sourceForAudit, true);
+        const cleanedComponents = collectBinaryComponents(cleaned, true);
+        const sourceAlignment = makeAlignmentBitmap(sourceForAudit, minArea, sourceComponents);
+        const cleanedAlignment = makeAlignmentBitmap(cleaned, minArea, cleanedComponents);
         const alignmentSource = sourceAlignment.bitmap;
         const alignmentCleaned = cleanedAlignment.bitmap;
         const alignmentSourceTop = alignmentSource;
@@ -2825,24 +2684,16 @@ async function analyzePage({
             (sourceRow.color === 'rgb' && cleaned.blackCount === 0 && sourceAlignment.bitmap.blackCount > 0);
         const auditDilationRadius = resolveAuditDilationRadius(cleanedRow, mappingActive, alignment);
         const cleanedDilated = dilateBitmap(cleaned, auditDilationRadius);
-        const preliminaryMetrics = analyzeComponents(
+        const componentMetrics = analyzeComponents(
             sourceForAudit,
             cleanedDilated,
             alignment,
             minArea,
             sourceAlignment.plateRegions,
-            sourceAlignment.components,
-            sourceAlignment.componentLabels,
+            sourceComponents,
         );
-        const silhouetteCandidates = collectSilhouetteComponents(cleaned, cleanedRow);
-        const dpi = Math.round(Math.max(sourceRow.xPpi || 360, sourceRow.yPpi || 360));
-        const renderedSource = await renderPdfPageGray({
-            dpi,
-            pageNumber,
-            pdfPath: sourcePdf,
-            role: 'source',
-            workDirectory,
-        });
+        const silhouetteCandidates = collectSilhouetteComponents(cleaned, cleanedRow, cleanedComponents);
+        const renderedSource = await renderSource();
         const sourceGrayFrame = resizeGrayBitmap(
             renderedSource,
             sourceSplitTransform?.width ?? source.width,
@@ -2852,41 +2703,28 @@ async function analyzePage({
         );
         const sourceGray =
             sourceSplitTransform === null ? sourceGrayFrame : applySourceGraySplitTransform(sourceGrayFrame, sourceSplitTransform);
-        let cleanedGray = null;
-        if (preliminaryMetrics.lostCount > 0) {
+        // The rendered fallback for a raw ImageMask can invert its paper plane.
+        // Never let that gray rendering turn a removed RGB source component into
+        // a false preservation result.
+        if (componentMetrics.lostCount > 0 && sourceRow.color !== 'rgb' && renderGeometry?.dewarped !== true) {
+            const sourceDpi = sourcePageDpi(sourceRow);
             const renderedCleaned = await renderPdfPageGray({
-                dpi: Math.round(Math.max(cleanedRow.xPpi || dpi, cleanedRow.yPpi || dpi)),
+                dpi: Math.round(Math.max(cleanedRow.xPpi || sourceDpi, cleanedRow.yPpi || sourceDpi)),
                 pageNumber: outputPageNumber,
                 pdfPath: cleanedPdf,
                 role: 'cleaned',
                 workDirectory,
             });
-            cleanedGray = resizeGrayBitmap(
+            const cleanedGray = resizeGrayBitmap(
                 renderedCleaned,
                 cleaned.width,
                 cleaned.height,
                 renderedCleaned.width / cleaned.width,
                 renderedCleaned.height / cleaned.height,
             );
+            restoreGrayPreserved(componentMetrics, { alignment, cleanedGray, source: sourceForAudit, sourceGray });
         }
-        const componentMetrics =
-            preliminaryMetrics.lostCount > 0
-                ? analyzeComponents(
-                      sourceForAudit,
-                      cleanedDilated,
-                      alignment,
-                      minArea,
-                      sourceAlignment.plateRegions,
-                      sourceAlignment.components,
-                      sourceAlignment.componentLabels,
-                      cleanedGray,
-                      // The rendered fallback for a raw ImageMask can invert its
-                      // paper plane. Never let that gray rendering turn a removed
-                      // RGB source component into a false preservation result.
-                      sourceRow.color === 'rgb' || renderGeometry?.dewarped === true ? null : sourceGray,
-                  )
-                : preliminaryMetrics;
-        const inventedMetrics = analyzeInventedInk(cleaned, sourceGray, alignment, minArea);
+        const inventedMetrics = analyzeInventedInk(cleaned, sourceGray, alignment, minArea, cleanedComponents);
         const silhouettes =
             alignmentReliable && silhouetteCandidates.length > 0
                 ? detectSilhouettes(cleaned, cleanedRow, sourceGray, alignment, silhouetteCandidates)
@@ -3075,6 +2913,15 @@ function summarizeMappedPage(pageNumber, outputPageNumbers, pageAudits) {
     return result;
 }
 
+function once(load) {
+    let loaded;
+    return () => (loaded ??= load());
+}
+
+function sourcePageDpi(sourceRow) {
+    return Math.round(Math.max(sourceRow.xPpi || 360, sourceRow.yPpi || 360));
+}
+
 async function analyzeMappedPage({
     cleanedRowsByPage,
     mappingActive,
@@ -3096,6 +2943,25 @@ async function analyzeMappedPage({
             status: 'skipped',
         };
     }
+    const sourceRows = sourceRowsByPage.get(pageNumber) ?? [];
+    const sourceRow = selectSourceMaskRow(sourceRows);
+    // The leaves of a spread share one source page, so it is read and drawn once.
+    const readSourceMask = once(async () => {
+        const isRgb = sourceRow.color === 'rgb';
+        const mask = await extractPngMask({
+            includeGray: isRgb,
+            pageNumber,
+            pdfPath: sourcePdf,
+            role: 'source',
+            row: sourceRow,
+            rows: sourceRows,
+            workDirectory,
+        });
+        return isRgb ? makeConservativeRgbSupport(mask) : mask;
+    });
+    const renderSource = once(() =>
+        renderPdfPageGray({ dpi: sourcePageDpi(sourceRow), pageNumber, pdfPath: sourcePdf, role: 'source', workDirectory }),
+    );
     const pageAudits = [];
     for (const [splitIndex, outputPageNumber] of outputPageNumbers.entries()) {
         pageAudits.push(
@@ -3108,8 +2974,9 @@ async function analyzeMappedPage({
                 pageNumber,
                 renderGeometry: renderGeometryByOutput.get(outputPageNumber) ?? null,
                 splitIndex,
-                sourceRowsByPage,
-                sourcePdf,
+                sourceRow,
+                readSourceMask,
+                renderSource,
                 cleanedPdf,
                 workDirectory,
             }),
@@ -3470,79 +3337,9 @@ async function verifyCleanedStamp(options, pageMapping, from, to) {
           };
 }
 
-function outputPageNumbers(value) {
-    if (Array.isArray(value)) {
-        return value.flatMap((item) => outputPageNumbers(item));
-    }
-    if (typeof value === 'number') {
-        return Number.isSafeInteger(value) && value > 0 ? [value] : [];
-    }
-    if (!value || typeof value !== 'object') {
-        return [];
-    }
-    return outputPageNumbers(value.outputPages ?? value.outputs ?? value.outputPageNumber ?? value.outputPage);
-}
-
-function addPageMapping(mapping, sourcePage, outputs) {
-    const parsedSourcePage = Number(sourcePage);
-    if (!Number.isSafeInteger(parsedSourcePage) || parsedSourcePage <= 0) {
-        return;
-    }
-    const current = mapping.get(parsedSourcePage) ?? [];
-    for (const outputPage of outputs) {
-        if (!current.includes(outputPage)) {
-            current.push(outputPage);
-        }
-    }
-    mapping.set(parsedSourcePage, current);
-}
-
-function parsePageMappingValue(value) {
-    const mapping = new Map();
-    if (Array.isArray(value)) {
-        for (const entry of value) {
-            if (Array.isArray(entry) && entry.length >= 2) {
-                addPageMapping(mapping, entry[0], outputPageNumbers(entry[1]));
-                continue;
-            }
-            if (!entry || typeof entry !== 'object') {
-                continue;
-            }
-            const sourcePage = entry.sourcePage ?? entry.sourcePageNumber ?? entry.page;
-            if (sourcePage !== undefined) {
-                addPageMapping(mapping, sourcePage, outputPageNumbers(entry));
-            }
-        }
-        return mapping;
-    }
-    if (!value || typeof value !== 'object') {
-        return mapping;
-    }
-    for (const [sourcePage, outputs] of Object.entries(value)) {
-        addPageMapping(mapping, sourcePage, outputPageNumbers(outputs));
-    }
-    return mapping;
-}
-
+// scripts/scan.ts writes this summary beside every converted PDF.
 function readSummaryPageMapping(summary) {
-    const explicitMapping = summary.sourcePageToOutputPages ?? summary.pageMapping ?? summary.mapping?.sourcePageToOutputPages;
-    const parsedExplicitMapping = parsePageMappingValue(explicitMapping);
-    if (parsedExplicitMapping.size > 0) {
-        return parsedExplicitMapping;
-    }
-    const perPageRows = summary.perPageStreamSizes ?? summary.representation?.pages;
-    const parsedPerPageMapping = new Map();
-    if (Array.isArray(perPageRows)) {
-        for (const row of perPageRows) {
-            if (!row || typeof row !== 'object') {
-                continue;
-            }
-            const sourcePage = row.sourcePageNumber ?? row.sourcePage;
-            const outputPage = row.outputPageNumber ?? row.outputPage;
-            addPageMapping(parsedPerPageMapping, sourcePage, outputPageNumbers(outputPage));
-        }
-    }
-    return parsedPerPageMapping;
+    return new Map((summary.sourcePageToOutputPages ?? []).map(({ sourcePage, outputPages }) => [sourcePage, outputPages]));
 }
 
 // pdfimages returns the intrinsic image or stencil. For a placed image the
@@ -3564,13 +3361,13 @@ function embeddedImageGeometry(geometry) {
 }
 
 function readSummaryRenderGeometry(summary) {
-    const rows = summary.perPageStreamSizes ?? summary.representation?.pages;
+    const rows = summary.perPageStreamSizes;
     const geometryByOutput = new Map();
     if (!Array.isArray(rows)) {
         return geometryByOutput;
     }
     for (const row of rows) {
-        const outputPage = row?.outputPageNumber ?? row?.outputPage;
+        const outputPage = row?.outputPageNumber;
         if (Number.isSafeInteger(outputPage) && outputPage > 0 && row.renderGeometry && typeof row.renderGeometry === 'object') {
             geometryByOutput.set(outputPage, embeddedImageGeometry(row.renderGeometry));
         }
@@ -3879,11 +3676,12 @@ async function main() {
             },
             tool: {
                 alignment: {
-                    broadDownsample: '16x',
-                    quarterDownsample: '4x',
-                    refinementRadiusFullPixels: 4,
+                    broadDownsample: `${BROAD_DOWNSAMPLE}x`,
+                    quarterDownsample: `${QUARTER_DOWNSAMPLE}x`,
+                    refinementRadiusFullPixels: REFINEMENT_RADIUS_FULL_PX,
+                    refinementRadiusUniformFitFullPixels: REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX,
                     searchRadiusFullPixels: ALIGNMENT_RADIUS_FULL_PX,
-                    scaleFallback: '2197/2261',
+                    scaleFallback: scaleLabel(CROP_SCALE),
                 },
                 grayPreserved: {
                     edgeMaxMeanGray: GRAY_EDGE_MAX_MEAN,
@@ -3907,7 +3705,7 @@ async function main() {
                     coarseMinBboxPixels: SILHOUETTE_COARSE_MIN_BBOX_PX,
                     coarseMinDarkFraction: SILHOUETTE_COARSE_MIN_DARK_FRACTION,
                     minAreaMillimeters: SILHOUETTE_MIN_SIZE_MM,
-                    minFillRatio: 0.8,
+                    minFillRatio: SILHOUETTE_MIN_FILL_RATIO,
                 },
                 version: 5,
             },

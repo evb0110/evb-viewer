@@ -1,47 +1,14 @@
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { deflateSync } from 'node:zlib';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
 import type { Request } from '@contracts/engine.generated';
+import { runEngineRequest } from '@scripts/lib/runEngine';
 import { OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode } from '@contracts/ocrLanguages';
-
-const REPOSITORY_ROOT = resolve(import.meta.dirname, '..', '..');
-
-const RUST_TARGET_BY_PLATFORM_ARCH = {
-    'darwin-arm64': 'aarch64-apple-darwin',
-    'darwin-x64': 'x86_64-apple-darwin',
-    'linux-arm64': 'aarch64-unknown-linux-gnu',
-    'linux-x64': 'x86_64-unknown-linux-gnu',
-    'win32-arm64': 'aarch64-pc-windows-msvc',
-    'win32-x64': 'x86_64-pc-windows-msvc',
-} as const satisfies Readonly<Record<string, string>>;
-
-const ENGINE_EVENT_SCHEMA = v.variant('type', [
-    v.object({
-        type: v.literal('progress'),
-        completed: v.number(),
-        total: v.number(),
-    }),
-    v.object({
-        type: v.literal('result'),
-        result: v.object({
-            output: v.nullable(v.string()),
-            kind: v.string(),
-            report: v.record(v.string(), v.unknown()),
-        }),
-    }),
-    v.object({
-        type: v.literal('error'),
-        code: v.string(),
-        message: v.string(),
-    }),
-]);
 
 const BBOX_SCHEMA = v.tuple([v.number(), v.number(), v.number(), v.number()]);
 
@@ -101,47 +68,6 @@ export interface IPnmHeaderInfo {
     readonly headerBytes: number;
     readonly pixelBytes: number;
     readonly expectedTotalBytes: number;
-}
-
-export interface IResolveEvbEngineOptions {
-    readonly repositoryRoot?: string;
-    readonly env?: NodeJS.ProcessEnv;
-    readonly platform?: NodeJS.Platform;
-    readonly arch?: string;
-    readonly exists?: (path: string) => boolean;
-}
-
-export function resolveBenchmarkEvbEngineBinary(options: IResolveEvbEngineOptions = {}) {
-    const repositoryRoot = options.repositoryRoot ?? REPOSITORY_ROOT;
-    const env = options.env ?? process.env;
-    const platform = options.platform ?? process.platform;
-    const arch = options.arch ?? process.arch;
-    const pathExists = options.exists ?? existsSync;
-    const override = env.EVB_ENGINE_PATH?.trim();
-    if (override) {
-        const resolved = resolve(override);
-        if (!pathExists(resolved)) {
-            throw new Error(`Configured EVB_ENGINE_PATH does not exist: ${resolved}`);
-        }
-        return resolved;
-    }
-
-    const platformArch = `${platform}-${arch}`;
-    const binaryName = platform === 'win32' ? 'evb-engine.exe' : 'evb-engine';
-    const rustTarget = Object.entries(RUST_TARGET_BY_PLATFORM_ARCH).find(([key]) => key === platformArch)?.[1];
-    const candidates = [
-        join(repositoryRoot, 'resources', 'evb-engine', platformArch, 'bin', binaryName),
-        join(repositoryRoot, '.tmp', 'evb-engine', platformArch, 'bin', binaryName),
-        ...(rustTarget ? [join(repositoryRoot, 'native', 'target', rustTarget, 'release', binaryName)] : []),
-        join(repositoryRoot, 'native', 'target', 'release', binaryName),
-        ...(rustTarget ? [join(repositoryRoot, 'native', 'target', rustTarget, 'debug', binaryName)] : []),
-        join(repositoryRoot, 'native', 'target', 'debug', binaryName),
-    ];
-    const found = candidates.find((candidate) => pathExists(candidate));
-    if (!found) {
-        throw new Error(`Unable to locate evb-engine binary. Checked: ${candidates.join(', ')}`);
-    }
-    return found;
 }
 
 /**
@@ -384,60 +310,6 @@ export function extractCheckpointParagraphs(
     return paragraphs;
 }
 
-async function runEvbEngineOcrJob(binaryPath: string, request: Request) {
-    const child = spawn(binaryPath, ['run'], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-    });
-    let stderr = '';
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-        stderr = (stderr + chunk).slice(-8192);
-    });
-    let jobResult: { readonly output: string | null; readonly kind: string; readonly report: Record<string, unknown> } | null = null;
-    let engineError: Error | null = null;
-
-    const done = new Promise<{ readonly output: string | null; readonly kind: string; readonly report: Record<string, unknown> }>(
-        (resolvePromise, rejectPromise) => {
-            child.on('error', (error) => {
-                rejectPromise(error);
-            });
-            child.stdin.on('error', () => {
-                // Reported on process close / engine error event.
-            });
-            createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
-                if (!line.trim()) {
-                    return;
-                }
-                try {
-                    const event = v.parse(ENGINE_EVENT_SCHEMA, JSON.parse(line));
-                    if (event.type === 'error') {
-                        engineError = new Error(`evb-engine ${event.code}: ${event.message}`);
-                    } else if (event.type === 'result') {
-                        jobResult = event.result;
-                    }
-                } catch (error) {
-                    engineError = error instanceof Error ? error : new Error(String(error));
-                    child.kill('SIGTERM');
-                }
-            });
-            child.once('close', (code, signal) => {
-                if (engineError) {
-                    rejectPromise(engineError);
-                    return;
-                }
-                if (!jobResult) {
-                    rejectPromise(new Error(stderr.trim() || `evb-engine exited without a result (${signal ?? code})`));
-                    return;
-                }
-                resolvePromise(jobResult);
-            });
-        },
-    );
-
-    child.stdin.end(`${JSON.stringify(request)}\n`);
-    return done;
-}
-
 async function readEvbEngineOcrCheckpoints(scratchDir: string, outputRelativePath: string | null) {
     const candidateDirs: string[] = [];
     if (outputRelativePath) {
@@ -494,7 +366,6 @@ export interface IRecognizePdfWithEvbEngineParams {
 }
 
 export async function recognizePdfPagesWithEvbEngine({ pdfPath, model, modelDir, dpi, binaryPath }: IRecognizePdfWithEvbEngineParams) {
-    const resolvedBinary = binaryPath ?? resolveBenchmarkEvbEngineBinary();
     const workDir = await createPrivateBenchmarkTempDir('evb-ocr-lang-');
     try {
         const stagedModelPath = await stagePinnedOcrModel(modelDir, model, workDir);
@@ -515,7 +386,7 @@ export async function recognizePdfPagesWithEvbEngine({ pdfPath, model, modelDir,
                 },
             },
         };
-        const result = await runEvbEngineOcrJob(resolvedBinary, request);
+        const result = await runEngineRequest(request, {}, binaryPath);
         if (result.kind !== 'ocr') {
             throw new Error(`Unexpected evb-engine job kind: ${result.kind}`);
         }

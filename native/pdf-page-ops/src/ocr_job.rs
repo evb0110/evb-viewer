@@ -174,7 +174,7 @@ impl PreparedOcrPageRaster {
             } => {
                 let mut page = SinglePageSlice::open_with_image_budget(
                     slice,
-                    ImageBudget::for_job(picture_bytes),
+                    ImageBudget::for_job(picture_bytes).with_smaller_jpx(),
                 )?;
                 let total_bytes = width
                     .checked_mul(height)

@@ -1510,6 +1510,7 @@ export default {
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
         emptyPages: 'Pages vides : {pages}',
+        doubtfulPages: 'Le texte de ces pages peut contenir des erreurs ({count}) :',
         noTextPagesOne: 'Aucun texte trouvé sur la page {page}.',
         noTextPagesMany: 'Aucun texte trouvé sur {count} pages : {pages}.',
         noTextPagesMore: 'Aucun texte trouvé sur {count} pages : {pages} et {more} autres.',
@@ -1611,6 +1612,7 @@ export default {
         split: 'Diviser',
         splitSummary: '{count} pages sur {total} seront divisées en deux.',
         splitNone: 'Aucune double page trouvée. Pour diviser quand même des pages, choisissez-les ci-dessus.',
+        splitScan: 'Pages numérisées irrégulières ?',
         missingCombined: 'Impossible d’afficher un champ ou une marque de la page {page}. Choisissez d’autres pages.',
         firstPageSingle: 'Garder la première page seule',
         composedNote:
@@ -2614,6 +2616,13 @@ export default {
         downloadingTitle: 'Téléchargement de la mise à jour',
         downloadingDescription: 'Téléchargement de {version} : {percent} %',
         readyNotice: 'La version {version} est prête',
+        waitsForSave: 'Redémarrage dès que vos modifications seront enregistrées.',
+        waitsForWork: 'Redémarrage dès que le travail en cours sera terminé.',
+        waitsForDialog: 'Redémarrage dès que la boîte de dialogue ou le menu sera fermé.',
+        waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
+        waitsForChat: 'Redémarrage dès qu’aucune discussion avec l’Assistant ne sera ouverte.',
+        waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
+        waitsForPause: 'Redémarrage après dix minutes de pause.',
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
@@ -2752,8 +2761,6 @@ export default {
             temporaryFull: 'Le disque des fichiers temporaires est plein. Libérez de l’espace et réessayez.',
         },
         capture: {
-            smallerPixels: 'Sélectionnez une zone plus petite ({limit} pixels maximum par côté).',
-            smallerFile: 'Sélectionnez une zone plus petite ({limit} Mio maximum au format PNG).',
             failed: 'La capture d’écran n’a pas pu être copiée. Réessayez.',
         },
         copy: {

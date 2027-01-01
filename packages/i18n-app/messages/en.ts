@@ -874,6 +874,7 @@ export default {
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
         emptyPages: 'Empty pages: {pages}',
+        doubtfulPages: 'The text of these pages may be wrong ({count}):',
         noTextPagesOne: 'No text found on page {page}.',
         noTextPagesMany: 'No text found on {count} pages: {pages}.',
         noTextPagesMore: 'No text found on {count} pages: {pages}, and {more} more.',
@@ -1586,6 +1587,7 @@ export default {
         split: 'Split',
         splitSummary: '{count} of {total} pages will be split in two.',
         splitNone: 'No double pages found. To split pages anyway, choose them above.',
+        splitScan: 'Uneven scanned pages?',
         missingCombined: 'Page {page} has a field or mark we can’t show. Choose different pages.',
         firstPageSingle: 'Keep first page single',
         composedNote:
@@ -2565,6 +2567,13 @@ export default {
         downloadingTitle: 'Downloading update',
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyNotice: 'Version {version} is ready',
+        waitsForSave: 'Restarts once your changes are saved.',
+        waitsForWork: 'Restarts when the current work is finished.',
+        waitsForDialog: 'Restarts when the open dialog or menu is closed.',
+        waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
+        waitsForChat: 'Restarts once no Assistant chat is open.',
+        waitsForCombine: 'Restarts when the Combine list is empty.',
+        waitsForPause: 'Restarts after you take a ten-minute break.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
@@ -2699,8 +2708,6 @@ export default {
             temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
         },
         capture: {
-            smallerPixels: 'Select a smaller region (at most {limit} pixels per side).',
-            smallerFile: 'Select a smaller region (at most {limit} MiB as PNG).',
             failed: 'The screenshot could not be copied. Try again.',
         },
         copy: {

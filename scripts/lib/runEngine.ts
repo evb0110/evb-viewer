@@ -26,12 +26,16 @@ export function engineParallelism() {
     return Math.min(host, slots);
 }
 
-/** One `evb-engine run` child: one request line in, events out, then it exits. */
-async function execute(request: Request, { signal, onProgress }: IEngineOptions) {
+export function requireEngineBinary() {
     const { binaryPath, searchedPaths } = resolveEvbEngineBinary(REPOSITORY_ROOT);
     if (!binaryPath) {
         throw new Error(`evb-engine is missing. Build the native tools first. Searched: ${searchedPaths.join(', ')}`);
     }
+    return binaryPath;
+}
+
+/** One `evb-engine run` child: one request line in, events out, then it exits. The caller owns `request.scratch`. */
+export async function runEngineRequest(request: Request, { signal, onProgress }: IEngineOptions = {}, binaryPath = requireEngineBinary()) {
     const child = spawn(binaryPath, ['run'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const closed = Promise.withResolvers<void>();
     const outcome = Promise.withResolvers<JobResult>();
@@ -106,7 +110,7 @@ export async function runEngine(job: Job, inputs: readonly string[], options: IR
     options.signal?.throwIfAborted();
     const scratch = options.scratch ?? (await mkdtemp(join(tmpdir(), 'evb-engine-')));
     try {
-        const result = await execute(
+        const result = await runEngineRequest(
             {
                 job,
                 inputs: [...inputs],

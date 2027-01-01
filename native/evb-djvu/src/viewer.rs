@@ -221,7 +221,10 @@ impl OpenDocument {
                     "docType": doc.doc_type, "hasOutline": !doc.outline.is_empty(),
                 })
             }
-            Command::Outline => return Ok(serde_json::to_vec(&doc.outline)?),
+            Command::Outline => {
+                crate::validate_outline(&doc.outline)?;
+                return Ok(serde_json::to_vec(&doc.outline)?);
+            }
             Command::Metadata => json!(doc.metadata(read)?),
             Command::Page { page } => {
                 let p = doc.page(page, read)?;

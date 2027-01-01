@@ -166,6 +166,12 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
     {
         return Err("Print raster export supports PDF to JPEG or PNG only".into());
     }
+    // A page is held as four bytes a pixel, in the memory one picture may have.
+    let most = if cfg!(target_family = "wasm") {
+        evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS
+    } else {
+        evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS.max(host.picture_bytes() as u64 / 4)
+    };
     match &options.source {
         ExportSource::Pdf if inputs == 1 => pdf::export(host, options),
         ExportSource::Djvu => {
@@ -196,7 +202,9 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                         })?
                         .clone();
                     let (w, h, _) = evb_djvu::dimensions(&page);
-                    let weight = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+                    let pixels = (w as u64).saturating_mul(h as u64);
+                    // A page drawn in strips keeps its decoded layers as well.
+                    let weight = pixels.saturating_mul(if pixels > 1 << 26 { 13 } else { 4 });
                     Ok((page, weight))
                 },
                 |_, page| {
@@ -208,7 +216,7 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                         dpi_x: dpi,
                         dpi_y: dpi,
                     };
-                    if size.bytes()? != image.bytes.len() {
+                    if size.bytes(most)? != image.bytes.len() {
                         return Err("Unexpected decoded image length".into());
                     }
                     encode(options, size, image.bytes)
@@ -225,14 +233,14 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                 |page| {
                     let i = page as usize - 1;
                     let size = sizes[i];
-                    let expected = size.bytes()? as u64;
+                    let expected = size.bytes(most)? as u64;
                     if host.input_len(i)? != expected {
                         return Err("Unexpected RGBA image length".into());
                     }
                     Ok(((size, host.input(i)?), expected))
                 },
                 |_, (size, rgba)| {
-                    if size.bytes()? != rgba.len() {
+                    if size.bytes(most)? != rgba.len() {
                         return Err("Unexpected decoded image length".into());
                     }
                     encode(options, size, rgba)
@@ -244,12 +252,8 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
 }
 
 impl RasterSize {
-    fn bytes(self) -> Result<usize> {
-        evb_image_codecs::assert_pixel_limit(
-            self.width,
-            self.height,
-            evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS,
-        )?;
+    fn bytes(self, most: u64) -> Result<usize> {
+        evb_image_codecs::assert_pixel_limit(self.width, self.height, most)?;
         if self.dpi_x == 0 || self.dpi_y == 0 {
             return Err("Invalid image resolution".into());
         }

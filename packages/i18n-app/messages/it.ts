@@ -1506,6 +1506,7 @@ export default {
         partialComplete: 'OCR completato con avvisi',
         existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
         emptyPages: 'Pagine vuote: {pages}',
+        doubtfulPages: 'Il testo di queste pagine può contenere errori ({count}):',
         noTextPagesOne: 'Nessun testo trovato a pagina {page}.',
         noTextPagesMany: 'Nessun testo trovato su {count} pagine: {pages}.',
         noTextPagesMore: 'Nessun testo trovato su {count} pagine: {pages} e altre {more}.',
@@ -1607,6 +1608,7 @@ export default {
         split: 'Dividi',
         splitSummary: '{count} pagine su {total} saranno divise in due.',
         splitNone: 'Nessuna pagina doppia trovata. Per dividere comunque delle pagine, sceglile sopra.',
+        splitScan: 'Pagine scansionate irregolari?',
         missingCombined: 'Impossibile mostrare un campo o un segno a pagina {page}. Scegli altre pagine.',
         firstPageSingle: 'Lascia sola la prima pagina',
         composedNote:
@@ -2601,6 +2603,13 @@ export default {
         downloadingTitle: 'Download aggiornamento',
         downloadingDescription: 'Download di {version}: {percent}%',
         readyNotice: 'La versione {version} è pronta',
+        waitsForSave: 'Riavvio dopo il salvataggio delle modifiche.',
+        waitsForWork: 'Riavvio al termine del lavoro in corso.',
+        waitsForDialog: 'Riavvio alla chiusura della finestra di dialogo o del menu.',
+        waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',
+        waitsForChat: 'Riavvio quando nessuna chat dell’Assistant è aperta.',
+        waitsForCombine: 'Riavvio quando l’elenco dei file da unire è vuoto.',
+        waitsForPause: 'Riavvio dopo dieci minuti di pausa.',
         restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',
         readyDescription: 'La versione {version} è stata scaricata. Riavvia ora per installarla.',
@@ -2737,8 +2746,6 @@ export default {
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
         },
         capture: {
-            smallerPixels: 'Seleziona un’area più piccola (al massimo {limit} pixel per lato).',
-            smallerFile: 'Seleziona un’area più piccola (al massimo {limit} MiB in formato PNG).',
             failed: 'Impossibile copiare l’acquisizione dello schermo. Riprova.',
         },
         copy: {

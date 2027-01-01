@@ -15,7 +15,7 @@ mod viewer;
 mod wasm;
 
 pub use djvu_rs::{DjVuBookmark, DjVuPage};
-pub use index::{Document, File};
+pub use index::{validate_outline, Document, File};
 pub use render::{
     dimensions, render, render_cancellable, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
 };
@@ -24,7 +24,7 @@ pub use viewer::{page_has_text, page_info, page_text, PageInfo, PageText, Sessio
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("DjVu conversion cancelled")]
+    #[error("DjVu operation cancelled")]
     Cancelled,
     #[error("DjVu PDF exceeds the output size limit")]
     OutputTooLarge,

@@ -472,6 +472,122 @@ pub struct CleanupMetadata {
     pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
 }
 
+impl CleanupMetadata {
+    /// Intrinsic (unmatched) canvas and optional-field defaults for one output grid.
+    pub(crate) fn intrinsic_defaults(output_width: usize, output_height: usize) -> Self {
+        Self {
+            version: crate::protocol::manifest_v3::VERSION,
+            source_page_index: 0,
+            half: PageHalf::Full,
+            detected_skew_degrees: 0.0,
+            skew_confidence: 1.0,
+            skew_applied: false,
+            manual_skew: false,
+            layout_classification: LayoutClassification::SingleUncutPage,
+            layout_confidence: 1.0,
+            cutter_x: None,
+            split_geometry: Vec::new(),
+            split_seam: None,
+            source_region: Rect::new(0.0, 0.0, 0.0, 0.0),
+            content_box: None,
+            crop_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            content_diagnostics: None,
+            applied_margins: [0.0; 4].into(),
+            soft_margins_pixels: [0; 4],
+            uniform_canvas: false,
+            canvas_policy: MatchedCanvasPolicy::Intrinsic,
+            canvas_overflow: false,
+            matched_canvas_target_width: None,
+            matched_canvas_target_height: None,
+            matched_canvas_target_width_points: None,
+            matched_canvas_target_height_points: None,
+            matched_canvas_content_width: None,
+            matched_canvas_content_height: None,
+            matched_canvas_optical_placement: false,
+            matched_canvas_optical_content_left: None,
+            matched_canvas_optical_content_right: None,
+            matched_canvas_intrinsic_overflow_left: 0,
+            matched_canvas_intrinsic_overflow_right: 0,
+            matched_canvas_intrinsic_overflow_top: 0,
+            fold_clip_left: 0,
+            fold_clip_right: 0,
+            ink_landmark_intrinsic_x: None,
+            pdf_image_placement: None,
+            source_pdf_placement: None,
+            output_mode: OutputMode::Grayscale,
+            bilevel_written: false,
+            layered_written: false,
+            layered_foreground_kind: None,
+            layered_background_dpi: None,
+            layered_foreground_dpi: None,
+            trusted_mrc_background_preserved: false,
+            trusted_selection_applied: false,
+            illumination_normalized: false,
+            text_tone_diagnostics: None,
+            faint_stroke_masks: Default::default(),
+            binarization_mode: None,
+            binarization_diagnostics: None,
+            ink_consistency_diagnostics: None,
+            despeckle_fallback: false,
+            forward_transform: None,
+            inverse_transform: None,
+            dewarp_model: None,
+            dewarp_mapping: None,
+            dewarp_confidence: None,
+            input_width: 0,
+            input_height: 0,
+            output_width,
+            output_height,
+            intrinsic_raster_width: Some(output_width),
+            intrinsic_raster_height: Some(output_height),
+            render_region: None,
+            canvas_width: output_width,
+            canvas_height: output_height,
+            placement_offset_x: 0,
+            placement_offset_y: 0,
+            rotation: OrthogonalRotation::None,
+            canvas_scope: crate::protocol::manifest_v3::CanvasScope::Page,
+            resample_passes: 1,
+            source_dpi: 0.0,
+            render_dpi: 0.0,
+            requested_render_dpi: 0.0,
+            raster_scale_limited: false,
+            warnings: Vec::new(),
+            warning_events: Vec::new(),
+            source_cleanup_geometry: None,
+        }
+    }
+
+    /// Resets every matched-canvas and PDF placement field back to the intrinsic output grid.
+    pub(crate) fn reset_to_intrinsic_canvas(&mut self) {
+        let base = Self::intrinsic_defaults(self.output_width, self.output_height);
+        self.uniform_canvas = base.uniform_canvas;
+        self.canvas_policy = base.canvas_policy;
+        self.canvas_overflow = base.canvas_overflow;
+        self.matched_canvas_target_width = base.matched_canvas_target_width;
+        self.matched_canvas_target_height = base.matched_canvas_target_height;
+        self.matched_canvas_target_width_points = base.matched_canvas_target_width_points;
+        self.matched_canvas_target_height_points = base.matched_canvas_target_height_points;
+        self.matched_canvas_content_width = base.matched_canvas_content_width;
+        self.matched_canvas_content_height = base.matched_canvas_content_height;
+        self.matched_canvas_optical_placement = base.matched_canvas_optical_placement;
+        self.matched_canvas_optical_content_left = base.matched_canvas_optical_content_left;
+        self.matched_canvas_optical_content_right = base.matched_canvas_optical_content_right;
+        self.matched_canvas_intrinsic_overflow_left = base.matched_canvas_intrinsic_overflow_left;
+        self.matched_canvas_intrinsic_overflow_right = base.matched_canvas_intrinsic_overflow_right;
+        self.matched_canvas_intrinsic_overflow_top = base.matched_canvas_intrinsic_overflow_top;
+        self.fold_clip_left = base.fold_clip_left;
+        self.fold_clip_right = base.fold_clip_right;
+        self.ink_landmark_intrinsic_x = base.ink_landmark_intrinsic_x;
+        self.pdf_image_placement = base.pdf_image_placement;
+        self.source_pdf_placement = base.source_pdf_placement;
+        self.canvas_width = base.canvas_width;
+        self.canvas_height = base.canvas_height;
+        self.placement_offset_x = base.placement_offset_x;
+        self.placement_offset_y = base.placement_offset_y;
+    }
+}
+
 fn is_zero_usize(value: &usize) -> bool {
     *value == 0
 }
@@ -1005,26 +1121,7 @@ fn scale_detail_metadata(base: &CleanupMetadata, scale: f64) -> CleanupMetadata 
     metadata.intrinsic_raster_height = metadata
         .intrinsic_raster_height
         .map(|value| (value as f64 * scale).round().max(1.0) as usize);
-    metadata.canvas_width = metadata.output_width;
-    metadata.canvas_height = metadata.output_height;
-    metadata.placement_offset_x = 0;
-    metadata.placement_offset_y = 0;
-    metadata.matched_canvas_target_width = None;
-    metadata.matched_canvas_target_height = None;
-    metadata.matched_canvas_target_width_points = None;
-    metadata.matched_canvas_target_height_points = None;
-    metadata.matched_canvas_content_width = None;
-    metadata.matched_canvas_content_height = None;
-    metadata.matched_canvas_optical_placement = false;
-    metadata.matched_canvas_optical_content_left = None;
-    metadata.matched_canvas_optical_content_right = None;
-    metadata.matched_canvas_intrinsic_overflow_left = 0;
-    metadata.matched_canvas_intrinsic_overflow_right = 0;
-    metadata.matched_canvas_intrinsic_overflow_top = 0;
-    metadata.fold_clip_left = 0;
-    metadata.fold_clip_right = 0;
-    metadata.canvas_policy = MatchedCanvasPolicy::Intrinsic;
-    metadata.canvas_overflow = false;
+    metadata.reset_to_intrinsic_canvas();
     metadata
 }
 
@@ -1500,85 +1597,26 @@ pub(crate) fn ocr_polarity_only_passthrough_result(
         image: CleanupRaster::Gray(gray),
         color_image: None,
         metadata: CleanupMetadata {
-            version: crate::protocol::manifest_v3::VERSION,
             source_page_index,
-            half: PageHalf::Full,
-            detected_skew_degrees: 0.0,
-            skew_confidence: 1.0,
-            skew_applied: false,
-            manual_skew: false,
             layout_classification: split.classification,
             layout_confidence: split.confidence,
             cutter_x: split.cutter_x,
             split_geometry: split.pages,
-            split_seam: None,
             source_region: page_rect,
-            content_box: None,
             crop_rect: page_rect,
-            content_diagnostics: None,
-            applied_margins: [0.0; 4].into(),
-            soft_margins_pixels: [0; 4],
-            uniform_canvas: false,
-            canvas_policy: MatchedCanvasPolicy::Intrinsic,
-            canvas_overflow: false,
-            matched_canvas_target_width: None,
-            matched_canvas_target_height: None,
-            matched_canvas_target_width_points: None,
-            matched_canvas_target_height_points: None,
-            matched_canvas_content_width: None,
-            matched_canvas_content_height: None,
-            matched_canvas_optical_placement: false,
-            matched_canvas_optical_content_left: None,
-            matched_canvas_optical_content_right: None,
-            matched_canvas_intrinsic_overflow_left: 0,
-            matched_canvas_intrinsic_overflow_right: 0,
-            matched_canvas_intrinsic_overflow_top: 0,
-            fold_clip_left: 0,
-            fold_clip_right: 0,
-            ink_landmark_intrinsic_x: None,
-            pdf_image_placement: None,
-            source_pdf_placement: None,
-            output_mode: OutputMode::Grayscale,
-            bilevel_written: false,
-            layered_written: false,
-            layered_foreground_kind: None,
-            layered_background_dpi: None,
-            layered_foreground_dpi: None,
-            trusted_mrc_background_preserved: false,
-            trusted_selection_applied: false,
             illumination_normalized: options.normalize_illumination,
-            text_tone_diagnostics: None,
-            faint_stroke_masks: Default::default(),
-            binarization_mode: None,
-            binarization_diagnostics: None,
-            ink_consistency_diagnostics: None,
-            despeckle_fallback: false,
             forward_transform: Some(Affine::IDENTITY),
             inverse_transform: Some(Affine::IDENTITY),
-            dewarp_model: None,
-            dewarp_mapping: None,
-            dewarp_confidence: None,
             input_width: width,
             input_height: height,
-            output_width,
-            output_height,
-            intrinsic_raster_width: Some(output_width),
-            intrinsic_raster_height: Some(output_height),
-            render_region: None,
-            canvas_width: output_width,
-            canvas_height: output_height,
-            placement_offset_x: 0,
-            placement_offset_y: 0,
             rotation: options.rotation,
-            canvas_scope: crate::protocol::manifest_v3::CanvasScope::Page,
-            resample_passes: 1,
             source_dpi,
             render_dpi: options.dpi,
             requested_render_dpi,
             raster_scale_limited,
             warnings: vec!["Deskew confidence 1.000 was below the 2.0 acceptance threshold".into()],
             warning_events,
-            source_cleanup_geometry: None,
+            ..CleanupMetadata::intrinsic_defaults(output_width, output_height)
         },
         picture_mask: None,
         tone_preservation_alpha: None,
@@ -2453,14 +2491,9 @@ fn prepare_page<'a>(
         timings,
     })?;
     render_policy.check_canceled()?;
-    let (working_width, working_height) = match options.rotation {
-        OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
-            (source.width(), source.height())
-        }
-        OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
-            (source.height(), source.width())
-        }
-    };
+    let (working_width, working_height) = options
+        .rotation
+        .rotated_dimensions(source.width(), source.height());
     // Preserve the exact canonical leaf rectangles before the split is scaled
     // onto the working raster. Mapping rounded working rectangles back into
     // canonical pixels can move a crop edge by one sample at nearby DPIs and

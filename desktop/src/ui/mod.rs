@@ -4,11 +4,9 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
-pub mod button;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
-pub mod icon_button;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
@@ -23,22 +21,21 @@ pub mod select;
 pub mod slider;
 #[cfg(test)]
 mod state_tests;
-pub mod switch;
 pub mod toast;
-pub mod tooltip;
 
 pub use evb_ui::{
-    Access, Pick, Press, RowDrag, RowMark, Selection, drag, handle, motion, panel, press, radio,
-    scrollbar, state, stop_place, swatch, tokens,
+    Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
+    WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
+    swatch, tokens, tooltip,
 };
 
-#[allow(unused_imports)]
-pub use button::{Button, ButtonLook};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
+#[allow(unused_imports)]
+pub use evb_ui::button::{Button, ButtonLook};
 #[allow(unused_imports)]
 pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState, tick};
 #[allow(unused_imports)]
@@ -48,6 +45,9 @@ pub use evb_ui::choice::{
 };
 #[allow(unused_imports)]
 pub use evb_ui::disclosure::{CaretSide, Disclosure};
+#[allow(unused_imports)]
+pub use evb_ui::icon_button::IconButton;
+pub(crate) use evb_ui::press::navigation_cursor;
 #[cfg(test)]
 pub use evb_ui::sash;
 #[allow(unused_imports)]
@@ -55,9 +55,8 @@ pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
 pub use evb_ui::{
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashChange, SashPanel},
+    switch::{Switch, SwitchSize},
 };
-#[allow(unused_imports)]
-pub use icon_button::IconButton;
 #[allow(unused_imports)]
 pub use kept::Kept;
 pub use markdown::{
@@ -84,16 +83,12 @@ pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption,
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
 pub use state::{ControlStates, Held, StateColors};
-pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
     toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};
 
 /// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
 pub trait Heading: StatefulInteractiveElement {
@@ -129,11 +124,6 @@ pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
 /// The scale of [`font_px`], for a part that takes one.
 pub(crate) fn text_scale(cx: &App) -> f32 {
     evb_ui::Look::of(cx).text_scale()
-}
-
-/// Give a control the hand cursor when it navigates to a destination.
-pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
-    element.cursor_pointer()
 }
 
 /// Outward clearance needed inside a clipping or scrolling container so a focused
@@ -202,10 +192,7 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
 
-/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
-pub fn tabular_digits() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-}
+pub use evb_ui::tabular_digits;
 
 const MONO_LINUX_FALLBACKS: &[&str] = &[
     "DejaVu Sans Mono",
@@ -493,8 +480,13 @@ pub fn install(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kept);
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
+    evb_ui::set_input_gate(crate::application::update::sealed, cx);
     sync(cx);
-    cx.observe_global::<Settings>(sync).detach();
+    cx.observe_global::<Settings>(|cx| {
+        contrast::follow_system(cx);
+        sync(cx);
+    })
+    .detach();
 }
 
 /// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
@@ -532,6 +524,7 @@ pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
 /// [`evb_ui::contrast`] beside the component library, whose own colours come back only when it
 /// loads its theme again.
 pub mod contrast {
+    use super::Settings;
     pub use evb_ui::contrast::*;
     use gpui::App;
 
@@ -547,12 +540,15 @@ pub mod contrast {
         }
     }
 
-    /// Follows the system. Call it at start, when the system reports new colours and when a window
-    /// comes to the front.
+    /// Follows the system. Call it at start, when the system reports new colours, when a window
+    /// comes to the front and when the app goes from light to dark.
     pub fn follow_system(cx: &mut App) {
         // Tests decide for themselves, on any machine.
         if !cfg!(test) {
-            set(system(), cx);
+            let dark = cx
+                .try_global::<Settings>()
+                .is_some_and(|settings| settings.active.dark);
+            set(system(dark), cx);
         }
     }
 }
@@ -617,8 +613,6 @@ fn sync(cx: &mut App) {
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;
-        theme.switch = hsla(palette.bg_accented);
-        theme.switch_thumb = colors.chrome;
         theme.list_hover = colors.raised.hover;
         theme.list_active = colors.raised.on;
         theme.title_bar = colors.tab_bar;
@@ -648,6 +642,20 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
         serde_json::Value::Object(nodes) => nodes,
         other => panic!("no nodes: {other}"),
     }
+}
+
+/// The accessible label of the currently GPUI-focused node after drawing the window.
+#[cfg(test)]
+pub(crate) fn focused_label(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focus = tree["gpui_focus"].as_str()?;
+        tree["nodes"][focus]["aria"]["label"]
+            .as_str()
+            .map(str::to_owned)
+    })
 }
 
 /// The drawn controls, headings and lists a screen reader cannot name, with where each was made.
