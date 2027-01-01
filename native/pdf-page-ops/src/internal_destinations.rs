@@ -46,7 +46,7 @@ pub(crate) fn deref_local_with_id<'a>(
 
 /// What a destination shows of its page. An axis it leaves open is `None`, and
 /// `bounding` views fit the page's contents rather than the page.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum DestinationView {
     Xyz {
         left: Option<f64>,
@@ -169,7 +169,7 @@ fn moved_point(
     )
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct ResolvedLocalDestination {
     pub(crate) page_id: ObjectId,
     pub(crate) view: DestinationView,
