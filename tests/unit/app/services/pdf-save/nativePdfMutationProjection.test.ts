@@ -12,6 +12,7 @@ import { asAnnotationId, toLegacyShapeAnnotation } from '@app/modules/pdf-viewer
 import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import { buildNativeFreeTextNotesForSave } from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
 import { buildNativeNoteTextUpdatesForSave } from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteTextUpdateProjection';
+import { nativeNoteGeometryProjection } from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteGeometryProjection';
 import { projectNativeAnnotationDeletes } from '@app/modules/pdf-viewer/annotations/persistence/nativeAnnotationDeleteProjection';
 import { buildNativeShapesMutationForSave } from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
 import {
@@ -757,5 +758,49 @@ describe('additive shape projection and affected-page scope', () => {
                 },
             }),
         ).toBeUndefined();
+    });
+
+    it('resolves imported note refs from uid or id consistently across delete, geometry, and text projections', () => {
+        const uidOnlyNote = createComment({
+            id: 'note-uid-only',
+            stableKey: 'ann:0:note-uid-only',
+            annotationId: null,
+            uid: '42R0',
+            source: 'pdf',
+            subtype: 'Text',
+            hasNote: true,
+            markerRect: { left: 0.1, top: 0.2, width: 0.05, height: 0.05 },
+        });
+        const idOnlyNote = createComment({
+            id: '43R0',
+            stableKey: 'ann:0:note-id-only',
+            annotationId: null,
+            uid: null,
+            source: 'pdf',
+            subtype: 'Text',
+            hasNote: true,
+            markerRect: { left: 0.3, top: 0.4, width: 0.05, height: 0.05 },
+        });
+
+        expect(projectNativeAnnotationDeletes({ pendingDeletes: [uidOnlyNote, idOnlyNote] }).value).toEqual([
+            { pageIndex: 0, objectNumber: 42, generationNumber: 0 },
+            { pageIndex: 0, objectNumber: 43, generationNumber: 0 },
+        ]);
+        expect(nativeNoteGeometryProjection([uidOnlyNote, idOnlyNote]).value).toEqual([
+            expect.objectContaining({ pageIndex: 0, objectNumber: 42, generationNumber: 0 }),
+            expect.objectContaining({ pageIndex: 0, objectNumber: 43, generationNumber: 0 }),
+        ]);
+        expect(
+            buildNativeNoteTextUpdatesForSave({
+                pendingTexts: new Map([
+                    [uidOnlyNote.stableKey, 'Updated via uid'],
+                    [idOnlyNote.stableKey, 'Updated via id'],
+                ]),
+                canonicalComments: [uidOnlyNote, idOnlyNote],
+            }).value,
+        ).toEqual([
+            { objectNumber: 42, generationNumber: 0, text: 'Updated via uid' },
+            { objectNumber: 43, generationNumber: 0, text: 'Updated via id' },
+        ]);
     });
 });

@@ -128,6 +128,7 @@ import { parsePrintPageRangeSelectionInput, type TPrintOrientation } from '@app/
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 
 const open = defineModel<boolean>('open', { required: true });
 const { isCompactViewport } = useCompactViewport();
@@ -142,6 +143,7 @@ const {
     currentPage,
     defaultViewMode,
     isPreparing,
+    pageLabels = null,
     selectedPageSelection = null,
     selectedPages,
     totalPages,
@@ -150,6 +152,7 @@ const {
 } = defineProps<{
     totalPages: number;
     currentPage: number;
+    pageLabels?: TDocumentPageLabelLookup;
     selectedPages: number[];
     selectedPageSelection?: TPageSelection | null | undefined;
     defaultViewMode: TPdfViewMode;
@@ -182,14 +185,23 @@ const viewMode = ref<TPdfViewMode>('single');
 const orientation = ref<TPrintOrientation>('auto');
 
 const rangeSelection = computed(() => parsePrintPageRangeSelectionInput(rangeInput.value, totalPages));
-const { rangeInput, normalizedSelectedPageSelection, rangeTouched, resolveScopedPageSelection, resetScopeForOpen, scope } =
-    usePdfPageScopeSelection({
-        currentPage: () => currentPage,
-        resolveRangeSelection: () => rangeSelection.value,
-        selectedPageSelection: () => selectedPageSelection ?? null,
-        selectedPages: () => selectedPages,
-        totalPages: () => totalPages,
-    });
+const {
+    rangeInput,
+    currentPageCaption,
+    normalizedSelectedPageSelection,
+    rangeTouched,
+    resolveScopedPageSelection,
+    resetScopeForOpen,
+    scope,
+} = usePdfPageScopeSelection({
+    currentPage: () => currentPage,
+    pageLabels: () => pageLabels,
+    formatPdfPage: (page) => t('common.pdfPage', { page }),
+    resolveRangeSelection: () => rangeSelection.value,
+    selectedPageSelection: () => selectedPageSelection ?? null,
+    selectedPages: () => selectedPages,
+    totalPages: () => totalPages,
+});
 
 const scopeOptions = computed(() => {
     const options: Array<{
@@ -202,7 +214,7 @@ const scopeOptions = computed(() => {
         },
         {
             value: 'current',
-            label: t('print.scopeCurrent', { page: currentPage }),
+            label: t('print.scopeCurrent', { page: currentPageCaption.value }),
         },
     ];
 
