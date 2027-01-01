@@ -2977,6 +2977,7 @@ mod tests {
         assistant::providers::EnvEntry,
         shell::catalog::{LANGUAGES, Strings},
     };
+    use evb_ui::Look;
     use gpui::{Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, size};
     use std::path::PathBuf;
 
@@ -3295,7 +3296,7 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let active = &cx.global::<Settings>().active;
             let theme = Theme::new(active.dark);
-            let scale = active.scale();
+            let scale = Look::of(cx).scale(window);
             let width = f32::from(window.viewport_size().width);
             let layout = AssistantSectionLayout {
                 theme,

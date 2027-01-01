@@ -9,6 +9,7 @@ use crate::{
     version,
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role, Subscription, Window,
     div, img, prelude::*, px, relative,
@@ -80,14 +81,16 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<gpui::WindowHandle<A
     use crate::ui::chrome::Frame;
     use gpui::{Bounds, SharedString, WindowBounds, WindowOptions, point, size};
     let active = &cx.global::<Settings>().active;
-    let scale = active.scale();
     let title: SharedString = active.strings.text("menu.about").to_owned().into();
+    let front = session::front(cx).and_then(|handle| {
+        let facts = |window: &Window, cx: &App| (window.display(cx), window.scale_factor());
+        handle.update(cx, |_, window, cx| facts(window, cx)).ok()
+    });
+    let (display, factor) = front.unwrap_or((None, 1.));
+    let scale = Look::of(cx).scale_at(factor);
     let width = px((ABOUT_WIDTH * scale).round());
     let height = px((ABOUT_HEIGHT * scale).round());
-    let display = session::front(cx)
-        .and_then(|handle| handle.update(cx, |_, window, cx| window.display(cx)).ok())
-        .flatten()
-        .or_else(|| cx.primary_display());
+    let display = display.or_else(|| cx.primary_display());
     let visible = display
         .as_ref()
         .map(|d| d.visible_bounds())
@@ -114,10 +117,10 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<gpui::WindowHandle<A
 }
 
 impl gpui::Render for AboutWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let s = |v: f32| px(v * scale);
         let strings = &active.strings;
 
