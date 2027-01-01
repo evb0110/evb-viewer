@@ -818,6 +818,7 @@ impl Viewer {
             })
         };
 
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let make_sort_btn = |id: &'static str,
                              label: String,
                              col: SortColumn,

@@ -80,6 +80,12 @@ pub struct Theme {
     pub page: Hsla,
     /// `--app-surface-overlay`: menus, popovers and dialogs.
     pub overlay: Hsla,
+    /// `--app-bg`: pages of settings and tools.
+    pub bg: Hsla,
+    /// `--app-bg-muted`: quiet fills.
+    pub bg_muted: Hsla,
+    /// `--app-bg-accented`.
+    pub bg_accented: Hsla,
     /// `--app-bg-elevated`.
     pub elevated: Hsla,
     /// `--app-text`.
@@ -96,6 +102,8 @@ pub struct Theme {
     pub swatch_border: Hsla,
     /// `--app-border-accented`: text field outlines.
     pub strong_border: Hsla,
+    /// The outline of a field or stage.
+    pub field_border: Hsla,
     /// `--app-primary`.
     pub primary: Hsla,
     pub primary_hover: Hsla,
@@ -198,6 +206,9 @@ impl Theme {
             canvas: color(tokens.document_viewer_bg),
             page: color(tokens.document_page_bg),
             overlay: color(tokens.surface_overlay),
+            bg: color(tokens.bg),
+            bg_muted: color(tokens.bg_muted),
+            bg_accented: color(tokens.bg_accented),
             elevated: color(tokens.bg_elevated),
             text: color(tokens.text),
             strong: color(tokens.text_highlighted),
@@ -206,6 +217,7 @@ impl Theme {
             border: color(tokens.border),
             swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
+            field_border: color(tokens.field_border),
             primary: color(tokens.primary),
             primary_hover: color(tokens.primary_hover),
             on_primary: color(tokens.primary_fg),

@@ -1047,6 +1047,7 @@ fn render_stashed_strip(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "to move: state")]
 fn composer_round_button(
     id: impl Into<gpui::ElementId>,
     selector: &'static str,
@@ -1187,10 +1188,8 @@ pub(super) fn render_composer(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let dark = cx.global::<Settings>().active.dark;
-    let palette = crate::ui::contrast::palette(dark);
-    let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-    let strip_bg: gpui::Hsla = rgba(palette.bg_muted).into();
+    let primary_fg: gpui::Hsla = theme.on_primary;
+    let strip_bg: gpui::Hsla = theme.bg_muted;
 
     let busy = status
         .is_some_and(|s| matches!(s, Status::Starting | Status::Streaming | Status::Stopping));
@@ -1562,7 +1561,9 @@ pub(super) fn render_lightbox(
     let total = pasted.len();
     let dark = cx.global::<Settings>().active.dark;
     let palette = crate::ui::contrast::palette(dark);
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     let overlay_bg = rgba(palette.assistant_image_overlay_bg);
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     let overlay_fg: gpui::Hsla = rgba(palette.assistant_image_overlay_text).into();
     let caption = if total > 1 {
         text(cx, "assistant.imagePreviewPosition")

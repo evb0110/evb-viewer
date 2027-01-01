@@ -979,6 +979,7 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let palette = crate::ui::contrast::palette(active.dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let shadows: Vec<BoxShadow> = palette
             .shadow_popup
             .iter()

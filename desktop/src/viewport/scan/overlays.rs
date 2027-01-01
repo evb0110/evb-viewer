@@ -175,6 +175,7 @@ fn paint_rect_outline(window: &mut Window, bounds: Bounds<Pixels>, thickness: f3
             size(t, bounds.size.height),
         ),
     ] {
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(edge, color));
     }
 }
@@ -196,10 +197,12 @@ fn paint_dashed_rect_outline(
     let mut dx = 0.0_f32;
     while dx < w {
         let seg = dash.min(w - dx);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(
             Bounds::new(point(px(ox + dx), px(oy)), size(px(seg), px(thickness))),
             color,
         ));
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(
             Bounds::new(
                 point(px(ox + dx), px(oy + h - thickness)),
@@ -212,10 +215,12 @@ fn paint_dashed_rect_outline(
     let mut dy = 0.0_f32;
     while dy < h {
         let seg = dash.min(h - dy);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(
             Bounds::new(point(px(ox), px(oy + dy)), size(px(thickness), px(seg))),
             color,
         ));
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(
             Bounds::new(
                 point(px(ox + w - thickness), px(oy + dy)),
@@ -254,9 +259,11 @@ pub(super) fn paint_original_overlays(
     };
 
     // Paper is white in both themes, so what is drawn on it does not follow the theme.
+    #[expect(clippy::disallowed_methods, reason = "document: colour")]
     let on_paper: Hsla = rgba(ui::tokens::LIGHT.primary).into();
     if let Some(boxes) = boxes {
         // 1. Dimmed scrim outside each content box within its half region.
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         let scrim: Hsla = rgba(0x17181638).into();
         for item in boxes {
             let reg = item.region;
@@ -299,6 +306,7 @@ pub(super) fn paint_original_overlays(
             ];
             for strip in strips {
                 if strip.w > 1e-4 && strip.h > 1e-4 {
+                    #[expect(clippy::disallowed_methods, reason = "document: paint")]
                     window.paint_quad(fill_quad(to_bounds(strip), scrim));
                 }
             }
@@ -342,6 +350,7 @@ pub(super) fn paint_original_overlays(
         } else {
             0.14
         };
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(b, accent.opacity(fill_alpha)));
         let stroke_w = if zone.selected || zone.draft {
             2.5
@@ -369,6 +378,7 @@ pub(super) fn paint_original_overlays(
                 let hovered = hovered_corner == Some(index);
                 ui::handle::paint(window, *pt, on_paper, hovered);
                 if hovered {
+                    #[expect(clippy::disallowed_methods, reason = "document: cursor")]
                     window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), &over.hitbox);
                 }
             }
@@ -534,6 +544,7 @@ fn paint_crop_outline(
         }
     }
     if let Some(grip) = hovered {
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         window.set_cursor_style(grip_cursor(grip), &over.hitbox);
     }
     let over = over.clone();
@@ -571,9 +582,11 @@ pub(super) fn paint_spread_cutter(
     let plain = over.held && !lit;
     let cursor = ui::handle::resize_cursor(1.0, 0.0);
     if dragging {
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         window.set_window_cursor_style(cursor);
     } else {
         if hovered {
+            #[expect(clippy::disallowed_methods, reason = "document: cursor")]
             window.set_cursor_style(cursor, &over.hitbox);
         }
         let over = over.clone();
@@ -597,6 +610,7 @@ pub(super) fn paint_spread_cutter(
 
     // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
     if !plain {
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill_quad(
             Bounds::new(
                 point(line_x - hairline, y_top),
@@ -605,6 +619,7 @@ pub(super) fn paint_spread_cutter(
             colors.chrome.opacity(0.85),
         ));
     }
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     window.paint_quad(fill_quad(
         Bounds::new(point(line_x, y_top), size(line_w, px(line_h))),
         line_color,
@@ -620,6 +635,7 @@ pub(super) fn paint_spread_cutter(
     let cy_f = f32::from(line.top + (line.bottom - line.top) * 0.5);
     let pill_x = seam_f - pill_w * 0.5;
     let pill_y = cy_f - pill_h * 0.5;
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     window.paint_quad(quad(
         Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
         Corners::all(px(5.0)),
@@ -632,6 +648,7 @@ pub(super) fn paint_spread_cutter(
         for col in 0..2 {
             let dot_x = seam_f - 3.0 + col as f32 * 4.0;
             let dot_y = cy_f - 5.0 + row as f32 * 4.0;
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(
                 fill_quad(
                     Bounds::new(point(px(dot_x), px(dot_y)), size(px(2.0), px(2.0))),
@@ -677,6 +694,7 @@ pub(super) fn paint_cleaned_overlays(
             (inner.right(), inner.top(), outer.right(), inner.bottom()),
         ] {
             if r > l && b > t {
+                #[expect(clippy::disallowed_methods, reason = "document: paint")]
                 window.paint_quad(fill_quad(
                     Bounds::new(point(l, t), size(r - l, b - t)),
                     colors.warning.opacity(0.10),

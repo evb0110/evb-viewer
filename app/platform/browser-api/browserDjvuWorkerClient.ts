@@ -19,7 +19,6 @@ import {
     type BrowserHeavyWorkerAdmission,
     type TBrowserHeavyWorkerPriority,
 } from '@app/platform/browser-api/browserWorkerAdmission';
-import { rendererHeavyWorkClient, type RendererHeavyWorkClient } from '@app/platform/browser-api/rendererHeavyWork';
 
 export type { IDjvuPageSize } from '@contracts/electronApiDjvu';
 export type {
@@ -94,25 +93,11 @@ export interface IBrowserDjvuWorkerOptions {
     /** Viewing is `interactive`; conversion and export pass `batch`. */
     priority?: TBrowserHeavyWorkerPriority | undefined;
     admission?: BrowserHeavyWorkerAdmission;
-    /** Desktop window lease client for retained-decoder residency and pressure reclaim; pass `null` for browser-only refs. */
-    desktopLease?: RendererHeavyWorkClient | null;
     /** Reopen a parked browser decoder from the same immutable source snapshot. */
     reopen?: () => { initBytes: ArrayBuffer; hasComponents: boolean };
-    /** Invoked after global memory pressure terminates this idle desktop worker so its owner can reopen lazily. */
-    onReclaimed?: (() => void) | undefined;
 }
 
-const DJVU_WORKER_RECLAIMED_ERROR_MESSAGE = 'DjVu worker was reclaimed under memory pressure';
 const terminatedError = () => new DOMException('DjVu worker was terminated', 'AbortError');
-const reclaimedError = () => new DOMException(DJVU_WORKER_RECLAIMED_ERROR_MESSAGE, 'AbortError');
-
-export function isDjvuWorkerReclaimedError(error: unknown): boolean {
-    return (
-        (error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException)) &&
-        error.name === 'AbortError' &&
-        error.message === DJVU_WORKER_RECLAIMED_ERROR_MESSAGE
-    );
-}
 
 /**
  * Creates a DjVu WASM Web Worker client. Each command is admitted by the
@@ -120,9 +105,6 @@ export function isDjvuWorkerReclaimedError(error: unknown): boolean {
  * between commands the lane parks with the most its engine's memory reached,
  * so an open document holds no slot while it is only viewed. An open
  * document stays pinned unless its source supports reopening the same revision.
- * On desktop Electron, worker creation and precompiled module handoff wait
- * until the window broker lease is admitted, and retained idle decoders report
- * residency to the window lease client so global pressure can evict them.
  * Component reads use their own channel and never wait for admission.
  * Terminating the client kills the worker, closes its component channel, and
  * immediately rejects every pending and queued request with `AbortError`.
@@ -131,12 +113,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     if (typeof Worker === 'undefined') {
         throw new Error('Web Workers are unavailable for DjVu decoding');
     }
-    const resolvedDesktopLease =
-        options.desktopLease !== undefined ? options.desktopLease : options.admission !== undefined ? null : rendererHeavyWorkClient;
-    const isDesktopLeased = () => resolvedDesktopLease !== null && resolvedDesktopLease.isEnabled();
-    const desktopLeased = isDesktopLeased();
     let worker: Worker | null = null;
-    let unregisterRetainedDecoder: (() => void) | null = null;
     let terminated = false;
     let shutdownError: Error | null = null;
     let nextRequestId = 1;
@@ -145,7 +122,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     const lane = new BrowserWorkerLaneMemory({
         category: 'djvu',
         ...(options.admission ? { admission: options.admission } : {}),
-        ...(desktopLeased || options.reopen ? { reclaim: () => reclaimWorker() } : {}),
+        ...(options.reopen ? { reclaim: () => reclaimWorker() } : {}),
     });
     const lifetime = new AbortController();
     // The open command sets the estimate from the document's initial bytes.
@@ -215,11 +192,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 : terminatedError();
         stopWorker();
         lifetime.abort(error);
-        // Unregister retained decoder before releasing the lane so an active
-        // desktop hold immediately reports retainDjvuDecoder: false.
-        const unregister = unregisterRetainedDecoder;
-        unregisterRetainedDecoder = null;
-        unregister?.();
         lane.terminate();
         failAll(error);
     };
@@ -228,13 +200,8 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         if (terminated) {
             return;
         }
-        if (!desktopLeased && options.reopen) {
-            stopWorker();
-            lane.terminate();
-            return;
-        }
-        shutdown(reclaimedError());
-        options.onReclaimed?.();
+        stopWorker();
+        lane.terminate();
     };
 
     const ensureWorkerStarted = (): Worker => {
@@ -253,19 +220,10 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         });
         postPrecompiledWasmModules(created, [browserWasmPath('evb-djvu.wasm')]);
         worker = created;
-        if (isDesktopLeased() && unregisterRetainedDecoder === null) {
-            unregisterRetainedDecoder = resolvedDesktopLease!.registerRetainedDjvuDecoder({
-                terminate: reclaimWorker,
-            });
-        }
         return created;
     };
 
-    // Browser mode keeps synchronous worker creation; desktop delays worker
-    // creation until after main-broker admission succeeds.
-    if (!desktopLeased) {
-        ensureWorkerStarted();
-    }
+    ensureWorkerStarted();
 
     const post = <T>(activeWorker: Worker, payload: TWorkerCommand, transfer: Transferable[]): Promise<T> => {
         if (terminated) {

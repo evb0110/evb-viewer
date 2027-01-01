@@ -36,7 +36,7 @@ use crate::{
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
     MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, Subscription, Toggled, Window,
-    div, font, img, prelude::*, px, relative, rgba, svg,
+    div, font, img, prelude::*, px, relative, svg,
 };
 use serde_json::json;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
@@ -1627,7 +1627,6 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
@@ -1711,9 +1710,10 @@ impl Viewer {
                 move |window, cx| close_entity.update(cx, |v, cx| v.dismiss(window, cx)),
             ));
         } else if let State::Ready(candidate, _) = &dialog.state {
-            body = body.child(self.render_ready_section(
-                dialog, candidate, &strings, dark, theme, palette, scale, window, cx,
-            ));
+            body =
+                body.child(self.render_ready_section(
+                    dialog, candidate, &strings, dark, theme, scale, window, cx,
+                ));
             let adjust_entity = entity.clone();
             footer_buttons.push(
                 DialogButton::with(
@@ -2546,7 +2546,6 @@ impl Viewer {
         strings: &Strings,
         dark: bool,
         theme: Theme,
-        palette: tokens::Palette,
         scale: f32,
         window: &Window,
         cx: &Context<Self>,
@@ -2703,7 +2702,7 @@ impl Viewer {
         }
 
         // Compare Presets horizontal segmented strip
-        let field_border: Hsla = rgba(palette.field_border).into();
+        let field_border: Hsla = theme.field_border;
         let mut compare_strip = div()
             .id("optimize-compare-strip")
             .role(Role::Group)
@@ -2826,9 +2825,9 @@ impl Viewer {
             .full_width(false);
 
             if let Some(preview) = &dialog.preview {
-                inspect_disclosure = inspect_disclosure.child(self.render_preview_compare(
-                    dialog, preview, strings, theme, palette, scale, window, cx,
-                ));
+                inspect_disclosure = inspect_disclosure.child(
+                    self.render_preview_compare(dialog, preview, strings, theme, scale, window, cx),
+                );
             }
             ready = ready.child(inspect_disclosure);
         }
@@ -2843,7 +2842,6 @@ impl Viewer {
         preview: &Preview,
         strings: &Strings,
         theme: Theme,
-        palette: tokens::Palette,
         scale: f32,
         window: &Window,
         cx: &Context<Self>,
@@ -3048,7 +3046,7 @@ impl Viewer {
             .p(s(tokens::SPACE_9XL))
             .gap(s(tokens::SPACE_9XL))
             .rounded(s(tokens::CONTROL_RADIUS))
-            .bg(rgba(palette.bg_muted));
+            .bg(theme.bg_muted);
 
         // Keep both pictures the same size even if only one needs a warning.
         let mut damaged = None;
@@ -3122,6 +3120,7 @@ impl Viewer {
                                     .object_fit(gpui::ObjectFit::Contain),
                             )
                             .into_any_element(),
+                        #[expect(clippy::disallowed_methods, reason = "to move: scroll")]
                         PreviewZoom::Actual => div()
                             .id(("optimize-preview-vp", pane_ix))
                             .debug_selector(move || sel.into())
@@ -3445,12 +3444,11 @@ fn render_alert(
     scale: f32,
 ) -> AnyElement {
     let theme = Theme::new(dark);
-    let palette = crate::ui::contrast::palette(dark);
     let s = |v: f32| px(v * scale);
 
     let accent: Hsla = match tone {
         AlertTone::Info => theme.info,
-        AlertTone::Warning => rgba(palette.warning_ink).into(),
+        AlertTone::Warning => theme.warning,
         AlertTone::Success => theme.success,
     };
     let voice = match tone {

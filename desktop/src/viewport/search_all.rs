@@ -2655,8 +2655,7 @@ impl Viewer {
             "{title}: {}",
             strings.count("searchResults.resultCount", count)
         );
-        let palette = ui::contrast::palette(cx.global::<Settings>().active.dark);
-        let muted: Hsla = rgba(palette.bg_muted).into();
+        let muted: Hsla = theme.bg_muted;
         let list_focus = self
             .tab
             .sidebar
@@ -2758,6 +2757,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let dark = cx.global::<Settings>().active.dark;
         let palette = ui::contrast::palette(dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let highlight: Hsla = rgba(if current {
             palette.search_highlight_current_bg
         } else {

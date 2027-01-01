@@ -3,13 +3,12 @@ use crate::io::png::RgbImage;
 use scan_primitives::{BinaryImage, GrayImage};
 
 pub use scan_primitives::background::{
-    normalize_illumination, normalize_illumination_for_layout,
-    normalize_illumination_for_layout_prepared, normalize_illumination_pair_with_masks,
+    normalize_illumination, normalize_illumination_color_with_masks,
+    normalize_illumination_for_layout, normalize_illumination_for_layout_prepared,
     normalize_illumination_prepared_with_masks, normalize_illumination_rgb,
-    normalize_illumination_rgb_with_masks, normalize_illumination_with_masks,
-    normalize_region_with_reusable_model, normalize_rgb_region_with_reusable_model,
-    prepare_illumination, reusable_illumination_model, smooth_for_binarization,
-    IlluminationPreparation, ReusableIlluminationModel,
+    normalize_illumination_with_masks, normalize_region_with_reusable_model,
+    normalize_rgb_region_with_reusable_model, prepare_illumination, reusable_illumination_model,
+    smooth_for_binarization, IlluminationPreparation, ReusableIlluminationModel,
 };
 
 pub fn normalize_illumination_with_picture_mask(
@@ -51,13 +50,15 @@ pub(crate) fn normalize_illumination_pair_with_picture_mask(
         let layout = normalize_illumination_for_layout_prepared(luminance, &preparation);
         crate::picture::refine_tone_preservation_alpha(&layout, luminance, Some(mask), None)
     });
-    normalize_illumination_pair_with_masks(
+    let (gray, rgb) = normalize_illumination_color_with_masks(
         luminance,
         source,
         picture_mask,
         None,
         photo_preservation_alpha.as_ref(),
-    )
+        true,
+    );
+    (gray.unwrap(), rgb)
 }
 
 #[cfg(test)]

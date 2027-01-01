@@ -33,7 +33,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba, svg,
+    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -334,11 +334,10 @@ pub(super) fn filter_models(items: &[SettingsModelItem], query: &str) -> Vec<Set
         .collect()
 }
 
-fn tone_dot_color(tone: ProviderTone, theme: Theme, dark: bool) -> Hsla {
-    let palette = crate::ui::contrast::palette(dark);
+fn tone_dot_color(tone: ProviderTone, theme: Theme) -> Hsla {
     match tone {
         ProviderTone::Ready => theme.success,
-        ProviderTone::Warning => rgba(palette.warning_ink).into(),
+        ProviderTone::Warning => theme.warning,
         ProviderTone::Error => theme.error,
         ProviderTone::Checking | ProviderTone::Disabled => theme.muted,
     }
@@ -402,10 +401,9 @@ struct McpPresentation {
     codex_location: String,
 }
 
-fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPresentation {
+fn mcp_presentation(enabled: bool, theme: Theme, cx: &App) -> McpPresentation {
     let strings = &cx.global::<Settings>().active.strings;
-    let palette = crate::ui::contrast::palette(dark);
-    let warning_color: Hsla = rgba(palette.warning_ink).into();
+    let warning_color: Hsla = theme.warning;
     let assistant = cx.try_global::<Assistant>();
     let running = assistant.is_some_and(|a| a.external.is_some());
     let guide = assistant.map(|a| &a.guide);
@@ -1028,7 +1026,7 @@ fn render_rail_row(
                                         .size(px(tokens::SPACE_LG * scale))
                                         .rounded_full()
                                         .flex_none()
-                                        .bg(tone_dot_color(status.tone, theme, active.dark)),
+                                        .bg(tone_dot_color(status.tone, theme)),
                                 )
                                 .child(hint(status.headline, layout).min_w_0().flex_1().truncate()),
                         ),
@@ -1316,14 +1314,7 @@ fn render_provider_detail(
             cx,
         ))
         .child(render_status_section(
-            state,
-            read,
-            instance,
-            detail,
-            two_col,
-            active.dark,
-            layout,
-            cx,
+            state, read, instance, detail, two_col, layout, cx,
         ))
         .child(render_runtime_section(
             state, instance, detail, two_col, layout, cx,
@@ -1438,7 +1429,6 @@ fn render_status_section(
     instance: &Instance,
     detail: &Detail,
     two_col: bool,
-    dark: bool,
     layout: AssistantSectionLayout,
     cx: &App,
 ) -> AnyElement {
@@ -1587,7 +1577,7 @@ fn render_status_section(
                                 .size(px(tokens::SPACE_3XL * scale))
                                 .rounded_full()
                                 .flex_none()
-                                .bg(tone_dot_color(status.tone, theme, dark)),
+                                .bg(tone_dot_color(status.tone, theme)),
                         )
                         .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
                 )
@@ -2205,7 +2195,6 @@ fn render_model_row(
     let element =
         |action: &str| SharedString::from(format!("settings-model-{action}-{}", model.id));
     let (instance_id, model_id) = (instance.id.clone(), model.id.clone());
-    let palette = crate::ui::contrast::palette(active.dark);
     let star = ghost_icon(
         element("favorite"),
         if model.is_favorite {
@@ -2223,7 +2212,7 @@ fn render_model_row(
     .pressed(model.is_favorite)
     .bg(gpui::transparent_black())
     .icon_color(if model.is_favorite {
-        rgba(palette.warning_ink).into()
+        theme.warning
     } else {
         theme.text
     })
@@ -2477,52 +2466,52 @@ fn render_add_form(
         let selected = driver == form.driver;
         let choose = act(state, move |s, window, cx| s.set_driver(driver, window, cx));
         let step = state.clone();
-        drivers = drivers.child(
-            div()
-                .id(("settings-add-driver", index))
-                .debug_selector(move || format!("settings-add-driver-{}", driver.id()))
-                .role(Role::RadioButton)
-                .aria_label(driver.label())
-                .aria_toggled(Toggled::from(selected))
-                .track_focus(&form.drivers[index].clone().tab_stop(selected))
-                .focus_visible(move |s| s.border_color(theme.primary))
-                .flex()
-                .flex_1()
-                .items_center()
-                .gap(px(tokens::SPACE_3XL * scale))
-                .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_6XL * scale))
-                .rounded(px(tokens::RADIUS_2XL))
-                .border_1()
-                .border_color(if selected {
-                    theme.primary
-                } else {
-                    theme.border
-                })
-                .bg(theme.chrome)
-                .control_states(theme.raised, selected)
-                .on_click(move |_, window, cx| choose(window, cx))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let count = Driver::ALL.len();
-                    let next = match event.keystroke.key.as_str() {
-                        "right" | "down" => (index + 1) % count,
-                        "left" | "up" => (index + count - 1) % count,
-                        "home" => 0,
-                        "end" => count - 1,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    step.update(cx, |s, cx| s.set_driver(Driver::ALL[next], window, cx));
-                })
-                .child(provider_icon::render_provider_icon(
-                    driver,
-                    "",
-                    None,
-                    tokens::TEXT_SIZE_TITLE_MD * scale,
-                    theme,
-                ))
-                .child(label(driver.label())),
-        );
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
+        let child = div()
+            .id(("settings-add-driver", index))
+            .debug_selector(move || format!("settings-add-driver-{}", driver.id()))
+            .role(Role::RadioButton)
+            .aria_label(driver.label())
+            .aria_toggled(Toggled::from(selected))
+            .track_focus(&form.drivers[index].clone().tab_stop(selected))
+            .focus_visible(move |s| s.border_color(theme.primary))
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(tokens::SPACE_3XL * scale))
+            .px(px(tokens::SPACE_9XL * scale))
+            .py(px(tokens::SPACE_6XL * scale))
+            .rounded(px(tokens::RADIUS_2XL))
+            .border_1()
+            .border_color(if selected {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .bg(theme.chrome)
+            .control_states(theme.raised, selected)
+            .on_click(move |_, window, cx| choose(window, cx))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let count = Driver::ALL.len();
+                let next = match event.keystroke.key.as_str() {
+                    "right" | "down" => (index + 1) % count,
+                    "left" | "up" => (index + count - 1) % count,
+                    "home" => 0,
+                    "end" => count - 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                step.update(cx, |s, cx| s.set_driver(Driver::ALL[next], window, cx));
+            })
+            .child(provider_icon::render_provider_icon(
+                driver,
+                "",
+                None,
+                tokens::TEXT_SIZE_TITLE_MD * scale,
+                theme,
+            ))
+            .child(label(driver.label()));
+        drivers = drivers.child(child);
     }
 
     let input = |setting: Setting| {
@@ -2678,11 +2667,10 @@ fn render_mcp_band(
     cx: &App,
 ) -> AnyElement {
     let active = &cx.global::<Settings>().active;
-    let dark = active.dark;
     let strings = &active.strings;
     let theme = layout.theme;
     let scale = layout.scale;
-    let mcp = mcp_presentation(active.agent_mcp, theme, dark, cx);
+    let mcp = mcp_presentation(active.agent_mcp, theme, cx);
     let mono_font_name = mono_font(cx);
     let title = strings.text("settings.agentMcp").to_owned();
     let guide_focus = &state.read(cx).guide_focus;

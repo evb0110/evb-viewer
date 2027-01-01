@@ -1118,8 +1118,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
-        let palette = crate::ui::contrast::palette(active.dark);
-        let app_bg: Hsla = gpui::rgba(palette.bg).into();
+        let app_bg: Hsla = theme.bg;
         let layout = self.start_layout(scale, window, cx);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
@@ -1142,6 +1141,7 @@ impl Viewer {
         let dashed_outline = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
+                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                 window.paint_quad(
                     gpui::outline(bounds, dropzone_border, gpui::BorderStyle::Dashed)
                         .corner_radii(gpui::Corners::all(panel_radius)),

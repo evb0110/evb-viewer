@@ -23,7 +23,7 @@ use crate::{
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, MouseButton, Pixels, Role, SharedString, Subscription, Window, canvas, div, fill,
-    point, prelude::*, px, relative, rgba, size,
+    point, prelude::*, px, relative, size,
 };
 
 const MARGIN_KEYS: [&str; 4] = [
@@ -315,6 +315,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
     let mut x = 0.0_f32;
     while x < w {
         let len = (w - x).min(dash);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.left() + px(x), bounds.top()),
@@ -323,6 +324,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
             color,
         ));
         if h > t {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.left() + px(x), bounds.bottom() - px(t)),
@@ -336,6 +338,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
     let mut y = 0.0_f32;
     while y < h {
         let len = (h - y).min(dash);
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.left(), bounds.top() + px(y)),
@@ -344,6 +347,7 @@ fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels
             color,
         ));
         if w > t {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.right() - px(t), bounds.top() + px(y)),
@@ -973,7 +977,6 @@ impl Viewer {
             return self.crop_selection(dialog, crop, theme, cx);
         }
         let scale = active.scale();
-        let palette = crate::ui::contrast::palette(active.dark);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
@@ -1001,8 +1004,8 @@ impl Viewer {
         let current_rect = reference.current_crop_preview();
         let area_rect = reference.margins_preview(crop.margins_pt);
         let opposite = opposite.zip(margins);
-        let dash_color: Hsla = Hsla::from(rgba(palette.text_muted)).opacity(0.6);
-        let current_fill: Hsla = Hsla::from(rgba(palette.bg_muted)).opacity(0.65);
+        let dash_color: Hsla = theme.muted.opacity(0.6);
+        let current_fill: Hsla = theme.bg_muted.opacity(0.65);
 
         let render_preview_page = |page_id: &'static str,
                                    area_id: &'static str,
@@ -1022,7 +1025,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .rounded(pad(tokens::RADIUS_SM))
-                .bg(rgba(palette.bg))
+                .bg(theme.bg)
                 .overflow_hidden()
                 .when(show_current, |el| {
                     el.when_some(current_rect, |el, rect| {

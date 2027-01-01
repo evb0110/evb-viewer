@@ -564,6 +564,7 @@ impl Viewer {
             .handles
             .iter()
             .map(|handle| {
+                #[expect(clippy::disallowed_methods, reason = "to move: state")]
                 let element = div()
                     .id(SharedString::from(format!(
                         "scan-handle-{:?}",
