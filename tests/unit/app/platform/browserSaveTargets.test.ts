@@ -663,7 +663,9 @@ describe('browser save target publication facts', () => {
         const readableBlobSpy = vi.spyOn(browserDocumentStore, 'readableBlob');
         readableBlobSpy.mockClear();
         writtenChunks.length = 0;
-        createStoredSpy.mockRejectedValueOnce(new DOMException('OPFS unavailable', 'QuotaExceededError')).mockResolvedValueOnce(adoptedRef);
+        createStoredSpy
+            .mockRejectedValueOnce(new DOMException('OPFS unavailable', 'NS_ERROR_DOM_QUOTA_REACHED'))
+            .mockResolvedValueOnce(adoptedRef);
 
         await expect(savePdfAsFromWorkingCopy(workingRef, undefined, { expectedDocumentRevisionToken: revision.token })).resolves.toBe(
             adoptedRef,
@@ -672,6 +674,50 @@ describe('browser save target publication facts', () => {
         expect(writtenChunks).toHaveLength(1);
         expect(writtenChunks[0]).toBeInstanceOf(ArrayBuffer);
         expect(Array.from(new Uint8Array(writtenChunks[0] as ArrayBuffer))).toEqual(Array.from(originalBytes));
+
+        // Symmetric same-entry fallback: when pickedHandle.isSameEntry throws, backingHandle.isSameEntry still triggers self-copy staging.
+        const pickedAlias = cast<FileSystemFileHandle>({
+            name: 'same.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            isSameEntry: vi.fn(async () => {
+                throw new Error('isSameEntry unsupported on picked wrapper');
+            }),
+            getFile: vi.fn(async () => fallbackFile),
+            createWritable: vi.fn(async () => writable),
+        });
+        (sameHandle.isSameEntry as ReturnType<typeof vi.fn>).mockImplementationOnce(
+            async (other: FileSystemFileHandle) => other === pickedAlias,
+        );
+        vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => pickedAlias) });
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValueOnce({
+            blob: fallbackFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-3b'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValueOnce(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'same.pdf',
+                saveHandle: sameHandle,
+                doc: { state: () => ({ current: null, destination: null, baseline: fileFact(fallbackFile) }) },
+            }),
+        );
+        createStoredSpy.mockClear();
+        createStoredSpy.mockResolvedValueOnce(stagedSelfRef).mockResolvedValueOnce(adoptedRef);
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, { expectedDocumentRevisionToken: revision.token })).resolves.toBe(
+            adoptedRef,
+        );
+        expect(createStoredSpy).toHaveBeenNthCalledWith(
+            1,
+            'same.pdf',
+            fallbackFile,
+            expect.objectContaining({ kind: 'output', retention: 'transient' }),
+        );
+        vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => sameHandle) });
+        const { toBrowserPageOpsFailure } = await import('@app/platform/browser-api/browserPdfOperation');
+        expect(toBrowserPageOpsFailure(new DOMException('full', 'NS_ERROR_DOM_QUOTA_REACHED'))).toBeNull();
 
         // When the captured File throws NotReadableError and the baseline carries a content-v2 witness,
         // same-handle Save As must reject a same-size/same-mtime external replacement.

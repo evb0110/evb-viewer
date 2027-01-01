@@ -47,7 +47,8 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat, hash};
+use evb_pointer::clipboard::{Wanted, wanted};
+use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -1129,22 +1130,23 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
-    /// The text and the picture of the clipboard. Programs copy both at once: a spreadsheet adds a
-    /// picture of its cells, a browser the address of a picture.
+    /// The one kind that is wanted, as on Wayland: the picture only when there is no text. Programs
+    /// copy text with a picture of it, and a slow picture would hold the window.
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
-        let mut entries = Vec::new();
-        match self.get_text(selection) {
-            Ok(text) => entries.push(ClipboardEntry::String(ClipboardString::new(text))),
-            // The owner does not answer. Asking again would only wait again.
-            Err(Error::ClipboardOccupied) => return Err(Error::ClipboardOccupied),
-            Err(err) => log::trace!("read no clipboard text: {err}"),
+        let wanted = wanted();
+        if wanted != Wanted::Picture {
+            match self.get_text(selection) {
+                Ok(text) => return Ok(ClipboardItem::new_string(text)),
+                // The owner does not answer. Asking again would only wait again.
+                Err(Error::ClipboardOccupied) => return Err(Error::ClipboardOccupied),
+                Err(err) if wanted == Wanted::Text => return Err(err),
+                Err(err) => log::trace!("read no clipboard text: {err}"),
+            }
         }
-        match self.get_image(selection) {
-            Ok(image) => entries.push(ClipboardEntry::Image(image)),
-            Err(err) if entries.is_empty() => return Err(err),
-            Err(err) => log::trace!("read no clipboard image: {err}"),
-        }
-        Ok(ClipboardItem { entries })
+        let image = self.get_image(selection)?;
+        Ok(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(image)],
+        })
     }
 
     fn get_text(&self, selection: ClipboardKind) -> Result<String> {
@@ -1427,7 +1429,7 @@ mod tests {
     /// The two tests own different selections, for they can run at the same time.
     #[test]
     #[ignore = "needs an X server in DISPLAY"]
-    fn text_copied_with_its_picture_is_read_as_both() {
+    fn text_copied_with_its_picture_is_read_without_it() {
         let display = std::env::var("DISPLAY").unwrap();
         let clipboard = Clipboard::new(&display).unwrap();
         let atoms = &clipboard.inner.atoms;
@@ -1443,11 +1445,16 @@ mod tests {
             .inner
             .write(cells, ClipboardKind::Primary, WaitConfig::None)
             .unwrap();
-        let item = clipboard.get_any(ClipboardKind::Primary).unwrap();
-        assert_eq!(item.text().as_deref(), Some("cells"));
+        let read = || clipboard.get_any(ClipboardKind::Primary).unwrap();
+        for wanted in [Wanted::Text, Wanted::Any] {
+            assert!(matches!(
+                wanted.read(read).entries(),
+                [ClipboardEntry::String(text)] if text.text() == "cells"
+            ));
+        }
         assert!(matches!(
-            item.entries(),
-            [ClipboardEntry::String(_), ClipboardEntry::Image(image)] if image.bytes == b"picture"
+            Wanted::Picture.read(read).entries(),
+            [ClipboardEntry::Image(image)] if image.bytes == b"picture"
         ));
     }
 

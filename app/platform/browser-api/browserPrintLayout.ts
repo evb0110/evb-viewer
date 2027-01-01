@@ -5,14 +5,10 @@ import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeat
 import { isAbortError } from '@contracts/isAbortError';
 import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import {
-    blobToUint8Array,
-    getBrowserEngineErrorCode,
-    isBrowserQuotaExceededError,
-    runBrowserPdfOperation,
-} from '@app/platform/browser-api/browserPdfOperation';
+import { blobToUint8Array, getBrowserEngineErrorCode, runBrowserPdfOperation } from '@app/platform/browser-api/browserPdfOperation';
 import { preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import * as v from 'valibot';
 
 type TPrintLayoutReport = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA>;
@@ -59,7 +55,7 @@ export async function writeBrowserPrintLayoutDocument(fileName: string, source: 
                         },
                     );
                 } catch (error) {
-                    if (isAbortError(error) || isBrowserQuotaExceededError(error)) {
+                    if (isAbortError(error) || isStorageQuotaError(error)) {
                         throw error;
                     }
                     const code = getBrowserEngineErrorCode(error);

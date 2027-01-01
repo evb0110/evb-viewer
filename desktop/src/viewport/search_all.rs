@@ -9,7 +9,7 @@
 use super::{
     Status, Viewer,
     find::{connect, resolve, search_failure},
-    results::{self, OVERSCAN},
+    results::{self, HIT_ROW, OVERSCAN, PAGE_ROW},
     tab::Panel,
 };
 use crate::{
@@ -23,25 +23,21 @@ use crate::{
         theme::Theme,
     },
     store::reach::{self, BRIEF, SILENCE},
-    ui::{
-        self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _,
-    },
+    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
 use futures::FutureExt as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global, Hsla,
+    AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, Styled, WeakEntity, Window, div,
-    prelude::*, px, rgba, svg,
+    prelude::*, px, svg,
 };
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::{path::PathBuf, time::Duration};
 
 /// Row heights in unscaled pixels for the virtualized all-documents list.
-const DOC_ROW: f32 = 38.;
-const HIT_ROW: f32 = 100.;
 const ERROR_ROW: f32 = 54.;
 
 /// Maximum number of cold documents whose `search::Pool` index worker and scratch
@@ -141,8 +137,8 @@ impl DocEntry {
     fn rows_height(&self) -> f32 {
         match self.results.len() {
             0 => 0.,
-            _ if self.folded => DOC_ROW,
-            hits => DOC_ROW + hits as f32 * HIT_ROW,
+            _ if self.folded => PAGE_ROW,
+            hits => PAGE_ROW + hits as f32 * HIT_ROW,
         }
     }
 
@@ -197,7 +193,7 @@ pub(super) enum AllRow {
 impl AllRow {
     fn height(self) -> f32 {
         match self {
-            Self::Doc { .. } => DOC_ROW,
+            Self::Doc { .. } => PAGE_ROW,
             Self::Hit { .. } => HIT_ROW,
             Self::DocError { .. } => ERROR_ROW,
         }
@@ -236,7 +232,7 @@ pub(super) fn visible_rows(
         if entry.results.is_empty() {
             continue;
         }
-        let doc_bottom = top + DOC_ROW;
+        let doc_bottom = top + PAGE_ROW;
         if doc_bottom * scale >= min_px && top * scale <= max_px {
             rows.push((
                 AllRow::Doc {
@@ -301,9 +297,9 @@ fn row_vertical_span(
             continue;
         }
         if entry.key == target_doc && target_hit.is_none() {
-            found = Some((top, DOC_ROW));
+            found = Some((top, PAGE_ROW));
         }
-        top += DOC_ROW;
+        top += PAGE_ROW;
         if !entry.folded {
             if entry.key == target_doc
                 && let Some(hit_idx) = target_hit
@@ -2742,7 +2738,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let cut_key = format!("doc-{doc_idx}");
-        let (doc_key, open, cursor, title, is_cut) = {
+        let (doc_key, open, cursor, title, cut) = {
             let state = all_entity.read(cx);
             let entry = &state.entries[doc_idx];
             (
@@ -2762,75 +2758,25 @@ impl Viewer {
             "{title}: {}",
             strings.count("searchResults.resultCount", count)
         );
-        let muted: Hsla = theme.bg_muted;
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        div()
-            .id(("search-all-doc", doc_idx))
+        let header = results::Header {
+            icon: Some("ph:file"),
+            title,
+            count: Some(count_badge),
+            open,
+            cut,
+        };
+        header
+            .row(
+                ("search-all-doc", doc_idx),
+                cursor && ring,
+                theme,
+                scale,
+                record_cut(all_entity.clone(), cut_key),
+            )
             .debug_selector(move || format!("search-all-doc-{doc_idx}"))
-            .role(Role::Button)
             .aria_label(a11y_label)
-            .aria_expanded(open)
             .when(cursor, |row| row.aria_active_descendant())
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_MD * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .when(cursor && ring, |row| row.border_color(theme.primary))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .bg(muted)
-            .control_states(theme.bar, false)
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.text)
-            .child(ui::motion::caret(
-                svg()
-                    .size(px(tokens::ICON_SIZE_XS * scale))
-                    .flex_none()
-                    .text_color(theme.dimmed),
-                open,
-            ))
-            .child(
-                svg()
-                    .path("ph:file")
-                    .size(px(tokens::ICON_SIZE_XS * scale))
-                    .flex_none()
-                    .text_color(theme.muted),
-            )
-            .child(
-                div()
-                    .id(("search-all-doc-title", doc_idx))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(is_cut, |d| d.app_tooltip(title.clone(), ""))
-                    .child(results::cut_probe(
-                        vec![(title.clone().into(), 0..0)],
-                        1,
-                        record_cut(all_entity.clone(), cut_key),
-                    ))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted)
-                    .child(count_badge),
-            )
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &list_focus {
-                    window.focus(focus, cx);
-                }
-            })
+            .on_mouse_down(MouseButton::Left, self.focus_results())
             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 viewer.fold_all_doc(doc_key, open, cx);
             }))
@@ -2862,15 +2808,6 @@ impl Viewer {
             .sum::<usize>()
             + hit_idx;
         let key = format!("all-hit-{flat_pos}");
-        let dark = cx.global::<Settings>().active.dark;
-        let palette = ui::contrast::palette(dark);
-        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
-        let highlight: Hsla = rgba(if current {
-            palette.search_highlight_current_bg
-        } else {
-            palette.document_search_result_highlight_bg
-        })
-        .into();
         let page = strings
             .text("searchResults.page")
             .replace("{page}", &hit.page_number.to_string());
@@ -2878,51 +2815,26 @@ impl Viewer {
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
         let subtitle = format!("{page} · {match_label}");
-        let (excerpt, matched) = results::preview(&hit.excerpt);
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        crate::ui::panel::row(
-            ("search-all-hit", flat_pos),
-            &theme,
+        let excerpt = results::preview(&hit.excerpt);
+        let label = format!("{doc_title}, {page}, {match_label}: {}", excerpt.0);
+        let row = results::Match {
+            title: subtitle,
+            excerpt,
             current,
+            cut: state.cut.contains(&key),
+        };
+        row.row(
+            ("search-all-hit", flat_pos),
             cursor && ring,
-        )
-        .debug_selector(move || format!("search-all-hit-{doc_idx}-{hit_idx}"))
-        .role(Role::ListItem)
-        .aria_label(format!("{doc_title}, {page}, {match_label}: {excerpt}"))
-        .aria_selected(current)
-        .aria_position_in_set(flat_pos)
-        .when(cursor, |row| row.aria_active_descendant())
-        .flex_col()
-        .gap(px(tokens::SPACE_SM * scale))
-        .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-        .py(px(tokens::SPACE_2XL * scale))
-        .map(ui::navigation_cursor)
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(tokens::TEXT_SIZE_META * scale))
-                .line_height(px(16. * scale))
-                .text_color(if current { theme.primary } else { theme.muted })
-                .child(subtitle),
-        )
-        .child(results::preview_element(
-            div().id(("search-all-excerpt", flat_pos)),
-            (excerpt, matched),
-            highlight,
             theme,
             scale,
-            state.cut.contains(&key),
             record_cut(all_entity.clone(), key),
-        ))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            if let Some(focus) = &list_focus {
-                window.focus(focus, cx);
-            }
-        })
+            cx,
+        )
+        .debug_selector(move || format!("search-all-hit-{doc_idx}-{hit_idx}"))
+        .aria_label(label)
+        .when(cursor, |row| row.aria_active_descendant())
+        .on_mouse_down(MouseButton::Left, self.focus_results())
         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
             viewer.select_all_hit(doc_key, hit_idx, false, cx);
         }))
@@ -3410,7 +3322,7 @@ mod tests {
                 AllRow::DocError { doc_idx: 1 },
             ]
         );
-        assert_eq!(total, DOC_ROW * 2. + HIT_ROW * 2. + ERROR_ROW);
+        assert_eq!(total, PAGE_ROW * 2. + HIT_ROW * 2. + ERROR_ROW);
         assert_eq!(total_height(&entries), total);
         // End must skip trailing documents without matches, including failed ones.
         let mut entries = entries;
@@ -4128,7 +4040,7 @@ mod tests {
         });
         assert_eq!(f32::from(scroll.offset().y), 0.);
         deliver_results(first, hits(20), true, cx);
-        let grown = |books: f32| (books * (DOC_ROW + 20. * HIT_ROW)).round();
+        let grown = |books: f32| (books * (PAGE_ROW + 20. * HIT_ROW)).round();
         let scale = (win.update(cx, |_, window, cx| Look::of(cx).scale(window))).unwrap();
         assert_eq!(f32::from(scroll.offset().y).round(), -grown(scale));
         assert_eq!(cx.read(|cx| view.read(cx).page), 1);

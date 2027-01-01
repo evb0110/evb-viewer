@@ -112,4 +112,38 @@ describe('browser DjVu publication', () => {
             await browserDocumentStore.remove(source).catch(() => undefined);
         }
     });
+
+    it('checks write permission before opening a writable and keeps the hold when permission is refused', async () => {
+        const createWritable = vi.fn();
+        const saveHandle = {
+            kind: 'file',
+            name: 'denied.pdf',
+            queryPermission: vi.fn(async () => 'prompt'),
+            requestPermission: vi.fn(async () => 'denied'),
+            createWritable,
+        } as unknown as FileSystemFileHandle;
+        const outputRef = await browserDocumentStore.createStoredDocument('denied.pdf', new Uint8Array(), {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+            saveHandle,
+        });
+        const source = await browserDocumentStore.createStoredDocument('book.djvu', new Uint8Array([1]), {
+            kind: 'source',
+            retention: 'transient',
+            mimeType: 'image/vnd.djvu',
+            saveKind: 'generic',
+        });
+        try {
+            events.length = 0;
+            const result = await runBrowserDjvuConversion(source, outputRef, { pdfStrategy: 'direct' }, [1]);
+            expect(result).toMatchObject({ success: false });
+            expect(createWritable).not.toHaveBeenCalled();
+            expect(events).toEqual(['keep']);
+        } finally {
+            await browserDocumentStore.remove(outputRef).catch(() => undefined);
+            await browserDocumentStore.remove(source).catch(() => undefined);
+        }
+    });
 });

@@ -215,7 +215,12 @@ impl Viewer {
         let inspector =
             self.annotations_inspector_section(column, scale, theme, &labels, window, cx);
 
-        crate::ui::focus_ring_column("annotations-panel", scale)
+        // Runs the sidebar's width: the columns in it keep clear of its bar themselves.
+        div()
+            .id("annotations-panel")
+            .flex()
+            .flex_col()
+            .min_h_0()
             .debug_selector(|| "annotations-panel".into())
             .flex_1()
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))

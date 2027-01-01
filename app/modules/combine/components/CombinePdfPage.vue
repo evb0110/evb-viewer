@@ -7,7 +7,7 @@
         :show-eyebrow="showEyebrow"
         :show-header="showHeader"
         :embedded="embedded"
-        :back-disabled="isCompactViewport && hasActiveOrPendingCombine"
+        :back-disabled="isCompactViewport && queueMutationLocked"
         :body-scroll="false"
         @close="closePage"
     >
@@ -221,7 +221,7 @@ function closePage() {
     if (!isCompactViewport.value) {
         cancelCombine();
         emit('close');
-    } else if (!hasActiveOrPendingCombine.value) {
+    } else if (!queueMutationLocked.value) {
         emit('close');
     }
 }
@@ -475,8 +475,7 @@ function handleReorder(fromIndex: number, toIndex: number) {
     announceReorder(toIndex);
 }
 
-const hasActiveOrPendingCombine = computed(() => isCombining.value || pendingCombinedResult.value !== null);
-watch(hasActiveOrPendingCombine, (busy) => emit('running-change', busy), { immediate: true });
+watch(queueMutationLocked, (busy) => emit('running-change', busy), { immediate: true });
 onBeforeUnmount(() => {
     cancelCombine();
     emit('running-change', false);

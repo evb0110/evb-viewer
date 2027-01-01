@@ -4,9 +4,10 @@
 //! Fixed height across determinate and indeterminate states so switching from
 //! indeterminate preparation to counted progress never shifts layout.
 
-use super::tokens::{self, DROP_INDICATOR_HEIGHT, RADIUS_FULL, RANGE_TRACK_HEIGHT};
-use crate::shell::theme::Theme;
-use evb_ui::Look;
+use crate::{
+    Look, Theme, contrast, motion,
+    tokens::{self, DROP_INDICATOR_HEIGHT, RADIUS_FULL, RANGE_TRACK_HEIGHT},
+};
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -61,7 +62,7 @@ impl RenderOnce for ProgressBar {
         let look = Look::of(cx);
         let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let (height, radius, track_bg, indicator_bg): (Pixels, Pixels, Hsla, Hsla) =
@@ -93,14 +94,14 @@ impl RenderOnce for ProgressBar {
         let indicator = match self.value {
             // Software rasterization and reduced motion jump directly to the reported fraction
             // rather than running a 60 fps spring that repaints the whole window on every tick.
-            Some(fraction) if super::motion::in_software(window) || cx.reduce_motion() => div()
+            Some(fraction) if motion::in_software(window) || cx.reduce_motion() => div()
                 .debug_selector(|| format!("{}-fill", self.id))
                 .h_full()
                 .w(relative(fraction))
                 .rounded(radius)
                 .bg(indicator_bg)
                 .into_any_element(),
-            Some(fraction) => super::motion::glide(
+            Some(fraction) => motion::glide(
                 div()
                     .debug_selector(|| format!("{}-fill", self.id))
                     .h_full()
@@ -119,7 +120,7 @@ impl RenderOnce for ProgressBar {
                 .into_any_element(),
             None => {
                 let soft = self.variant == ProgressBarVariant::Edge;
-                super::motion::sweep(track_bg, indicator_bg, radius, soft).into_any_element()
+                motion::sweep(track_bg, indicator_bg, radius, soft).into_any_element()
             }
         };
         let sweeps = self.value.is_none() && !cx.reduce_motion();
@@ -149,7 +150,6 @@ impl RenderOnce for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
 
     struct ProgressHarness {
@@ -177,10 +177,6 @@ mod tests {
     fn progress_bar_keeps_constant_height_between_indeterminate_and_determinate(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let handle = cx.open_window(size(px(280.), px(80.)), |_, _| ProgressHarness {
             value: None,
         });
@@ -211,7 +207,6 @@ mod tests {
 
     #[gpui::test]
     fn the_fill_glides_to_a_new_value_and_then_rests(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(Settings::load(None)));
         for reduce in [false, true] {
             cx.update(|cx| cx.set_reduce_motion(reduce));
             let handle = cx.open_window(size(px(280.), px(80.)), |_, _| ProgressHarness {
@@ -258,17 +253,14 @@ mod tests {
         struct ResetSoftware;
         impl Drop for ResetSoftware {
             fn drop(&mut self) {
-                super::super::motion::set_software_for_test(None);
+                motion::set_software_for_test(None);
             }
         }
         let _reset = ResetSoftware;
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            cx.set_reduce_motion(false);
-        });
+        cx.update(|cx| cx.set_reduce_motion(false));
 
         let mut run_stream = |software: bool| -> (usize, f32) {
-            super::super::motion::set_software_for_test(Some(software));
+            motion::set_software_for_test(Some(software));
             let handle = cx.open_window(size(px(280.), px(80.)), |_, _| ProgressHarness {
                 value: Some(0.0),
             });

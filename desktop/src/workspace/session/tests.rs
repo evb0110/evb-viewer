@@ -17121,6 +17121,39 @@ fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn settings_take_the_empty_tab_behind_a_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("settings-empty-tab", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let tabs = |view: &gpui::VisualTestContext| -> Vec<String> {
+        view.read(|cx| {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter().map(|tab| tab.0.clone()).collect()
+        })
+    };
+    let before = tabs(&view);
+    assert_eq!(before.len(), 2);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate(&before[0], window, cx)
+        })
+        .unwrap();
+    view.dispatch_action(crate::shell::commands::Preferences);
+    view.run_until_parked();
+    assert_eq!(tabs(&view), before);
+    let shown = view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        workspace
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .is_settings_page()
+    });
+    assert!(shown);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The running job reports to the view that started it, so a move would end it unasked.
 #[gpui::test]
 fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {
@@ -18119,6 +18152,20 @@ fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::Test
     assert!((beside[0] - beside[1]).abs() <= 1.0, "{beside:?}");
     assert!(beside[0] + beside[1] < 1440. - 250., "{beside:?}");
     assert_eq!(saved(&mut view), Some(true));
+
+    // In a narrow window it lies over the left half only: the other takes the first press.
+    view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(820.)));
+    settle_and_draw(&mut view);
+    for (x, open) in [(700., true), (380., false)] {
+        view.simulate_click(gpui::point(gpui::px(x), gpui::px(500.)), Default::default());
+        settle_and_draw(&mut view);
+        assert_eq!(saved(&mut view), Some(open), "pressed at {x}");
+    }
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    settle_and_draw(&mut view);
     view.update(|window, cx| {
         new_viewer.update(cx, |viewer, cx| viewer.open_settings_page(window, cx));
     });
