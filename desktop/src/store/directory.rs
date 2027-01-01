@@ -143,6 +143,8 @@ pub enum SaveResult {
     },
     /// The destination changed since it was last read or written: offer Save As.
     Conflict {
+        /// The destination was already absent when publication began.
+        missing: bool,
         kept_original: Option<KeptOriginal>,
         acknowledgment_error: Option<String>,
         pending_publish: Option<PendingPublish>,
@@ -1744,6 +1746,7 @@ impl DocumentDirectory {
                 MutationResult::Stale { current } => return Ok(SaveResult::Stale { current }),
                 MutationResult::Conflict => {
                     return Ok(SaveResult::Conflict {
+                        missing: false,
                         kept_original: None,
                         acknowledgment_error: None,
                         pending_publish: None,
@@ -1806,6 +1809,7 @@ impl DocumentDirectory {
         }
         let Some(current) = self.ensure_current(save_as.is_some())? else {
             return Ok(SaveResult::Conflict {
+                missing: false,
                 kept_original: None,
                 acknowledgment_error: None,
                 pending_publish: None,
@@ -2070,7 +2074,7 @@ impl DocumentDirectory {
         }
         if let Ok(
             publication::Outcome::Published { kept_original, .. }
-            | publication::Outcome::Conflict { kept_original },
+            | publication::Outcome::Conflict { kept_original, .. },
         ) = &published
         {
             // The file is saved, so these wait for the record that says so.
@@ -2130,7 +2134,7 @@ impl DocumentDirectory {
         };
         // Another program can write the new file until the Save is written down as done.
         let mut acknowledged = Ok(());
-        let (published, kept_original) = match published {
+        let (published, kept_original, missing) = match published {
             publication::Outcome::Published {
                 mut installed,
                 sha256,
@@ -2138,15 +2142,15 @@ impl DocumentDirectory {
                 lost_rights,
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
-                match installed.witness() {
-                    Some(witness) => (
-                        Some((witness, sha256, lost_rights, installed.verified)),
-                        kept_original,
-                    ),
-                    None => (None, kept_original),
-                }
+                let receipt = installed
+                    .witness()
+                    .map(|witness| (witness, sha256, lost_rights, installed.verified));
+                (receipt, kept_original, false)
             }
-            publication::Outcome::Conflict { kept_original } => (None, kept_original),
+            publication::Outcome::Conflict {
+                kept_original,
+                missing,
+            } => (None, kept_original, missing),
         };
         match published {
             None => {
@@ -2160,6 +2164,7 @@ impl DocumentDirectory {
                     next.owe(owed);
                     if let Err(error) = self.commit(next) {
                         return Ok(SaveResult::Conflict {
+                            missing,
                             kept_original,
                             acknowledgment_error: Some(error.to_string()),
                             pending_publish: self.manifest.pending_publish.clone(),
@@ -2167,6 +2172,7 @@ impl DocumentDirectory {
                     }
                 }
                 Ok(SaveResult::Conflict {
+                    missing,
                     kept_original,
                     acknowledgment_error: None,
                     pending_publish: left_staged,

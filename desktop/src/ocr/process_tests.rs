@@ -560,6 +560,7 @@ fn docx_exports_readable_text_but_names_incomplete_page() {
     assert_eq!(
         outcome,
         crate::output::docx::Outcome::Saved {
+            lost_rights: false,
             unavailable: vec![1],
             path: crate::store::fsio::resolve_destination(&dir.path().join("mixed.docx")).unwrap(),
         }
@@ -683,6 +684,7 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     assert_eq!(
         outcome,
         Outcome::Saved {
+            lost_rights: false,
             unavailable: vec![],
             path: crate::store::fsio::resolve_destination(&docx).unwrap(),
         }

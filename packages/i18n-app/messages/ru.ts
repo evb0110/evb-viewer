@@ -1620,7 +1620,7 @@ export default {
         unitTerabyte: 'ТБ',
         pdfPage: 'Страница PDF {page}',
         pageRenderFailed: 'Не удалось отобразить эту страницу',
-        pageImageIncomplete: 'Изображение на этой странице повреждено. Показана только его часть.',
+        pageImageIncomplete: 'Не удалось отобразить часть этой страницы.',
         selectionUnavailable: 'Не удалось выделить этот текст.',
         pageInteractionFailed: 'Не удалось загрузить ссылки и взаимодействие с аннотациями на странице {page}.',
     },
@@ -2373,6 +2373,7 @@ export default {
         newBookmark: 'Новая закладка',
     },
     status: {
+        earlierVersion: 'Прежняя версия',
         saved: 'Сохранено',
         noFileOpen: 'Файл не открыт',
         unsavedChanges: 'Есть несохранённые изменения. Нажмите, чтобы сохранить',

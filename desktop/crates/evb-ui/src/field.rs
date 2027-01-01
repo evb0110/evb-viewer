@@ -3586,7 +3586,7 @@ mod tests {
                 assert_eq!(painted.as_ref(), "••••");
                 assert!(!painted.contains('a') && !painted.contains('ж'));
                 let secret_out = f.take_secret(window, cx);
-                assert_eq!(secret_out.chars(), 4);
+                assert_eq!(secret_out.expose(), secret);
                 assert!(f.text().is_empty());
                 assert!(f.undo.is_empty());
                 assert!(f.redo.is_empty());

@@ -277,6 +277,7 @@ impl Action {
         };
         match inputs? {
             Inputs::Open(paths) => submit_with(paths, None, false, None, Origin::External, cx)
+                .ok_or(Refusal::Closing)?
                 .then_some(())
                 .ok_or(Refusal::Limit)?,
             Inputs::Combine(files) => {
