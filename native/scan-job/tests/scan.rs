@@ -5339,6 +5339,65 @@ fn comments_after(
     Ok(names)
 }
 
+/// Both apps count with these cases before a cleanup, so the cleanup must make these pages.
+#[test]
+fn a_cleanup_makes_the_halves_the_apps_count() -> Result<(), Box<dyn std::error::Error>> {
+    let hidden = || b"<< /Type /Annot /Subtype /Text /Rect [350 20 360 30] /F 2 >>".to_vec();
+    let two_pages = annotated_spread([hidden(), hidden(), hidden(), hidden()]);
+    let single = build_vector_pages_pdf(&[(144., 216., "0 g 30 30 60 90 re f".to_owned())]);
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../protocol-fixtures/scan-output-halves.json"
+    ))?;
+    for case in cases.as_array().unwrap() {
+        let source = match case["classification"].as_str() {
+            Some("two-page-spread") => &two_pages,
+            Some("single-uncut-page") => &single,
+            // `an_automatic_offcut_loses_no_comment` counts an offcut's page. A sheet that is
+            // not measured yet is an answer only the apps give.
+            _ => continue,
+        };
+        let dir = std::env::temp_dir().join(format!("scan-halves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("sheet.pdf");
+        fs::write(&src, source)?;
+        let cut = case["cut"]
+            .as_f64()
+            .map(|x| serde_json::json!({"xNormalized": x, "rotationDegrees": 0}));
+        let report = convert(
+            &Files {
+                dir: dir.clone(),
+                src,
+            },
+            &ConvertOptions {
+                settings: serde_json::json!({
+                    "layoutMode": case["layoutMode"],
+                    "outputMode": "grayscale",
+                    "crop": false,
+                    "matchPageSize": false,
+                    "pageOverrides": {"1": {
+                        "layoutOverride": case["layoutOverride"], "manualSplit": cut
+                    }}
+                }),
+                ..Default::default()
+            },
+        )?;
+        let halves: Vec<_> = report
+            .output_mappings
+            .iter()
+            .map(|page| page["half"].clone())
+            .collect();
+        assert_eq!(
+            serde_json::json!(halves),
+            case["halves"],
+            "{}",
+            case["name"]
+        );
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_refused_half_leaves_no_comment_or_mark_in_the_file() -> Result<(), Box<dyn std::error::Error>>
 {

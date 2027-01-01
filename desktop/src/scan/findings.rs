@@ -152,24 +152,37 @@ fn page_findings(
     findings
 }
 
+/// The halves a run makes of a sheet that is not left out, one page each, or `None` while its
+/// layout is not known. The engine and the web share the cases in `scan-output-halves.json`.
+pub(crate) fn output_halves(
+    mode: LayoutMode,
+    page: &PageOverride,
+    record: Option<&PageRecord>,
+) -> Option<&'static [Half]> {
+    const WHOLE: &[Half] = &[Half::Full];
+    const BOTH: &[Half] = &[Half::Left, Half::Right];
+    Some(match (page.layout_override, mode) {
+        (PageLayout::Single, _) | (PageLayout::Auto, LayoutMode::ForceSingle) => WHOLE,
+        (PageLayout::Spread, _) | (PageLayout::Auto, LayoutMode::ForceTwoPage) => BOTH,
+        (PageLayout::KeepLeft, _) => &[Half::Left],
+        (PageLayout::KeepRight, _) => &[Half::Right],
+        (PageLayout::Auto, LayoutMode::Auto) if page.manual_split.is_some() => BOTH,
+        (PageLayout::Auto, LayoutMode::Auto) => match record?.layout {
+            Layout::Single => WHOLE,
+            Layout::Spread => BOTH,
+            Layout::Offcut if record?.cut.is_some_and(|x| x < 0.5) => &[Half::Right],
+            Layout::Offcut => &[Half::Left],
+        },
+    })
+}
+
 pub(crate) fn uses_halves(
     mode: LayoutMode,
     page: &PageOverride,
     record: Option<&PageRecord>,
     shown_split: bool,
 ) -> bool {
-    match page.layout_override {
-        PageLayout::Single => false,
-        PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight => true,
-        PageLayout::Auto => match mode {
-            LayoutMode::ForceSingle => false,
-            LayoutMode::ForceTwoPage => true,
-            LayoutMode::Auto => {
-                page.manual_split.is_some()
-                    || record.map_or(shown_split, |r| r.layout != Layout::Single)
-            }
-        },
-    }
+    output_halves(mode, page, record).map_or(shown_split, |halves| halves != [Half::Full])
 }
 
 /// A single cover can inherit the book's half crop without needing attention.
@@ -307,6 +320,41 @@ mod tests {
             page_findings(Some(&record), &page, None),
             vec![Finding::LayoutFallback]
         );
+    }
+
+    #[test]
+    fn output_halves_match_the_cases_shared_with_the_engine_and_the_web() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../native/protocol-fixtures/scan-output-halves.json"
+        ))
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let page = PageOverride {
+                layout_override: serde_json::from_value(case["layoutOverride"].clone()).unwrap(),
+                manual_split: case["cut"].as_f64().map(|x_normalized| Split {
+                    x_normalized,
+                    rotation_degrees: 0,
+                }),
+                ..PageOverride::default()
+            };
+            let record = case["classification"].as_str().map(|layout| PageRecord {
+                layout: Layout::parse(layout).unwrap(),
+                ..sample_record(1)
+            });
+            let mode = serde_json::from_value(case["layoutMode"].clone()).unwrap();
+            let expected = case["halves"].as_array().map(|halves| {
+                halves
+                    .iter()
+                    .map(|half| Half::parse(half.as_str().unwrap()).unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                output_halves(mode, &page, record.as_ref()),
+                expected.as_deref(),
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     #[test]

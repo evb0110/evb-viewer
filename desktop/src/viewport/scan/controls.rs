@@ -1483,26 +1483,6 @@ fn placement_picker(
     .into_any_element()
 }
 
-fn show_reading_order(options: &Options, pages: &[PageRecord], total: u32) -> bool {
-    let defaults = &options.page_override_defaults;
-    options.layout_mode == LayoutMode::ForceTwoPage
-        || defaults.layout_override == PageLayout::Spread
-        || defaults.manual_split.is_some()
-        || options
-            .page_overrides
-            .values()
-            .any(|page| page.layout_override == PageLayout::Spread || page.manual_split.is_some())
-        || pages.iter().any(|page| page.layout == Layout::Spread)
-        || (options.layout_mode == LayoutMode::Auto
-            && pages.len() < total as usize
-            && (defaults.layout_override == PageLayout::Auto
-                || options.page_overrides.iter().any(|(&number, page)| {
-                    number as usize > pages.len()
-                        && number <= total
-                        && page.layout_override == PageLayout::Auto
-                })))
-}
-
 struct DiagnosticGroup {
     heading: &'static str,
     rows: Vec<(&'static str, String)>,
@@ -2094,16 +2074,22 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_start_run(&mut self, pages: Option<Vec<u32>>, cx: &mut Context<Self>) {
+    /// The one way a cleanup starts. Stores the number fields first and returns whether the
+    /// cleanup was asked for; a refusal is shown in the top bar.
+    pub(super) fn scan_start_run(
+        &mut self,
+        pages: Option<Vec<u32>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.scan_commit_active_numbers(cx);
-        if self.scan_run_in_progress(cx) {
-            return;
+        if self.scan_run_in_progress(cx) || self.scan_loading(cx) {
+            return false;
         }
         let Some(shared) = self.shared().cloned() else {
-            return;
+            return false;
         };
         let Some(view) = &self.document else {
-            return;
+            return false;
         };
         let page_boxes = view.pages.as_slice().into();
         let revision = view.revision.clone();
@@ -2116,12 +2102,13 @@ impl Viewer {
             document.start_scan_run(pages.clone(), page_boxes, source, Some(&revision), cx)
         });
         if matches!(started, Err("scanCleanup.errors.alreadyRunning")) {
-            return;
+            return false;
         }
         self.record(json!({"event": "scan-run", "pages": pages,
             "refused": started.err()}));
         self.scan_set_refused(started.err());
         cx.notify();
+        true
     }
 
     pub(super) fn scan_stop_run(&mut self, serial: u64, cx: &mut Context<Self>) {
@@ -2273,7 +2260,8 @@ impl Viewer {
                     .into_any_element()
             }
             SettingsTab::Document => {
-                self.scan_document_tab(&options, &handles, &strings, theme, scale, cx)
+                let may_split = self.scan_may_split(cx);
+                self.scan_document_tab(&options, may_split, &handles, &strings, theme, scale, cx)
             }
             SettingsTab::Page => self.scan_page_tab(&options, &handles, &strings, theme, scale, cx),
         };
@@ -2496,6 +2484,7 @@ impl Viewer {
     fn scan_document_tab(
         &self,
         options: &Options,
+        may_split: bool,
         handles: &ControlsHandles,
         strings: &Strings,
         theme: &Theme,
@@ -2656,8 +2645,6 @@ impl Viewer {
             });
 
         // --- 2. Layout group ---
-        // Native detection publishes the complete batch, so progress cannot hide this row early.
-        let show_reading_order = show_reading_order(options, pages, self.scan_page_count());
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
@@ -2734,43 +2721,44 @@ impl Viewer {
                         .fit_content(),
                     )),
             )
-            .when(show_reading_order, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(s(tokens::SPACE_MD))
-                        .child(
-                            div()
-                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(t("scanCleanup.layout.readingOrder")),
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(t("scanCleanup.layout.readingOrder")),
+                    )
+                    .child(panel::control(
+                        SegmentedControl::new(
+                            "scan-doc-reading-order",
+                            t("scanCleanup.layout.readingOrder"),
+                            orders,
+                            options.reading_order,
                         )
-                        .child(panel::control(
-                            SegmentedControl::new(
-                                "scan-doc-reading-order",
-                                t("scanCleanup.layout.readingOrder"),
-                                orders,
-                                options.reading_order,
-                            )
-                            .on_change(move |order, _, cx| {
+                        .press(Press::when(
+                            may_split,
+                            move |&order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .id("scan-doc-auto-direction")
-                                .h(s(tokens::CONTROL_HEIGHT_SM))
-                                .flex_none()
-                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                .text_color(theme.muted)
-                                .children(direction),
-                        ),
-                )
-            });
+                            },
+                        )),
+                    ))
+                    .child(
+                        div()
+                            .id("scan-doc-auto-direction")
+                            .h(s(tokens::CONTROL_HEIGHT_SM))
+                            .flex_none()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .text_color(theme.muted)
+                            .children(direction),
+                    ),
+            );
 
         let skip_blank = div()
             .flex()
@@ -4185,61 +4173,6 @@ mod tests {
                 "Page overrides: 1",
             ]
         );
-    }
-
-    #[test]
-    fn reading_order_stays_visible_until_auto_pages_are_resolved() {
-        let mut options = Options::default();
-        let singles = [record(1, Layout::Single), record(2, Layout::Single)];
-        assert!(show_reading_order(&options, &[], 2));
-        assert!(show_reading_order(&options, &singles[..1], 2));
-        assert!(!show_reading_order(&options, &singles, 2));
-        assert!(show_reading_order(
-            &options,
-            &[record(1, Layout::Spread)],
-            1
-        ));
-
-        options.page_override_defaults.layout_override = PageLayout::Single;
-        assert!(!show_reading_order(&options, &singles[..1], 2));
-        options.page_overrides.insert(2, PageOverride::default());
-        assert!(show_reading_order(&options, &singles[..1], 2));
-        assert!(!show_reading_order(&options, &singles, 2));
-    }
-
-    #[test]
-    fn reading_order_shows_when_settings_cut_a_page() {
-        let mut options = Options {
-            layout_mode: LayoutMode::ForceTwoPage,
-            ..Options::default()
-        };
-        assert!(show_reading_order(&options, &[], 1));
-
-        options.layout_mode = LayoutMode::ForceSingle;
-        assert!(!show_reading_order(&options, &[], 1));
-        options.page_override_defaults.layout_override = PageLayout::Spread;
-        assert!(show_reading_order(&options, &[], 1));
-
-        options.page_override_defaults.layout_override = PageLayout::Auto;
-        options.page_overrides.insert(
-            1,
-            PageOverride {
-                layout_override: PageLayout::Spread,
-                ..PageOverride::default()
-            },
-        );
-        assert!(show_reading_order(&options, &[], 1));
-        options.page_overrides.insert(
-            1,
-            PageOverride {
-                manual_split: Some(Split {
-                    x_normalized: 0.5,
-                    rotation_degrees: 0,
-                }),
-                ..PageOverride::default()
-            },
-        );
-        assert!(show_reading_order(&options, &[], 1));
     }
 
     #[test]
