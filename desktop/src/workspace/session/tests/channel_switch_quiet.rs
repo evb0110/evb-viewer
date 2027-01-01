@@ -319,12 +319,21 @@ fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::Te
             (viewer.shared().unwrap().clone()).update(cx, |doc, _| doc.protected = on);
         }),
         ("a conversation", |viewer, on, cx| {
-            use crate::assistant::{chat, providers::Driver, runtime::Assistant};
+            use crate::assistant::{chat, providers::Driver, runtime};
+            let window = workspaces(cx)[0];
+            let tab = window
+                .read(cx)
+                .unwrap()
+                .owned_tabs()
+                .next()
+                .unwrap()
+                .0
+                .clone();
             let key = chat::Key {
                 instance: "codex".into(),
-                owner: chat::DocumentTab::of("tab".into(), viewer, cx),
+                owner: chat::DocumentTab::of(tab, viewer, cx),
             };
-            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let chats = runtime::chats(cx).unwrap();
             let chat = chats.open_for_test(&key, Driver::Codex);
             chat.messages.clear();
             if on {
