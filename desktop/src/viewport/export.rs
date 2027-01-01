@@ -2491,20 +2491,18 @@ mod tests {
     #[gpui::test]
     fn an_image_export_keeps_its_toast_and_a_picker_shows_none(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("image-toast", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
-                viewer.controls.set_picker(true);
-                assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
-                viewer.controls.set_picker(false);
-                viewer.export.running =
-                    Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
-                assert_eq!(
-                    viewer.collect_toasts("t", &cx.entity(), cx).len(),
-                    quiet + 1
-                );
-                assert!(viewer.conversion_dialog(cx).is_none());
-            })
+        view.update(cx, |viewer, cx| {
+            let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
+            viewer.controls.set_picker(true);
+            assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
+            viewer.controls.set_picker(false);
+            viewer.export.running =
+                Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
+            assert_eq!(
+                viewer.collect_toasts("t", &cx.entity(), cx).len(),
+                quiet + 1
+            );
+            assert!(viewer.conversion_dialog(cx).is_none());
         });
         let _ = fs::remove_dir_all(dir);
     }
