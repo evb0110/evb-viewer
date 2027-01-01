@@ -1608,6 +1608,7 @@ export default {
         split: 'Dividir',
         splitSummary: '{count} de {total} páginas serão divididas em duas.',
         splitNone: 'Não foram encontradas páginas duplas. Para dividir páginas mesmo assim, escolha-as acima.',
+        splitScan: 'Páginas digitalizadas irregulares?',
         missingCombined: 'Não é possível mostrar um campo ou marca na página {page}. Escolha outras páginas.',
         firstPageSingle: 'Manter a primeira página individual',
         composedNote:

@@ -333,7 +333,7 @@ pub(super) struct TaskLabelWidths {
     pub(super) language: usize,
     pub(super) scale_bits: u32,
     pub(super) scale_factor_bits: u32,
-    pub(super) widths: [f32; 2],
+    pub(super) widths: [f32; 3],
 }
 
 #[derive(Default)]
@@ -2505,6 +2505,44 @@ impl Viewer {
             } else {
                 ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
             }),
+            window,
+            cx,
+        );
+        self.controls.menu_trigger = Some(trigger);
+    }
+
+    /// The toolbar's Pages button: the Pages section of the application menu, under the button.
+    fn open_app_menu_section(
+        &mut self,
+        key: &'static str,
+        trigger: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = text(cx, key);
+        let section = self
+            .app_menu_entries(window, cx)
+            .into_iter()
+            .find_map(|entry| match entry {
+                ui::MenuEntry::Submenu {
+                    label: name,
+                    entries,
+                    ..
+                } if name.as_ref() == label.as_str() => Some(entries),
+                _ => None,
+            });
+        let Some(entries) = section else {
+            return;
+        };
+        let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
+            None => ui::MenuAnchor::Point(window.mouse_position()),
+        };
+        self.open_menu(
+            label,
+            entries,
+            anchor,
+            ui::menu::MenuLayout::Toolbar(ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH),
             window,
             cx,
         );

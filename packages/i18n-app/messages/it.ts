@@ -1608,6 +1608,7 @@ export default {
         split: 'Dividi',
         splitSummary: '{count} pagine su {total} saranno divise in due.',
         splitNone: 'Nessuna pagina doppia trovata. Per dividere comunque delle pagine, sceglile sopra.',
+        splitScan: 'Pagine scansionate irregolari?',
         missingCombined: 'Impossibile mostrare un campo o un segno a pagina {page}. Scegli altre pagine.',
         firstPageSingle: 'Lascia sola la prima pagina',
         composedNote:
