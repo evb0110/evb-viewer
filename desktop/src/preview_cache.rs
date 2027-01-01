@@ -30,9 +30,10 @@ pub(crate) const PREVIEW_WIDTH_PX: u32 = 128;
 pub(crate) const MAX_IN_MEMORY_BYTES: usize = 16 << 20;
 /// Idle wait after the last user input before background full-book warming begins.
 pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
-/// Leave a burst of turns or zooms alone. Only the first screen of the
-/// closed page list can start this early, one decode at a time.
-pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_millis(450);
+/// Leave a burst of turns or zooms alone, also one with a page every 900 ms: a decode in the
+/// pause makes the next turn wait for it. Only the first screen of the closed page list can
+/// start this early, one decode at a time.
+pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_secs(1);
 /// Gentle pacing between consecutive idle preview renders.
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
