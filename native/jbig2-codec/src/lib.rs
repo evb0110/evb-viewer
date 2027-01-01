@@ -12,6 +12,7 @@
 
 mod arith;
 mod generic;
+pub mod mmr;
 mod segments;
 
 use std::{error::Error, fmt};
