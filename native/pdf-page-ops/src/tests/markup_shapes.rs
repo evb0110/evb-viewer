@@ -8,6 +8,34 @@ fn assert_quad_points_approximately(actual: &[f64], expected: &[f64]) {
     }
 }
 
+fn highlight_hint() -> MarkupSubtypeHint {
+    MarkupSubtypeHint {
+        create_only: false,
+        written_name: Default::default(),
+        recovery_data: None,
+        subtype: "Highlight".to_string(),
+        page_index: 0,
+        marker_rect: MarkerRect {
+            left: 0.1,
+            top: 0.5,
+            width: 0.4,
+            height: 0.3,
+        },
+        markup_geometry: None,
+        app_annotation_id: None,
+        annotation_id: None,
+        color: None,
+        author: None,
+        created_at: None,
+        modified_at: None,
+        contents: None,
+        id: None,
+        page_markup_index: None,
+        source: None,
+        opacity: None,
+    }
+}
+
 #[test]
 fn appends_markup_subtype_rewrite_as_incremental_revision() {
     let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
@@ -22,50 +50,18 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
         &input_path,
         &output_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
-            shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
-                    create_only: false,
-                    written_name: Default::default(),
-                    recovery_data: None,
                     subtype: "Squiggly".to_string(),
-                    page_index: 0,
-                    marker_rect: MarkerRect {
-                        left: 0.1,
-                        top: 0.5,
-                        width: 0.4,
-                        height: 0.3,
-                    },
-                    markup_geometry: None,
-                    app_annotation_id: None,
                     annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
                     color: Some("#00ff00".to_string()),
                     opacity: Some(0.45),
-                    author: None,
-                    created_at: None,
-                    modified_at: None,
-                    contents: None,
-                    id: None,
                     page_markup_index: Some(0),
                     source: Some("editor-live".to_string()),
+                    ..highlight_hint()
                 }],
             }),
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -117,29 +113,13 @@ fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
-                subtype: "Highlight".to_string(),
-                page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.5,
-                    width: 0.4,
-                    height: 0.3,
-                },
-                markup_geometry: None,
-                app_annotation_id: None,
                 annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
                 color: Some("#00ff00".to_string()),
-                author: None,
-                created_at: None,
-                modified_at: None,
                 contents: Some("updated contents".to_string()),
                 id: Some("markup-preserve".to_string()),
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
-                opacity: None,
+                ..highlight_hint()
             }],
         },
         "D:20260831130000Z",
@@ -167,29 +147,12 @@ fn resolves_a_legacy_markup_prefix_without_rewriting_it() {
     let page_view = resolve_page_view(&document, page_id).unwrap();
     let candidate = create_markup_candidate(&document, page_view, 0, markup_id, 0).unwrap();
     let hint = MarkupSubtypeHint {
-        create_only: false,
-        written_name: Default::default(),
-        recovery_data: None,
         subtype: "Underline".to_string(),
-        page_index: 0,
-        marker_rect: MarkerRect {
-            left: 0.1,
-            top: 0.5,
-            width: 0.4,
-            height: 0.3,
-        },
-        markup_geometry: None,
-        app_annotation_id: None,
-        annotation_id: None,
         color: Some("#00ff00".to_string()),
-        author: None,
-        created_at: None,
-        modified_at: None,
-        contents: None,
         id: Some("legacy-markup".to_string()),
         page_markup_index: Some(0),
         source: Some("editor".to_string()),
-        opacity: None,
+        ..highlight_hint()
     };
     let mut states = vec![MarkupHintState {
         annotation_ref: None,
@@ -233,24 +196,14 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
-                    create_only: false,
-                    written_name: Default::default(),
-                    recovery_data: None,
                     subtype: subtype.to_string(),
-                    page_index: 0,
                     marker_rect,
                     markup_geometry: Some(vec![marker_rect]),
-                    app_annotation_id: None,
                     annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
-                    color: None,
-                    opacity: None,
-                    author: None,
-                    created_at: None,
-                    modified_at: None,
                     contents: Some("long ".repeat(60_000)),
-                    id: None,
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),
+                    ..highlight_hint()
                 }],
             },
             "D:20260831130000Z",
@@ -689,11 +642,7 @@ fn creates_new_text_markup_annotations_with_quad_geometry() {
     ]
     .into_iter()
     .map(|(subtype, id, color)| MarkupSubtypeHint {
-        create_only: false,
-        written_name: Default::default(),
-        recovery_data: None,
         subtype: subtype.to_string(),
-        page_index: 0,
         marker_rect,
         markup_geometry: Some(if subtype == "Underline" {
             vec![
@@ -708,17 +657,10 @@ fn creates_new_text_markup_annotations_with_quad_geometry() {
         } else {
             vec![marker_rect]
         }),
-        annotation_id: None,
-        app_annotation_id: None,
         color: Some(color.to_string()),
-        author: None,
-        created_at: None,
-        modified_at: None,
-        contents: None,
         id: Some(id.to_string()),
-        page_markup_index: None,
         source: Some("editor".to_string()),
-        opacity: None,
+        ..highlight_hint()
     })
     .collect();
 
@@ -793,29 +735,17 @@ fn recreates_markup_after_deleted_pdf_ref_in_the_same_revision() {
 
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
-            subtype: "Highlight".to_string(),
-            page_index: 0,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
                 width: 0.3,
                 height: 0.1,
             },
-            markup_geometry: None,
             app_annotation_id: Some("annotation-1".to_string()),
-            annotation_id: None,
             color: Some("#ff0000".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some(format_pdf_object_ref(markup_id)),
-            page_markup_index: None,
             source: Some("editor".to_string()),
-            opacity: None,
+            ..highlight_hint()
         }],
     };
     apply_markup_mutations(&mut incremental, &mutation, "D:20260829120500+04'00'")
@@ -841,29 +771,17 @@ fn emits_exact_identity_binding_for_new_native_markup() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
-            subtype: "Highlight".to_string(),
-            page_index: 0,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
                 width: 0.3,
                 height: 0.1,
             },
-            markup_geometry: None,
             app_annotation_id: Some("app-annotation-1".to_string()),
-            annotation_id: None,
             color: Some("#ff0000".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some("new-highlight".to_string()),
-            page_markup_index: None,
             source: Some("editor".to_string()),
-            opacity: None,
+            ..highlight_hint()
         }],
     };
     let mut bindings = Vec::new();
@@ -905,29 +823,16 @@ fn rejects_new_native_markup_without_a_canonical_identity_binding() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
-            subtype: "Highlight".to_string(),
-            page_index: 0,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
                 width: 0.3,
                 height: 0.1,
             },
-            markup_geometry: None,
-            app_annotation_id: None,
-            annotation_id: None,
             color: Some("#ff0000".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some("new-highlight".to_string()),
-            page_markup_index: None,
             source: Some("editor".to_string()),
-            opacity: None,
+            ..highlight_hint()
         }],
     };
     let error = apply_markup_mutations_with_bindings(
@@ -1018,24 +923,13 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
             ]
             .into_iter()
             .map(|(subtype, id, color)| MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
                 subtype: subtype.to_string(),
-                page_index: 0,
                 marker_rect,
                 markup_geometry: Some(vec![marker_rect]),
-                app_annotation_id: None,
-                annotation_id: None,
                 color: Some(color.to_string()),
-                author: None,
-                created_at: None,
-                modified_at: None,
-                contents: None,
                 id: Some(id.to_string()),
-                page_markup_index: None,
                 source: Some("editor".to_string()),
-                opacity: None,
+                ..highlight_hint()
             })
             .collect(),
         }),
@@ -1117,50 +1011,16 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
-            shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
-                    create_only: false,
-                    written_name: Default::default(),
-                    recovery_data: None,
-                    subtype: "Highlight".to_string(),
-                    page_index: 0,
-                    marker_rect: MarkerRect {
-                        left: 0.1,
-                        top: 0.5,
-                        width: 0.4,
-                        height: 0.3,
-                    },
-                    markup_geometry: None,
-                    app_annotation_id: None,
                     annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
                     color: Some("#ff0000".to_string()),
-                    author: None,
-                    created_at: None,
-                    modified_at: None,
-                    contents: None,
-                    id: None,
                     page_markup_index: Some(0),
                     source: Some("pdf".to_string()),
-                    opacity: None,
+                    ..highlight_hint()
                 }],
             }),
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -1205,24 +1065,13 @@ fn appends_existing_markup_geometry_for_all_text_markup_subtypes() {
             &NativeMutationsFile {
                 markup: Some(MarkupMutation {
                     hints: vec![MarkupSubtypeHint {
-                        create_only: false,
-                        written_name: Default::default(),
-                        recovery_data: None,
                         subtype: subtype.to_string(),
-                        page_index: 0,
                         marker_rect,
                         markup_geometry: Some(vec![marker_rect]),
-                        app_annotation_id: None,
                         annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
-                        color: None,
-                        opacity: None,
-                        author: None,
-                        created_at: None,
-                        modified_at: None,
-                        contents: None,
-                        id: None,
                         page_markup_index: Some(0),
                         source: Some("editor".to_string()),
+                        ..highlight_hint()
                     }],
                 }),
                 ..NativeMutationsFile::default()
@@ -1261,29 +1110,11 @@ fn opacity_only_markup_rewrite_updates_a_foreign_appearance() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
-                subtype: "Highlight".to_string(),
-                page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.5,
-                    width: 0.4,
-                    height: 0.3,
-                },
-                markup_geometry: None,
-                app_annotation_id: None,
                 annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
-                color: None,
                 opacity: Some(0.45),
-                author: None,
-                created_at: None,
-                modified_at: None,
-                contents: None,
-                id: None,
                 page_markup_index: Some(0),
                 source: Some("pdf".to_string()),
+                ..highlight_hint()
             }],
         },
         "D:20260831123456Z",
@@ -1315,29 +1146,13 @@ fn recreates_managed_markup_after_an_incremental_delete_retired_its_object() {
     let managed_highlight = |app_annotation_id: &str| NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
-                subtype: "Highlight".to_string(),
-                page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.5,
-                    width: 0.4,
-                    height: 0.3,
-                },
-                markup_geometry: None,
                 app_annotation_id: Some(app_annotation_id.to_string()),
-                annotation_id: None,
                 color: Some("#ffd400".to_string()),
-                author: None,
-                created_at: None,
-                modified_at: None,
                 contents: Some(String::new()),
                 id: Some("9R".to_string()),
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
-                opacity: None,
+                ..highlight_hint()
             }],
         }),
         ..NativeMutationsFile::default()
@@ -1428,29 +1243,11 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
     NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
-                subtype: "Highlight".to_string(),
-                page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.5,
-                    width: 0.4,
-                    height: 0.3,
-                },
-                markup_geometry: None,
-                app_annotation_id: None,
                 annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
-                color: None,
-                author: None,
-                created_at: None,
-                modified_at: None,
                 contents: Some("edited imported markup note".to_string()),
-                id: None,
                 page_markup_index: Some(0),
                 source: Some("pdf".to_string()),
-                opacity: None,
+                ..highlight_hint()
             }],
         }),
         ..NativeMutationsFile::default()
@@ -1626,29 +1423,12 @@ fn rewrites_high_index_markup_by_page_hint_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
             subtype: "Underline".to_string(),
             page_index: 999_999,
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.5,
-                width: 0.4,
-                height: 0.3,
-            },
-            markup_geometry: None,
-            app_annotation_id: None,
-            annotation_id: None,
             color: Some("#336699".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some("high-index-page-hint".to_string()),
             page_markup_index: Some(0),
-            source: None,
-            opacity: None,
+            ..highlight_hint()
         }],
     };
 
@@ -1684,29 +1464,13 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
             subtype: "Squiggly".to_string(),
-            page_index: 0,
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.5,
-                width: 0.4,
-                height: 0.3,
-            },
-            markup_geometry: None,
-            app_annotation_id: None,
             annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
             color: Some("#00ff00".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some("stale-markup-page-hint".to_string()),
             page_markup_index: Some(0),
             source: Some("editor-live".to_string()),
-            opacity: None,
+            ..highlight_hint()
         }],
     };
 
@@ -1770,29 +1534,13 @@ fn recolours_a_highlight_whose_page_reference_names_another_page() {
         let mut incremental = IncrementalDocument::from_document(document, 0, None);
         let mutation = MarkupMutation {
             hints: vec![MarkupSubtypeHint {
-                create_only: false,
-                written_name: Default::default(),
-                recovery_data: None,
-                subtype: "Highlight".to_string(),
                 page_index: 1,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.5,
-                    width: 0.4,
-                    height: 0.3,
-                },
-                markup_geometry: None,
-                app_annotation_id: None,
                 annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
                 color: Some("#00ff00".to_string()),
-                author: None,
-                created_at: None,
-                modified_at: None,
-                contents: None,
                 id: Some("wrong-page-reference".to_string()),
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
-                opacity: None,
+                ..highlight_hint()
             }],
         };
 
@@ -1826,19 +1574,6 @@ fn appends_managed_shape_as_incremental_revision() {
         &input_path,
         &output_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -1846,10 +1581,7 @@ fn appends_managed_shape_as_incremental_revision() {
                 deleted_annotation_ids: Vec::new(),
                 deleted_stable_keys: Vec::new(),
             }),
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -1897,19 +1629,6 @@ fn appends_ink_with_a_preview_compatible_normal_appearance() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -1917,10 +1636,7 @@ fn appends_ink_with_a_preview_compatible_normal_appearance() {
                 deleted_annotation_ids: Vec::new(),
                 deleted_stable_keys: Vec::new(),
             }),
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -2012,29 +1728,16 @@ fn validates_required_shape_color() {
 
 fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
-        create_only: false,
-        written_name: Default::default(),
-        recovery_data: None,
-        subtype: "Highlight".to_string(),
-        page_index: 0,
         marker_rect: MarkerRect {
             left: 0.0,
             top: 0.0,
             width: 1.0,
             height: 1.0,
         },
-        markup_geometry: None,
-        app_annotation_id: None,
-        annotation_id: None,
         color: Some("#ffff00".to_string()),
-        author: None,
-        created_at: None,
-        modified_at: None,
-        contents: None,
         id: Some(format!("hint-{index}")),
         page_markup_index: Some(index as u32),
-        source: None,
-        opacity: None,
+        ..highlight_hint()
     }
 }
 
@@ -2259,24 +1962,12 @@ fn spatial_markup_assignment_preserves_best_geometry_matches() {
         .copied()
         .enumerate()
         .map(|(index, marker_rect)| MarkupSubtypeHint {
-            create_only: false,
-            written_name: Default::default(),
-            recovery_data: None,
             subtype: if index == 0 { "Underline" } else { "StrikeOut" }.to_string(),
-            page_index: 0,
             marker_rect,
-            markup_geometry: None,
-            app_annotation_id: None,
-            annotation_id: None,
             color: Some("#336699".to_string()),
-            author: None,
-            created_at: None,
-            modified_at: None,
-            contents: None,
             id: Some(format!("spatial-{index}")),
             page_markup_index: Some(index as u32),
-            source: None,
-            opacity: None,
+            ..highlight_hint()
         })
         .collect::<Vec<_>>();
     let hint_states = dedupe_markup_subtype_hints(&hints).expect("dedupe hints");
@@ -2320,19 +2011,6 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -2343,10 +2021,7 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
                 deleted_annotation_ids: Vec::new(),
                 deleted_stable_keys: Vec::new(),
             }),
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -2359,19 +2034,6 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
-            page_labels: None,
-            bookmarks: None,
-            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -2379,10 +2041,7 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
                 deleted_annotation_ids: Vec::new(),
                 deleted_stable_keys: vec!["evb-shape:delete".to_string()],
             }),
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123500+03'00'",
     )
