@@ -1,10 +1,12 @@
 //! A track in window coordinates and a position in content coordinates.
 //! Keep the latter in f64 even when one pixel of travel spans thousands of rows.
 use gpui::{
-    Along, App, Axis, Bounds, DispatchPhase, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window, canvas, fill,
-    point, px, size,
+    Along, App, Axis, Bounds, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
+    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, canvas, fill, point, px,
+    size,
 };
+use gpui_base::ScrollbarHandle;
 use gpui_component::{ActiveTheme as _, Theme};
 
 const WIDTH: f32 = 14.;
@@ -165,18 +167,74 @@ impl Scrollbar {
     }
 }
 
-/// A sibling after a tracked scrollport. It takes no layout space and only
-/// occludes the track while there is something to scroll.
+/// For an ordinary column without an external scroll position.
+#[derive(IntoElement)]
+pub struct ScrollArea(Stateful<Div>, Axis);
+
+pub fn scroll_y(body: Stateful<Div>) -> ScrollArea {
+    ScrollArea(body, Axis::Vertical)
+}
+
+pub fn scroll_x(body: Stateful<Div>) -> ScrollArea {
+    ScrollArea(body, Axis::Horizontal)
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = gpui::Element::id(&self.0).unwrap();
+        let scroll = window.use_keyed_state((id, "scroll"), cx, |_, _| ScrollHandle::new());
+        let handle = scroll.read(cx);
+        match self.1 {
+            Axis::Vertical => scroll_area(self.0, handle),
+            Axis::Horizontal => self
+                .0
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(handle)
+                .child(gpui_base::ScrollableMask::vertical_wheel(handle))
+                .child(overlay(handle, Axis::Horizontal)),
+        }
+    }
+}
+
+/// Bind the finished column so the overlay comes after all indexed rows.
+pub fn scroll_area(body: Stateful<Div>, handle: &ScrollHandle) -> Stateful<Div> {
+    body.overflow_y_scroll()
+        .track_scroll(handle)
+        .child(list_bar(handle))
+}
+
+/// Virtual lists already own their scrollport. Mount the overlay after the list.
 #[track_caller]
-pub fn overlay(handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
+pub fn list_bar<H: ScrollbarHandle + Clone>(handle: &H) -> impl IntoElement + use<H> {
+    overlay(handle, Axis::Vertical)
+}
+
+// ListState freezes its estimated total height for a drag, until release or unmount.
+struct Drag<H: ScrollbarHandle>(H, Grip);
+impl<H: ScrollbarHandle> Drop for Drag<H> {
+    fn drop(&mut self) {
+        self.0.end_drag();
+    }
+}
+
+#[track_caller]
+pub(super) fn overlay<H: ScrollbarHandle + Clone>(
+    handle: &H,
+    axis: Axis,
+) -> impl IntoElement + use<H> {
     let id = gpui::ElementId::CodeLocation(*std::panic::Location::caller());
     let handle = handle.clone();
     canvas(
         move |_, window, _| {
-            let bar = Scrollbar::vertical(
-                handle.bounds(),
-                handle.max_offset().y.into(),
-                -f64::from(handle.offset().y),
+            let area = handle.viewport_bounds();
+            let range = (handle.content_size() - area.size).along(axis);
+            let bar = Scrollbar::new(
+                axis,
+                area,
+                range.into(),
+                -f64::from(handle.offset().along(axis)),
+                false,
             )?;
             let hit = window.insert_hitbox(bar.track, HitboxBehavior::BlockMouseExceptScroll);
             Some((bar, hit, handle))
@@ -185,19 +243,24 @@ pub fn overlay(handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
             let Some((bar, hit, handle)) = state else {
                 return;
             };
-            let grip = window.use_keyed_state(id, cx, |_, _| std::cell::Cell::new(None));
-            bar.paint(grip.read(cx).get().is_some(), window, cx);
-            let set = move |to: f64| handle.set_offset(point(handle.offset().x, px(-to as f32)));
+            let grip =
+                window.use_keyed_state(id, cx, |_, _| std::cell::RefCell::new(None::<Drag<H>>));
+            bar.paint(grip.read(cx).borrow().is_some(), window, cx);
+            let set = move |h: &H, to: f64| {
+                h.set_offset(h.offset().apply_along(axis, |_| px(-to as f32)))
+            };
             let down = grip.clone();
-            let page = set.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && hit.is_hovered(window)
                 {
                     match bar.press(event.position) {
-                        Press::Thumb(at) => down.read(cx).set(Some(at)),
-                        Press::Page(to) => page(to),
+                        Press::Thumb(at) => {
+                            handle.start_drag();
+                            down.read(cx).replace(Some(Drag(handle.clone(), at)));
+                        }
+                        Press::Page(to) => set(&handle, to),
                     }
                     cx.stop_propagation();
                     window.refresh();
@@ -205,22 +268,24 @@ pub fn overlay(handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
             });
             let held = grip.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && let Some(at) = held.read(cx).get()
-                {
-                    if event.dragging() {
-                        set(bar.drag(event.position, at));
-                    } else {
-                        held.read(cx).set(None);
-                    }
-                    window.refresh();
+                if phase != DispatchPhase::Capture {
+                    return;
                 }
+                let mut held = held.read(cx).borrow_mut();
+                let Some(drag) = held.as_ref() else { return };
+                if event.dragging() {
+                    set(&drag.0, bar.drag(event.position, drag.1));
+                } else {
+                    held.take();
+                }
+                window.refresh();
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && event.button == MouseButton::Left
                     && grip.read(cx).take().is_some()
                 {
+                    cx.stop_propagation();
                     window.refresh();
                 }
             });

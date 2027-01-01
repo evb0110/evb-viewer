@@ -562,6 +562,7 @@ pub(super) struct Sidebar {
     pub outline: super::bookmarks::Outline,
     /// The attached files of a revision, read when their tab is shown.
     pub attachments: super::export::attachments::Listed,
+    pub attachments_scroll: gpui::UniformListScrollHandle,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
     /// Where the Number Pages fields are scrolled to in a low window.
@@ -590,6 +591,7 @@ impl Sidebar {
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
             attachments: Default::default(),
+            attachments_scroll: gpui::UniformListScrollHandle::new(),
             numbering_open: false,
             numbering_scroll: Default::default(),
             numbering: None,
@@ -3201,23 +3203,17 @@ impl Viewer {
                 })
                 .when_some(inline_form, |d, form| {
                     d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .child(
-                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
-                                    .debug_selector(|| "sidebar-number-pages-body".into())
-                                    .pt(crate::ui::focus_ring_bleed(scale))
-                                    .track_scroll(&scroll)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-number-pages-form".into())
-                                            .child(form),
-                                    ),
-                            )
-                            .child(ui::scrollbar::overlay(&scroll)),
+                        div().relative().flex().flex_col().min_h_0().child(
+                            crate::ui::focus_ring_column("sidebar-number-pages-body", scale)
+                                .debug_selector(|| "sidebar-number-pages-body".into())
+                                .pt(crate::ui::focus_ring_bleed(scale))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "sidebar-number-pages-form".into())
+                                        .child(form),
+                                )
+                                .map(|body| ui::scroll_area(body, &scroll)),
+                        ),
                     )
                 })
                 .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
@@ -3472,8 +3468,8 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .child(panel_body),
+                        .child(panel_body)
+                        .map(ui::scroll_y),
                 )
                 // A dialog of the half in use holds its sidebar too.
                 .when(modal, |shell| {

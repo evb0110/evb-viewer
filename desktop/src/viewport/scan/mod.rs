@@ -1194,8 +1194,8 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .child(body);
+            .child(body)
+            .map(ui::scroll_y);
         Some(
             div()
                 .relative()

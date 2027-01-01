@@ -35,7 +35,6 @@ use gpui::{
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*, px, relative, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
@@ -1121,28 +1120,27 @@ impl Viewer {
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
-            // The bar sits beside the scroll area: as its child it would scroll away.
-            let area = div()
+            div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
                 .size_full()
                 .flex()
                 .items_start()
                 .justify_center()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .child(shell.h_auto().flex_none());
-            ui::vertical_scrollbar(div().relative().size_full().child(area), &scroll)
+                .child(shell.h_auto().flex_none())
+                .map(|body| ui::scroll_area(body, &scroll))
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
             // its auto margins and pin the page to the left edge.
             div()
+                .id("start-scroll")
                 .flex()
+                .items_start()
                 .justify_center()
-                .w_full()
-                .child(shell.h_auto())
-                .overflow_y_scrollbar()
+                .size_full()
+                .child(shell.h_auto().flex_none())
+                .map(crate::ui::scroll_y)
                 .into_any_element()
         } else {
             shell.into_any_element()
@@ -1543,7 +1541,7 @@ impl Viewer {
                                 .child(back(self.about_back_name(from, cx))),
                         ),
                 )
-                .overflow_y_scrollbar()
+                .map(crate::ui::scroll_y)
                 .into_any_element();
             return self.start_shell(StartRailSection::Settings, main, window, cx);
         }
@@ -2655,9 +2653,7 @@ impl Viewer {
         let mut bands = if page_scrolls {
             div().id("settings-grid").flex().flex_col().flex_none()
         } else {
-            ui::focus_ring_scroll_y("settings-grid", scale)
-                .flex_1()
-                .track_scroll(&page.scroll)
+            ui::focus_ring_column("settings-grid", scale).flex_1()
         }
         .debug_selector(|| "settings-grid".into());
 
@@ -2707,14 +2703,7 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
-                    // The bar sits beside the scroll area: as its child it would scroll away. The
-                    // frame takes over the bleed, so the bar keeps the area's right edge.
-                    let bleed = ui::focus_ring_bleed(scale);
-                    let frame = div().relative().flex().flex_col().flex_1().min_h_0();
-                    main.child(ui::vertical_scrollbar(
-                        frame.mx(-bleed).child(bands.mx_0()),
-                        &page.scroll,
-                    ))
+                    main.child(ui::scroll_area(bands, &page.scroll))
                 }
             })
             .into_any_element();
@@ -3138,12 +3127,11 @@ mod tests {
             let bounds = cx.debug_bounds(area).unwrap();
             let end = scroll.max_offset().y;
             assert!(end > px(100.), "{area}: {end:?}");
-            let shown = f32::from(bounds.size.height);
-            // The library's thumb is never shorter than 48 px.
-            let free = shown - (shown * shown / (shown + f32::from(end))).max(48.0);
-            // Inside the thumb, whether or not the area bleeds out for a focus ring.
-            let x = bounds.right() - px(9.);
-            let at = |share: f32| gpui::point(x, bounds.top() + px(12.0 + free * share));
+            let thumb = ui::Scrollbar::vertical(bounds, end.into(), 0.)
+                .unwrap()
+                .thumb();
+            let travel = bounds.size.height - thumb.size.height;
+            let at = |share: f32| thumb.center() + gpui::point(px(0.), travel * share);
             cx.simulate_mouse_move(at(0.0), None::<gpui::MouseButton>, none);
             cx.simulate_mouse_down(at(0.0), gpui::MouseButton::Left, none);
             for share in [0.05, 0.25, 0.5, 0.75, 1.0, 0.6, 0.3, 0.0, 0.4] {

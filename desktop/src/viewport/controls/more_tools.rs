@@ -1485,8 +1485,6 @@ impl Viewer {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&sheet.list_scroll)
             .pt(if in_section && !compact {
                 px(tokens::SPACE_3XL * scale).max(ui::focus_ring_bleed(scale))
             } else {
@@ -1621,16 +1619,7 @@ impl Viewer {
         }
 
         // The summary sits above the scrolling rows, which keep their own indices.
-        let list = ui::vertical_scrollbar(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(list),
-            &sheet.list_scroll,
-        );
+        let list = ui::scroll_area(list, &sheet.list_scroll);
         overlay(modal.child(body.children(summary).child(list)))
     }
 }
