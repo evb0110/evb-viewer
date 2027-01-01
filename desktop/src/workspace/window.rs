@@ -2899,8 +2899,6 @@ impl WorkspaceWindow {
         let mut items = session::finished::items(cx);
         if let Some(item) = crate::application::update::update_notice(window, cx)
             && session::front(cx).is_some_and(|front| front.window_id() == self.window)
-            && !self.has_dialog(window, cx)
-            && field::focused_edit_state(window, cx).is_none()
         {
             items.push(item);
         }
