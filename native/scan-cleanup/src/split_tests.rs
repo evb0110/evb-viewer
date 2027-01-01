@@ -1,15 +1,5 @@
 use super::*;
 
-fn measured_fold_edges(split: &SplitResult) -> (f64, f64) {
-    match split.diagnostics.fold_band {
-        FoldBand::Measured {
-            left_x_px,
-            right_x_px,
-        } => (left_x_px, right_x_px),
-        other => panic!("expected a measured fold band, got {other:?}"),
-    }
-}
-
 fn add_text_lines(gray: &mut GrayImage, x1: usize, x2: usize) {
     for y in (28..gray.height().saturating_sub(28)).step_by(18) {
         for x in x1..x2 {
@@ -91,7 +81,7 @@ fn repairs_a_cut_in_a_narrow_clear_gutter_at_150_dpi() {
             dpi: 150.0,
             x_height_px: Some(11.0),
         });
-        let cut = support.certify(55.0, (55.0, 55.0), (30.0, 65.0), 55.0);
+        let cut = support.certify(55.0, (30.0, 65.0), 55.0);
         assert_eq!(
             cut.map(|cut| (cut.x, cut.certification)),
             expected_cut.map(|x| (x, CutterCertification::Repaired)),
@@ -529,22 +519,8 @@ fn soft_shadow_gutter_counts_without_a_crisp_fold_line() {
         result.diagnostics.soft_gutter_coverage >= 0.75,
         "{result:?}"
     );
-    // The cut runs along the shadow's right edge, so the fold sits between
-    // Measuring the shadow leaves the cut itself where it was; only the
-    // left leaf pulls back into the fold.
     let cutter = result.cutter_x.unwrap();
     assert!((cutter - 330.0).abs() <= 8.0);
-    let (gutter_left, gutter_right) = measured_fold_edges(&result);
-    assert!(gutter_left < cutter, "{gutter_left}..{cutter}");
-    assert!(
-        cutter - gutter_left <= 660.0 * MAX_GUTTER_BAND_FRACTION,
-        "{gutter_left}..{cutter}"
-    );
-    assert!(gutter_right > cutter, "{cutter}..{gutter_right}");
-    assert!(
-        gutter_right - cutter <= 660.0 * MAX_GUTTER_BAND_FRACTION,
-        "{cutter}..{gutter_right}"
-    );
 }
 
 #[test]
@@ -945,7 +921,7 @@ fn add_fold_crossing_text_with_value(gray: &mut GrayImage, center: usize, value:
 }
 
 #[test]
-fn spread_leaves_exclude_the_fold_shadow_and_a_shadowless_cut_stays_adjacent() {
+fn both_leaves_meet_at_the_cut_in_a_shadowed_fold() {
     let mut gray = GrayImage::new(1200, 800, 245);
     add_text_lines(&mut gray, 60, 560);
     add_text_lines(&mut gray, 640, 1140);
@@ -954,109 +930,18 @@ fn spread_leaves_exclude_the_fold_shadow_and_a_shadowless_cut_stays_adjacent() {
             gray.set(x, y, 150);
         }
     }
-    let banded = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-    assert_eq!(banded.classification, LayoutClassification::TwoPageSpread);
-    let (gutter_left, gutter_right) = measured_fold_edges(&banded);
-    let cutter = banded.cutter_x.expect("a spread cuts somewhere");
-    // The cut still lands in the fold, and the left leaf pulls back to the
-    // near edge of it.
-    assert!((590.0..=610.0).contains(&cutter), "{cutter}");
-    assert!(gutter_left <= 592.0, "{gutter_left}");
-    assert!(gutter_right >= 608.0, "{gutter_right}");
-    assert_eq!(banded.pages[0].points[1].x, gutter_left);
-    assert_eq!(banded.pages[1].points[0].x, gutter_right);
-
-    let plain = split_at(
-        1200,
-        800,
-        600.0,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
-        LayoutClassification::TwoPageSpread,
-        0.9,
-        SplitDiagnostics::default(),
-    );
-    assert_eq!(plain.pages[0].points[1].x, 600.0);
-    assert_eq!(plain.pages[1].points[0].x, 600.0);
-}
-
-#[test]
-fn a_carried_cutter_trims_the_same_shadow_without_moving_the_leaf_it_anchors() {
-    let mut gray = GrayImage::new(1200, 800, 245);
-    add_text_lines(&mut gray, 60, 560);
-    add_text_lines(&mut gray, 640, 1140);
-    for y in 0..800 {
-        for x in 590..=610 {
-            gray.set(x, y, 150);
-        }
-    }
-    let shadow_only = gray.clone();
     add_fold_crossing_text_with_value(&mut gray, 600, 120);
-    let shadow_only_result = detect_split(&shadow_only, 150.0, LayoutMode::Auto, None);
-    let measured = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-    let cutter = measured.cutter_x.expect("a spread cuts somewhere");
-    let (clean_left, clean_right) = measured_fold_edges(&shadow_only_result);
-    let (text_left, text_right) = measured_fold_edges(&measured);
-    assert!(
-        text_left >= clean_left,
-        "left endpoint expanded: {clean_left}..{text_left}"
-    );
-    assert!(
-        text_right <= clean_right,
-        "right endpoint expanded: {text_right}..{clean_right}"
-    );
-    assert!(
-        text_left > clean_left || text_right < clean_right,
-        "crossing text did not shrink either measured endpoint: {clean_left}..{clean_right} -> {text_left}..{text_right}"
-    );
-    // The clean pass inherits nothing but the cutter, so it has to find the
-    // same shadow again and leave the right leaf exactly where the analyze
-    // pass left it.
+    let found = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+    assert_eq!(found.classification, LayoutClassification::TwoPageSpread);
+    let cutter = found.cutter_x.expect("a spread cuts somewhere");
+    assert!((590.0..=610.0).contains(&cutter), "{cutter}");
+    // The clean pass inherits nothing but the cutter.
     let carried = detect_split(&gray, 150.0, LayoutMode::Auto, Some(cutter));
-    assert_eq!(carried.cutter_x, Some(cutter));
-    assert_eq!(
-        carried.diagnostics.fold_band,
-        measured.diagnostics.fold_band
-    );
-    assert_eq!(carried.pages[1].points[0].x, measured.pages[1].points[0].x);
-
-    let shadowless = GrayImage::new(1200, 800, 245);
-    let unavailable = detect_split(&shadowless, 150.0, LayoutMode::Auto, Some(600.0));
-    assert_eq!(unavailable.pages[0].points[1].x, 600.0);
-    assert_eq!(unavailable.pages[1].points[0].x, 600.0);
-    assert_eq!(
-        unavailable.diagnostics.fold_band,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::MeasurementUnavailable),
-    );
-}
-
-#[test]
-fn manual_cutter_stays_authoritative_when_fold_text_adjusts_endpoints() {
-    let cutter = 600.0;
-    let mut shadow_only = GrayImage::new(1200, 800, 245);
-    add_text_lines(&mut shadow_only, 60, 560);
-    add_text_lines(&mut shadow_only, 640, 1140);
-    for y in 0..shadow_only.height() {
-        for x in 590..=610 {
-            shadow_only.set(x, y, 150);
-        }
+    for split in [found, carried] {
+        assert_eq!(split.cutter_x, Some(cutter));
+        assert_eq!(split.pages[0].points[1].x, cutter);
+        assert_eq!(split.pages[1].points[0].x, cutter);
     }
-    let mut supported = shadow_only.clone();
-    add_fold_crossing_text_with_value(&mut supported, cutter as usize, 120);
-
-    let clean = detect_split(&shadow_only, 150.0, LayoutMode::Auto, Some(cutter));
-    let adjusted = detect_split(&supported, 150.0, LayoutMode::Auto, Some(cutter));
-    assert_eq!(clean.cutter_x, Some(cutter));
-    assert_eq!(adjusted.cutter_x, Some(cutter));
-    let (clean_left, clean_right) = measured_fold_edges(&clean);
-    let (adjusted_left, adjusted_right) = measured_fold_edges(&adjusted);
-    assert!(adjusted_left >= clean_left);
-    assert!(adjusted_right <= clean_right);
-    assert!(
-        adjusted_left > clean_left || adjusted_right < clean_right,
-        "supported text did not adjust either endpoint: {clean_left}..{clean_right} -> {adjusted_left}..{adjusted_right}"
-    );
-    assert_eq!(adjusted.pages[0].points[1].x, adjusted_left);
-    assert_eq!(adjusted.pages[1].points[0].x, adjusted_right);
 }
 
 #[test]
@@ -1106,7 +991,7 @@ fn only_a_deep_full_height_fold_makes_an_unbalanced_sheet_a_spread() {
 }
 
 #[test]
-fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
+fn a_document_prior_drops_a_weak_cut_and_keeps_an_agreeing_one() {
     let prior = DocumentPrior {
         dominant_layout: LayoutClassification::TwoPageSpread,
         cutter_ratio_median: Some(0.50),
@@ -1119,13 +1004,11 @@ fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
         x_height_median_px: None,
         cutter_corridor: None,
     };
-    // A weak spread a single-page cohort reconciles loses its cutter; the
-    // shadow measured at that cutter must not survive it.
+    // A weak spread a single-page cohort reconciles loses its cutter.
     let mut moved = split_at(
         1200,
         800,
         700.0,
-        FoldBand::measured(690.0, 710.0),
         LayoutClassification::TwoPageSpread,
         0.4,
         SplitDiagnostics {
@@ -1145,10 +1028,6 @@ fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
     );
     assert_eq!(moved.classification, LayoutClassification::SingleUncutPage);
     assert_eq!(moved.cutter_x, None);
-    assert_eq!(
-        moved.diagnostics.fold_band,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
-    );
     assert_eq!(moved.pages.len(), 1);
     assert_eq!(moved.pages[0].points[1].x, 1200.0);
 
@@ -1156,7 +1035,6 @@ fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
         1200,
         800,
         600.0,
-        FoldBand::measured(590.0, 610.0),
         LayoutClassification::TwoPageSpread,
         0.8,
         SplitDiagnostics {
@@ -1166,52 +1044,8 @@ fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
         },
     );
     kept.apply_document_prior(1200, 800, prior);
-    assert_eq!(measured_fold_edges(&kept), (590.0, 610.0));
-    assert_eq!(kept.pages[0].points[1].x, 590.0);
-    assert_eq!(kept.pages[1].points[0].x, 610.0);
-}
-
-#[test]
-fn typed_fold_band_serializes_cutter_invalidation_reason() {
-    let prior = DocumentPrior {
-        dominant_layout: LayoutClassification::TwoPageSpread,
-        cutter_ratio_median: Some(0.50),
-        cluster_dims: ClusterDimensions {
-            width: 1200.0,
-            height: 800.0,
-        },
-        agreement_strength: 0.90,
-        stroke_width_median_px: None,
-        x_height_median_px: None,
-        cutter_corridor: None,
-    };
-    // A weak spread a single-page cohort reconciles loses its cutter; the
-    // shadow measured at that cutter must not survive it.
-    let mut moved = split_at(
-        1200,
-        800,
-        700.0,
-        FoldBand::measured(690.0, 710.0),
-        LayoutClassification::TwoPageSpread,
-        0.4,
-        SplitDiagnostics {
-            decision_x: 700.0,
-            whitespace_score: 0.6,
-            ..SplitDiagnostics::default()
-        },
-    );
-    moved.apply_document_prior(
-        1200,
-        800,
-        DocumentPrior {
-            dominant_layout: LayoutClassification::SingleUncutPage,
-            cutter_ratio_median: None,
-            ..prior
-        },
-    );
-
-    let diagnostics = serde_json::to_value(moved.diagnostics).unwrap();
-    assert_eq!(diagnostics["foldBand"]["reason"], "cutter-invalidated");
+    assert_eq!(kept.pages[0].points[1].x, 600.0);
+    assert_eq!(kept.pages[1].points[0].x, 600.0);
 }
 
 #[test]
@@ -1285,7 +1119,6 @@ fn resolution_limited_offcut_abstains_without_changing_spread_results() {
         660,
         936,
         570.0,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
         LayoutClassification::PageWithOffcut,
         0.7,
         diagnostics,
@@ -1300,7 +1133,6 @@ fn resolution_limited_offcut_abstains_without_changing_spread_results() {
         660,
         420,
         330.0,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
         LayoutClassification::TwoPageSpread,
         0.8,
         SplitDiagnostics::default(),

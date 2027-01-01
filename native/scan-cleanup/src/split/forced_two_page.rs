@@ -2,8 +2,8 @@
 //! gutter (for example, a full-bleed continuous-tone spread or a narrow raster).
 
 use super::{
-    split_at, spread_at, AnalysisImage, FoldBand, FoldBandUnmeasuredReason, LayoutClassification,
-    LayoutDecisionBasis, SoftGutterCandidate, SplitDiagnostics, SplitResult,
+    split_at, spread_at, AnalysisImage, LayoutClassification, LayoutDecisionBasis,
+    SoftGutterCandidate, SplitDiagnostics, SplitResult,
 };
 use scan_primitives::GrayImage;
 
@@ -19,7 +19,6 @@ pub(super) fn forced_two_page_fallback(
             gray.width(),
             gray.height(),
             gray.width() as f64 * 0.5,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::MeasurementUnavailable),
             LayoutClassification::TwoPageSpread,
             1.0,
             *diagnostics,

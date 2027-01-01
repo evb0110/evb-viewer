@@ -10,6 +10,7 @@ import { runCoordinatedPdfPageOperation } from '@app/modules/pdf-viewer/engine/p
 import { getShellCapability } from '@app/utils/getShellCapability';
 import { normalizeAllowedExternalUrl } from '@contracts/externalUrl';
 import { resolveLinkCaption, type IRenderablePdfAnnotation } from './pdf-annotation-layer/annotationTypes';
+import { isPdfDestination } from './pdf-annotation-layer/annotationElements';
 
 interface IAnnotationLayerRenderOptions {
     shouldContinue?: () => boolean;
@@ -92,10 +93,6 @@ export function getParsedPageAnnotations(pdfPage: IPdfPage) {
 
 export function isLinkAnnotation(annotation: IPdfAnnotation) {
     return annotation.annotationType === 2 || (typeof annotation.subtype === 'string' && annotation.subtype.toLowerCase() === 'link');
-}
-
-function isPdfDestination(value: unknown): value is string | unknown[] {
-    return (typeof value === 'string' && value.trim().length > 0) || Array.isArray(value);
 }
 
 function normalizeAccessibleText(value: unknown): string | null {

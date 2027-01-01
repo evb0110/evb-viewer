@@ -31,20 +31,21 @@ interface ICreatePdfNavigationCommitRefinerOptions {
 }
 
 export function createPdfNavigationCommitRefiner(options: ICreatePdfNavigationCommitRefinerOptions) {
-    return function refineNavigationCommit<TCommit extends IPdfViewportCommit>(
+    return async function refineNavigationCommit<TCommit extends IPdfViewportCommit>(
         intent: IPdfViewportIntent,
         commit: TCommit,
+        signal?: AbortSignal,
     ): Promise<TCommit> {
         const container = options.getContainer();
         const snapshot = options.refreshGeometry();
         const request = intent.navigation;
         const resolved = options.resolvedTargets.get(intent.id);
         if (!container || !snapshot || !request || !resolved) {
-            return Promise.resolve(commit);
+            return commit;
         }
         const textAnchor = request.target.kind === 'text-anchor' ? request.target : null;
         if (textAnchor) {
-            const rect = resolveTextAnchorRect(container, textAnchor);
+            const rect = await resolveTextAnchorRect(container, textAnchor, signal);
             if (rect) {
                 resolved.rect = rect;
             }
@@ -85,18 +86,18 @@ export function createPdfNavigationCommitRefiner(options: ICreatePdfNavigationCo
                 Math.abs(center.left - container.scrollLeft) <= container.clientWidth / 2 &&
                 Math.abs(center.top - container.scrollTop) <= container.clientHeight / 2;
             if (visible) {
-                return Promise.resolve({
+                return {
                     ...commit,
                     anchor: options.resolveAnchorForViewport(snapshot, requirePageNumber(anchor.page)),
                     left: container.scrollLeft,
                     top: container.scrollTop,
-                });
+                };
             }
         }
-        return Promise.resolve({
+        return {
             ...commit,
             anchor,
             ...scroll,
-        });
+        };
     };
 }

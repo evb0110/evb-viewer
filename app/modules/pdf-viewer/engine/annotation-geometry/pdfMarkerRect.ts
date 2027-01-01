@@ -21,25 +21,38 @@ export function orderPdfRectBounds(x1: number, y1: number, x2: number, y2: numbe
     };
 }
 
-export function normalizeMarkerRectBounds(
-    bounds: IMarkerRectBounds,
+export function normalizeMarkerRectValues(
+    rawLeft: number,
+    rawTop: number,
+    rawWidth: number,
+    rawHeight: number,
     options: INormalizeMarkerRectBoundsOptions = {},
 ): IAnnotationMarkerRect | null {
-    const width = bounds.right - bounds.left;
-    const height = bounds.bottom - bounds.top;
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0) {
         return null;
     }
 
-    const left = clamp(bounds.left, 0, 1);
-    const top = clamp(bounds.top, 0, 1);
+    const left = clamp(rawLeft, 0, 1);
+    const top = clamp(rawTop, 0, 1);
     const maxWidth = options.clampSizeToRemaining ? 1 - left : 1;
     const maxHeight = options.clampSizeToRemaining ? 1 - top : 1;
+    const clampedWidth = clamp(rawWidth, 0, maxWidth);
+    const clampedHeight = clamp(rawHeight, 0, maxHeight);
+    if (clampedWidth <= 0 || clampedHeight <= 0) {
+        return null;
+    }
 
     return {
         left,
         top,
-        width: clamp(width, 0, maxWidth),
-        height: clamp(height, 0, maxHeight),
+        width: clampedWidth,
+        height: clampedHeight,
     };
+}
+
+export function normalizeMarkerRectBounds(
+    bounds: IMarkerRectBounds,
+    options: INormalizeMarkerRectBoundsOptions = {},
+): IAnnotationMarkerRect | null {
+    return normalizeMarkerRectValues(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, options);
 }

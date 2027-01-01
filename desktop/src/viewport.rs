@@ -102,6 +102,10 @@ use std::{
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
 const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
+/// How long a page rests before the pages and zoom steps left behind go.
+const REST_RELEASE: Duration = Duration::from_secs(3);
+/// How long a tab is hidden before only its page stays. Quick switching back reads nothing again.
+const HIDDEN_RELEASE: Duration = Duration::from_secs(1);
 /// After this pause, replace any unfinished sample with the final view.
 const ZOOM_GRACE: Duration = Duration::from_millis(28);
 
@@ -168,6 +172,10 @@ pub(crate) fn install_memory_pool_for_test(pool: Pool, cx: &mut gpui::App) {
 pub(crate) enum ReleaseScope {
     DropAll,
     KeepVisiblePage,
+    /// The tab went behind another one and comes back as it was: page and page list stay.
+    KeepShown,
+    /// The page on screen rests: what is planned and the pages beside it stay.
+    KeepNear,
 }
 
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
@@ -1089,6 +1097,8 @@ pub struct Viewer {
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
     pane_visible: bool,
+    /// See `release_later`.
+    release_task: Option<Task<()>>,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1364,6 +1374,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             sides: Default::default(),
             pane_visible: true,
+            release_task: None,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1462,15 +1473,46 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+    /// Returns true when the view just went off screen.
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
         let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
         }
+        let hidden = self.pane_visible && !shown;
         self.set_pane_visible(shown);
         if resumed {
             self.refresh_pdf(false, cx);
         }
+        hidden
+    }
+
+    /// Gives back what the view does not need once it stayed hidden or at rest for a moment.
+    /// `reader_too`: no other tab shows this document, so its reader lets go as well.
+    pub(crate) fn release_later(&mut self, reader_too: bool, cx: &mut Context<Self>) {
+        let hidden = !self.pane_visible;
+        let wait = if hidden { HIDDEN_RELEASE } else { REST_RELEASE };
+        self.release_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.pane_visible == hidden || !(hidden || viewer.rested) {
+                    return;
+                }
+                let scope = if hidden {
+                    ReleaseScope::KeepShown
+                } else {
+                    ReleaseScope::KeepNear
+                };
+                let (_, mut retired) = viewer.release_for_memory(scope);
+                if hidden && let Some(doc) = &mut viewer.document {
+                    retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
+                }
+                viewer.drop_on_owner_window(retired, cx);
+                if hidden && reader_too {
+                    viewer.request_engine_release(false);
+                }
+            });
+        }));
     }
 
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
@@ -1582,6 +1624,7 @@ impl Viewer {
                     let _ = window.drop_image(image);
                 }
             });
+            crate::tiles::trim_allocator(cx);
         });
     }
 
@@ -1591,7 +1634,25 @@ impl Viewer {
         &mut self,
         scope: ReleaseScope,
     ) -> (u64, Vec<Arc<RenderImage>>) {
-        let keeps_visible = matches!(scope, ReleaseScope::KeepVisiblePage);
+        if scope == ReleaseScope::KeepNear {
+            let before = self.ledger.used();
+            let row = if self.view_mode == layout::ViewMode::Single {
+                1
+            } else {
+                2
+            };
+            let retired = self.document.as_mut().map_or_else(Vec::new, |doc| {
+                let pages = || doc.tiles.viewport_plan().iter().map(|key| key.page);
+                let (Some(first), Some(last)) = (pages().min(), pages().max()) else {
+                    return Vec::new();
+                };
+                let near = first.saturating_sub(row)..=last.saturating_add(row);
+                doc.tiles.release_left_behind(near, &mut self.ledger)
+            });
+            return (before.saturating_sub(self.ledger.used()), retired);
+        }
+        let keeps_visible = scope != ReleaseScope::DropAll;
+        let keep_rail = scope == ReleaseScope::KeepShown;
         let (mut freed, mut retired) = (0u64, Vec::new());
         if !keeps_visible {
             if let Some(f) = self.last_complete_frame.take() {
@@ -1619,7 +1680,8 @@ impl Viewer {
             retired.append(&mut doc.dropped_stand_ins);
             (doc._preview_warm_task, doc.base_retry_task) = (None, None);
             if keeps_visible {
-                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |_| false));
+                let tiles = &mut doc.tiles;
+                retired.extend(tiles.release_non_visible(&mut self.ledger, keep_rail, |_| false));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept, None);
@@ -1637,9 +1699,10 @@ impl Viewer {
             }
             self.ahead.clear();
             self.rail_overscan.clear();
-            freed = freed
-                .saturating_add(before.saturating_sub(self.ledger.used()))
-                .saturating_add(Self::clear_document_preview_caches(doc));
+            freed = freed.saturating_add(before.saturating_sub(self.ledger.used()));
+            if !keep_rail {
+                freed = freed.saturating_add(Self::clear_document_preview_caches(doc));
+            }
         }
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
@@ -2633,7 +2696,7 @@ impl Viewer {
         let images = document.tiles.release_hidden(&mut self.ledger);
         drop(images);
         self.ledger.set_hidden(true);
-        crate::tiles::trim_allocator();
+        crate::tiles::trim_allocator(cx);
         self.status = Status::Empty;
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
@@ -3070,6 +3133,7 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.wheel.glide.settle(&mut self.scroll);
         self.margins.zoom_before = None;
         self.editor.note_tooltip.dismiss_on_viewport_change();
         if matches!(
@@ -3095,7 +3159,7 @@ impl Viewer {
                 let before = self.held_before(focus);
                 self.zoom = zoom;
                 self.clear_quiet();
-                self.wheel.fence();
+                self.wheel.fence(&mut self.scroll);
                 let count = self.pages().len();
                 if count > 0 {
                     let page = self.page.clamp(1, count);
@@ -3221,7 +3285,7 @@ impl Viewer {
 
     fn jump(&mut self, page: usize) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
     }
@@ -3342,7 +3406,7 @@ impl Viewer {
         cx: &gpui::App,
     ) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab
@@ -3443,7 +3507,7 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.step_row(forward);
     }
 
@@ -3562,7 +3626,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         self.scroll_delta(dx, dy, None);
@@ -3587,7 +3651,7 @@ impl Viewer {
             })
         });
         if whole {
-            self.wheel.fence();
+            self.wheel.fence(&mut self.scroll);
             if self.continuous {
                 self.step_row(forward);
             } else {
@@ -3721,15 +3785,31 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
-                let before = self.scroll;
+                let shown = self.scroll;
+                (self.wheel.glide).resume(now, [dx, dy], &mut self.scroll);
+                let (before, page) = (self.scroll, self.page);
                 self.scroll_delta(dx, dy, Some((now, notches)));
                 evb_pointer::frames::applied(
                     [self.scroll.left - before.left, self.scroll.top - before.top],
                     notches.is_some(),
                 );
+                // A notch and a turned page show at once.
+                if notches.is_none() && (self.continuous || page == self.page) {
+                    (self.wheel.glide).hear(now, before, shown, &mut self.scroll);
+                }
             }
         }
         cx.notify();
+    }
+
+    /// The frame about to be drawn shows a precise scroll where it is now.
+    fn glide(&mut self, cx: &mut Context<Self>) {
+        if let Some(geometry) = &self.geometry {
+            let now = cx.background_executor().now();
+            self.wheel.glide.step(now, geometry, &mut self.scroll);
+            self.rested = false;
+            cx.notify();
+        }
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
@@ -5995,6 +6075,7 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
+        self.release_later(false, cx);
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm(cx) {
@@ -6666,7 +6747,7 @@ impl Render for Viewer {
         )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
-        let conversion = self.conversion_dialog(window, cx);
+        let conversion = self.conversion_dialog(cx);
         #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
@@ -7029,7 +7110,6 @@ impl Render for Viewer {
                             viewer.note_paint(failures, cx);
                             dropped
                         });
-                        let had_dropped = !dropped.is_empty();
                         #[cfg(test)]
                         let dropped_ptrs: Vec<usize> = dropped
                             .iter()
@@ -7045,11 +7125,14 @@ impl Render for Viewer {
                             });
                         }
                         let busy = entity.read(cx).busy();
-                        if had_dropped && !busy {
-                            tiles::trim_allocator();
-                        }
                         if busy || quiet {
                             window.request_animation_frame();
+                        }
+                        if entity.update(cx, |viewer, _| viewer.wheel.glide.asks()) {
+                            let pages = entity.clone();
+                            window.on_next_frame(move |_, cx| {
+                                pages.update(cx, |viewer, cx| viewer.glide(cx));
+                            });
                         }
                     },
                 )

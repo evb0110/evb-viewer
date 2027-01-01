@@ -71,6 +71,6 @@ const { isCompactViewport } = useCompactViewport();
 
 .compact-tool-grid button:focus-visible {
     outline: none;
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+    box-shadow: inset 0 0 0 2px var(--app-toolbar-focus-ring);
 }
 </style>

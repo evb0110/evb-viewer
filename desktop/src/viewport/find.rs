@@ -15,8 +15,7 @@ use super::{
     Source, Viewer,
     results::{Drawn, Row},
 };
-use crate::ui::ControlStates as _;
-use crate::ui::{Button, Press};
+use crate::ui::{Button, ControlStates as _, IconButton, Press};
 use crate::{
     field::Field,
     search::{self, Event, Hit, Offset, Query, Request, Search},
@@ -31,7 +30,7 @@ use evb_ui::Look;
 use futures::StreamExt;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
+    MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{cell::Cell, time::Instant};
@@ -3312,6 +3311,7 @@ impl Viewer {
         let strings = active.strings.clone();
         let focuses = &sidebar.focuses;
         let has_matches = self.can_step_match(cx);
+        let scale = self.ui_scale(cx);
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, key, icon, handle) = if forward {
                 (
@@ -3331,37 +3331,28 @@ impl Viewer {
             let handle = handle.clone();
             let label = strings.text(key).to_owned();
             div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .when(has_matches, |el| el.track_focus(&handle))
-                .app_tooltip(label, "")
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS))
-                .rounded(px(crate::ui::tokens::SPACE_SM))
-                .child(svg().path(icon).size(px(14.)).text_color(theme.dimmed))
+                .child(
+                    IconButton::new(id, icon, label)
+                        .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS * scale))
+                        .icon_size(px(14. * scale))
+                        .radius(px(crate::ui::tokens::SPACE_SM * scale))
+                        .icon_color(theme.dimmed)
+                        .hover_fg(theme.dimmed)
+                        .focus_handle(handle.clone())
+                        .press(Press::when(
+                            has_matches,
+                            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                viewer.input("search-step", json!({"forward": forward}));
+                                viewer.submit_search(forward, cx)
+                            }),
+                        )),
+                )
+                // The field around it would take the press.
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    // Stop the parent FieldFrame from stealing mouse-down before
-                    // on_click finishes, while keeping disabled clicks inert.
                     cx.stop_propagation();
                     if has_matches {
                         window.focus(&handle, cx);
                     }
-                })
-                .when(!has_matches, |b| {
-                    b.opacity(0.45)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .when(has_matches, |b| {
-                    b.keyboard_control(theme)
-                        .control_states(theme.bar, false)
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.input("search-step", json!({"forward": forward}));
-                            viewer.submit_search(forward, cx)
-                        }))
                 })
         };
         let entity = cx.entity();
@@ -3370,7 +3361,7 @@ impl Viewer {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(crate::ui::tokens::SPACE_3XS))
+                .gap(px(crate::ui::tokens::SPACE_3XS * scale))
                 .child(step(false, cx))
                 .child(step(true, cx))
                 .on_children_prepainted(move |bounds, _, cx| {

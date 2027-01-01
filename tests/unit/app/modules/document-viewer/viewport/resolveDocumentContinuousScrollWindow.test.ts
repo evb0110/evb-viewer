@@ -136,4 +136,41 @@ describe('resolveDocumentContinuousScrollWindow', () => {
             }),
         ).toBeNull();
     });
+
+    it('matches PDF pageVisibilityScore and atDocumentEnd on mixed-size pages', () => {
+        // Tall zoomed page 1 fills 67% of the viewport while shorter page 2 only fills 31%.
+        // Using pageVisibilityScore (not raw visible/pageArea fraction) keeps page 1 active.
+        expect(
+            resolveDocumentVisiblePageForIndicator({
+                currentPage: 1,
+                pageLayouts: [
+                    { top: 0, left: 0, height: 2000, width: 500 },
+                    { top: 2016, left: 0, height: 400, width: 500 },
+                    { top: 2432, left: 0, height: 1000, width: 500 },
+                ],
+                scrollTop: 1600,
+                scrollLeft: 0,
+                viewportHeight: 600,
+                viewportWidth: 500,
+                totalPages: 3,
+            }),
+        ).toBe(1);
+
+        // At document end, switches to the final page even when currentPage stays fully visible.
+        expect(
+            resolveDocumentVisiblePageForIndicator({
+                currentPage: 2,
+                pageLayouts: [
+                    { top: 0, left: 0, height: 100, width: 500 },
+                    { top: 116, left: 0, height: 400, width: 500 },
+                    { top: 532, left: 0, height: 100, width: 500 },
+                ],
+                scrollTop: 100,
+                scrollLeft: 0,
+                viewportHeight: 532,
+                viewportWidth: 500,
+                totalPages: 3,
+            }),
+        ).toBe(3);
+    });
 });

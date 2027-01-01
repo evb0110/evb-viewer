@@ -428,4 +428,66 @@ describe('viewport visibility page layout fallback', () => {
             mostVisiblePage: 11,
         });
     });
+
+    it('accounts for facing column gap and navigation top inset in layout visibility fallback', () => {
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: [
+                { width: 200, height: 300 },
+                { width: 200, height: 300 },
+                { width: 200, height: 300 },
+                { width: 200, height: 300 },
+            ],
+            totalPages: 4,
+            viewMode: 'facing',
+            scale: 1,
+            gap: 80,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+
+        // Two 200px pages with an 80px gap occupy [0..200] and [280..480].
+        // A viewport spanning [210..410] sees only page 2 (because of the 80px gap).
+        const spreadContainer = createElementShim({
+            clientHeight: 300,
+            clientWidth: 200,
+            scrollHeight: 680,
+            scrollWidth: 480,
+            scrollLeft: 210,
+            scrollTop: 0,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        });
+        expect(getViewportVisibility(spreadContainer, 4, layout, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 2,
+                end: 2,
+            },
+            mostVisiblePage: 2,
+        });
+
+        // With a 100px navigation top inset and scrollTop=200, the first row [0..300]
+        // sits completely behind the top inset (viewportTop=300), leaving only row 2 (pages 3-4).
+        const insetContainer = createElementShim({
+            clientHeight: 300,
+            clientWidth: 500,
+            scrollHeight: 680,
+            scrollWidth: 500,
+            scrollLeft: 0,
+            scrollTop: 200,
+            ownerDocument: {
+                defaultView: {
+                    getComputedStyle: () => ({ scrollPaddingBlockStart: '100px' }),
+                },
+            } as unknown as Document,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        });
+        expect(getViewportVisibility(insetContainer, 4, layout, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 3,
+                end: 4,
+            },
+            mostVisiblePage: 3,
+        });
+    });
 });
