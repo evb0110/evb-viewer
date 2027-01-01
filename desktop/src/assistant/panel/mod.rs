@@ -21,7 +21,6 @@ use super::{
     runtime::{self, Assistant, Panel},
     workspace::Guard,
 };
-use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
     shell::{
@@ -29,14 +28,14 @@ use crate::{
             ASSISTANT_WIDTH_DEFAULT, ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit,
             Settings,
         },
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
     ui,
     viewport::Viewer,
 };
 use gpui::{
-    AnyElement, App, AppContext, Axis, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
-    Role as A11y, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, Entity, Focusable, KeyBinding, Role as A11y, ScrollHandle,
+    SharedString, Window, actions, div, prelude::*, px,
 };
 
 actions!(
@@ -276,86 +275,6 @@ pub(super) fn focus_composer(owner: &DocumentTab, window: &mut Window, cx: &mut 
         window.focus(&focus, cx);
     }
 }
-
-/// A labelled control: a tab stop that runs `act` on click, Enter or Space.
-#[cfg(test)]
-pub(super) fn control(
-    id: &'static str,
-    label: String,
-    focus: &gpui::FocusHandle,
-    theme: Theme,
-    body: AnyElement,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
-    let key_act = act.clone();
-    div()
-        .id(id)
-        .role(A11y::Button)
-        .aria_label(SharedString::from(label))
-        .track_focus(focus)
-        .flex()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_color(theme.primary)
-        .control_states(theme.raised, false)
-        .keyboard_control(theme)
-        .child(body)
-        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_act(window, cx);
-                cx.stop_propagation();
-            }
-        })
-        .into_any_element()
-}
-
-pub(super) fn secret_control(
-    id: (&'static str, usize),
-    label: String,
-    theme: Theme,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-    body: String,
-) -> AnyElement {
-    let key_act = act.clone();
-    div()
-        .id(id)
-        .debug_selector(move || format!("{}-{}", id.0, id.1))
-        .role(A11y::Button)
-        .aria_label(SharedString::from(label))
-        .tab_index(0)
-        .px_1()
-        .rounded_md()
-        .text_color(theme.primary)
-        .control_states(theme.raised, false)
-        .keyboard_control(theme)
-        .child(body)
-        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_act(window, cx);
-                cx.stop_propagation();
-            }
-        })
-        .into_any_element()
-}
-
-pub(super) fn button(
-    id: &'static str,
-    label: String,
-    theme: Theme,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
-    secret_control((id, 0), label.clone(), theme, act, label)
-}
-
 /// Toggles the assistant panel for the active tab (Cmd/Ctrl+Shift+A, W32).
 pub fn toggle(
     tab: Option<String>,

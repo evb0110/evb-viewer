@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_component::{
     highlighter::HighlightTheme,
-    scroll::{ScrollableElement as _, ScrollableMask},
+    scroll::ScrollableMask,
     text::{MarkdownExtensions, MarkdownNode, TextView, TextViewStyle, markdown_ast},
     tooltip::Tooltip,
 };
@@ -1176,6 +1176,7 @@ fn render_code_block(
         );
 
     let body_scroll = div()
+        .id(("md-code-body", view_key ^ block_key as u64))
         .debug_selector(|| "markdown-code-body".to_owned())
         .relative()
         .w_full()
@@ -1209,7 +1210,7 @@ fn render_code_block(
                 "markdown-code-mask-{view_key}-{block_key}"
             ))),
         )
-        .horizontal_scrollbar(&scroll_handle);
+        .child(super::scrollbar::overlay(&scroll_handle, Axis::Horizontal));
 
     div()
         .debug_selector(|| "markdown-code-block".to_owned())
@@ -1324,6 +1325,7 @@ fn render_table_block(
     }
 
     div()
+        .id(("md-table-body", view_key ^ data.table_key as u64))
         .debug_selector(|| "markdown-table".to_owned())
         .relative()
         .w_full()
@@ -1346,7 +1348,7 @@ fn render_table_block(
                 data.table_key
             ))),
         )
-        .horizontal_scrollbar(&scroll_handle)
+        .child(super::scrollbar::overlay(&scroll_handle, Axis::Horizontal))
 }
 
 fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {

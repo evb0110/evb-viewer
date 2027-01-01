@@ -36,8 +36,4 @@ const onLesson = computed(() => route.path.startsWith(indexPath.value + '/'));
 .tutorials-link[aria-current='page'] {
   text-decoration: underline;
 }
-
-.tutorials-link:focus-visible {
-  outline: 2px solid currentcolor;
-}
 </style>

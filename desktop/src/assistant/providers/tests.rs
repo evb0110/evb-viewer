@@ -512,6 +512,19 @@ fn the_writer_changes_one_record_and_keeps_what_it_does_not_know() {
 }
 
 #[test]
+fn legacy_paths_and_models_load_as_the_writer_stores_them() {
+    let files = Files::new(
+        r#"{"version":1,"instances":[{"id":"codex","driver":"codex","enabled":true,"displayName":"Codex","binaryPath":" cli ","customModels":[{"slug":" model "},{"slug":"model"}],"hiddenModels":[" old ","old"]}]}"#,
+    );
+    let Load::Ok(instances) = load(files.dir.path()) else {
+        panic!()
+    };
+    assert_eq!(instances[0].binary_path, Some("cli".into()));
+    assert_eq!(instances[0].custom_models, [("model".into(), None)]);
+    assert_eq!(instances[0].hidden_models, ["old"]);
+}
+
+#[test]
 fn a_model_id_that_was_saved_is_read_back() {
     let files = Files::new(OWN);
     // 128 UTF-16 units, 256 bytes.

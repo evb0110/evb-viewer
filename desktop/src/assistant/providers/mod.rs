@@ -15,6 +15,7 @@ mod rpc;
 pub mod store;
 
 use super::{
+    chat::Notice,
     codex_registration::Codex,
     models::{Model, Settings},
     process::Children,
@@ -213,24 +214,15 @@ impl Instance {
             });
         }
         let secret_args = stored.launch_args_secret == Some(true);
-        Self {
+        let mut instance = Self {
             id,
             driver: stored.driver,
             display_name: stored.display_name,
-            accent_color: stored.accent_color.and_then(|c| store::accent(&c)),
+            accent_color: stored.accent_color,
             enabled: stored.enabled,
-            binary_path: stored
-                .binary_path
-                .filter(|p| !p.trim().is_empty())
-                .map(PathBuf::from),
-            home_path: stored
-                .home_path
-                .filter(|p| !p.trim().is_empty())
-                .map(PathBuf::from),
-            shadow_home_path: stored
-                .shadow_home_path
-                .filter(|p| !p.trim().is_empty())
-                .map(PathBuf::from),
+            binary_path: stored.binary_path.map(Into::into),
+            home_path: stored.home_path.map(Into::into),
+            shadow_home_path: stored.shadow_home_path.map(Into::into),
             launch_args: (!secret_args).then_some(stored.launch_args).flatten(),
             launch_args_secret: secret_args,
             launch_args_blob: stored.launch_args_encrypted.is_some(),
@@ -239,12 +231,14 @@ impl Instance {
                 .custom_models
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|m| !m.slug.trim().is_empty() && store::model_text_fits(m.slug.trim()))
-                .map(|m| (m.slug.trim().to_owned(), m.name))
+                .filter(|m| store::model_text_fits(&m.slug))
+                .map(|m| (m.slug, m.name))
                 .collect(),
             hidden_models: stored.hidden_models.unwrap_or_default(),
             customized: true,
-        }
+        };
+        store::normalize_fields(&mut instance);
+        instance
     }
 }
 
@@ -792,12 +786,17 @@ pub struct Start<'a> {
 
 pub type Events = std::sync::mpsc::Sender<Event>;
 
-pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Session>, String> {
-    match driver {
-        Driver::Codex => codex::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
-        Driver::Claude => claude::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
-        Driver::Pi => pi::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
-    }
+pub fn start(
+    driver: Driver,
+    start: Start,
+    events: Events,
+    sign_in: &Notice,
+) -> Result<Box<dyn Session>, Notice> {
+    Ok(match driver {
+        Driver::Codex => Box::new(codex::start(start, events, sign_in)?),
+        Driver::Claude => Box::new(claude::start(start, events)?),
+        Driver::Pi => Box::new(pi::start(start, events)?),
+    })
 }
 
 /// What a CLI reports about itself without a conversation.

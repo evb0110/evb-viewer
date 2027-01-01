@@ -12,7 +12,6 @@
       <div class="digest-heading">
         <strong>{{ digest.label }}</strong>
         <LandingButton
-          v-if="isSupported"
           color="neutral"
           variant="outline"
           size="xs"
@@ -33,7 +32,7 @@ import { ANDROID_SIGNING_CERT_SHA256 as certificate } from '~/constants/androidS
 
 const props = defineProps<{ installer: IReleaseInstaller }>();
 const { t } = useTypedI18n();
-const { copy, copied, text, isSupported } = useClipboard({ legacy: true });
+const { copy, copied, text } = useClipboard({ legacy: true });
 const digests = computed(() => [
   ...(props.installer.sha256 ? [{ id: 'apk', label: 'APK SHA-256', value: props.installer.sha256 }] : []),
   ...(certificate ? [{ id: 'cert', label: t('home.installers.android.certificate'), value: certificate }] : []),

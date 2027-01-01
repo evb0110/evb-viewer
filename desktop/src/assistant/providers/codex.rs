@@ -10,6 +10,7 @@ use super::{
     rpc::{Incoming, Rpc},
 };
 use crate::assistant::{
+    chat::Notice,
     limits::TOOL_TIMEOUT_SECONDS,
     process::{Children, Spec},
     server::EMBEDDED_NAME,
@@ -197,20 +198,23 @@ fn initialize(rpc: &Rpc) -> Result<Value, String> {
         INITIALIZE,
     )?;
     rpc.notify("initialized", None)?;
-    let account = rpc.request("account/read", json!({"refreshToken": false}), CONTROL)?;
-    if account.get("account").is_some_and(Value::is_null) && account["requiresOpenaiAuth"] == true {
-        return Err("Codex needs you to sign in. Run `codex login`, then try again.".into());
-    }
-    rpc.request("config/read", json!({}), CONTROL)
+    rpc.request("account/read", json!({"refreshToken": false}), CONTROL)
 }
 
-pub fn start(start: Start, events: Events) -> Result<Codex, String> {
+pub fn start(start: Start, events: Events, sign_in: &Notice) -> Result<Codex, Notice> {
+    let configure = |rpc: &Rpc| -> Result<Value, Notice> {
+        let account = initialize(rpc)?;
+        if super::account::codex(&account, &Value::Null) == super::account::Auth::SignedOut {
+            return Err(sign_in.clone());
+        }
+        Ok(rpc.request("config/read", json!({}), CONTROL)?)
+    };
     refuse_reserved(&start.launch.launch_args)?;
     let url = start.mcp_url.clone();
     let (incoming, mut received) = mpsc::channel();
     let mut refusals = incoming.clone();
     let mut rpc = launch(&start, isolation_args(&url, &[], &[]), incoming)?;
-    let mut config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
+    let mut config = configure(&rpc).inspect_err(|_| rpc.stop())?;
     let (servers, plugins) = (names(&config, "mcp_servers"), names(&config, "plugins"));
     if !servers.is_empty() || !plugins.is_empty() {
         rpc.stop();
@@ -218,7 +222,7 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
         received = again;
         refusals = incoming.clone();
         rpc = launch(&start, isolation_args(&url, &servers, &plugins), incoming)?;
-        config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
+        config = configure(&rpc).inspect_err(|_| rpc.stop())?;
     }
     let exposed = enabled_foreign(&config);
     if !exposed.is_empty() {
@@ -226,7 +230,8 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
         return Err(format!(
             "Codex would expose tools outside EVB Viewer ({}); the session was refused.",
             exposed.join(", ")
-        ));
+        )
+        .into());
     }
     let cwd = start.cwd.to_string_lossy().into_owned();
     let common = json!({"cwd": cwd, "approvalPolicy": "never", "sandbox": "read-only",
@@ -573,14 +578,7 @@ pub fn probe(
     )
     .map_err(|e| format!("Codex could not start: {e}"))?;
     let result = (|| {
-        rpc.request(
-            "initialize",
-            json!({"clientInfo": {"name": "evb-viewer", "title": "EVB Viewer", "version": crate::version::APP_VERSION},
-                "capabilities": {"experimentalApi": true}}),
-            INITIALIZE,
-        )?;
-        rpc.notify("initialized", None)?;
-        let account = rpc.request("account/read", json!({"refreshToken": false}), CONTROL)?;
+        let account = initialize(&rpc)?;
         let config = rpc
             .request("config/read", json!({"includeLayers": false}), CONTROL)
             .unwrap_or_default();

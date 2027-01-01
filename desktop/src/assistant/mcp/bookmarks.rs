@@ -300,21 +300,6 @@ fn ratio_input(input: &Map<String, Value>, index: Option<u64>, id: &str) -> Resu
     }
 }
 
-/// `normalizeBookmarkColor`: a lowercase six-digit hex colour, black being the default (null).
-pub fn color(value: Option<&str>) -> Value {
-    value
-        .and_then(crate::shell::settings::normalize_hex_rgb_opt)
-        .filter(|color| color != "#000000")
-        .map_or(Value::Null, Value::String)
-}
-
-fn nullable_color(input: &Map<String, Value>, key: &str) -> Value {
-    match nullable_string(input, key) {
-        Some(Some(value)) => color(Some(&value)),
-        _ => Value::Null,
-    }
-}
-
 fn trimmed_named(input: &Map<String, Value>) -> Value {
     raw_string(input, "namedDest")
         .or_else(|| raw_string(input, "dest"))
@@ -343,18 +328,19 @@ fn children(
             let child = value
                 .as_object()
                 .ok_or_else(|| format!("Child {} must be a bookmark object.", i + 1))?;
-            entry(child, outline, id).map_err(|error| format!("Child {}: {error}", i + 1))
+            entry(child, outline, id, None).map_err(|error| format!("Child {}: {error}", i + 1))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
 }
 
-/// `normalizeBookmarkEntry`.
-fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Value, String> {
-    let title = raw_string(input, "title")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .unwrap_or(outline.untitled);
+/// A new entry and a patch use the same field rules. Omitted fields keep their values.
+fn entry(
+    input: &Map<String, Value>,
+    outline: &Outline,
+    id: &str,
+    current: Option<Value>,
+) -> Result<Value, String> {
     let index = page_index_input(input, outline.total, id)?;
     for (key, value) in input {
         let expected = match key.as_str() {
@@ -363,11 +349,8 @@ fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Valu
             {
                 "a number"
             }
-            "bold" | "italic" if !value.is_boolean() => "true or false",
             "title" if !value.is_string() => "text",
-            "namedDest" | "dest" | "color" if !value.is_string() && !value.is_null() => {
-                "text or null"
-            }
+            "namedDest" | "dest" if !value.is_string() && !value.is_null() => "text or null",
             _ => continue,
         };
         return Err(format!("Bookmark {key} must be {expected}."));
@@ -395,17 +378,46 @@ fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Valu
             return Err(format!("Bookmark {key} and {alias} disagree."));
         }
     }
-    let items = children(input, outline, id)?.unwrap_or_default();
-    Ok(json!({
-        "title": title,
-        "pageIndex": index,
-        "pageYRatio": ratio_input(input, index, id)?,
-        "namedDest": trimmed_named(input),
-        "bold": boolean(input, "bold").unwrap_or(false),
-        "italic": boolean(input, "italic").unwrap_or(false),
-        "color": nullable_color(input, "color"),
-        "items": items,
-    }))
+    let new = current.is_none();
+    let mut result = current.unwrap_or_else(|| {
+        json!({
+            "title":outline.untitled,"pageIndex":null,"pageYRatio":null,"namedDest":null,
+            "bold":false,"italic":false,"color":null,"items":[]
+        })
+    });
+    if has(input, "title") {
+        result["title"] = super::input::string(input, "title")
+            .unwrap_or(outline.untitled)
+            .into();
+    }
+    let page = ["page", "pageNumber", "pageIndex"]
+        .iter()
+        .any(|key| has(input, key));
+    let named = has(input, "namedDest") || has(input, "dest");
+    let anchor = raw_ratio(input).is_some() && page_index(&result).is_some();
+    if page || named || anchor {
+        if let Value::Object(map) = &mut result {
+            map.remove("originalDestination");
+        }
+        if page || anchor {
+            let destination = if page { index } else { page_index(&result) };
+            result["pageIndex"] = json!(destination);
+            result["pageYRatio"] = ratio_input(input, destination, id)?;
+            result["namedDest"] = Value::Null;
+        }
+        if named {
+            result["namedDest"] = trimmed_named(input);
+            if !new {
+                result["pageIndex"] = Value::Null;
+                result["pageYRatio"] = Value::Null;
+            }
+        }
+    }
+    style_update(input, id)?(&mut result);
+    if let Some(items) = children(input, outline, id)? {
+        result["items"] = items.into();
+    }
+    Ok(result)
 }
 
 /// `normalizeFlatBookmarkDepth`.
@@ -432,7 +444,7 @@ fn from_flat(
     let mut issues = Vec::new();
     for (index, input) in entries.iter().enumerate() {
         let depth = selected_depth(input)?.unwrap_or(0);
-        let bookmark = entry(input, outline, id)?;
+        let bookmark = entry(input, outline, id, None)?;
         let parent = depth.checked_sub(1).and_then(|d| stack.get(d).cloned());
         match (depth, parent) {
             (0, _) | (_, None) => {
@@ -500,7 +512,7 @@ fn tree_input(
             .into_iter()
             .flatten()
             .filter_map(Value::as_object)
-            .map(|item| entry(item, outline, id))
+            .map(|item| entry(item, outline, id, None))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(("nested", items, Vec::new()));
     }
@@ -1069,44 +1081,42 @@ fn remove_paths(items: &[Value], removed: &HashSet<Path>, prefix: &mut Path) -> 
     out
 }
 
-/// Bold, italic and colour, each `None` when a style update leaves it.
-type Style = (Option<bool>, Option<bool>, Option<Value>);
-
-/// `getAgentBookmarkStyleUpdate`: bold, italic and colour, each `None` when not given.
-fn style_update(input: &Map<String, Value>, id: &str) -> Result<Style, String> {
-    let color = if has(input, "color") {
-        match nullable_string(input, "color") {
-            None => {
-                return Err(format!(
-                    "{id} color must be a hex color such as #336699 or null."
-                ));
-            }
-            Some(None) => Some(Value::Null),
-            Some(Some(value)) => {
-                let Some(normalized) = crate::shell::settings::normalize_hex_rgb_opt(&value) else {
-                    return Err(format!(
-                        "{id} color must be a hex color such as #336699 or null."
-                    ));
-                };
-                Some(if normalized == "#000000" {
+fn style_update(
+    input: &Map<String, Value>,
+    id: &str,
+) -> Result<impl Fn(&mut Value) -> bool, String> {
+    let mut changes = Vec::new();
+    for key in ["bold", "italic"] {
+        if has(input, key) {
+            let value =
+                boolean(input, key).ok_or_else(|| format!("{id} {key} must be a boolean."))?;
+            changes.push((key, Value::Bool(value)));
+        }
+    }
+    if has(input, "color") {
+        let invalid = || format!("{id} color must be a hex color such as #336699 or null.");
+        let color = match nullable_string(input, "color").ok_or_else(invalid)? {
+            None => Value::Null,
+            Some(value) => {
+                let hex =
+                    crate::shell::settings::normalize_hex_rgb_opt(&value).ok_or_else(invalid)?;
+                if hex == "#000000" {
                     Value::Null
                 } else {
-                    Value::String(normalized)
-                })
+                    Value::String(hex)
+                }
             }
+        };
+        changes.push(("color", color));
+    }
+    Ok(move |entry: &mut Value| {
+        let mut changed = false;
+        for (key, value) in &changes {
+            changed |= entry[*key] != *value;
+            entry[*key] = value.clone();
         }
-    } else {
-        None
-    };
-    let flag = |key: &str| -> Result<Option<bool>, String> {
-        if !has(input, key) {
-            return Ok(None);
-        }
-        boolean(input, key)
-            .map(Some)
-            .ok_or_else(|| format!("{id} {key} must be a boolean."))
-    };
-    Ok((flag("bold")?, flag("italic")?, color))
+        changed
+    })
 }
 
 /// `resolveAgentBookmarkStyleTargetPaths`.
@@ -1209,7 +1219,7 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
         "bookmarks.add" => {
             check_revision(outline, input, id, false)?;
             let parent = path_input(input, "parentPath").unwrap_or_default();
-            let bookmark = entry(entry_input(input), outline, id)?;
+            let bookmark = entry(entry_input(input), outline, id, None)?;
             let list = list_at_mut(&mut items, &parent)
                 .ok_or_else(|| format!("{id} bookmark path was not found."))?;
             let at = insertion_index(number(input, "index"), list.len())?;
@@ -1235,7 +1245,11 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                     path_input(item, "parentPath").unwrap_or_else(|| shared_parent.clone());
                 list_at(&items, &parent)
                     .ok_or_else(|| format!("{id} bookmark path was not found."))?;
-                planned.push((parent, number(item, "index"), entry(item, outline, id)?));
+                planned.push((
+                    parent,
+                    number(item, "index"),
+                    entry(item, outline, id, None)?,
+                ));
             }
             for step in 0..planned.len() {
                 let parent = planned[step].0.clone();
@@ -1262,52 +1276,7 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             let path = path_input(input, "path");
             let changes = entry_input(input);
             let (list, index) = location(&mut items, path.as_deref(), id)?;
-            let mut updated = list[index].clone();
-            if has(changes, "title") {
-                let title = raw_string(changes, "title")
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty());
-                updated["title"] = title.unwrap_or(outline.untitled).into();
-            }
-            let drop_original = |entry: &mut Value| {
-                if let Value::Object(map) = entry {
-                    map.remove("originalDestination");
-                }
-            };
-            if ["page", "pageNumber", "pageIndex"]
-                .iter()
-                .any(|k| has(changes, k))
-            {
-                let page = page_index_input(changes, outline.total, id)?;
-                updated["pageIndex"] = json!(page);
-                updated["pageYRatio"] = ratio_input(changes, page, id)?;
-                updated["namedDest"] = Value::Null;
-                drop_original(&mut updated);
-            } else if raw_ratio(changes).is_some() {
-                updated["pageYRatio"] = ratio_input(changes, page_index(&updated), id)?;
-                if page_index(&updated).is_some() {
-                    updated["namedDest"] = Value::Null;
-                    drop_original(&mut updated);
-                }
-            }
-            if has(changes, "namedDest") || has(changes, "dest") {
-                updated["namedDest"] = trimmed_named(changes);
-                updated["pageIndex"] = Value::Null;
-                updated["pageYRatio"] = Value::Null;
-                drop_original(&mut updated);
-            }
-            for key in ["bold", "italic"] {
-                if has(changes, key) {
-                    updated[key] = boolean(changes, key).unwrap_or(false).into();
-                }
-            }
-            if has(changes, "color") {
-                updated["color"] = nullable_color(changes, "color");
-            }
-            if let Some(children) = children(changes, outline, id)? {
-                updated["items"] = children.into();
-            }
-            list[index] = updated;
+            list[index] = entry(changes, outline, id, Some(list[index].take()))?;
             check_change(outline, &items, id)?;
             items
         }
@@ -1340,24 +1309,11 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                     .any(|key| has(input, key));
             check_revision(outline, input, id, by_path)?;
             let targets = style_targets(&mut items, input, id)?;
-            let (bold, italic, color) = style_update(input, id)?;
+            let apply = style_update(input, id)?;
             let mut changed = 0;
             for path in &targets {
                 let (list, index) = location(&mut items, Some(path), id)?;
-                let entry = &mut list[index];
-                let before = json!([entry["bold"], entry["italic"], entry["color"]]);
-                if let Some(bold) = bold {
-                    entry["bold"] = bold.into();
-                }
-                if let Some(italic) = italic {
-                    entry["italic"] = italic.into();
-                }
-                if let Some(color) = &color {
-                    entry["color"] = color.clone();
-                }
-                if json!([entry["bold"], entry["italic"], entry["color"]]) != before {
-                    changed += 1;
-                }
+                changed += usize::from(apply(&mut list[index]));
             }
             extra.insert("targetCount".into(), targets.len().into());
             extra.insert("changedCount".into(), changed.into());
@@ -1685,7 +1641,6 @@ mod tests {
                 "duplicate_sibling_bookmark_title"
             ])
         );
-        assert_eq!(color(Some("#000")), Value::Null);
     }
 
     #[test]

@@ -221,23 +221,9 @@ fn pump(
     let mut failure = None;
     let item = |ordinal: u64, index: u64| format!("pi-{nonce}-{ordinal}-{index}");
     let reason = loop {
-        let line = match received.recv() {
-            Ok(Line::Text(line)) => line,
-            Ok(Line::Oversized) => continue,
-            Ok(Line::Closed) | Err(_) => {
-                let detail = provider
-                    .upgrade()
-                    .map(|p| p.lock().unwrap().diagnostic())
-                    .unwrap_or_default();
-                break if detail.is_empty() {
-                    "Pi exited.".to_owned()
-                } else {
-                    format!("Pi exited: {detail}")
-                };
-            }
-        };
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let message = match crate::assistant::process::message(&received, &provider, "Pi") {
+            Ok(message) => message,
+            Err(reason) => break reason,
         };
         let event = match message["type"].as_str().unwrap_or_default() {
             "response" => {

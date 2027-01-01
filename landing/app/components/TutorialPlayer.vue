@@ -94,32 +94,17 @@
         </div>
       </figure>
     </div>
-    <div
+    <PlayerControls
       v-if="mounted"
       class="controls"
+      :playing="playing"
+      :time="elapsed"
+      :duration="film.duration"
+      @toggle="toggle"
+      @seek="seek"
     >
-      <button
-        type="button"
-        :aria-label="playing ? t('home.film.pause') : t('home.film.play')"
-        @click="toggle"
-      >
-        <AppIcon
-          :name="playing ? 'i-ph-pause-fill' : 'i-ph-play-fill'"
-          aria-hidden="true"
-        />
-      </button>
-      <span class="clock">{{ formatLessonTime(elapsed) }} / {{ formatLessonTime(film.duration) }}</span>
-      <input
-        type="range"
-        :aria-label="t('home.film.position')"
-        :aria-valuetext="formatLessonTime(elapsed)"
-        min="0"
-        :max="film.duration"
-        step="0.1"
-        :value="elapsed"
-        @input="scrub"
-      />
       <select
+        class="player-control"
         :aria-label="t('tutorials.speed')"
         :value="speed"
         @change="changeSpeed"
@@ -133,6 +118,7 @@
       </select>
       <button
         type="button"
+        class="player-control"
         :aria-label="expanded ? t('tutorials.collapse') : t('tutorials.expand')"
         @click="expand"
       >
@@ -141,13 +127,14 @@
           aria-hidden="true"
         />
       </button>
-    </div>
+    </PlayerControls>
     <div
       v-if="mounted"
       class="navigation"
     >
       <button
         type="button"
+        class="player-control"
         :disabled="!index"
         :aria-label="t('tutorials.previous')"
         :title="t('tutorials.previous')"
@@ -160,6 +147,7 @@
       </button>
       <button
         type="button"
+        class="player-control"
         @click="replay"
       >
         <AppIcon
@@ -170,6 +158,7 @@
       </button>
       <button
         type="button"
+        class="player-control"
         :disabled="index === steps.length - 1"
         :aria-label="t('tutorials.next')"
         :title="t('tutorials.next')"
@@ -187,7 +176,6 @@
 import { useMounted, useElementSize, useDevicePixelRatio } from '@vueuse/core';
 import { drawDetail } from '~/utils/tutorialDetail';
 import { tutorialFps } from '~~/shared/tutorialGesture';
-import { formatLessonTime } from '~/utils/tutorial';
 import type { ITutorialStep, TTutorialFilm } from '~/utils/tutorialCatalog';
 
 const props = defineProps<{
@@ -278,11 +266,6 @@ function seek(t: number, bringIntoView = false) {
 }
 defineExpose({ seek, hasStarted: () => Boolean(video.value?.readyState) });
 
-function scrub(event: Event) {
-  if (event.target instanceof HTMLInputElement) {
-    seek(event.target.valueAsNumber);
-  }
-}
 function onMetadata() {
   const el = video.value;
   if (!el) {
@@ -521,68 +504,8 @@ canvas {
   object-position: left center;
 }
 
-.controls,
-.navigation {
-  display: flex;
-  align-items: center;
-  color: var(--landing-ink);
-  min-width: 0;
-}
-
 .controls {
   grid-area: controls;
-  flex-wrap: wrap;
-  gap: 0.55rem;
-  min-height: 3.2rem;
-  padding: 0.2rem 0.4rem;
-  background: var(--landing-surface);
-  box-shadow: 0 1px 0 var(--landing-border-strong);
-  border-radius: 0 0 0.7rem 0.7rem;
-}
-
-button,
-select,
-input {
-  cursor: pointer;
-  min-height: 2.75rem;
-  min-width: 2.75rem;
-  accent-color: var(--landing-accent);
-  color: inherit;
-}
-
-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  font-weight: 580;
-  border-radius: 0.4rem;
-}
-
-button :deep(.iconify) {
-  font-size: 1.2rem;
-  flex-shrink: 0;
-}
-
-button:hover:not(:disabled) {
-  background: var(--landing-accent-tint);
-}
-
-button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-button:focus-visible,
-select:focus-visible,
-input:focus-visible {
-  outline: 3px solid var(--landing-accent);
-  outline-offset: -2px;
-}
-
-input {
-  flex: 1;
-  width: 0;
 }
 
 select {
@@ -593,12 +516,10 @@ select {
   font-weight: 650;
 }
 
-.clock {
-  font: 500 0.875rem var(--font-mono);
-  white-space: nowrap;
-}
-
 .navigation {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   grid-area: nav;
   margin-block: 0.75rem;
   justify-content: space-between;
@@ -682,12 +603,6 @@ select {
     margin-top: 0.25rem;
   }
 
-  .controls {
-    gap: 0.2rem;
-    padding: 0;
-    min-height: 2.75rem;
-  }
-
   .navigation {
     margin: 0.4rem 0.55rem 0.55rem;
   }
@@ -710,14 +625,6 @@ select {
 }
 
 @media (width<27rem) {
-  .clock {
-    font-size: 0.72rem;
-  }
-
-  .controls {
-    gap: 0;
-  }
-
   h2,
   .portrait h2 {
     font-size: 1rem;
@@ -783,14 +690,6 @@ select {
     max-height: calc(100svh - 4.5rem);
   }
 
-  .controls {
-    gap: 0.1rem;
-  }
-
-  .clock {
-    font-size: 0.72rem;
-  }
-
   .navigation {
     margin: 0 0.35rem 0 0;
     gap: 0.2rem;
@@ -833,19 +732,6 @@ select {
     flex-basis: 100%;
     flex-wrap: wrap;
   }
-
-  .controls {
-    justify-content: space-around;
-  }
-
-  .clock {
-    white-space: normal;
-    text-align: center;
-  }
-
-  input {
-    flex-basis: 100%;
-  }
 }
 
 /* The unenhanced native controls need the whole column, too. */
@@ -855,21 +741,5 @@ select {
 
 .stage.native[open] .picture video {
   max-height: max(12rem, 100svh - 4rem);
-}
-
-@media (forced-colors: active) {
-  button :deep(.iconify) {
-    background-color: ButtonText;
-    forced-color-adjust: none;
-  }
-
-  button:disabled :deep(.iconify) {
-    background-color: GrayText;
-  }
-
-  button,
-  select {
-    border: 1px solid ButtonText;
-  }
 }
 </style>

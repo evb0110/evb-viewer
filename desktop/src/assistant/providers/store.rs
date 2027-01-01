@@ -22,7 +22,7 @@ pub const LAUNCH_ARGS: &str = "launchArgs";
 const MODEL_TEXT_LIMIT: usize = 128;
 
 pub(super) fn model_text_fits(text: &str) -> bool {
-    text.encode_utf16().count() <= MODEL_TEXT_LIMIT
+    text.trim().encode_utf16().count() <= MODEL_TEXT_LIMIT
 }
 
 /// The credential field of a secret variable.
@@ -235,6 +235,22 @@ fn normalize(instance: &mut Instance) -> Result<(), Refused> {
     if !valid_id(&instance.id) || reserved {
         return Err(Refused::notice("assistant.invalidInstanceId", &[]));
     }
+    for (slug, name) in &instance.custom_models {
+        if !model_text_fits(slug) || !name.as_deref().is_none_or(model_text_fits) {
+            return Err(Refused::notice("assistant.customModelTooLong", &[]));
+        }
+    }
+    normalize_fields(instance);
+    if instance.driver != Driver::Codex && instance.shadow_home_path.is_some() {
+        return Err(Refused::notice(
+            "dialogs.agentAssistant.shadowCodexOnly",
+            &[("label", &instance.display_name)],
+        ));
+    }
+    check_environment(instance.environment.iter().map(|e| e.name.as_str()))
+}
+
+pub(super) fn normalize_fields(instance: &mut Instance) {
     instance.display_name = match instance.display_name.trim() {
         "" => instance.driver.label().into(),
         name => name.into(),
@@ -251,22 +267,12 @@ fn normalize(instance: &mut Instance) -> Result<(), Refused> {
             .filter(|p| !p.is_empty())
             .map(Into::into);
     }
-    if instance.driver != Driver::Codex && instance.shadow_home_path.is_some() {
-        return Err(Refused::notice(
-            "dialogs.agentAssistant.shadowCodexOnly",
-            &[("label", &instance.display_name)],
-        ));
-    }
-    check_environment(instance.environment.iter().map(|e| e.name.as_str()))?;
     let mut models: Vec<(String, Option<String>)> = Vec::new();
     for (slug, name) in instance.custom_models.drain(..) {
         let slug = slug.trim().to_owned();
         let name = name
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty() && *n != slug);
-        if !model_text_fits(&slug) || !name.as_deref().is_none_or(model_text_fits) {
-            return Err(Refused::notice("assistant.customModelTooLong", &[]));
-        }
         if !slug.is_empty() && !models.iter().any(|(known, _)| *known == slug) {
             models.push((slug, name));
         }
@@ -280,7 +286,6 @@ fn normalize(instance: &mut Instance) -> Result<(), Refused> {
         }
     }
     instance.hidden_models = hidden;
-    Ok(())
 }
 
 fn put(record: &mut Map<String, Value>, key: &str, value: Option<Value>) {

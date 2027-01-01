@@ -49,7 +49,8 @@
 
 <script setup lang="ts">
 import { defaultDocument, useEventListener, useMounted } from '@vueuse/core';
-import { DEFAULT_LOCALE, LOCALE_CODES, LOCALE_DEFINITIONS, type TLocale } from '~/i18n/locales';
+import { DEFAULT_LOCALE, LOCALE_DEFINITIONS, type TLocale } from '~/i18n/locales';
+import { isLandingLocale } from '~~/shared/localeRoutes';
 
 interface ILanguageOption {
   code: TLocale;
@@ -128,7 +129,7 @@ const languageOptions = computed<ILanguageOption[]>(() =>
 
 const activeLocaleCode = computed<TLocale>(() => {
   const currentLocale = locale.value;
-  return isLocale(currentLocale) ? currentLocale : DEFAULT_LOCALE;
+  return isLandingLocale(currentLocale) ? currentLocale : DEFAULT_LOCALE;
 });
 
 const activeLanguage = computed(
@@ -143,10 +144,6 @@ async function switchTo(code: TLocale) {
   }
 
   await setLocale(code);
-}
-
-function isLocale(value: string): value is TLocale {
-  return LOCALE_CODES.some((code) => code === value);
 }
 </script>
 

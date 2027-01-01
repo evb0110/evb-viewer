@@ -302,13 +302,6 @@ nav a[aria-current='true']::before {
   padding-inline: 0.25rem;
 }
 
-a:focus-visible,
-button:focus-visible,
-input:focus-visible {
-  outline: 3px solid var(--landing-accent);
-  outline-offset: 3px;
-}
-
 section {
   container-type: inline-size;
   scroll-margin-top: 1rem;

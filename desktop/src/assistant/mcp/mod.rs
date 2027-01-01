@@ -656,7 +656,7 @@ impl Context<'_> {
             whole_word: input::boolean(&object, "wholeWord") == Some(true),
             use_regex: false,
         };
-        query.admissible()?;
+        query.admissible().map_err(query_error)?;
         let index = occurrence - 1;
         let results = self.workspace.search(
             &tab,
@@ -824,12 +824,7 @@ impl Context<'_> {
             whole_word,
             use_regex,
         };
-        search_query.admissible().map_err(|key| match key {
-            "searchResults.queryTooLong" => "Search query is too long.".to_owned(),
-            "searchResults.invalidRegex" => "Invalid regular expression.".to_owned(),
-            "searchResults.regexTooComplex" => "Regular expression is too complex.".to_owned(),
-            other => other.to_owned(),
-        })?;
+        search_query.admissible().map_err(query_error)?;
         let limit = params
             .get("maxResults")
             .and_then(Value::as_f64)
@@ -975,6 +970,15 @@ fn text_status(c: &Coverage, requested: Option<&[u64]>, unavailable: &[u64]) -> 
     result
 }
 
+fn query_error(key: &str) -> &str {
+    match key {
+        "searchResults.queryTooLong" => "Search query is too long.",
+        "searchResults.invalidRegex" => "Invalid regular expression.",
+        "searchResults.regexTooComplex" => "Regular expression is too complex.",
+        other => other,
+    }
+}
+
 fn require_pdf(tab: &TabView) -> Result<(), String> {
     match tab.kind {
         Kind::Pdf if tab.path.is_some() => Ok(()),
@@ -1011,11 +1015,10 @@ fn availability(template: &Value, tab: Option<&TabView>) -> Value {
             "Tab {} does not have an open document.",
             tab.tab_id
         ))
-    } else if kind.contains("pdf") && tab.kind != Kind::Pdf {
-        Some(format!(
-            "Tab {} is a djvu document; convert/open it as PDF first.",
-            tab.tab_id
-        ))
+    } else if kind.contains("pdf")
+        && let Err(reason) = require_pdf(tab)
+    {
+        Some(reason)
     } else if kind.starts_with("renderer") && tab.opening {
         Some(format!(
             "Workspace for tab {} is not attached yet.",

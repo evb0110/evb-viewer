@@ -12,6 +12,7 @@
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
 use super::{Source, Viewer, results::Row};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
@@ -3504,50 +3505,28 @@ impl Viewer {
         } else {
             strings.text("search.runSearchHint").to_owned()
         };
-        let run_button = div()
-            .id(action_id)
-            .role(Role::Button)
-            .aria_label(run_label.clone())
-            .app_tooltip(run_hint, "")
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(action_size)
-            .px(px(crate::ui::tokens::SPACE_8XL * scale))
-            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-            .bg(theme.primary)
-            .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.chrome)
-            .child(run_label)
-            .children(cancels.then_some(crate::ui::stop_place::StopPlace))
-            .when(!has_query && !cancels, |b| {
-                b.opacity(crate::ui::tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .when(has_query || cancels, |b| {
-                b.track_focus(&focuses.action)
-                    .keyboard_control(theme)
-                    .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        let Some(sidebar) = &viewer.tab.sidebar else {
-                            return;
-                        };
-                        let query = sidebar.query.clone();
-                        if cancels {
-                            viewer.cancel_search_run(cx);
-                        } else if cancelled {
-                            let text = sidebar.text.clone();
-                            viewer.run_search(&text, cx);
-                        } else {
-                            viewer.submit_search(true, cx);
-                        }
-                        if let Some(query) = query {
-                            window.focus(&query.focus_handle(cx), cx);
-                        }
-                    }))
-            });
+        let run_button = Button::primary(action_id, run_label, theme, scale)
+            .tooltip(run_hint)
+            .focus_handle(&focuses.action)
+            .stops(cancels)
+            .disabled(!has_query && !cancels)
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                let Some(sidebar) = &viewer.tab.sidebar else {
+                    return;
+                };
+                let query = sidebar.query.clone();
+                if cancels {
+                    viewer.cancel_search_run(cx);
+                } else if cancelled {
+                    let text = sidebar.text.clone();
+                    viewer.run_search(&text, cx);
+                } else {
+                    viewer.submit_search(true, cx);
+                }
+                if let Some(query) = query {
+                    window.focus(&query.focus_handle(cx), cx);
+                }
+            }));
         let entity = cx.entity();
         controls = controls
             .child(run_button)
