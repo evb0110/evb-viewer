@@ -142,10 +142,26 @@ pub(super) enum Target {
     Tool,
 }
 
+/// The message key explaining why a selection with a read-only annotation cannot be edited.
+pub(super) fn read_only_notice_key<'a>(
+    entities: impl IntoIterator<Item = &'a crate::history::annotations::Entity>,
+) -> Option<&'static str> {
+    let mut locked = false;
+    for entity in entities {
+        if crate::pilot_edit::locked(entity) {
+            if entity.kind == Kind::Note {
+                return Some("errors.annotation.lockedNote");
+            }
+            locked = true;
+        }
+    }
+    locked.then_some("annotations.readOnlyBorderStyle")
+}
+
 /// The controls in view: steppers with their current values and, for a figure with an inside, its fill.
 pub(super) struct Controls {
     pub(super) target: Target,
-    pub(super) read_only: bool,
+    pub(super) read_only: Option<&'static str>,
     pub(super) has_color: bool,
     pub(super) steppers: Vec<(Stepper, Current<f64>, Option<Setting>)>,
     pub(super) fill: Option<Current<Option<String>>>,
@@ -184,7 +200,7 @@ impl Viewer {
             let size = note.label_field("fontSize")?.as_f64()?;
             return Some(Controls {
                 target: Target::Selected,
-                read_only: false,
+                read_only: None,
                 has_color: true,
                 steppers: vec![(SELECTED_TEXT_SIZE, Current::new(size), None)],
                 fill: None,
@@ -197,11 +213,11 @@ impl Viewer {
             .or_else(|| self.editor.markup_comment_draft())
             .filter(|n| self.editor.selected() == Some(n.id()))
         {
-            let read_only = crate::pilot_edit::locked(note.annotation());
+            let read_only = read_only_notice_key([note.annotation()]);
             return Some(Controls {
                 target: Target::Selected,
                 read_only,
-                has_color: !read_only,
+                has_color: read_only.is_none(),
                 steppers: vec![],
                 fill: None,
                 turn: None,
@@ -214,7 +230,7 @@ impl Viewer {
             )?;
             return Some(Controls {
                 target: Target::Selected,
-                read_only: false,
+                read_only: None,
                 has_color: false,
                 steppers: vec![],
                 fill: None,
@@ -238,13 +254,10 @@ impl Viewer {
             if entities.is_empty() {
                 return None;
             }
-            if entities
-                .iter()
-                .any(|e| e.fields.get("readOnly") == Some(&Value::Bool(true)))
-            {
+            if let Some(read_only) = read_only_notice_key(entities.iter().copied()) {
                 return Some(Controls {
                     target: Target::Selected,
-                    read_only: true,
+                    read_only: Some(read_only),
                     has_color: false,
                     steppers: vec![],
                     fill: None,
@@ -322,7 +335,7 @@ impl Viewer {
             }
             return Some(Controls {
                 target: Target::Selected,
-                read_only: false,
+                read_only: None,
                 has_color,
                 steppers,
                 fill,
@@ -383,7 +396,7 @@ impl Viewer {
         };
         Some(Controls {
             target: Target::Tool,
-            read_only: false,
+            read_only: None,
             has_color: true,
             steppers,
             fill,

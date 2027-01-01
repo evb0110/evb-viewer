@@ -475,7 +475,7 @@ export default {
                 other: 'Vale a pena ver {count} páginas',
             }),
         },
-        estimateExact: '{input} digitalizações viram {output} páginas',
+        estimateExact: 'Digitalizações: {input} → páginas: {output}',
         detectAll: {
             action: 'Verificar todas as páginas',
             cancelDetection: 'Parar a verificação de páginas — as páginas já verificadas mantêm o resultado',
@@ -1202,7 +1202,6 @@ export default {
         moreOptions: 'Mais opções',
         turnOffMode: 'Desativar {mode}',
         filteredCount: '{shown} de {total}',
-        removed: 'Anotação removida',
         addWhiteboardPage: 'Adicionar página',
         penTabletMode: 'Modo mesa digitalizadora',
         penTabletModeDescription:
@@ -2140,7 +2139,6 @@ export default {
         deleteNote: 'Excluir nota',
         placeholder: 'Escreva uma nota…',
         emptyHint: 'Uma nota vazia é descartada ao fechar.',
-        deleted: 'Nota excluída',
         minimizeNote: 'Minimizar nota',
     },
     mobile: {
@@ -2851,11 +2849,11 @@ export default {
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
         restartHeldDescription: 'Havia outras tarefas em andamento. Quando terminarem, reinicie o aplicativo.',
-        draftPending: 'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem, reinicie o aplicativo.',
+        draftPending: 'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem e depois reinicie o aplicativo.',
         draftOff:
-            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem, reinicie o aplicativo.',
-        combinePending: 'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista, reinicie o aplicativo.',
-        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento, reinicie o aplicativo.',
+            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem e depois reinicie o aplicativo.',
+        combinePending: 'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista e depois reinicie o aplicativo.',
+        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento e depois reinicie o aplicativo.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

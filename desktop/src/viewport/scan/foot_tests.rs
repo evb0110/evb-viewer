@@ -2403,11 +2403,11 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
     });
     let tree_all = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(
-        tree_all.contains("6 scans become 12 pages"),
+        tree_all.contains("Scans: 6 → pages: 12"),
         "whole-book count missing: {tree_all}"
     );
 
-    // Selecting 2 spreads must show "2 scans become 4 pages", never the whole book's count.
+    // Selecting 2 spreads must show "Scans: 2 → pages: 4", never the whole book's count.
     view.update(cx, |v, cx| {
         v.scan.selected.replace(BTreeSet::from([2, 4]));
         cx.notify();
@@ -2415,11 +2415,11 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
     draw(cx);
     let tree_sel = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(
-        tree_sel.contains("2 scans become 4 pages"),
+        tree_sel.contains("Scans: 2 → pages: 4"),
         "selected-scope count missing: {tree_sel}"
     );
     assert!(
-        !tree_sel.contains("6 scans become 12 pages"),
+        !tree_sel.contains("Scans: 6 → pages: 12"),
         "whole-book count must not appear when subset is selected"
     );
 
@@ -2429,7 +2429,7 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
     });
     let tree_one = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(
-        tree_one.contains("1 scan becomes 2 pages") || tree_one.contains("1 scans become 2 pages"),
+        tree_one.contains("Scans: 1 → pages: 2"),
         "excluded selected page count missing: {tree_one}"
     );
 

@@ -478,7 +478,7 @@ export default {
                 other: '{count} Seiten sind einen Blick wert',
             }),
         },
-        estimateExact: '{input} Scans werden zu {output} Seiten',
+        estimateExact: 'Scans: {input} → Seiten: {output}',
         detectAll: {
             action: 'Alle Seiten prüfen',
             cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
@@ -1209,7 +1209,6 @@ export default {
         moreOptions: 'Weitere Optionen',
         turnOffMode: '{mode} ausschalten',
         filteredCount: '{shown} von {total}',
-        removed: 'Anmerkung entfernt',
         addWhiteboardPage: 'Seite hinzufügen',
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
@@ -2158,7 +2157,6 @@ export default {
         deleteNote: 'Notiz löschen',
         placeholder: 'Notiz schreiben…',
         emptyHint: 'Leere Notizen werden beim Schließen verworfen.',
-        deleted: 'Notiz gelöscht',
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
@@ -2877,11 +2875,11 @@ export default {
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
         restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, starten Sie neu.',
-        draftPending: 'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, starten Sie neu.',
+        draftPending: 'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht. Starten Sie dann neu.',
         draftOff:
             'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Starten Sie dann neu.',
         combinePending: 'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Starten Sie dann neu.',
-        draftNotKept: 'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, starten Sie neu.',
+        draftNotKept: 'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument. Starten Sie dann neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

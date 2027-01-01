@@ -3434,10 +3434,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn deleting_from_annotation_list_offers_undo_toast_and_restores_annotation(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("delete-undo-toast", cx);
+    fn deleting_from_annotation_list_restores_on_undo(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("delete-undo", cx);
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
@@ -3461,43 +3459,18 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let removed_toast = |cx: &mut gpui::VisualTestContext| {
-            cx.read(|cx| {
-                view.read(cx)
-                    .collect_toasts("tab-1", &view, cx)
-                    .into_iter()
-                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
-            })
-        };
-
-        assert!(removed_toast(cx).is_none());
-
-        // Deleting a note from the list emits "Note deleted" with an Undo action.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));
         });
         cx.run_until_parked();
         cx.read(|cx| {
-            let edits = view
-                .read(cx)
-                .document
-                .as_ref()
-                .unwrap()
-                .edits
-                .as_ref()
-                .unwrap();
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
             assert!(edits.get("alpha").is_none(), "alpha should be deleted");
+            assert!(viewer.collect_toasts("tab-1", &view, cx).is_empty());
         });
-        let toast = removed_toast(cx).expect("Undo toast emitted after list deletion");
-        assert_eq!(toast.title.as_ref(), "Note deleted");
-        assert_eq!(toast.tone, crate::ui::ToastTone::Info);
-        assert_eq!(toast.actions.len(), 1);
-        assert_eq!(toast.actions[0].label.as_ref(), "Undo");
-        let first_rev = toast.revision;
 
-        // Clicking Undo restores the annotation and clears the toast.
-        let undo_click = toast.actions[0].on_click.clone();
-        cx.update(|window, cx| undo_click(window, cx));
+        view.update(cx, |viewer, cx| viewer.history(false, cx));
         cx.run_until_parked();
         cx.read(|cx| {
             let edits = view
@@ -3510,43 +3483,24 @@ mod tests {
                 .unwrap();
             assert!(edits.get("alpha").is_some(), "Undo must restore alpha");
         });
-        assert!(
-            removed_toast(cx).is_none(),
-            "toast must clear after clicking Undo"
-        );
 
-        // Two consecutive deletions bump the revision; a later unrelated edit suppresses the stale Undo toast.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));
-        });
-        let second_rev = removed_toast(cx).expect("second toast").revision;
-        assert!(second_rev > first_rev);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.delete_note("beta", window, cx));
-        });
-        let third_rev = removed_toast(cx).expect("third toast").revision;
-        assert!(third_rev > second_rev);
-
-        view.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .create(Kind::Note, 0, json!({"contents": "Fresh"}))
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-        });
-        assert!(
-            removed_toast(cx).is_none(),
-            "a newer edit must suppress the previous removal Undo toast"
-        );
-
-        // Attempting to delete a read-only annotation does not emit an Undo toast.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note("locked", window, cx));
         });
-        assert!(
-            removed_toast(cx).is_none(),
-            "failed delete of read-only annotation must not emit Undo toast"
-        );
+        cx.read(|cx| {
+            let edits = view
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap();
+            assert!(
+                edits.get("locked").is_some(),
+                "read-only note must stay intact"
+            );
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3601,11 +3555,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn delete_key_after_clicking_list_row_offers_undo_toast_and_restores_annotation(
+    fn delete_key_after_clicking_list_row_deletes_and_restores_on_undo(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::editable_tab("delete-key-undo-toast", cx);
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("delete-key-undo", cx);
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
@@ -3636,17 +3589,8 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let removed_toast = |cx: &mut gpui::VisualTestContext| {
-            cx.read(|cx| {
-                view.read(cx)
-                    .collect_toasts("tab-1", &view, cx)
-                    .into_iter()
-                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
-            })
-        };
-
         // Clicking a list row selects it and focuses the document; pressing Delete or Backspace
-        // must still emit "Note deleted · Undo" and restore the annotation when Undo runs.
+        // deletes the note and ordinary Undo restores it.
         for (id, key) in [("alpha", "delete"), ("beta", "backspace")] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -3668,15 +3612,8 @@ mod tests {
                     .unwrap();
                 assert!(edits.get(id).is_none(), "{id} must be deleted by {key}");
             });
-            let toast = removed_toast(cx).unwrap_or_else(|| {
-                panic!("{key} after clicking list row {id} must emit Undo toast")
-            });
-            assert_eq!(toast.title.as_ref(), "Note deleted");
-            assert_eq!(toast.actions.len(), 1);
-            assert_eq!(toast.actions[0].label.as_ref(), "Undo");
 
-            let undo = toast.actions[0].on_click.clone();
-            cx.update(|window, cx| undo(window, cx));
+            view.update(cx, |viewer, cx| viewer.history(false, cx));
             cx.run_until_parked();
             cx.read(|cx| {
                 let edits = view
@@ -3689,79 +3626,21 @@ mod tests {
                     .unwrap();
                 assert!(
                     edits.get(id).is_some(),
-                    "Undo toast must restore {id} after {key}"
+                    "Undo must restore {id} after {key}"
                 );
             });
-            assert!(removed_toast(cx).is_none());
         }
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
-    fn stale_undo_toast_cannot_reverse_another_panes_deletion(cx: &mut gpui::TestAppContext) {
-        use crate::pilot_edit::NoteDraft;
-
-        let (views, cx) = crate::viewport::tab::tests::linked(cx, "stale-annotation-undo");
-        let (a, b, shared, dir) = cx.read(|cx| {
-            let v = views.read(cx);
-            (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
-        });
-        let ids = a.update(cx, |viewer, cx| {
-            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
-            for (x, text) in [(100., "Alpha"), (320., "Beta")] {
-                let mut note = NoteDraft::sticky(0, doc.pages[0], [x, 680.], "#f59e0b").unwrap();
-                note.text = text.into();
-                edits.accept_sticky(note).unwrap();
-            }
-            let ids: Vec<_> = edits.live().map(|e| e.identity.id.clone()).collect();
-            viewer.commit_edits(edits, cx);
-            ids
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            a.update(cx, |viewer, cx| viewer.delete_note(&ids[0], window, cx));
-        });
-        cx.run_until_parked();
-        let undo = cx.read(|cx| {
-            a.read(cx)
-                .collect_toasts("tab-a", &a, cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-a")
-                .unwrap()
-                .actions[0]
-                .on_click
-                .clone()
-        });
-        cx.update(|window, cx| {
-            b.update(cx, |viewer, cx| viewer.delete_note(&ids[1], window, cx));
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let edits = shared.read(cx).edits.as_ref().unwrap();
-            assert_eq!(edits.live().count(), 0);
-            assert!(edits.can_undo());
-            let generation = edits.generation();
-            undo(window, cx);
-            let edits = shared.read(cx).edits.as_ref().unwrap();
-            assert_eq!(
-                edits.live().count(),
-                0,
-                "stale Undo restored the other pane's note"
-            );
-            assert_eq!(edits.generation(), generation);
-            assert!(a.read(cx).controls.undo_notice.is_none());
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn undo_toast_handles_open_note_and_stays_when_busy_picture_blocks_undo(
+    fn undo_after_note_delete_keeps_open_note_and_waits_for_picture_picker(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::pilot_edit::NoteDraft;
 
         let (dir, view, cx) =
-            crate::viewport::tab::tests::editable_tab("undo-toast-open-note-picture", cx);
+            crate::viewport::tab::tests::editable_tab("undo-open-note-picture", cx);
         let (id_a, id_b) = cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
@@ -3787,18 +3666,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let removed_toast = |cx: &mut gpui::VisualTestContext| {
-            cx.read(|cx| {
-                view.read(cx)
-                    .collect_toasts("tab-1", &view, cx)
-                    .into_iter()
-                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
-            })
-        };
-
-        // 1. Delete alpha, open beta and type unsaved text, then click Undo on the toast.
-        // Because deleting an annotation is an in-memory annotation step, Undo restores alpha,
-        // clears the toast, and preserves beta's open unsaved sticky note.
+        // 1. Delete alpha, open beta and type unsaved text, then run Undo:
+        // Undo restores alpha and preserves beta's open unsaved sticky note.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note(&id_a, window, cx));
         });
@@ -3819,16 +3688,14 @@ mod tests {
             );
         });
 
-        let toast = removed_toast(cx).expect("Undo toast before open-note click");
-        let undo = toast.actions[0].on_click.clone();
-        cx.update(|window, cx| undo(window, cx));
+        view.update(cx, |viewer, cx| viewer.history(false, cx));
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
             let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
             assert!(
                 edits.get(&id_a).is_some(),
-                "alpha must be restored by Undo toast while beta has unsaved edits"
+                "alpha must be restored by Undo while beta has unsaved edits"
             );
             assert_eq!(
                 viewer.editor.note_draft(cx).map(|draft| draft.text),
@@ -3836,15 +3703,13 @@ mod tests {
                 "beta's open unsaved sticky note must stay intact after Undo"
             );
         });
-        assert!(removed_toast(cx).is_none());
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.cancel_note(window, cx));
         });
         cx.run_until_parked();
 
-        // 2. Delete alpha again, start placing a picture (picker pending => editor busy),
-        // and click Undo on the toast: Undo cannot run yet, so the toast must stay visible
-        // until the picture placement is cancelled and the user clicks Undo again.
+        // 2. Delete alpha again and start placing a picture (picker pending => editor busy):
+        // Undo waits until the picture placement is cancelled, then restores alpha.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note(&id_a, window, cx));
         });
@@ -3855,9 +3720,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.did_prompt_for_paths(), "picture picker must be active");
 
-        let toast = removed_toast(cx).expect("Undo toast before picture-blocked click");
-        let undo = toast.actions[0].on_click.clone();
-        cx.update(|window, cx| undo(window, cx));
+        view.update(cx, |viewer, cx| viewer.history(false, cx));
         cx.run_until_parked();
         cx.read(|cx| {
             let edits = view
@@ -3873,13 +3736,10 @@ mod tests {
                 "alpha stays deleted while pending picture picker blocks Undo"
             );
         });
-        let still_there = removed_toast(cx)
-            .expect("Undo toast must not disappear when a pending picture blocks Undo");
 
         cx.simulate_path_prompt_response(|_| None);
         cx.run_until_parked();
-        let retry_undo = still_there.actions[0].on_click.clone();
-        cx.update(|window, cx| retry_undo(window, cx));
+        view.update(cx, |viewer, cx| viewer.history(false, cx));
         cx.run_until_parked();
         cx.read(|cx| {
             let edits = view
@@ -3895,7 +3755,6 @@ mod tests {
                 "alpha must be restored once the picture picker is cancelled"
             );
         });
-        assert!(removed_toast(cx).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4499,7 +4358,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.activate_note_row(id.clone(), true, window, cx);
                 let controls = viewer.style_controls(cx).expect("read-only popup opens");
-                assert!(controls.read_only);
+                assert_eq!(controls.read_only, Some("errors.annotation.lockedNote"));
                 assert!(!controls.has_color);
             });
         });

@@ -1187,7 +1187,7 @@ mod tests {
                     .unwrap()
                     .clone();
                 viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-                assert!(viewer.style_controls(cx).unwrap().read_only);
+                assert!(viewer.style_controls(cx).unwrap().read_only.is_some());
                 viewer.apply_style_color(Property::Color, "#654321", cx);
             });
         });

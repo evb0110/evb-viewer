@@ -475,7 +475,7 @@ export default {
                 other: '{count} pages méritent un coup d’œil',
             }),
         },
-        estimateExact: '{input} scans deviennent {output} pages',
+        estimateExact: 'Scans : {input} → pages : {output}',
         detectAll: {
             action: 'Vérifier toutes les pages',
             cancelDetection: 'Arrêter la vérification des pages — les pages déjà vérifiées conservent leur résultat',
@@ -1208,7 +1208,6 @@ export default {
         moreOptions: 'Plus d’options',
         turnOffMode: 'Désactiver {mode}',
         filteredCount: '{shown} sur {total}',
-        removed: 'Annotation supprimée',
         addWhiteboardPage: 'Ajouter une page',
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
@@ -2150,7 +2149,6 @@ export default {
         deleteNote: 'Supprimer la note',
         placeholder: 'Écrire une note…',
         emptyHint: 'Une note vide est supprimée à la fermeture.',
-        deleted: 'Note supprimée',
         minimizeNote: 'Réduire la note',
     },
     mobile: {
