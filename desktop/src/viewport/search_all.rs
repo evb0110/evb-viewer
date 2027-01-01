@@ -2243,7 +2243,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
-        let empty = |voice, icon, title: &str, description: String| {
+        let empty = |voice, icon, title: &str, description: String, way_on: Option<AnyElement>| {
             Some(
                 div()
                     .id("search-status")
@@ -2259,6 +2259,7 @@ impl Viewer {
                         scale,
                         column,
                     ))
+                    .children(way_on)
                     .map(crate::ui::scroll_y)
                     .into_any_element(),
             )
@@ -2269,6 +2270,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchAllHint").to_owned(),
+                None,
             );
         };
         let (
@@ -2307,6 +2309,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchAllHint").to_owned(),
+                None,
             );
         }
         if !searching && let Some(error) = error {
@@ -2315,14 +2318,30 @@ impl Viewer {
                 "ph:warning",
                 strings.text("searchResults.error"),
                 error,
+                None,
             );
         }
         if !searching && !cancelled && total_hits == 0 && !any_errors && !any_incomplete {
+            let active = self.doc_key(cx).and_then(|key| {
+                all_entity
+                    .read(cx)
+                    .entries
+                    .iter()
+                    .find(|entry| entry.key == key)
+                    .map(|entry| (entry.title.clone(), entry.coverage.clone()))
+            });
+            let mut hint = strings.text("searchResults.noResultsHint").to_owned();
+            let offer = active.and_then(|(title, coverage)| {
+                let button = self.recognize_text_button(coverage.as_ref(), window, cx)?;
+                hint.push_str(&format!("\n\u{2068}{title}\u{2069}"));
+                Some(button)
+            });
             return empty(
                 Voice::Status,
                 "ph:magnifying-glass",
                 strings.text("searchResults.noResults"),
-                strings.text("searchResults.noResultsHint").to_owned(),
+                hint,
+                offer,
             );
         }
 

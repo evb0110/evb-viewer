@@ -676,35 +676,53 @@ fn position(found: &Found) -> Option<(usize, usize, bool)> {
     })
 }
 
-/// Opens OCR for the document, in line with the text above it.
-fn recognize_text_button(
-    label: String,
-    enabled: bool,
-    theme: Theme,
-    scale: f32,
-    cx: &mut Context<Viewer>,
-) -> AnyElement {
-    let button = Button::outline("search-recognize-text", label, theme, scale);
-    let button = if enabled {
-        button.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
-        }))
-    } else {
-        button
-    };
-    div()
-        .flex()
-        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
-            + EMPTY_ICON
-            + tokens::SPACE_3XL)
-            * scale))
-        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-        .pb(px(tokens::SPACE_12XL * scale))
-        .child(button)
-        .into_any_element()
-}
-
 impl Viewer {
+    /// The same action on the active PDF in either search scope.
+    pub(super) fn recognize_text_button(
+        &self,
+        coverage: Option<&search::Coverage>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let coverage = coverage?;
+        let action = Action::Reader(Command::Ocr).state(self.focus_state(window, cx));
+        if !action.visible
+            || coverage.pages_scanned != coverage.page_count
+            || coverage.truncated
+            || coverage.incomplete_text
+        {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let label = active.strings.text("toolbar.recognizeText").to_owned();
+        let scale = Look::of(cx).scale(window);
+        let button = Button::outline(
+            "search-recognize-text",
+            label,
+            Theme::new(active.dark),
+            scale,
+        );
+        let button = if action.enabled {
+            button.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
+            }))
+        } else {
+            button
+        };
+        Some(
+            div()
+                .flex()
+                .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                    + EMPTY_ICON
+                    + tokens::SPACE_3XL)
+                    * scale))
+                .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                .pb(px(tokens::SPACE_12XL * scale))
+                .child(button)
+                .into_any_element(),
+        )
+    }
+
     /// Everything below the query bar. The keyboard's row shows a ring while
     /// the list has the focus.
     pub(super) fn search_results(
@@ -763,14 +781,8 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let ocr = Action::Reader(Command::Ocr).state(self.focus_state(window, cx));
-            let offer = ocr.visible
-                && incomplete.is_none()
-                && found
-                    .coverage
-                    .as_ref()
-                    .is_some_and(|coverage| coverage.pages_scanned == coverage.page_count);
-            let hint = if offer && found.coverage.as_ref().is_some_and(|c| c.wordless) {
+            let offer = self.recognize_text_button(found.coverage.as_ref(), window, cx);
+            let hint = if offer.is_some() && found.coverage.as_ref().is_some_and(|c| c.wordless) {
                 "searchResults.noTextHint"
             } else {
                 "searchResults.noResultsHint"
@@ -785,10 +797,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text(title),
                 incomplete.unwrap_or_else(|| strings.text(hint).to_owned()),
-                offer.then(|| {
-                    let label = strings.text("toolbar.recognizeText").to_owned();
-                    recognize_text_button(label, ocr.enabled, theme, scale, cx)
-                }),
+                offer,
             );
         }
 
