@@ -2576,6 +2576,8 @@ export default {
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpEntryKept:
             'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
+        agentMcpEntryPreserved:
+            'EVB Viewer a laissé l’entrée Codex « {name} » inchangée car ce n’est pas une entrée EVB Viewer standard ou elle n’a pas pu être vérifiée. Mettez-la à jour manuellement à l’aide du guide de configuration.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',

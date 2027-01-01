@@ -2584,6 +2584,8 @@ export default {
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpEntryKept:
             'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
+        agentMcpEntryPreserved:
+            'EVB Viewer hat den Codex-Eintrag „{name}“ unverändert gelassen, weil er kein unveränderter EVB-Viewer-Eintrag ist oder nicht geprüft werden konnte. Aktualisieren Sie ihn bei Bedarf manuell anhand der Einrichtungsanleitung.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',

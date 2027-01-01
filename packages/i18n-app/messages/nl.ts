@@ -2564,6 +2564,8 @@ export default {
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpEntryKept:
             'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
+        agentMcpEntryPreserved:
+            'EVB Viewer heeft de Codex-vermelding ‘{name}’ ongewijzigd gelaten omdat het geen standaard EVB Viewer-vermelding is of niet kon worden geverifieerd. Werk deze handmatig bij met de installatiehandleiding.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',

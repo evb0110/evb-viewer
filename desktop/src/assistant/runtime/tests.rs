@@ -473,7 +473,7 @@ fn custom_codex_options_and_comments_survive_enable_repair_and_disable(
     });
 
     // Make the customized entry stale, then trigger Repair: must leave config.toml untouched,
-    // keep External MCP running, and explain why it was left alone.
+    // keep External MCP running, and show the localized explanation.
     let customized_stale = customized_matching.replace("--mcp-proxy", "--custom-wrapper");
     std::fs::write(rig.codex_home.path().join("config.toml"), &customized_stale).unwrap();
     rig.window
@@ -489,6 +489,30 @@ fn custom_codex_options_and_comments_survive_enable_repair_and_disable(
         let error = guide.error.as_deref().unwrap_or("");
         assert!(
             error.contains("evb_viewer_dev") && error.contains("unchanged"),
+            "{error}"
+        );
+    });
+
+    // Broken TOML with a synthetic secret value on the failing line: Repair must leave it
+    // untouched and never copy raw TOML source text into guide.error.
+    let broken = "[mcp_servers.evb_viewer_dev\nEVB_MCP_TOKEN = \"SYNTHETIC_SECRET_NEVER_LEAK\"\n";
+    std::fs::write(rig.codex_home.path().join("config.toml"), broken).unwrap();
+    rig.window
+        .update(cx, |_, window, cx| repair(window, cx))
+        .unwrap();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert_eq!(rig.codex_config(), broken);
+    assert!(rig.stored() && external_answers_health(cx));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Mismatched));
+        let error = guide.error.as_deref().unwrap_or("");
+        assert!(
+            error.contains("evb_viewer_dev")
+                && error.contains("unchanged")
+                && !error.contains("SYNTHETIC_SECRET_NEVER_LEAK")
+                && !error.contains("[mcp_servers.evb_viewer_dev"),
             "{error}"
         );
     });

@@ -1015,14 +1015,22 @@ fn put_back(cx: &mut App) {
 }
 
 fn register_codex(was_on: bool, cx: &mut App) {
-    let Some(token) = cx.global::<Assistant>().external_token() else {
+    let assistant = cx.global::<Assistant>();
+    let Some(token) = assistant.external_token() else {
         return;
     };
+    let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
     let task = change_codex(true, Some(token.clone()), cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
             let enabled = cx.global::<Settings>().active.agent_mcp;
+            let preserved = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("settings.agentMcpEntryPreserved")
+                .to_owned();
             let assistant = cx.global_mut::<Assistant>();
             assistant.registering = false;
             assistant.guide.busy = false;
@@ -1032,9 +1040,10 @@ fn register_codex(was_on: bool, cx: &mut App) {
                 Ok(change) => {
                     update_snippets(assistant);
                     match change {
-                        Some((state, note)) => {
+                        Some((state, kept_custom)) => {
                             assistant.guide.registration = Some(state);
-                            assistant.guide.error = note.map(|n| super::sanitize(&n));
+                            assistant.guide.error =
+                                kept_custom.then(|| preserved.replace("{name}", &name));
                         }
                         None => assistant.guide.registration = None,
                     }
@@ -1115,7 +1124,7 @@ fn change_codex(
     add: bool,
     token: Option<String>,
     cx: &mut App,
-) -> gpui::Task<Result<Option<(Registration, Option<String>)>, String>> {
+) -> gpui::Task<Result<Option<(Registration, bool)>, String>> {
     let assistant = cx.global::<Assistant>();
     let profile = assistant.profile.clone();
     let configured = assistant.var("EVB_MCP_TOKEN");
@@ -1133,21 +1142,19 @@ fn change_codex(
         };
         let Some(token) = token.or_else(|| super::token::existing(profile.as_deref()?, configured))
         else {
-            return codex.state(&name, &launch, None).map(|s| Some((s, None)));
+            return codex.state(&name, &launch, None).map(|s| Some((s, false)));
         };
         if add {
             codex.register(&name, &launch, &token).map(|outcome| {
                 Some(match outcome {
-                    codex::RegisterOutcome::Configured => (Registration::Configured, None),
-                    codex::RegisterOutcome::KeptCustom(note) => {
-                        (Registration::Mismatched, Some(note))
-                    }
+                    codex::RegisterOutcome::Configured => (Registration::Configured, false),
+                    codex::RegisterOutcome::KeptCustom => (Registration::Mismatched, true),
                 })
             })
         } else {
             codex
                 .unregister(&name, &launch, &token)
-                .map(|s| Some((s, None)))
+                .map(|s| Some((s, false)))
         }
     })
 }

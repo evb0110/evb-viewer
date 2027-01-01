@@ -11,12 +11,13 @@
 //! hand-changed or unreadable configuration is left untouched and explained.
 use super::process::{Finished, Provider, Spec};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    ops::Range,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
-use toml_edit::{Decor, DocumentMut, Item, Key, RawString, Table, Value};
+use toml_edit::{Decor, Document, Item, Key, RawString, Value};
 
 const PLACEHOLDER: &str = "__EVB_MCP_TOKEN_PLACEHOLDER__";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -91,239 +92,207 @@ pub enum State {
     Mismatched,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegisterOutcome {
     /// Entry is registered (newly created, repaired, or an already-matching custom entry left as is).
     Configured,
-    /// Existing entry has comments/custom options or `config.toml` could not be verified safely,
-    /// so EVB Viewer left `config.toml` untouched.
-    KeptCustom(String),
+    /// Existing entry could not be confirmed as an unmodified EVB entry, so `config.toml` was left untouched.
+    KeptCustom,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ConfigEntry {
     Missing,
     PlainEvb,
-    Customized,
-    Unreadable(String),
+    Ambiguous,
 }
 
-fn raw_has_comment(raw: &RawString) -> bool {
-    raw.as_str().is_none_or(|text| text.contains('#'))
+fn raw_has_comment(raw: &RawString, src: &str) -> bool {
+    raw.span().is_some_and(|r| src[r].contains('#'))
 }
 
-fn decor_has_comment(decor: &Decor) -> bool {
-    decor.prefix().is_some_and(raw_has_comment) || decor.suffix().is_some_and(raw_has_comment)
+fn decor_has_comment(decor: &Decor, src: &str) -> bool {
+    decor.prefix().is_some_and(|r| raw_has_comment(r, src))
+        || decor.suffix().is_some_and(|r| raw_has_comment(r, src))
 }
 
-fn key_has_comment(key: &Key) -> bool {
-    decor_has_comment(key.leaf_decor()) || decor_has_comment(key.dotted_decor())
+fn key_has_comment(key: &Key, src: &str) -> bool {
+    decor_has_comment(key.leaf_decor(), src) || decor_has_comment(key.dotted_decor(), src)
 }
 
-/// True when a comment appears before the first blank line (attached to the previous table).
-fn leading_comment_before_blank(raw: &RawString) -> bool {
-    let Some(text) = raw.as_str() else {
+fn span_end(decor: &Decor, span: Option<Range<usize>>) -> usize {
+    let body = span.map_or(0, |r| r.end);
+    let suffix = decor
+        .suffix()
+        .and_then(RawString::span)
+        .map_or(0, |r| r.end);
+    body.max(suffix)
+}
+
+fn has_trailing_comment(src: &str, end: usize) -> bool {
+    let Some(rest) = src.get(end..) else {
         return true;
     };
-    for line in text.lines() {
+    let has_next_table = rest.lines().any(|l| l.trim_start().starts_with('['));
+    for line in rest.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
         if trimmed.starts_with('#') {
             return true;
+        }
+        if trimmed.starts_with('[') || (has_next_table && trimmed.is_empty()) {
+            return false;
         }
     }
     false
 }
 
-fn next_table_after<'a>(table: &'a Table, after: isize, best: &mut Option<(isize, &'a Table)>) {
-    for (_, item) in table.iter() {
-        match item {
-            Item::Table(sub) => {
-                if !sub.is_implicit()
-                    && let Some(pos) = sub.position()
-                    && pos > after
-                    && best.is_none_or(|(b, _)| pos < b)
-                {
-                    *best = Some((pos, sub));
-                }
-                next_table_after(sub, after, best);
-            }
-            Item::ArrayOfTables(arr) => {
-                for sub in arr.iter() {
-                    if let Some(pos) = sub.position()
-                        && pos > after
-                        && best.is_none_or(|(b, _)| pos < b)
-                    {
-                        *best = Some((pos, sub));
-                    }
-                    next_table_after(sub, after, best);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn has_trailing_comment(doc: &DocumentMut, max_pos: Option<isize>) -> bool {
-    let Some(after) = max_pos else {
+fn is_evb_command(cmd: &str, launch: &Launch) -> bool {
+    if Path::new(cmd) == launch.command {
         return true;
-    };
-    let mut next = None;
-    next_table_after(doc.as_table(), after, &mut next);
-    match next {
-        Some((_, table)) => table
-            .decor()
-            .prefix()
-            .is_some_and(leading_comment_before_blank),
-        None => raw_has_comment(doc.trailing()),
     }
+    let absolute = cmd.starts_with('/')
+        || (cmd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && cmd.get(1..3).is_some_and(|s| s == ":\\" || s == ":/"));
+    let Some(name) = absolute.then(|| cmd.rsplit(['/', '\\']).next()).flatten() else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "evb-viewer-next"
+            | "evb-viewer-next.exe"
+            | "evb-viewer"
+            | "evb-viewer.exe"
+            | "evb viewer"
+            | "evb viewer.exe"
+            | "evb viewer next"
+            | "evb viewer next.exe"
+    )
 }
 
-fn inspect_document(doc: &DocumentMut, name: &str) -> ConfigEntry {
-    let Some(servers_item) = doc.as_table().get("mcp_servers") else {
-        return ConfigEntry::Missing;
+fn is_evb_url(url: &str, launch: &Launch) -> bool {
+    url == launch.url
+        || url.strip_prefix("http://127.0.0.1:").is_some_and(|port| {
+            !port.is_empty()
+                && !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+}
+
+fn inspect_document(src: &str, name: &str, launch: &Launch, token: &str) -> ConfigEntry {
+    let Ok(doc) = Document::parse(src) else {
+        return ConfigEntry::Ambiguous;
     };
-    let servers = match servers_item {
-        Item::Table(table) => table,
-        Item::Value(Value::InlineTable(inline)) => {
-            return if inline.contains_key(name) {
-                ConfigEntry::Customized
-            } else {
-                ConfigEntry::Missing
-            };
+    let servers = match doc.as_table().get("mcp_servers") {
+        None => return ConfigEntry::Missing,
+        Some(Item::Table(table)) => table,
+        Some(Item::Value(Value::InlineTable(t))) if !t.contains_key(name) => {
+            return ConfigEntry::Missing;
         }
-        _ => return ConfigEntry::Unreadable("mcp_servers is not a table".into()),
+        Some(_) => return ConfigEntry::Ambiguous,
     };
     let Some((entry_key, entry_item)) = servers.get_key_value(name) else {
         return ConfigEntry::Missing;
     };
     let Item::Table(entry) = entry_item else {
-        return ConfigEntry::Customized;
+        return ConfigEntry::Ambiguous;
     };
     if entry.is_dotted()
         || entry.is_implicit()
-        || key_has_comment(entry_key)
-        || decor_has_comment(entry.decor())
+        || key_has_comment(entry_key, src)
+        || decor_has_comment(entry.decor(), src)
     {
-        return ConfigEntry::Customized;
+        return ConfigEntry::Ambiguous;
     }
 
-    let mut has_command = false;
+    let (mut has_command, mut has_url, mut has_token) = (false, false, false);
     let mut args: Option<Vec<OsString>> = None;
-    let mut has_url = false;
-    let mut has_token = false;
-    let mut run_as_node: Option<OsString> = None;
-    let mut max_pos = entry.position();
+    let mut run_as_node: Option<&str> = None;
+    let mut max_end = span_end(entry.decor(), entry.span());
 
     for (k, _) in entry.iter() {
         let Some((key, item)) = entry.get_key_value(k) else {
-            return ConfigEntry::Customized;
+            return ConfigEntry::Ambiguous;
         };
-        if key_has_comment(key) {
-            return ConfigEntry::Customized;
+        if key_has_comment(key, src) {
+            return ConfigEntry::Ambiguous;
         }
-        match k {
-            "command" => {
-                let Item::Value(Value::String(value)) = item else {
-                    return ConfigEntry::Customized;
-                };
-                if decor_has_comment(value.decor()) {
-                    return ConfigEntry::Customized;
-                }
+        match (k, item) {
+            ("command", Item::Value(Value::String(v)))
+                if !decor_has_comment(v.decor(), src) && is_evb_command(v.value(), launch) =>
+            {
+                max_end = max_end.max(span_end(v.decor(), v.span()));
                 has_command = true;
             }
-            "args" => {
-                let Item::Value(Value::Array(arr)) = item else {
-                    return ConfigEntry::Customized;
-                };
-                if decor_has_comment(arr.decor()) || raw_has_comment(arr.trailing()) {
-                    return ConfigEntry::Customized;
-                }
+            ("args", Item::Value(Value::Array(arr)))
+                if !decor_has_comment(arr.decor(), src)
+                    && !raw_has_comment(arr.trailing(), src) =>
+            {
                 let mut parsed = Vec::with_capacity(arr.len());
                 for elem in arr.iter() {
-                    let Value::String(value) = elem else {
-                        return ConfigEntry::Customized;
+                    let Value::String(v) = elem else {
+                        return ConfigEntry::Ambiguous;
                     };
-                    if decor_has_comment(value.decor()) {
-                        return ConfigEntry::Customized;
+                    if decor_has_comment(v.decor(), src) {
+                        return ConfigEntry::Ambiguous;
                     }
-                    parsed.push(OsString::from(value.value()));
+                    parsed.push(OsString::from(v.value()));
                 }
+                max_end = max_end.max(span_end(arr.decor(), arr.span()));
                 args = Some(parsed);
             }
-            "enabled" => {
-                let Item::Value(Value::Boolean(value)) = item else {
-                    return ConfigEntry::Customized;
-                };
-                if !*value.value() || decor_has_comment(value.decor()) {
-                    return ConfigEntry::Customized;
-                }
+            ("enabled", Item::Value(Value::Boolean(v)))
+                if *v.value() && !decor_has_comment(v.decor(), src) =>
+            {
+                max_end = max_end.max(span_end(v.decor(), v.span()));
             }
-            "env" => {
-                let Item::Table(env) = item else {
-                    return ConfigEntry::Customized;
-                };
-                if env.is_dotted() || env.is_implicit() || decor_has_comment(env.decor()) {
-                    return ConfigEntry::Customized;
-                }
-                if let Some(pos) = env.position() {
-                    max_pos = Some(max_pos.map_or(pos, |m| m.max(pos)));
-                }
+            ("env", Item::Table(env))
+                if !env.is_dotted()
+                    && !env.is_implicit()
+                    && !decor_has_comment(env.decor(), src) =>
+            {
+                max_end = max_end.max(span_end(env.decor(), env.span()));
                 for (ek, _) in env.iter() {
-                    let Some((ekey, eitem)) = env.get_key_value(ek) else {
-                        return ConfigEntry::Customized;
+                    let Some((ekey, Item::Value(Value::String(v)))) = env.get_key_value(ek) else {
+                        return ConfigEntry::Ambiguous;
                     };
-                    let Item::Value(Value::String(evalue)) = eitem else {
-                        return ConfigEntry::Customized;
-                    };
-                    if key_has_comment(ekey) || decor_has_comment(evalue.decor()) {
-                        return ConfigEntry::Customized;
+                    if key_has_comment(ekey, src) || decor_has_comment(v.decor(), src) {
+                        return ConfigEntry::Ambiguous;
                     }
+                    max_end = max_end.max(span_end(v.decor(), v.span()));
                     match ek {
-                        "EVB_MCP_URL" => has_url = true,
-                        "EVB_MCP_TOKEN" => has_token = true,
-                        "ELECTRON_RUN_AS_NODE" => {
-                            run_as_node = Some(OsString::from(evalue.value()))
+                        "EVB_MCP_URL" if is_evb_url(v.value(), launch) => has_url = true,
+                        "EVB_MCP_TOKEN"
+                            if v.value() == token
+                                || super::token::is_token(v.value())
+                                || v.value() == PLACEHOLDER =>
+                        {
+                            has_token = true;
                         }
-                        _ => return ConfigEntry::Customized,
+                        "ELECTRON_RUN_AS_NODE" => run_as_node = Some(v.value()),
+                        _ => return ConfigEntry::Ambiguous,
                     }
                 }
             }
-            _ => return ConfigEntry::Customized,
+            _ => return ConfigEntry::Ambiguous,
         }
     }
 
     let Some(args) = args else {
-        return ConfigEntry::Customized;
+        return ConfigEntry::Ambiguous;
     };
-    if !has_command || !has_url || !has_token {
-        return ConfigEntry::Customized;
-    }
-    let recognized = match run_as_node.as_deref() {
+    let recognized = match run_as_node {
         None => super::proxy::recognized(&args, None),
-        Some(flag) => {
-            flag == std::ffi::OsStr::new("1")
+        Some("1") => {
+            super::proxy::recognized(&args, Some(OsStr::new("1")))
                 && matches!(args.as_slice(), [script] if evb_updater::mcp_proxy::is_legacy_script(script))
         }
+        Some(_) => false,
     };
-    if !recognized || has_trailing_comment(doc, max_pos) {
-        return ConfigEntry::Customized;
+    if !has_command || !has_url || !has_token || !recognized || has_trailing_comment(src, max_end) {
+        return ConfigEntry::Ambiguous;
     }
     ConfigEntry::PlainEvb
-}
-
-fn kept_custom_note(name: &str) -> String {
-    format!(
-        "Left the existing Codex entry “{name}” unchanged because it was modified outside EVB Viewer. Update it manually using the setup guide if needed."
-    )
-}
-
-fn kept_unreadable_note(name: &str, detail: &str) -> String {
-    format!(
-        "Left Codex settings unchanged because “{name}” could not be verified safely ({detail}). Update it manually using the setup guide if needed."
-    )
 }
 
 pub struct Codex {
@@ -429,22 +398,17 @@ impl Codex {
         })
     }
 
-    fn inspect_config(&self, name: &str) -> ConfigEntry {
-        let path = self.config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ConfigEntry::Missing,
-            Err(err) => return ConfigEntry::Unreadable(err.to_string()),
-        };
-        match text.parse::<DocumentMut>() {
-            Ok(doc) => inspect_document(&doc, name),
-            Err(err) => ConfigEntry::Unreadable(err.to_string()),
+    fn inspect_config(&self, name: &str, launch: &Launch, token: &str) -> ConfigEntry {
+        match std::fs::read_to_string(self.config_path()) {
+            Ok(text) => inspect_document(&text, name, launch, token),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => ConfigEntry::Missing,
+            Err(_) => ConfigEntry::Ambiguous,
         }
     }
 
     /// Registers or repairs EVB's server when no entry exists or the existing entry is
     /// strictly EVB's plain generated shape. Hand-edited, commented, or unreadable
-    /// entries are left untouched and explained.
+    /// entries are left untouched.
     pub fn register(
         &self,
         name: &str,
@@ -452,7 +416,7 @@ impl Codex {
         token: &str,
     ) -> Result<RegisterOutcome, String> {
         let cli = self.state(name, launch, Some(token))?;
-        match (cli, self.inspect_config(name)) {
+        match (cli, self.inspect_config(name, launch, token)) {
             (State::Missing, ConfigEntry::Missing) => {}
             (State::Configured, ConfigEntry::PlainEvb) => {
                 return Ok(RegisterOutcome::Configured);
@@ -460,19 +424,14 @@ impl Codex {
             (State::Mismatched, ConfigEntry::PlainEvb) => {
                 self.remove(name, token)?;
             }
-            (State::Configured, ConfigEntry::Customized | ConfigEntry::Missing) => {
+            (State::Configured, ConfigEntry::Ambiguous | ConfigEntry::Missing) => {
                 return Ok(RegisterOutcome::Configured);
-            }
-            (_, ConfigEntry::Unreadable(detail)) => {
-                return Ok(RegisterOutcome::KeptCustom(kept_unreadable_note(
-                    name, &detail,
-                )));
             }
             (
                 State::Mismatched | State::Missing,
-                ConfigEntry::Customized | ConfigEntry::Missing | ConfigEntry::PlainEvb,
+                ConfigEntry::Ambiguous | ConfigEntry::Missing | ConfigEntry::PlainEvb,
             ) => {
-                return Ok(RegisterOutcome::KeptCustom(kept_custom_note(name)));
+                return Ok(RegisterOutcome::KeptCustom);
             }
         }
         let url = format!("EVB_MCP_URL={}", launch.url);
@@ -540,7 +499,7 @@ impl Codex {
     pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
         match (
             self.state(name, launch, Some(token))?,
-            self.inspect_config(name),
+            self.inspect_config(name, launch, token),
         ) {
             (State::Configured, ConfigEntry::PlainEvb) => {
                 self.remove(name, token)?;
@@ -729,9 +688,25 @@ mod tests {
             matching_custom
         );
 
-        // 2. Stale/mismatched custom entries (timeouts, comments, trailing comment, extra env,
+        // 2. Stale/mismatched custom entries (wrapper command, custom URL, custom token,
+        // timeouts, comments including inside args, trailing comment, extra env,
         // enabled=false, non-EVB server, and broken TOML): never overwritten or deleted.
         let cases = [
+            // Custom wrapper command keeping --mcp-proxy and valid env keys
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/usr/local/bin/my-evb-wrapper\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+            ),
+            // Custom URL keeping EVB binary and --mcp-proxy
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://localhost:38671/custom\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+            ),
+            // Custom non-EVB token value
+            "[mcp_servers.evb_viewer]\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"my-handwritten-token\"\n"
+                .to_owned(),
+            // Comment inside args element
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\n  \"--mcp-proxy\", # keep flag\n]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
+            ),
             // Custom timeout on stale entry
             format!(
                 "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\ntool_timeout_sec = 180\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
@@ -763,11 +738,9 @@ mod tests {
             let config_path = home.path().join("config.toml");
             std::fs::write(&config_path, &raw).unwrap();
             let cli = codex(home.path());
-            assert!(
-                matches!(
-                    cli.register("evb_viewer", &launch, &token).unwrap(),
-                    RegisterOutcome::KeptCustom(ref msg) if msg.contains("evb_viewer")
-                ),
+            assert_eq!(
+                cli.register("evb_viewer", &launch, &token).unwrap(),
+                RegisterOutcome::KeptCustom,
                 "register should keep custom config:\n{raw}"
             );
             assert_eq!(std::fs::read_to_string(&config_path).unwrap(), raw);
@@ -784,10 +757,10 @@ mod tests {
         let config_dir = home.path().join("config.toml");
         std::fs::create_dir(&config_dir).unwrap();
         let cli = codex(home.path());
-        assert!(matches!(
+        assert_eq!(
             cli.register("evb_viewer", &launch, &token).unwrap(),
-            RegisterOutcome::KeptCustom(ref msg) if msg.contains("evb_viewer")
-        ));
+            RegisterOutcome::KeptCustom
+        );
         assert!(config_dir.is_dir());
         assert_eq!(
             cli.unregister("evb_viewer", &launch, &token).unwrap(),
