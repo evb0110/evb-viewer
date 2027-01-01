@@ -874,6 +874,7 @@ export default {
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
         emptyPages: 'Empty pages: {pages}',
+        doubtfulPages: 'The text of these pages may be wrong ({count}):',
         noTextPagesOne: 'No text found on page {page}.',
         noTextPagesMany: 'No text found on {count} pages: {pages}.',
         noTextPagesMore: 'No text found on {count} pages: {pages}, and {more} more.',

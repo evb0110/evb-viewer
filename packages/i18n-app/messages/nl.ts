@@ -1503,6 +1503,7 @@ export default {
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         emptyPages: 'Lege pagina’s: {pages}',
+        doubtfulPages: 'De tekst van deze pagina’s bevat mogelijk fouten ({count}):',
         noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
         noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
         noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',

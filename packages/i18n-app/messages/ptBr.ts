@@ -1505,6 +1505,7 @@ export default {
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
         emptyPages: 'Páginas vazias: {pages}',
+        doubtfulPages: 'O texto destas páginas pode conter erros ({count}):',
         noTextPagesOne: 'Nenhum texto encontrado na página {page}.',
         noTextPagesMany: 'Nenhum texto encontrado em {count} páginas: {pages}.',
         noTextPagesMore: 'Nenhum texto encontrado em {count} páginas: {pages} e mais {more}.',
