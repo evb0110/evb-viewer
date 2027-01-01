@@ -660,14 +660,26 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 .zone-editor-handle {
     position: absolute;
     z-index: var(--app-z-local-overlay);
+    width: var(--app-scan-content-handle-hit-size);
+    height: var(--app-scan-content-handle-hit-size);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: auto;
+    touch-action: none;
+    transform: translate(-50%, -50%);
+}
+
+.zone-editor-handle::after {
+    position: absolute;
+    inset: 50% auto auto 50%;
     width: var(--app-space-9xl);
     height: var(--app-space-9xl);
     border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-xs);
     background: var(--app-bg);
     box-shadow: var(--app-shadow-sm);
-    pointer-events: auto;
-    touch-action: none;
+    content: '';
     transform: translate(-50%, -50%);
 }
 

@@ -380,7 +380,14 @@
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('errors.runtime.details') }}</summary>
+                        <summary>
+                            <span>{{ t('errors.runtime.details') }}</span>
+                            <AppIcon
+                                name="i-ph-caret-right"
+                                class="preview-error-disclosure-caret"
+                                aria-hidden="true"
+                            />
+                        </summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -482,7 +489,14 @@
                         @click="emit('retry')"
                     />
                     <details class="preview-error-disclosure">
-                        <summary>{{ t('errors.runtime.details') }}</summary>
+                        <summary>
+                            <span>{{ t('errors.runtime.details') }}</span>
+                            <AppIcon
+                                name="i-ph-caret-right"
+                                class="preview-error-disclosure-caret"
+                                aria-hidden="true"
+                            />
+                        </summary>
                         <span class="preview-error-detail">{{ effectiveError }}</span>
                     </details>
                 </div>
@@ -2739,6 +2753,29 @@ watch(
     :deep(.content-handle::after) {
         opacity: 1;
     }
+}
+
+.preview-error-disclosure > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+    cursor: pointer;
+    list-style: none;
+}
+
+.preview-error-disclosure > summary::-webkit-details-marker {
+    display: none;
+}
+
+.preview-error-disclosure-caret {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    flex: none;
+    transition: transform var(--app-transition-standard);
+}
+
+.preview-error-disclosure[open] .preview-error-disclosure-caret {
+    transform: rotate(90deg);
 }
 
 .preview-surface.is-disabled .preview-result-layer :deep(*),

@@ -1272,7 +1272,7 @@ export default {
             highlightColorTitle: 'Color del resaltado',
             underlineColorTitle: 'Color del subrayado',
             strikethroughColorTitle: 'Color del tachado',
-            squigglyColorTitle: 'Color del ondulado',
+            squigglyColorTitle: 'Color del subrayado ondulado',
             textColorTitle: 'Color del texto',
             drawingColorTitle: 'Color del dibujo',
             shapeColorTitle: 'Color de la forma',

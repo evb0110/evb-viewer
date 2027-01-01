@@ -2283,8 +2283,8 @@ export default {
             other: 'Rimuovi {count} segnalibri selezionati',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Elimina {count} segnalibro selezionato',
-            other: 'Elimina {count} segnalibri selezionati',
+            one: 'Rimuovi {count} segnalibro selezionato',
+            other: 'Rimuovi {count} segnalibri selezionati',
         }),
         moved: 'Segnalibri spostati',
         removed: 'Segnalibro rimosso',
