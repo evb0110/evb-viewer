@@ -1,4 +1,4 @@
-//! Structural icon-only button primitive (`ui::IconButton`).
+//! Structural icon-only button primitive (`IconButton`).
 //!
 //! Every icon-only clickable (toolbar buttons, title-row buttons, sidebar
 //! tabs, header actions, close/clear buttons, colour swatches) takes a
@@ -8,15 +8,12 @@
 //! without a label.
 
 use crate::{
-    shell::theme::KeyboardControl,
-    ui::{
-        ControlStates as _, Held, Press, StateColors,
-        press::refuse,
-        tokens,
-        tooltip::{TOOLTIP_DELAY, TooltipExt as _},
-    },
+    ControlStates as _, Held, KeyboardControl as _, Look, Press, StateColors, TOOLTIP_DELAY,
+    TooltipExt as _, WindowOverlays, motion,
+    press::{navigation_cursor, refuse},
+    tokens,
+    tooltip::tooltip_body,
 };
-use evb_ui::{Look, WindowOverlays};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
@@ -82,12 +79,12 @@ impl IconButton {
     }
 
     /// The dialog around it keeps the focus and has its keyboard cursor here.
-    pub(crate) fn active(mut self, active: bool) -> Self {
+    pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
     }
 
-    pub(crate) fn navigates(mut self) -> Self {
+    pub fn navigates(mut self) -> Self {
         self.navigates = true;
         self
     }
@@ -251,7 +248,6 @@ impl IconButton {
     /// For a button inside a focusable list row whose row owns the Tab stop.
     /// Keeps the button out of the Tab order so inactive rows do not add hidden
     /// stops, while keeping its pointer click, accessible name, and tooltip.
-    #[allow(dead_code)] // Adopted by list-row callers in follow-up work.
     pub fn in_list_row(mut self) -> Self {
         self.in_list_row = true;
         self
@@ -269,10 +265,7 @@ impl IconButton {
     }
 
     /// For a button whose row disappears when activated.
-    pub(crate) fn on_remove(
-        self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_remove(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.press(Press::once(true, handler))
     }
 }
@@ -320,12 +313,9 @@ impl RenderOnce for IconButton {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
-        #[cfg(test)]
         let selector = format!("icon-button:{}", self.id);
-        let button = div();
-        #[cfg(test)]
-        let button = button.debug_selector(|| selector);
-        let mut button = button
+        let mut button = div()
+            .debug_selector(|| selector)
             .id(self.id)
             .role(self.role)
             .when(
@@ -336,11 +326,9 @@ impl RenderOnce for IconButton {
                         .is_some_and(|own| own.is_focused(window)),
                 |el| el.aria_active_descendant(),
             )
-            .when_else(
-                self.navigates && !disabled,
-                super::navigation_cursor,
-                |el| el.cursor_default(),
-            )
+            .when_else(self.navigates && !disabled, navigation_cursor, |el| {
+                el.cursor_default()
+            })
             .aria_label(label.clone())
             .when_some(self.description.clone(), |el, desc| {
                 el.aria_description(desc)
@@ -433,7 +421,7 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => super::motion::icon(icon, icon_size, ink).into_any_element(),
+            Content::Icon(icon) => motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);
@@ -451,7 +439,7 @@ impl RenderOnce for IconButton {
                     gpui::anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(gpui::Edges::all(px(8.)))
-                        .child(super::motion::menu_in(
+                        .child(motion::menu_in(
                             div()
                                 .mt(height + px(4.))
                                 .px_2p5()
@@ -463,12 +451,7 @@ impl RenderOnce for IconButton {
                                 .text_color(theme_c.text)
                                 .text_size(look.font_px(tokens::FONT_SIZE_XS))
                                 .shadow_md()
-                                .child(super::tooltip::tooltip_body(
-                                    tip_label,
-                                    tip_shortcut,
-                                    tip_detail,
-                                    cx,
-                                )),
+                                .child(tooltip_body(tip_label, tip_shortcut, tip_detail, cx)),
                             "focus-tooltip-in",
                         )),
                 )
@@ -483,8 +466,7 @@ impl RenderOnce for IconButton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
-    use crate::shell::theme::Theme;
+    use crate::{Theme, contrast};
     use gpui::{Context, TestAppContext, VisualTestContext};
 
     struct ToggleHost;
@@ -501,23 +483,20 @@ mod tests {
     fn pressed_toolbar_button_uses_quiet_accent_soft_fill_and_outline_icon(
         cx: &mut TestAppContext,
     ) {
-        use crate::shell::icons;
-        use crate::ui::contrast;
         use gpui::rgba;
 
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            cx.set_global(crate::shell::settings::Settings::load(None));
-            crate::ui::install(cx);
-            ToggleHost
-        });
+        let (_, cx) = cx.add_window_view(|_, _| ToggleHost);
         let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
         let away = gpui::point(px(400.), px(400.));
 
         for dark in [false, true] {
             cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
             cx.update(|window, cx| {
-                contrast::set(None, cx);
-                cx.global_mut::<Settings>().active.dark = dark;
+                contrast::set(None);
+                cx.set_global(Look {
+                    dark,
+                    ..Look::default()
+                });
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
@@ -560,14 +539,14 @@ mod tests {
         // Contrast themes keep their own active fill and inset frame (tested in ui::state).
         cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
         cx.update(|window, cx| {
-            contrast::set(Some(contrast::AQUATIC), cx);
+            contrast::set(Some(contrast::AQUATIC));
             window.refresh();
             window.draw(cx).clear(cx);
         });
         let bounds = cx
             .debug_bounds("icon-button:scroll-toggle")
             .expect("scroll-toggle bounds");
-        cx.update(|window, cx| {
+        cx.update(|window, _| {
             let scaled = bounds.scale(window.scale_factor());
             let fill: gpui::Background = Theme::new(true).bar.on.into();
             assert!(
@@ -577,14 +556,8 @@ mod tests {
                     .any(|q| q.bounds == scaled && q.background == fill),
                 "active button must paint contrast theme bar.on fill"
             );
-            contrast::set(None, cx);
+            contrast::set(None);
         });
-
-        // Ordinary toggle icons keep their outline form; icons whose shape carries meaning stay.
-        assert!(icons::svg("ph:scroll").is_some());
-        assert!(icons::svg(concat!("ph:", "scroll-fill")).is_none());
-        assert!(icons::svg("ph:star-fill").is_some());
-        assert!(icons::svg("ph:eye-slash").is_some());
     }
 
     #[gpui::test]
@@ -621,16 +594,12 @@ mod tests {
         }
 
         let clicks = Rc::new(Cell::new(0));
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            cx.set_global(crate::shell::settings::Settings::load(None));
-            crate::ui::install(cx);
-            RowHost {
-                before: cx.focus_handle().tab_stop(true),
-                row_btn: cx.focus_handle().tab_stop(true),
-                after: cx.focus_handle().tab_stop(true),
-                in_row: true,
-                clicks: clicks.clone(),
-            }
+        let (host, cx) = cx.add_window_view(|_, cx| RowHost {
+            before: cx.focus_handle().tab_stop(true),
+            row_btn: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+            in_row: true,
+            clicks: clicks.clone(),
         });
         let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
         let (before, after) = cx.read(|cx| {

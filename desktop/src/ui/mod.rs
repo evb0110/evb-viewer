@@ -7,7 +7,6 @@ pub mod bidi_text;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
-pub mod icon_button;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
@@ -46,6 +45,8 @@ pub use evb_ui::choice::{
 };
 #[allow(unused_imports)]
 pub use evb_ui::disclosure::{CaretSide, Disclosure};
+#[allow(unused_imports)]
+pub use evb_ui::icon_button::IconButton;
 pub(crate) use evb_ui::press::navigation_cursor;
 #[cfg(test)]
 pub use evb_ui::sash;
@@ -56,8 +57,6 @@ pub use evb_ui::{
     sash::{Sash, SashAdjacent, SashChange, SashPanel},
     switch::{Switch, SwitchSize},
 };
-#[allow(unused_imports)]
-pub use icon_button::IconButton;
 #[allow(unused_imports)]
 pub use kept::Kept;
 pub use markdown::{

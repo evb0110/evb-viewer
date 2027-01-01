@@ -7,7 +7,9 @@ use evb_ui::{
     choice::{Badge, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup, RadioGroup},
     contrast,
     disclosure::Disclosure,
-    handle, list_bar, motion, panel,
+    handle,
+    icon_button::IconButton,
+    list_bar, motion, panel,
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashPanel},
     scroll_x, scroll_y,
@@ -121,14 +123,19 @@ fn badges() -> Div {
 fn buttons(theme: Theme) -> Div {
     use ButtonLook::{Danger, Outline, Primary, Quiet, QuietDanger};
     let looks = [Primary, Outline, Quiet, Danger, QuietDanger];
-    line("buttons").children(looks.into_iter().enumerate().flat_map(|(at, look)| {
-        let button = |kind| Button::new(look, (kind, at), "Button", theme, 1.);
-        [
-            button("button").on_click(|_, _, _| ()),
-            button("small").small().on_click(|_, _, _| ()),
-            button("refused").icon("ph:check"),
-        ]
-    }))
+    line("buttons")
+        .children(looks.into_iter().enumerate().flat_map(|(at, look)| {
+            let button = |kind| Button::new(look, (kind, at), "Button", theme, 1.);
+            [
+                button("button").on_click(|_, _, _| ()),
+                button("small").small().on_click(|_, _, _| ()),
+                button("refused").icon("ph:check"),
+            ]
+        }))
+        .children((0..3_usize).map(|at| {
+            let button = IconButton::new(("icon", at), "ph:check", "Icon button").pressed(at == 1);
+            button.press(Press::when(at < 2, |_, _, _| ()))
+        }))
 }
 
 fn progress() -> Div {
