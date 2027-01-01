@@ -12,6 +12,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+fn split_paths(label: &str) -> [std::path::PathBuf; 3] {
+    [
+        path(&format!("{label}-input"), "pdf"),
+        path(&format!("{label}-output"), "pdf"),
+        path(&format!("{label}-instructions"), "json"),
+    ]
+}
+
 fn path(label: &str, extension: &str) -> std::path::PathBuf {
     // Tests run in parallel threads and processes and the clock can repeat a value, so
     // the process id and a per-process sequence keep two paths with the same label apart.
@@ -50,19 +58,7 @@ fn assert_error_code(output: &Reply, expected_code: &str) -> serde_json::Value {
     envelope
 }
 
-fn save_single_page_pdf(
-    path: &Path,
-    contents: Stream,
-) -> (Document, lopdf::ObjectId, lopdf::ObjectId) {
-    let mut document = Document::with_version("1.7");
-    let pages_id = document.new_object_id();
-    let content_id = document.add_object(contents);
-    let page_id = document.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
-        "Contents" => content_id,
-    });
+fn set_only_page(document: &mut Document, pages_id: lopdf::ObjectId, page_id: lopdf::ObjectId) {
     document.objects.insert(
         pages_id,
         dictionary! {
@@ -72,8 +68,34 @@ fn save_single_page_pdf(
         }
         .into(),
     );
+}
+
+fn set_page_catalog(document: &mut Document, pages_id: lopdf::ObjectId) -> lopdf::ObjectId {
     let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
     document.trailer.set("Root", catalog_id);
+    catalog_id
+}
+
+fn single_page_tree(contents: Stream) -> (Document, lopdf::ObjectId, lopdf::ObjectId) {
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let content_id = document.add_object(contents);
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
+        "Contents" => content_id,
+    });
+    set_only_page(&mut document, pages_id, page_id);
+    (document, pages_id, page_id)
+}
+
+fn save_single_page_pdf(
+    path: &Path,
+    contents: Stream,
+) -> (Document, lopdf::ObjectId, lopdf::ObjectId) {
+    let (mut document, pages_id, page_id) = single_page_tree(contents);
+    let catalog_id = set_page_catalog(&mut document, pages_id);
     document.save(path).unwrap();
     (document, catalog_id, page_id)
 }
@@ -120,9 +142,7 @@ fn write_sparse_pdf_above_encoded_limit(path: &Path) -> u64 {
 
 #[test]
 fn split_pages_accepts_pdf_input_above_the_shared_encoded_limit() {
-    let input = path("oversized-input", "pdf");
-    let output = path("oversized-output", "pdf");
-    let instructions = path("oversized-instructions", "json");
+    let [input, output, instructions] = split_paths("oversized");
     let original_len = write_sparse_pdf_above_encoded_limit(&input);
     write(
         &instructions,
@@ -153,9 +173,7 @@ fn split_pages_accepts_pdf_input_above_the_shared_encoded_limit() {
 
 #[test]
 fn split_pages_rejects_deep_optional_content_graph_in_the_real_binary() {
-    let input = path("deep-ocg-input", "pdf");
-    let output = path("deep-ocg-output", "pdf");
-    let instructions = path("deep-ocg-instructions", "json");
+    let [input, output, instructions] = split_paths("deep-ocg");
     let (mut document, catalog_id, _) =
         save_single_page_pdf(&input, Stream::new(dictionary! {}, Vec::new()));
     let mut nested = Object::Null;
@@ -229,9 +247,7 @@ fn page_sizes_rejects_compressed_page_content_over_the_decode_limit() {
 
 #[test]
 fn split_pages_rejects_sparse_sidecar_above_the_shared_byte_limit() {
-    let input = path("oversized-sidecar-input", "pdf");
-    let output = path("oversized-sidecar-output", "pdf");
-    let instructions = path("oversized-sidecar-instructions", "json");
+    let [input, output, instructions] = split_paths("oversized-sidecar");
     save_single_page_pdf(&input, Stream::new(dictionary! {}, Vec::new()));
     File::create(&instructions)
         .unwrap()
@@ -253,9 +269,7 @@ fn split_pages_rejects_sparse_sidecar_above_the_shared_byte_limit() {
 
 #[test]
 fn split_pages_rejects_source_index_arithmetic_overflow_without_panicking() {
-    let input = path("overflow-index-input", "pdf");
-    let output = path("overflow-index-output", "pdf");
-    let instructions = path("overflow-index-instructions", "json");
+    let [input, output, instructions] = split_paths("overflow-index");
     save_single_page_pdf(&input, Stream::new(dictionary! {}, Vec::new()));
     write(
         &instructions,
@@ -281,9 +295,7 @@ fn split_pages_rejects_source_index_arithmetic_overflow_without_panicking() {
 
 #[test]
 fn split_pages_preserves_vector_objects_and_applies_boxes_and_rotation() {
-    let input = path("split-input", "pdf");
-    let output = path("split-output", "pdf");
-    let instructions = path("split-instructions", "json");
+    let [input, output, instructions] = split_paths("split");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let font_id = document.add_object(dictionary! {
@@ -300,17 +312,8 @@ fn split_pages_preserves_vector_objects_and_applies_boxes_and_rotation() {
         "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
         "Contents" => content_id,
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":1,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120}},{"cropRect":{"x":100,"y":0,"width":100,"height":120}}]}]}"#).unwrap();
 
@@ -366,9 +369,7 @@ fn split_pages_small_rewrite_is_safe_for_same_path_and_hardlink_output() {
         } else {
             "split-alias-same-path"
         };
-        let input = path(&format!("{label}-input"), "pdf");
-        let output = path(&format!("{label}-output"), "pdf");
-        let instructions = path(&format!("{label}-instructions"), "json");
+        let [input, output, instructions] = split_paths(label);
         save_single_page_pdf(&input, Stream::new(dictionary! {}, Vec::new()));
         let original_input = std::fs::read(&input).unwrap();
         let destination = if hardlink_output {
@@ -400,27 +401,8 @@ fn split_pages_small_rewrite_is_safe_for_same_path_and_hardlink_output() {
 
 #[test]
 fn split_pages_preserves_valid_optional_content_properties() {
-    let input = path("split-ocg-input", "pdf");
-    let output = path("split-ocg-output", "pdf");
-    let instructions = path("split-ocg-instructions", "json");
-    let mut document = Document::with_version("1.7");
-    let pages_id = document.new_object_id();
-    let content_id = document.add_object(Stream::new(dictionary! {}, Vec::new()));
-    let page_id = document.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
-        "Contents" => content_id,
-    });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
+    let [input, output, instructions] = split_paths("split-ocg");
+    let (mut document, pages_id, _) = single_page_tree(Stream::new(dictionary! {}, Vec::new()));
     let group_id = document.add_object(dictionary! {
         "Type" => "OCG",
         "Name" => Object::string_literal("Visible layer"),
@@ -469,27 +451,8 @@ fn split_pages_preserves_valid_optional_content_properties() {
 
 #[test]
 fn split_pages_drops_incomplete_optional_content_properties() {
-    let input = path("split-incomplete-ocg-input", "pdf");
-    let output = path("split-incomplete-ocg-output", "pdf");
-    let instructions = path("split-incomplete-ocg-instructions", "json");
-    let mut document = Document::with_version("1.7");
-    let pages_id = document.new_object_id();
-    let content_id = document.add_object(Stream::new(dictionary! {}, Vec::new()));
-    let page_id = document.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
-        "Contents" => content_id,
-    });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
+    let [input, output, instructions] = split_paths("split-incomplete-ocg");
+    let (mut document, pages_id, _) = single_page_tree(Stream::new(dictionary! {}, Vec::new()));
     let catalog_id = document.add_object(dictionary! {
         "Type" => "Catalog",
         "Pages" => pages_id,
@@ -515,9 +478,7 @@ fn split_pages_drops_incomplete_optional_content_properties() {
 
 #[test]
 fn split_pages_prunes_objects_reachable_only_from_unselected_source_pages() {
-    let input = path("split-prune-input", "pdf");
-    let output = path("split-prune-output", "pdf");
-    let instructions = path("split-prune-instructions", "json");
+    let [input, output, instructions] = split_paths("split-prune");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let kept_content = b"BT (Kept page) Tj ET".to_vec();
@@ -546,8 +507,7 @@ fn split_pages_prunes_objects_reachable_only_from_unselected_source_pages() {
         }
         .into(),
     );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
 
@@ -574,27 +534,8 @@ fn split_pages_prunes_objects_reachable_only_from_unselected_source_pages() {
 
 #[test]
 fn split_pages_prunes_optional_content_objects_orphaned_by_the_dropped_catalog_entry() {
-    let input = path("split-orphan-ocg-input", "pdf");
-    let output = path("split-orphan-ocg-output", "pdf");
-    let instructions = path("split-orphan-ocg-instructions", "json");
-    let mut document = Document::with_version("1.7");
-    let pages_id = document.new_object_id();
-    let content_id = document.add_object(Stream::new(dictionary! {}, Vec::new()));
-    let page_id = document.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
-        "Contents" => content_id,
-    });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
+    let [input, output, instructions] = split_paths("split-orphan-ocg");
+    let (mut document, pages_id, _) = single_page_tree(Stream::new(dictionary! {}, Vec::new()));
     let group_id = document.add_object(dictionary! {
         "Type" => "Annot",
         "Name" => Object::string_literal("Orphaned layer"),
@@ -648,9 +589,7 @@ fn split_pages_prunes_optional_content_objects_orphaned_by_the_dropped_catalog_e
 /// survive untouched, and only the placement changes.
 #[test]
 fn split_pages_scales_content_and_annotations_onto_the_canvas() {
-    let input = path("split-scale-input", "pdf");
-    let output = path("split-scale-output", "pdf");
-    let instructions = path("split-scale-instructions", "json");
+    let [input, output, instructions] = split_paths("split-scale");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let font_id = document.add_object(dictionary! {
@@ -723,17 +662,8 @@ fn split_pages_scales_content_and_annotations_onto_the_canvas() {
         ],
         "Contents" => content_id,
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -905,9 +835,7 @@ fn split_pages_scales_content_and_annotations_onto_the_canvas() {
 /// scale the content no longer has.
 #[test]
 fn split_pages_scales_content_and_annotations_reached_through_indirect_objects() {
-    let input = path("split-indirect-input", "pdf");
-    let output = path("split-indirect-output", "pdf");
-    let instructions = path("split-indirect-instructions", "json");
+    let [input, output, instructions] = split_paths("split-indirect");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let font_id = document.add_object(dictionary! {
@@ -980,17 +908,8 @@ fn split_pages_scales_content_and_annotations_reached_through_indirect_objects()
         "Annots" => Object::Reference(annots_id),
         "Contents" => Object::Reference(contents_id),
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -1100,9 +1019,7 @@ fn split_pages_scales_content_and_annotations_reached_through_indirect_objects()
 /// even when nothing about the content list is unusual.
 #[test]
 fn split_pages_scales_annotations_listed_through_an_indirect_object() {
-    let input = path("split-indirect-annots-input", "pdf");
-    let output = path("split-indirect-annots-output", "pdf");
-    let instructions = path("split-indirect-annots-instructions", "json");
+    let [input, output, instructions] = split_paths("split-indirect-annots");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let content_id = document.add_object(Stream::new(
@@ -1122,17 +1039,8 @@ fn split_pages_scales_annotations_listed_through_an_indirect_object() {
         "Annots" => Object::Reference(annots_id),
         "Contents" => content_id,
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -1180,9 +1088,7 @@ fn split_pages_scales_annotations_listed_through_an_indirect_object() {
 /// reference to an array that a reader cannot execute.
 #[test]
 fn split_pages_keeps_an_indirect_content_array_executable_without_a_transform() {
-    let input = path("split-indirect-plain-input", "pdf");
-    let output = path("split-indirect-plain-output", "pdf");
-    let instructions = path("split-indirect-plain-instructions", "json");
+    let [input, output, instructions] = split_paths("split-indirect-plain");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let first_content = b"BT (First) Tj ET\n".to_vec();
@@ -1200,17 +1106,8 @@ fn split_pages_keeps_an_indirect_content_array_executable_without_a_transform() 
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
         "Contents" => Object::Reference(contents_id),
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
 
@@ -1255,9 +1152,7 @@ fn split_pages_keeps_an_indirect_content_array_executable_without_a_transform() 
 /// dropping it would delete a note the source page still shows.
 #[test]
 fn split_pages_scales_annotation_coordinates_stored_as_indirect_objects() {
-    let input = path("split-indirect-coords-input", "pdf");
-    let output = path("split-indirect-coords-output", "pdf");
-    let instructions = path("split-indirect-coords-instructions", "json");
+    let [input, output, instructions] = split_paths("split-indirect-coords");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let content_id = document.add_object(Stream::new(
@@ -1325,17 +1220,8 @@ fn split_pages_scales_annotation_coordinates_stored_as_indirect_objects() {
         "Annots" => Object::Reference(annots_id),
         "Contents" => content_id,
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -1413,9 +1299,7 @@ fn split_pages_scales_annotation_coordinates_stored_as_indirect_objects() {
 
 #[test]
 fn split_pages_moves_a_note_thread_whole_to_the_half_that_holds_its_root() {
-    let input = path("split-thread-input", "pdf");
-    let output = path("split-thread-output", "pdf");
-    let instructions = path("split-thread-instructions", "json");
+    let [input, output, instructions] = split_paths("split-thread");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let page_id = document.new_object_id();
@@ -1462,17 +1346,8 @@ fn split_pages_moves_a_note_thread_whole_to_the_half_that_holds_its_root() {
         }
         .into(),
     );
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     // The root's centre (160) is on the right half; its reply sits on the left.
     write(
@@ -1591,17 +1466,8 @@ fn save_thread_pdf(path: &Path, indirect_subtype: bool) {
         }
         .into(),
     );
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(path).unwrap();
 }
 
@@ -1647,9 +1513,7 @@ fn assert_thread_on_right_half_only(split: &Document) {
 
 #[test]
 fn split_pages_keeps_a_legacy_point_marker_a_note_on_its_half() {
-    let input = path("split-legacy-input", "pdf");
-    let output = path("split-legacy-output", "pdf");
-    let instructions = path("split-legacy-instructions", "json");
+    let [input, output, instructions] = split_paths("split-legacy");
     let parsed = path("split-legacy-parsed", "jsonl");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
@@ -1684,17 +1548,8 @@ fn split_pages_keeps_a_legacy_point_marker_a_note_on_its_half() {
         }
         .into(),
     );
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     // The marker is 2.2 pt on a 200 pt page but 4.4% of a 100 pt half, the
     // size a split must still read as a note.
@@ -1742,9 +1597,7 @@ fn split_pages_keeps_a_legacy_point_marker_a_note_on_its_half() {
 
 #[test]
 fn split_pages_places_a_crop_only_thread_on_the_half_that_holds_its_root() {
-    let input = path("split-crop-only-thread-input", "pdf");
-    let output = path("split-crop-only-thread-output", "pdf");
-    let instructions = path("split-crop-only-thread-instructions", "json");
+    let [input, output, instructions] = split_paths("split-crop-only-thread");
     save_thread_pdf(&input, false);
     // Crop-only outputs keep the content, so no content transform is given.
     write(
@@ -1760,9 +1613,7 @@ fn split_pages_places_a_crop_only_thread_on_the_half_that_holds_its_root() {
 
 #[test]
 fn split_pages_places_a_thread_whose_note_has_an_indirect_subtype() {
-    let input = path("split-indirect-subtype-thread-input", "pdf");
-    let output = path("split-indirect-subtype-thread-output", "pdf");
-    let instructions = path("split-indirect-subtype-thread-instructions", "json");
+    let [input, output, instructions] = split_paths("split-indirect-subtype-thread");
     save_thread_pdf(&input, true);
     write(
         &instructions,
@@ -1817,26 +1668,15 @@ fn save_clip_spread(path: &Path, origin: (i64, i64), rotate: i64) -> Vec<u8> {
         }
         .into(),
     );
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(path).unwrap();
     content
 }
 
 /// Splits a `save_clip_spread` source with the two `outputs` of its one page.
 fn split_clip_spread(origin: (i64, i64), rotate: i64, outputs: serde_json::Value) -> Document {
-    let input = path("split-clip-input", "pdf");
-    let output = path("split-clip-output", "pdf");
-    let instructions = path("split-clip-instructions", "json");
+    let [input, output, instructions] = split_paths("split-clip");
     save_clip_spread(&input, origin, rotate);
     write(
         &instructions,
@@ -2078,9 +1918,7 @@ fn split_pages_without_a_clip_keeps_the_source_content_unwrapped() {
 
 #[test]
 fn split_pages_refuses_an_empty_source_clip() {
-    let input = path("split-empty-clip-input", "pdf");
-    let output = path("split-empty-clip-output", "pdf");
-    let instructions = path("split-empty-clip-instructions", "json");
+    let [input, output, instructions] = split_paths("split-empty-clip");
     save_clip_spread(&input, (0, 0), 0);
     write(
         &instructions,
@@ -2119,26 +1957,15 @@ fn save_note_pdf(path: &Path, rect: [i64; 4]) {
         }
         .into(),
     );
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(path).unwrap();
 }
 
 #[test]
 fn split_pages_refuses_a_supported_note_wider_than_its_output_page() {
     for incremental in [false, true] {
-        let input = path("split-wide-note-input", "pdf");
-        let output = path("split-wide-note-output", "pdf");
-        let instructions = path("split-wide-note-instructions", "json");
+        let [input, output, instructions] = split_paths("split-wide-note");
         // The 11 pt note is supported on its 200 pt page; a 10 pt crop cannot keep it a note.
         save_note_pdf(&input, [0, 45, 11, 55]);
         write(
@@ -2164,9 +1991,7 @@ fn split_pages_refuses_a_supported_note_wider_than_its_output_page() {
 #[test]
 fn split_pages_keeps_a_remote_link_remote_when_a_local_destination_shares_its_name() {
     for defines_local_destination in [false, true] {
-        let input = path("split-remote-link-input", "pdf");
-        let output = path("split-remote-link-output", "pdf");
-        let instructions = path("split-remote-link-instructions", "json");
+        let [input, output, instructions] = split_paths("split-remote-link");
         let (mut document, catalog_id, page_id) =
             save_single_page_pdf(&input, Stream::new(dictionary! {}, b"".to_vec()));
         if defines_local_destination {
@@ -2231,9 +2056,7 @@ fn split_pages_keeps_a_remote_link_remote_when_a_local_destination_shares_its_na
 #[test]
 fn split_pages_keeps_a_legacy_marker_with_navigation_a_note() {
     for named_by_action in [false, true] {
-        let input = path("split-legacy-navigation-input", "pdf");
-        let output = path("split-legacy-navigation-output", "pdf");
-        let instructions = path("split-legacy-navigation-instructions", "json");
+        let [input, output, instructions] = split_paths("split-legacy-navigation");
         let parsed = path("split-legacy-navigation-parsed", "jsonl");
         let mut document = Document::with_version("1.7");
         let pages_id = document.new_object_id();
@@ -2344,24 +2167,8 @@ fn split_pages_keeps_a_legacy_marker_with_navigation_a_note() {
 /// named destinations, page labels, viewer preferences, language, metadata and
 /// valid optional content. Its Info has a title and an author.
 fn save_rich_catalog_source(path: &Path) {
-    let mut document = Document::with_version("1.7");
-    let pages_id = document.new_object_id();
-    let content_id = document.add_object(Stream::new(dictionary! {}, Vec::new()));
-    let page_id = document.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
-        "Contents" => content_id,
-    });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
+    let (mut document, pages_id, page_id) =
+        single_page_tree(Stream::new(dictionary! {}, Vec::new()));
     let group_id = document.add_object(dictionary! {
         "Type" => "OCG",
         "Name" => Object::string_literal("Layer"),
@@ -2419,9 +2226,7 @@ fn split_catalog_keys(split: &Document) -> Vec<Vec<u8>> {
 
 #[test]
 fn split_pages_keeps_the_source_catalog_and_info_by_default() {
-    let input = path("split-default-catalog-input", "pdf");
-    let output = path("split-default-catalog-output", "pdf");
-    let instructions = path("split-default-catalog-instructions", "json");
+    let [input, output, instructions] = split_paths("split-default-catalog");
     save_rich_catalog_source(&input);
     write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
 
@@ -2463,9 +2268,7 @@ fn split_pages_keeps_the_source_catalog_and_info_by_default() {
 
 #[test]
 fn split_pages_assembly_keeps_page_dependencies_and_stamp_only_info() {
-    let input = path("split-assembly-catalog-input", "pdf");
-    let output = path("split-assembly-catalog-output", "pdf");
-    let instructions = path("split-assembly-catalog-instructions", "json");
+    let [input, output, instructions] = split_paths("split-assembly-catalog");
     save_rich_catalog_source(&input);
     write(&instructions, r#"{"catalog":"assembly","provenanceStampHex":"5445535453544d50","pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
 
@@ -2512,9 +2315,7 @@ fn review_catalog_source() -> Document {
 }
 
 fn review_split(source: &mut Document, order: &[usize], assembly: bool, stamp: bool) -> Document {
-    let input = path("review-catalog-input", "pdf");
-    let output = path("review-catalog-output", "pdf");
-    let instructions = path("review-catalog-instructions", "json");
+    let [input, output, instructions] = split_paths("review-catalog");
     source.save(&input).unwrap();
     let mut value = serde_json::json!({"pages": order.iter().map(|index| serde_json::json!({
         "sourcePageIndex": index, "rotationQuarterTurns": 0,
@@ -3233,9 +3034,7 @@ fn split_pages_rewrites_a_large_form_when_the_field_page_is_left_out() {
 fn split_pages_assembly_trailer_policy_is_identical_across_the_size_boundary() {
     for large in [false, true] {
         for stamp in [false, true] {
-            let input = path("review-trailer-input", "pdf");
-            let output = path("review-trailer-output", "pdf");
-            let instructions = path("review-trailer-instructions", "json");
+            let [input, output, instructions] = split_paths("review-trailer");
             if large {
                 write_review_large_source(&input);
             } else {
@@ -3496,9 +3295,7 @@ fn r8_cross_source() -> Document {
 #[test]
 fn r8_cross_page_reply_uses_its_own_crop_geometry() {
     for assembly in [false, true] {
-        let input = path("r8-cross-input", "pdf");
-        let output = path("r8-cross-output", "pdf");
-        let instructions = path("r8-cross-instructions", "json");
+        let [input, output, instructions] = split_paths("r8-cross");
         r8_cross_source().save(&input).unwrap();
         write(&instructions, serde_json::json!({"catalog": if assembly {"assembly"} else {"source"}, "pages": [
             {"sourcePageIndex": 0, "rotationQuarterTurns": 0, "outputs": [{"cropRect": {"x": 0, "y": 0, "width": 100, "height": 120}}]},
@@ -3844,9 +3641,7 @@ fn r8_identity_output_retains_accessibility_structure_and_references() {
             .has(b"StructParents"));
     }
     for (order, removed) in [(&[0, 1, 2][..], false), (&[2, 0][..], true)] {
-        let input = path("r8-tag-result-input", "pdf");
-        let output = path("r8-tag-result-output", "pdf");
-        let instructions = path("r8-tag-result-instructions", "json");
+        let [input, output, instructions] = split_paths("r8-tag-result");
         source.save(&input).unwrap();
         write(
             &instructions,
@@ -4715,9 +4510,7 @@ fn assembly_keeps_a_hundred_sibling_bookmarks() {
 
 #[test]
 fn split_pages_clips_blank_pages_with_direct_and_indirect_null_contents() {
-    let input = path("split-null-contents-input", "pdf");
-    let output = path("split-null-contents-output", "pdf");
-    let instructions = path("split-null-contents-instructions", "json");
+    let [input, output, instructions] = split_paths("split-null-contents");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let null_contents_id = document.add_object(Object::Null);
@@ -4745,8 +4538,7 @@ fn split_pages_clips_blank_pages_with_direct_and_indirect_null_contents() {
         }
         .into(),
     );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -4791,9 +4583,7 @@ fn split_pages_clips_blank_pages_with_direct_and_indirect_null_contents() {
 
 #[test]
 fn split_pages_reports_source_clip_rect_errors_by_field_name() {
-    let input = path("split-bad-source-clip-input", "pdf");
-    let output = path("split-bad-source-clip-output", "pdf");
-    let instructions = path("split-bad-source-clip-instructions", "json");
+    let [input, output, instructions] = split_paths("split-bad-source-clip");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let page_id = document.add_object(dictionary! {
@@ -4801,17 +4591,8 @@ fn split_pages_reports_source_clip_rect_errors_by_field_name() {
         "Parent" => pages_id,
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
@@ -4842,9 +4623,7 @@ fn split_pages_reports_source_clip_rect_errors_by_field_name() {
 
 #[test]
 fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
-    let input = path("split-overlap-clip-notes-input", "pdf");
-    let output = path("split-overlap-clip-notes-output", "pdf");
-    let instructions = path("split-overlap-clip-notes-instructions", "json");
+    let [input, output, instructions] = split_paths("split-overlap-clip-notes");
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
     let note_id = document.add_object(dictionary! {
@@ -4859,17 +4638,8 @@ fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
         "Annots" => vec![Object::Reference(note_id)],
     });
-    document.objects.insert(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }
-        .into(),
-    );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
-    document.trailer.set("Root", catalog_id);
+    set_only_page(&mut document, pages_id, page_id);
+    set_page_catalog(&mut document, pages_id);
     document.save(&input).unwrap();
     write(
         &instructions,
