@@ -21,6 +21,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getSearchCapability } from '@app/utils/getSearchCapability';
 import {
     getDocumentSearchQueryError,
+    getDocumentSearchRegexErrorKey,
     resolveDocumentSearchQuery,
     type IDocumentSearchProgress,
 } from '@app/modules/document-viewer/public/search';
@@ -255,6 +256,10 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     }
 
     function normalizeSearchError(error: unknown) {
+        const regexErrorKey = getDocumentSearchRegexErrorKey(error);
+        if (regexErrorKey) {
+            return t(regexErrorKey);
+        }
         if (error instanceof Error && getErrorMessage(error) === 'ERR_BROWSER_SEARCH_TOO_LARGE') {
             return t('errors.search.browserTooLarge');
         }

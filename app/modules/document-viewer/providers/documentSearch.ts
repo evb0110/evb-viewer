@@ -1,6 +1,6 @@
 import type { IResolvedSearchMatchOptions } from '@contracts/search';
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_REGEX_QUERY_MAX_LENGTH } from '@contracts/search';
-import { validateSearchQuery, SearchRegexLimitError } from '@pdf-core/pdfSearchCore';
+import { SearchRegexError } from '@pdf-core/pdfSearchCore';
 export type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 
 export const DEFAULT_DOCUMENT_SEARCH_OPTIONS: IResolvedSearchMatchOptions = Object.freeze({
@@ -15,25 +15,15 @@ export function resolveDocumentSearchQuery(query: string) {
     return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed;
 }
 
-/** Classify only input validation, before a backend operation can fail. */
 export function getDocumentSearchQueryError(query: string, options: IResolvedSearchMatchOptions) {
     const count = options.useRegex ? SEARCH_REGEX_QUERY_MAX_LENGTH : SEARCH_QUERY_MAX_LENGTH;
-    if (query.length > count) {
-        return {
-            key: 'searchResults.queryTooLong' as const,
-            count,
-        };
-    }
-    try {
-        validateSearchQuery(query, options);
+    return query.length > count ? { key: 'searchResults.queryTooLong' as const, count } : null;
+}
+
+/** The engine reads the pattern; one it refuses is the reader's to correct, not a failed search. */
+export function getDocumentSearchRegexErrorKey(error: unknown) {
+    if (!(error instanceof SearchRegexError)) {
         return null;
-    } catch (error) {
-        return {
-            key:
-                error instanceof SearchRegexLimitError
-                    ? ('searchResults.regexTooComplex' as const)
-                    : ('searchResults.invalidRegex' as const),
-            count,
-        };
     }
+    return error.code === 'SEARCH_REGEX_INVALID' ? ('searchResults.invalidRegex' as const) : ('searchResults.regexTooComplex' as const);
 }

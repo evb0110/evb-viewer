@@ -215,7 +215,7 @@ describe('browserSearchWorkerClient', () => {
         );
     });
 
-    it('returns worker page matches and preserves the regex-limit error type', async () => {
+    it('returns worker page matches and preserves the invalid-regex error type', async () => {
         FakeWorker.responder = (worker, request) => {
             queueMicrotask(() => {
                 if (request.type === 'matchPageText' && request.payload.query === 'needle') {
@@ -241,8 +241,8 @@ describe('browserSearchWorkerClient', () => {
                 worker.dispatchMessage({
                     id: request.id,
                     ok: false,
-                    error: 'Invalid search regex: pattern is too complex for document search',
-                    errorCode: 'SEARCH_REGEX_LIMIT',
+                    error: 'Invalid search regex: unclosed group',
+                    errorCode: 'SEARCH_REGEX_INVALID',
                 });
             });
         };
@@ -274,7 +274,7 @@ describe('browserSearchWorkerClient', () => {
 
         const failedRequest = createBrowserSearchWorkerRequest('matchPageText', {
             text: 'aaaa',
-            query: '(a+)+$',
+            query: '(a',
             options: {
                 matchCase: true,
                 wholeWord: false,
@@ -283,8 +283,8 @@ describe('browserSearchWorkerClient', () => {
             maxMatches: 2,
         }).promise;
         await expect(failedRequest).rejects.toMatchObject({
-            name: 'SearchRegexLimitError',
-            code: 'SEARCH_REGEX_LIMIT',
+            name: 'SearchRegexError',
+            code: 'SEARCH_REGEX_INVALID',
         });
         expect(failureReporter.capture).not.toHaveBeenCalled();
     });
