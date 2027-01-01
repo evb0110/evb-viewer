@@ -110,7 +110,7 @@ enum Running {
     /// Only the read-only destination check can be abandoned immediately.
     Choosing(Stop, Option<output::Format>, futures::future::AbortHandle),
     Engine(Stop, output::Format),
-    PreparingPrint(Stop, files::Cancel),
+    PreparingPrint(Stop, files::Cancel, Option<Stop>),
     SystemPrint(Option<Stop>),
 }
 
@@ -152,7 +152,7 @@ impl Running {
             | Self::Attachments(stop)
             | Self::Choosing(stop, ..)
             | Self::Engine(stop, _)
-            | Self::PreparingPrint(stop, _) => Some(stop),
+            | Self::PreparingPrint(stop, ..) => Some(stop),
             Self::SystemPrint(stop) => stop.as_ref(),
         }
     }
@@ -163,8 +163,11 @@ impl Running {
         }
         match self {
             Self::Choosing(_, _, check) => check.abort(),
-            Self::PreparingPrint(_, queued) => {
+            Self::PreparingPrint(_, queued, probe) => {
                 queued.cancel();
+                if let Some(probe) = probe {
+                    probe.stop();
+                }
             }
             _ => {}
         }
@@ -1608,17 +1611,58 @@ impl Viewer {
     }
 }
 
+/// One in-flight Linux `print::queues` probe. Dropping it before completion
+/// stops its `Stop` handle without marking `prepare_print`'s own cancel flag.
+pub(super) struct PrintProbe {
+    pub(super) id: u64,
+    stop: Stop,
+    done: bool,
+    task: Option<Task<Result<Vec<String>, Error>>>,
+}
+
+impl PrintProbe {
+    pub(super) fn new(id: u64, stop: Stop, task: Task<Result<Vec<String>, Error>>) -> Self {
+        Self {
+            id,
+            stop,
+            done: false,
+            task: Some(task),
+        }
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.stop.clone()
+    }
+
+    async fn wait(mut self) -> Result<Vec<String>, Error> {
+        let result = match self.task.take() {
+            Some(task) => task.await,
+            None => Err(Error::new("cancelled", "Print cancelled")),
+        };
+        self.done = true;
+        result
+    }
+}
+
+impl Drop for PrintProbe {
+    fn drop(&mut self) {
+        if !self.done {
+            self.stop.stop();
+        }
+    }
+}
+
 /// Single-owner queue-availability state for one print flow.
 ///
 /// On Linux, `OutputDialog` starts one `print::queues` probe when Print opens
-/// and hands off either its still-running task (`Pending`) or its completed
+/// and hands off either its still-running probe (`Pending`) or its completed
 /// result (`Decided`) to `prepare_print`, so UI and execution share one probe.
 pub(super) enum PrintQueues {
     /// No dialog probe was started (non-Linux, PrintCurrentPage, or PrintLayout).
     Probe,
     /// A Linux dialog probe is already running; moving it into `prepare_print`
     /// keeps it alive across dialog dismissal without starting a second probe.
-    Pending(Stop, Task<Result<Vec<String>, Error>>),
+    Pending(PrintProbe),
     /// The dialog probe already completed.
     Decided(Vec<String>),
 }
@@ -1660,28 +1704,21 @@ impl Viewer {
         + Send
         + 'static,
     ) {
-        enum QueuesStep {
-            Probe,
-            InFlight(Task<Result<Vec<String>, Error>>),
-            Decided(Vec<String>),
-        }
-        let (stop, queues_step) = match print_queues {
-            PrintQueues::Pending(stop, task) => (stop, QueuesStep::InFlight(task)),
-            PrintQueues::Decided(queues) => (Stop::default(), QueuesStep::Decided(queues)),
-            PrintQueues::Probe => (Stop::default(), QueuesStep::Probe),
-        };
         if !self.targets_current(generation, cx) {
-            stop.stop();
             return;
         }
         let Some(mut source) = self.output_source(cx) else {
-            stop.stop();
             self.open_error("print.failed", None, cx);
             return;
         };
         let owner = source.owner;
         let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
+        let stop = Stop::default();
+        let probe_stop = match &print_queues {
+            PrintQueues::Pending(probe) => Some(probe.stop_handle()),
+            PrintQueues::Probe | PrintQueues::Decided(_) => None,
+        };
         self.export.outcome = None;
         self.export.print_warning = None;
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
@@ -1693,35 +1730,31 @@ impl Viewer {
             move || prepare(source, pages, &worker_stop, &mut tell),
         )
         .cancellable();
-        self.export.running = Some((Running::PreparingPrint(stop.clone(), queued), 0, count));
+        self.export.running = Some((
+            Running::PreparingPrint(stop.clone(), queued, probe_stop),
+            0,
+            count,
+        ));
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
             let work = async move {
-                let prepared = match preparing
+                let prepared = preparing
                     .await
-                    .ok_or_else(|| Error::new("cancelled", "Print cancelled"))
-                    .and_then(|res| res)
-                {
-                    Ok(prepared) => prepared,
-                    Err(error) => {
-                        cancel.stop();
-                        return Err(error);
-                    }
-                };
-                match queues_step {
-                    QueuesStep::Decided(_) if cancel.stopped() => {
+                    .ok_or_else(|| Error::new("cancelled", "Print cancelled"))??;
+                match print_queues {
+                    PrintQueues::Decided(_) if cancel.stopped() => {
                         Err(Error::new("cancelled", "Print cancelled"))
                     }
-                    QueuesStep::Decided(queues) => Ok((prepared, queues)),
-                    QueuesStep::InFlight(task) => {
+                    PrintQueues::Decided(queues) => Ok((prepared, queues)),
+                    PrintQueues::Pending(probe) => {
                         if cancel.stopped() {
                             Err(Error::new("cancelled", "Print cancelled"))
                         } else {
-                            task.await.map(|queues| (prepared, queues))
+                            probe.wait().await.map(|queues| (prepared, queues))
                         }
                     }
-                    QueuesStep::Probe => executor
+                    PrintQueues::Probe => executor
                         .clone()
                         .spawn(async move { crate::print::queues(&cancel, &executor).await })
                         .await
@@ -2214,7 +2247,11 @@ mod tests {
             assert!(viewer.export_job().is_none());
             let (queued, _work) =
                 files::run(PathBuf::new(), cx.background_executor(), || ()).cancellable();
-            viewer.export.running = Some((Running::PreparingPrint(Stop::default(), queued), 3, 21));
+            viewer.export.running = Some((
+                Running::PreparingPrint(Stop::default(), queued, None),
+                3,
+                21,
+            ));
             let (job, pages) = viewer.export_job().unwrap();
             assert_eq!((job.kind, pages), (JobKind::Print, None));
         });
