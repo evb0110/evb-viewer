@@ -7056,7 +7056,18 @@ impl Render for WorkspaceWindow {
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
         let panes = self.node_element(&layout, body, px(0.), window, cx);
-        let panes = self.chrome.with_sidebar(panes, window, cx);
+        let (mut node, mut first) = (&layout, body.width);
+        while let Node::Split {
+            orientation: Orientation::Horizontal,
+            ratio,
+            first: left,
+            ..
+        } = node
+        {
+            first = split_lengths(*ratio, first, [px(0.); 2], window).1;
+            node = left;
+        }
+        let panes = self.chrome.with_sidebar(panes, first, window, cx);
         // The bars name the active document and show the zoom, which follows pane size.
         cache_chrome &= shown_pane(cx) == old_pane;
         let shared_toolbar = if zen {
