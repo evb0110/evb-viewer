@@ -857,8 +857,6 @@ impl Viewer {
             ("search-status", Voice::Status)
         };
         let header = div()
-            .id(id)
-            .message(voice, spoken)
             .flex()
             .flex_none()
             .flex_wrap()
@@ -870,7 +868,8 @@ impl Viewer {
             .text_color(theme.muted)
             .child(
                 div()
-                    .id("search-summary")
+                    .id(id)
+                    .message(voice, spoken)
                     .debug_selector(|| "search-summary".into())
                     .relative()
                     // Without a query to shorten, the page count takes a second line instead.
