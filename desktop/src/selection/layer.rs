@@ -995,14 +995,6 @@ impl Layer {
             .is_some_and(|page| page.painted_contains(position))
     }
 
-    /// The words of a shown page inside PDF rectangles, once its text is read.
-    pub fn words_in(&self, number: usize, rects: &[[f64; 4]]) -> String {
-        match self.pages.get(&number).map(|page| &page.state) {
-            Some(State::Ready(text)) => text.words_in(rects),
-            _ => String::new(),
-        }
-    }
-
     /// Where a placed page is in the window, while it is laid out.
     pub fn placement(&self, number: usize) -> Option<Placement> {
         self.pages.get(&number).map(|page| page.placement)
