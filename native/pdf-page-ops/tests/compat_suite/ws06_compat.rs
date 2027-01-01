@@ -857,7 +857,7 @@ fn l10_merge_and_insert_preserve_hidden_layers_for_plain_and_layered_primaries()
             .1
             .as_dict()
             .unwrap();
-        assert_eq!(props_res.get(b"L").unwrap(), &ocgs[0]);
+        assert_eq!(props_res.get(b"A").unwrap(), &ocgs[0]);
     }
 
     // Layered primary + layered secondary: 2 distinct OCGs, BOTH OFF in /D, and
