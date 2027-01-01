@@ -7515,7 +7515,7 @@ mod tests {
     fn restart_keeps_the_foreground_window() {
         for behind in ["0", "1"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "restart_focus_child"])
+                .args(["--ignored", "--nocapture", "restart_focus_child"])
                 .env("EVB_RESTORE_BACKGROUND", behind)
                 .status()
                 .unwrap();
@@ -7537,6 +7537,11 @@ mod tests {
                 let b = Bounds::new(point(px(60.), px(60.)), size(px(700.), px(480.)));
                 let empty = |_: &mut Window, cx: &mut App| cx.new(|_| Empty);
                 let front = cx.open_window(Default::default(), empty).await.unwrap();
+                // A child process isn't necessarily allowed to take the foreground on
+                // creation. Complete GPUI's queued activation before testing the restore.
+                front.update(cx, |_, w, _| w.activate_window()).unwrap();
+                cx.foreground_executor().spawn(async {}).await;
+                assert!(front.update(cx, |_, w, _| is_window_in_front(w)).unwrap());
                 let cases = [Windowed(b), Maximized(b)];
                 for &bounds in &cases[..if behind { 2 } else { 1 }] {
                     let opts = window_options(Frame::System, None, bounds, true);

@@ -3848,13 +3848,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let share = dir.path().join("share");
         std::fs::create_dir(&share).unwrap();
+        // All temporary files can share one Windows drive letter. A parent component
+        // makes the drive unknown, so the local book is grouped by folder instead.
+        let local_folder = share.join("..");
+        assert!(!reach::same_drive(
+            &share.join("a.pdf"),
+            &local_folder.join("c.pdf")
+        ));
         let (docs, requests) = cx.update(|cx| {
             let options = test_session(cx);
             let (mut docs, mut seeds, mut requests) = (Vec::new(), Vec::new(), Vec::new());
             for (folder, name) in [
                 (share.as_path(), "a.pdf"),
                 (share.as_path(), "b.pdf"),
-                (dir.path(), "c.pdf"),
+                (local_folder.as_path(), "c.pdf"),
             ] {
                 let (doc, seed, request) = make_pdf_seed(folder, name, 3, cx);
                 docs.push(doc);
