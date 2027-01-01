@@ -94,8 +94,8 @@ impl Installer for ByHand {
         false
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        Ok(None)
+    fn read(&self, _: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled::default())
     }
 
     fn occupied(&self) -> Result<bool, String> {
@@ -160,8 +160,12 @@ impl Installer for Successor {
         self.place.kept()
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        Ok((!self.place.recover()?).then_some((PreviousHandoff::Finalizing, None)))
+    fn read(&self, _: &ReleaseTag) -> Result<Settled, String> {
+        Ok(if self.place.recover()? {
+            Settled::default()
+        } else {
+            Settled::kept(PreviousHandoff::Finalizing, None)
+        })
     }
 
     fn prepare(
