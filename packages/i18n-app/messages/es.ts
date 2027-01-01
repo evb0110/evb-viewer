@@ -2597,9 +2597,6 @@ export default {
         restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
-        successorDescription: 'Descarga EVB Viewer. Recibirá tus documentos abiertos, cambios sin guardar, pizarras y ajustes.',
-        successorReadyDescription: 'EVB Viewer se abrirá con todo tu trabajo y sustituirá a EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer está abierto. Ciérralo e inténtalo de nuevo.',
         upToDateTitle: 'Estás al día',
         upToDateDescription: 'Ya tienes la versión más reciente ({version}).',
         noNewerVersionDescription: 'No hay ninguna versión más reciente disponible.',
@@ -2675,8 +2672,6 @@ export default {
             'Entretanto se ha publicado o instalado otra versión, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
         installDidNotStart:
             'La nueva versión no se inició, pero tu versión actual sigue funcionando: reinicia el equipo y después busca actualizaciones de nuevo.',
-        copyKept:
-            'Un cambio anterior a EVB Viewer dejó una copia de la aplicación en {path}. Tu versión actual sigue funcionando: mueve esa copia a otra carpeta o elimínala y vuelve a buscar actualizaciones.',
         installInterrupted:
             'Una actualización anterior no terminó, pero tu versión actual sigue funcionando: cierra la aplicación, ábrela de nuevo y busca actualizaciones.',
         installRestartComputer:

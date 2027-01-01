@@ -15,6 +15,8 @@ import {
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
 } from '@app/modules/document-viewer/public/regionGeometry';
 import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { pageVisibilityScore } from '@app/modules/document-viewer/public';
+import { isBufferedPageElement } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
 import {
     type ISnipPointerPayload,
     createSelectionPointerDragHandlers,
@@ -102,10 +104,21 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         }
 
         const containerRect = toClientRect(container.getBoundingClientRect());
+        const viewportArea = getRectWidth(containerRect) * getRectHeight(containerRect);
+        if (viewportArea <= 0) {
+            return null;
+        }
         let bestTarget: IPageTarget | null = null;
-        let bestVisibleArea = 0;
+        let bestScore = -1;
         for (const el of container.querySelectorAll<HTMLElement>('.page_container[data-page]')) {
+            if (isBufferedPageElement(el)) {
+                continue;
+            }
             const clientRect = toClientRect(el.getBoundingClientRect());
+            const pageArea = getRectWidth(clientRect) * getRectHeight(clientRect);
+            if (pageArea <= 0) {
+                continue;
+            }
             const visibleWidth = Math.max(
                 0,
                 Math.min(clientRect.right, containerRect.right) - Math.max(clientRect.left, containerRect.left),
@@ -115,12 +128,13 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
                 Math.min(clientRect.bottom, containerRect.bottom) - Math.max(clientRect.top, containerRect.top),
             );
             const visibleArea = visibleWidth * visibleHeight;
-            if (visibleArea > bestVisibleArea) {
-                bestTarget = toPageTarget(el, clientRect);
-                bestVisibleArea = visibleArea;
+            if (visibleArea <= 0) {
+                continue;
             }
-            if (!bestTarget && getRectWidth(clientRect) > 0 && getRectHeight(clientRect) > 0) {
+            const score = pageVisibilityScore(visibleArea, pageArea, viewportArea);
+            if (score > bestScore) {
                 bestTarget = toPageTarget(el, clientRect);
+                bestScore = score;
             }
         }
         return bestTarget;

@@ -17,6 +17,7 @@
 
         <PdfPrintDialog
             :open="presentsDocumentDialogs && print.printDialogOpen.value"
+            :page-labels="metadata.pageLabelState.pageLabels.value"
             :total-pages="totalPages"
             :current-page="currentPage"
             :selected-pages="print.printDialogSelectedPages.value"
@@ -57,6 +58,7 @@
         <PdfCropDialog
             v-if="crop.cropDialogGeometry.value"
             :open="visible && crop.cropDialogOpen.value"
+            :page-labels="metadata.pageLabelState.pageLabels.value"
             :total-pages="totalPages"
             :current-page="crop.cropDialogPageNumber.value"
             :selected-pages="selectedThumbnailPages"

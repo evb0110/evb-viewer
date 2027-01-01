@@ -341,6 +341,46 @@ fn a_damaged_list_of_attached_files_is_named_when_combined_or_inserted() {
     edits.retire(true).unwrap();
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn inserting_several_files_names_the_one_that_cannot_be_read() {
+    let (docs, store) = root("insert-damaged");
+    let source = docs.join("book.pdf");
+    pdf(&source, "Page", 1, "", &[]);
+    let good = docs.join("plate.png");
+    image(&good, 60, 40);
+    let broken = |name: &str, head: &[u8]| {
+        let path = docs.join(name);
+        fs::write(&path, [head, b" and nothing more"].concat()).unwrap();
+        path
+    };
+    let picture = broken("broken.png", b"\x89PNG\r\n\x1a\n");
+    let document = broken("broken.pdf", b"%PDF-1.4\n");
+    let scan = broken("broken.djvu", b"AT&TFORM\0\0\0\x20DJVU");
+    for (sources, named) in [
+        (vec![good.clone(), picture.clone()], "broken.png"),
+        (vec![source.clone(), picture], "broken.png"),
+        (vec![good.clone(), document], "broken.pdf"),
+        (vec![good, scan], "broken.djvu"),
+    ] {
+        let revision = engine::file_revision(&source).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits
+            .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+            .unwrap();
+        let op = PageOp::Insert { after: 1, sources };
+        let page = PageBox {
+            view_box: [0., 0., 300., 200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let ticket = edits.begin_pages(op, &revision, vec![page].into()).unwrap();
+        let error = edits.finish_pages(ticket.run()).err().unwrap();
+        assert_eq!((error.code.as_str(), &*error.message), ("input", named));
+        edits.retire(true).unwrap();
+    }
+}
+
 /// `pdf` with one more index entry, for an unused number, that points at another object.
 fn with_dead_entry(pdf: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(pdf);

@@ -169,7 +169,7 @@ pub fn setup_runs() -> bool {
 }
 
 /// The obstacle of any setup for all users.
-pub(super) fn refused() -> Option<Blocked> {
+fn refused() -> Option<Blocked> {
     (standard_user().unwrap_or(false) && asks_no_one()).then(|| {
         Blocked::new(
             Problem::NeedsAdministrator,

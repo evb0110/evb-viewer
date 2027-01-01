@@ -3471,6 +3471,10 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 }
                 match scrolled_at {
                     Some(stamped) => {
+                        // A program that makes scroll events may leave their time out.
+                        let waited = Some(frames::now() - stamped).filter(|s| (0. ..0.05).contains(s));
+                        evb_pointer::SCROLL_WAITED
+                            .set(Duration::from_secs_f64(waited.unwrap_or_default()));
                         frames::wheel(stamped, || callback(event));
                     }
                     None => {

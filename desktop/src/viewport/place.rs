@@ -20,7 +20,7 @@ impl Viewer {
         if let Some(g) = &self.geometry
             && self.sees(g, place)
         {
-            self.wheel.fence();
+            self.wheel.fence(&mut self.scroll);
             self.clear_quiet();
             self.land(page, |_| {});
             return;

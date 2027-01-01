@@ -615,6 +615,9 @@ impl Viewer {
                     _ => "errors.pageOps.extract",
                 }),
                 (error.code == "destination").then(|| error.message.clone()),
+                // A size that is over the limit follows the name on a second line.
+                (error.code == "input")
+                    .then(|| error.message.lines().next().unwrap_or_default().to_owned()),
             ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
@@ -1435,6 +1438,13 @@ mod tests {
                 "Could not delete the pages. The document is unchanged."
             );
             assert!(toast.details.is_none());
+            viewer.page_op_failed("insert", &Error::new("input", "scan.png"), cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let told = viewer.editor.feedback_state().unwrap().render(strings);
+            assert!(
+                told.contains("from the file: \u{2068}scan.png\u{2069}. The"),
+                "{told}"
+            );
         });
     }
 
