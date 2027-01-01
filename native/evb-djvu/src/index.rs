@@ -24,6 +24,66 @@ pub struct File {
 const RECENT_PAGES: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
 const RECENT_BYTES: usize = 48 << 20;
 
+const MAX_OUTLINE_DEPTH: usize = 64;
+const MAX_OUTLINE_NODES: usize = 10_000;
+const MAX_OUTLINE_TITLE_UTF16: usize = 1_000_000;
+const MAX_OUTLINE_JSON_BYTES: usize = 1024 * 1024;
+
+struct ByteLimit {
+    written: usize,
+    limit: usize,
+}
+
+impl std::io::Write for ByteLimit {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.limit - self.written {
+            return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge));
+        }
+        self.written += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Validates outline depth, node count, UTF-16 title length, and serialized
+/// JSON byte size without allocating a serialized copy.
+pub fn validate_outline(nodes: &[DjVuBookmark]) -> Result<()> {
+    fn walk(
+        nodes: &[DjVuBookmark],
+        depth: usize,
+        total_nodes: &mut usize,
+        title_chars: &mut usize,
+    ) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        *total_nodes += nodes.len();
+        if depth > MAX_OUTLINE_DEPTH || *total_nodes > MAX_OUTLINE_NODES {
+            return Err(Error::Invalid("DjVu outline hierarchy exceeds limit"));
+        }
+        for node in nodes {
+            *title_chars += node.title.encode_utf16().count();
+            if *title_chars > MAX_OUTLINE_TITLE_UTF16 {
+                return Err(Error::Invalid("DjVu outline text exceeds limit"));
+            }
+            walk(&node.children, depth + 1, total_nodes, title_chars)?;
+        }
+        Ok(())
+    }
+    walk(nodes, 1, &mut 0, &mut 0)?;
+    serde_json::to_writer(
+        ByteLimit {
+            written: 0,
+            limit: MAX_OUTLINE_JSON_BYTES,
+        },
+        nodes,
+    )
+    .map_err(|_| Error::Invalid("DjVu outline metadata exceeded 1048576 bytes"))
+}
+
 // The synchronous upstream resolver eagerly opens every page. The viewer
 // supplies a DIRM/NAVM index and permits reads only for the page in use.
 pub struct Document {
@@ -127,7 +187,7 @@ fn outline(data: &[u8]) -> Result<Vec<DjVuBookmark>> {
         Ok(String::from_utf8_lossy(text).into_owned())
     }
     fn node(input: &mut &[u8], remaining: &mut usize, depth: usize) -> Result<DjVuBookmark> {
-        if depth > 64 || *remaining == 0 {
+        if depth > MAX_OUTLINE_DEPTH || *remaining == 0 {
             return Err(Error::Invalid("Invalid DjVu outline hierarchy"));
         }
         *remaining -= 1;
@@ -151,7 +211,7 @@ fn outline(data: &[u8]) -> Result<Vec<DjVuBookmark>> {
     };
     let mut rest = rest;
     let mut count = u16::from_be_bytes([*hi, *lo]) as usize;
-    if count > 10000 {
+    if count > MAX_OUTLINE_NODES {
         return Err(Error::Invalid("DjVu outline is too large"));
     }
     let mut items = Vec::new();
@@ -693,5 +753,64 @@ fn merge_metadata(values: &mut BTreeMap<String, String>, payload: &[u8]) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_outline_enforces_size_depth_node_and_title_limits() {
+        let oversized_json = [DjVuBookmark {
+            title: "Հ".repeat(524_288),
+            url: "#1".into(),
+            children: Vec::new(),
+        }];
+        assert!(matches!(
+            validate_outline(&oversized_json),
+            Err(Error::Invalid(
+                "DjVu outline metadata exceeded 1048576 bytes"
+            ))
+        ));
+
+        let mut deep = DjVuBookmark {
+            title: "leaf".into(),
+            url: "#1".into(),
+            children: Vec::new(),
+        };
+        for _ in 0..MAX_OUTLINE_DEPTH {
+            deep = DjVuBookmark {
+                title: "n".into(),
+                url: String::new(),
+                children: vec![deep],
+            };
+        }
+        assert!(matches!(
+            validate_outline(&[deep]),
+            Err(Error::Invalid("DjVu outline hierarchy exceeds limit"))
+        ));
+
+        let too_many: Vec<_> = (0..=MAX_OUTLINE_NODES)
+            .map(|_| DjVuBookmark {
+                title: String::new(),
+                url: String::new(),
+                children: Vec::new(),
+            })
+            .collect();
+        assert!(matches!(
+            validate_outline(&too_many),
+            Err(Error::Invalid("DjVu outline hierarchy exceeds limit"))
+        ));
+
+        let long_title = [DjVuBookmark {
+            title: "a".repeat(MAX_OUTLINE_TITLE_UTF16 + 1),
+            url: String::new(),
+            children: Vec::new(),
+        }];
+        assert!(matches!(
+            validate_outline(&long_title),
+            Err(Error::Invalid("DjVu outline text exceeds limit"))
+        ));
     }
 }

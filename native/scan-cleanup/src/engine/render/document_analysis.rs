@@ -35,6 +35,9 @@ pub(crate) fn analyze_page(
     let recertified_options = options.without_unsealed_automatic_crops();
     let options = recertified_options.as_ref().unwrap_or(options);
     if options.excluded {
+        let (rotated_width, rotated_height) = options
+            .rotation
+            .rotated_dimensions(source.width(), source.height());
         return Ok(PageAnalysisResult {
             outputs: Vec::new(),
             classification: LayoutClassification::SingleUncutPage,
@@ -52,8 +55,8 @@ pub(crate) fn analyze_page(
             decision_basis: crate::split::LayoutDecisionBasis::ExplicitOverride,
             cohort_conflict: None,
             suggested_keep_half: None,
-            rotated_width: source.width(),
-            rotated_height: source.height(),
+            rotated_width,
+            rotated_height,
             calibration_stroke_width_px: None,
             calibration_x_height_px: None,
             candidate_cutter_ratio: None,
@@ -633,14 +636,9 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
         .filter(|_| color_has_chroma)
         .map(|rgb| rgb.resample_to_dimensions(image.width(), image.height()))
         .map(|rgb| rotate_rgb_orthogonal(&rgb, options.rotation));
-    let (full_width, full_height) = match options.rotation {
-        OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
-            (source.width(), source.height())
-        }
-        OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
-            (source.height(), source.width())
-        }
-    };
+    let (full_width, full_height) = options
+        .rotation
+        .rotated_dimensions(source.width(), source.height());
     let scale_x = rotated.width() as f64 / full_width.max(1) as f64;
     let scale_y = rotated.height() as f64 / full_height.max(1) as f64;
     timings.analysis_level_ms += analysis_started.elapsed().as_secs_f64() * 1_000.0;
