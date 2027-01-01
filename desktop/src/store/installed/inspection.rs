@@ -603,6 +603,11 @@ pub(super) fn local(root: &Path) -> Checked {
         if manifest::is_in(&dir).unwrap_or(true) {
             checked.documents.insert(id);
         } else {
+            // Check its local entries before rollback protection can add an empty manifest.
+            if let Err(error) = document(&dir) {
+                stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
+                checked.refused.insert(id.clone());
+            }
             // Its window can be closed already, so it is named whether or not a window names it.
             if is_unproved(&dir) {
                 stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
@@ -666,7 +671,6 @@ impl Checked {
         let files: BTreeMap<_, _> = self
             .documents
             .iter()
-            .chain(&self.unclaimed)
             .map(|id| (id.clone(), destinations(&documents.join(id))))
             .collect();
         let read_bytes = files.keys().flat_map(|id| bytes_needed(root, id));
