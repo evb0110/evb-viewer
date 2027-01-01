@@ -2752,6 +2752,32 @@ mod tests {
     }
 
     #[test]
+    fn an_independent_crop_measures_margins_on_the_output_paper() {
+        // A 72 dpi A2 original previewed at a third of its resolution.
+        let scan = rotated_text_page(0.).resample_to_dimensions(397, 562);
+        let options = CleanupOptions {
+            dpi: 24.,
+            source_dpi: Some(72.),
+            output_mode: OutputMode::Grayscale,
+            layout: crate::LayoutMode::Single,
+            crop_content: true,
+            match_page_size: false,
+            margins_mm: Some(crate::MarginsMm {
+                left_mm: 10.,
+                top_mm: 10.,
+                right_mm: 10.,
+                bottom_mm: 10.,
+            }),
+            ..CleanupOptions::default()
+        }
+        .at_scan_resolution(scan.width(), scan.height());
+        let output = first_output(&scan, &options);
+        let crop = output.metadata.content_box.unwrap();
+        let extra = output.image.width() as f64 - crop.width;
+        assert!((extra - 20. * 24. / 25.4).abs() <= 2., "{extra} px");
+    }
+
+    #[test]
     fn deskewed_content_crop_keeps_symmetric_margins_without_clipping_ink() {
         let source = rotated_text_page(3.0);
         let output = first_output(
