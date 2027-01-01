@@ -216,6 +216,7 @@ fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
         result.now_or_never().unwrap().unwrap()
     };
     assert!(!drain(cx), "restart would restore a closed window");
+    assert_eq!(cx.read(restart_hold_key), "errors.workspace.openTabsTitle");
     drill::clear();
     assert!(drain(cx));
     assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
@@ -3557,9 +3558,9 @@ fn held_with_a_picture(refused: bool, cx: &mut TestAppContext) -> String {
     let (_, document) = stored_note(&disk, "kept", cx);
     let _placing = place_picture(&document, refused, cx);
     disk.settle(cx);
-    // The write itself did not fail: the note is safe.
+    // The note is safe, but a missing picture already needs a warning before Quit.
     document.read_with(cx, |document, _| {
-        assert!(document.recovery_failure().is_none());
+        assert_eq!(document.recovery_failure().is_some(), refused);
     });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     std::fs::remove_dir_all(root).unwrap();
@@ -3601,7 +3602,7 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     });
     disk.settle(cx);
     document.read_with(cx, |document, _| {
-        assert!(document.recovery_failure().is_none());
+        assert!(document.recovery_failure().is_some());
     });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, PROTECT, "after the Save");

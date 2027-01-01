@@ -1316,11 +1316,19 @@ fn tab_restart_state(cx: &App) -> crate::viewport::RestartState {
 
 pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
     use crate::viewport::RestartState;
+    let writer = cx.try_global::<Session>().and_then(|s| s.writer.as_ref());
+    let removal_failed = || {
+        writer.is_some_and(|w| {
+            let left = w.ledger.left.lock().unwrap();
+            left.values().any(|job| matches!(job, Retirement::Retry(_)))
+        })
+    };
     // An unrelated global or window hold must not hide a tab's more specific reason.
     match tab_restart_state(cx) {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
+        _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
     }
 }
