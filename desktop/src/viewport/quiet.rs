@@ -524,7 +524,8 @@ mod tests {
         });
         cx.run_until_parked();
         let mut chapters = Vec::new();
-        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 40]) {
+        // The card stays for its second after the motion, then fades.
+        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 90]) {
             let frame = tick(&view, dy, cx);
             if let Some(strip) = frame.strip {
                 view.update(cx, |viewer, _| {
