@@ -118,12 +118,6 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
     pruneGeneratedOutputs() {
         return Promise.resolve(0);
     },
-    getPendingCompletedOutputs() {
-        return Promise.resolve([]);
-    },
-    acknowledgeCompletedOutputs() {
-        return Promise.resolve();
-    },
     getSettings: readSettings,
     async updateSettings(request) {
         if (request.settings !== undefined && request.settingsPatch !== undefined) {
