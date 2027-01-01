@@ -1240,7 +1240,7 @@ fn a_hand_set_divider_beside_a_shadowed_fold_cleans_gutter_and_keeps_bw_mode_and
 }
 
 #[test]
-fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical_pixels() {
+fn moving_the_divider_preserves_uncertain_ink_in_a_fold_shadow_and_replays_identical_pixels() {
     let mut image = GrayImage::new(WIDTH, HEIGHT, 245);
     let fill = |img: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8| {
         for y in y0..(y0 + h).min(HEIGHT) {
@@ -1274,7 +1274,7 @@ fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical
         }
     }
 
-    // Place two marks inside the physical fold band [658..=742] that
+    // Place two marks inside the fold shadow [658..=742] that
     // ProtectedSupport::measure omits as uncertain:
     // 1. A faint noncompact diagonal pen stroke (spans 48 px > MAX_COMPACT_GLYPH_MM,
     //    lighter than global threshold, not compact).
