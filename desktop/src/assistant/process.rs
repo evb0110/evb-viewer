@@ -334,6 +334,28 @@ impl Provider {
     }
 }
 
+/// One bounded JSON message from a live provider, or the reason its stream ended.
+pub fn message(
+    lines: &mpsc::Receiver<Line>,
+    provider: &Weak<Mutex<Provider>>,
+    name: &str,
+) -> Result<serde_json::Value, String> {
+    match lines.recv() {
+        Ok(Line::Text(line)) => {
+            serde_json::from_str(&line).map_err(|_| format!("{name} sent malformed output."))
+        }
+        Ok(Line::Oversized) => Err(format!("{name} sent an oversized message.")),
+        Ok(Line::Closed) | Err(_) => {
+            let detail = last_words(provider);
+            Err(if detail.is_empty() {
+                format!("{name} exited.")
+            } else {
+                format!("{name} exited: {detail}")
+            })
+        }
+    }
+}
+
 /// `Provider::diagnostic` once stdout has closed. The other pipe can still hold the reason then, so
 /// this waits for its end, but not long: something the CLI started can keep it open.
 pub fn last_words(provider: &Weak<Mutex<Provider>>) -> String {
