@@ -2250,7 +2250,7 @@ mod tests {
             let toast = viewer
                 .export_toast("tab-1", &cx.entity(), cx)
                 .expect("finishing print toast");
-            let strings = &cx.global::<Settings>().active.strings;
+            let strings = cx.global::<Settings>().active.strings.clone();
             assert_eq!(toast.title.as_ref(), strings.text("pageOps.finishing"));
             assert_eq!(toast.actions.len(), 1);
             assert_eq!(
