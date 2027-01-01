@@ -155,7 +155,7 @@ impl Running {
 
     #[cfg(test)]
     pub fn answers_health(&self) -> bool {
-        if !self.server.is_serving() {
+        if !self.server.state().is_serving() {
             return false;
         }
         let Some(token) = self.token.as_deref() else {
@@ -384,7 +384,8 @@ mod tests {
         );
         assert_eq!(docs["result"]["structuredContent"]["documentCount"], 1);
         running.server.stop();
-        assert!(!running.server.is_serving() && running.server.is_closed());
+        let state = running.server.state();
+        assert!(!state.is_serving() && state.is_closed());
         // Disabled then enabled again: same token, served again.
         let running = start_external(
             &Cancel::default(),

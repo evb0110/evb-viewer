@@ -270,8 +270,7 @@ impl Rig {
             for server in state.opened_servers.lock().unwrap().iter() {
                 assert!(
                     !server.is_serving() && server.is_closed(),
-                    "opened server on port {} must be closed",
-                    server.port()
+                    "opened server must be closed"
                 );
             }
         });

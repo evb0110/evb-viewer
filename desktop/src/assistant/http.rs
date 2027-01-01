@@ -115,16 +115,11 @@ impl Drop for ListenerOpen {
 #[cfg(test)]
 #[derive(Clone)]
 pub struct ServerState {
-    port: u16,
     shared: Arc<Shared>,
 }
 
 #[cfg(test)]
 impl ServerState {
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
     pub fn is_serving(&self) -> bool {
         !self.shared.stopping.is_cancelled() && self.shared.listener_open.load(Ordering::SeqCst)
     }
@@ -240,19 +235,8 @@ impl Server {
     #[cfg(test)]
     pub fn state(&self) -> ServerState {
         ServerState {
-            port: self.port(),
             shared: self.shared.clone(),
         }
-    }
-
-    #[cfg(test)]
-    pub fn is_serving(&self) -> bool {
-        !self.shared.stopping.is_cancelled() && self.shared.listener_open.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    pub fn is_closed(&self) -> bool {
-        !self.shared.listener_open.load(Ordering::SeqCst)
     }
 
     /// Ends the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
@@ -666,7 +650,8 @@ mod tests {
         assert_eq!(next(), Wait::Started);
         server.stop();
         assert_eq!(next(), Wait::Cancelled(true));
-        assert!(!server.is_serving() && server.is_closed());
+        let state = server.state();
+        assert!(!state.is_serving() && state.is_closed());
         let _ = held.flush();
     }
 
@@ -691,9 +676,10 @@ mod tests {
         assert_eq!(next(), Wait::Cancelled(true));
         let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
-        assert!(!server.is_serving());
+        let state = server.state();
+        assert!(!state.is_serving());
         server.stop();
-        assert!(server.is_closed());
+        assert!(state.is_closed());
         assert!(receive.try_recv().is_err());
     }
 
