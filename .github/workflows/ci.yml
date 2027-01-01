@@ -16,9 +16,9 @@ on:
       - main
       - '*/integration'
       - 't3code/*integration*'
-    # Under desktop-focus, each main push runs only Linux jobs (7 peak, 0 macOS,
-    # ~8m wall), so grouping pushes by commit lets rapid merges finish without
-    # waiting behind an earlier commit (at most ~14-21/40 jobs in a burst).
+    # Under desktop-focus, each main push runs only Linux jobs (0 macOS, ~8m wall,
+    # 6 more jobs after a web change), so grouping pushes by commit lets rapid
+    # merges finish without waiting behind an earlier commit (at most ~14-21/40 jobs in a burst).
     # Revert push concurrency to github.ref if CI_POLICY_MODE ever returns to full.
     # The release cutter trusts only push runs, so a path filter would leave
     # commits it cannot release from.

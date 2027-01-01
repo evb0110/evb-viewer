@@ -325,7 +325,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
         afterMerge?: true;
     }[];
     CI_POLICY_MODE: 'desktop-focus' | 'full';
-    listAfterMergeLaneIds: () => string[];
+    listAfterMergeLaneIds: (event?: string) => string[];
     listDeclaredWorkflowJobIds: (file: 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml') => string[];
     selectBreakpointJobs: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => string[];
     selectBreakpointLanes: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => readonly { id: string }[];
@@ -355,6 +355,7 @@ const RUST_PR = {
 };
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
 const AFTER_MERGE_JOBS = lanesTable.listAfterMergeLaneIds();
+const AFTER_PUSH_JOBS = lanesTable.listAfterMergeLaneIds('push');
 const LANDING_SPEC = 'tests/integration/browser/landingBrowserEntry.test.ts';
 const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
     .split('\n')
@@ -611,11 +612,8 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('keeps full browser coverage on schedule and dispatch, reduces push under desktop-focus, and scopes a test-only PR', () => {
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual([]);
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push', desktopFocus: false }).browser_specs).toEqual(
-            ALL_BROWSER_SPECS,
-        );
+    it('keeps full browser coverage on schedule, dispatch and push, and scopes a test-only PR', () => {
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'schedule' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'workflow_dispatch' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], COMPLETE_PR).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
@@ -723,8 +721,8 @@ describe('changed-area classifier', () => {
             ]);
             expect(hostedPush).toMatchObject({
                 files: null,
-                selected: ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)),
-                browser_specs: [],
+                selected: ALL_JOBS.filter((job) => !AFTER_PUSH_JOBS.includes(job)),
+                browser_specs: ALL_BROWSER_SPECS,
                 complete_set: false,
             });
             expect(hostedDispatch).toMatchObject({
@@ -961,7 +959,7 @@ describe('changed-area classifier', () => {
         expect(nullDiffSchedule.selected).toEqual([...ALL_GATED_JOBS]);
 
         const nullDiffPush = classifyChangedFiles(null, { event: 'push' });
-        expect(nullDiffPush.selected).toEqual(ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)));
+        expect(nullDiffPush.selected).toEqual(ALL_JOBS.filter((job) => !AFTER_PUSH_JOBS.includes(job)));
         expect(nullDiffPush.complete_set).toBe(false);
     });
 
@@ -2557,13 +2555,14 @@ describe('changed-area classifier', () => {
             expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
             expect(mixedNativeTs.selected).not.toContain('android_build');
 
-            // Android and web/renderer are deferred off main pushes to daily schedule and Stable candidates.
+            // Main pushes run the web lanes when the web part changed, and leave Android to the daily run.
             for (const file of ['android/app/build.gradle', '.github/actions/setup-android/action.yml', 'app/app.vue']) {
                 const { selected, complete_set } = classifyChangedFiles([file], mainFocus);
                 expect(complete_set, file).toBe(false);
-                expect(selected, file).not.toContain('strict_build');
                 expect(selected, file).not.toContain('android_build');
-                expect(selected, file).not.toContain('browser_integration');
+                for (const job of ['strict_build', 'browser_integration']) {
+                    expect(selected.includes(job), `${job} for ${file}`).toBe(file === 'app/app.vue');
+                }
             }
 
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.

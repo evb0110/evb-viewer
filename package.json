@@ -88,7 +88,8 @@
   "lint-staged": {
     "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives --no-error-on-unmatched-pattern",
     "{app,landing/app}/**/*.{vue,css}": "stylelint --fix",
-    "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,json,jsonc}": "prettier --write"
+    "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,json,jsonc}": "prettier --write",
+    "desktop/src/**/*.rs": "sh -c 'cd desktop; for f; do out=$(RUSTUP_AUTO_INSTALL=0 rustfmt --edition 2024 < \"$f\" 2>/dev/null) && [ -n \"$out\" ] && printf \"%s\\n\" \"$out\" > \"$f\"; done; :' sh"
   },
   "dependencies": {
     "@capacitor/core": "8.6.3",

@@ -333,9 +333,10 @@ again, in one line.
   `cargo check`, skipping the lanes marked `afterMerge` in `lanes.ts`. A
   `native/**` diff runs `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
   and `native_pdf_integration` when relevant).
-- **`main` push:** runs Linux lanes and `Desktop Engine Tests (Linux)` only,
+- **`main` push:** runs the Linux lanes, `Desktop Engine Tests (Linux)` and,
+  after a web change, the `onMain` lanes (browser tests and strict build),
   over the range since the last green push run (`scripts/ci/push-diff-base.sh`).
-  macOS, Windows, Windows engine, browser, and Android run once a day
+  macOS, Windows, Windows engine, and Android run once a day
   (daily `ci.yml` `schedule`, syncing `ci-daily-failure`) and on Stable
   candidates (`workflow_dispatch`). Runs queue without cancelling in-progress
   verdicts; a failed run still reports red.
