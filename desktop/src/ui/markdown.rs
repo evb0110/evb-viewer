@@ -2350,7 +2350,7 @@ mod tests {
                 window.focus_next(cx);
                 window.draw(cx).clear(cx);
             });
-            crate::ui::switch::tests::activate_key(visual, "enter");
+            crate::ui::press::activate_key(visual, "enter");
             let opened = visual.opened_url();
             assert_eq!(opened, Some(format!("https://example.org/{page}")));
         }
