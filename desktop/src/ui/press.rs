@@ -195,8 +195,10 @@ mod tests {
             }),
             ("select", 0, |press, cx| {
                 let entity = Select::new(vec![SelectOption::new(0, "One")], Some(0), cx);
-                select(&entity, "select", "Select", cx)
-                    .access(Access::when(!press.refused()))
+                let access = Access::when(!press.refused());
+                div()
+                    .debug_selector(|| "select".into())
+                    .child(select(&entity, "select", "Select", cx).access(access))
                     .into_any_element()
             }),
             ("number", 0, |press, cx| {
