@@ -640,15 +640,11 @@ impl Viewer {
         }
     }
 
-    /// Whether this view has something that no start brings back. See
-    /// `session::restart_loses_something`.
-    pub(crate) fn keeps_only_in_memory(&self, cx: &App) -> bool {
-        self.shows_unsaved(cx)
-            || self.scan_open()
+    /// Whether this view has something that no start brings back, though no work is lost with it.
+    /// See `session::restart_waits_for`.
+    pub(crate) fn has_passing_place(&self, cx: &App) -> bool {
+        self.scan_open()
             || self.capture.active()
-            || self.editor.selected().is_some()
-            || !self.rail.selection.is_empty()
-            || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
             || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
                 !sidebar.text.is_empty()
                     || sidebar.numbering_open
