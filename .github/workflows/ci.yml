@@ -1233,7 +1233,9 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         uses: ./.github/actions/setup-windows-runner
 
-      - name: Install the desktop toolchain
+      - &desktop_toolchain
+        name: Install the desktop toolchain
+        working-directory: desktop
         run: rustup toolchain install --profile minimal
 
       - name: Enable fast linker on Linux
@@ -1254,6 +1256,7 @@ jobs:
       - &desktop_fetch
         name: Resolve locked dependencies offline
         if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
+        working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Cross-platform compile check
@@ -1293,64 +1296,24 @@ jobs:
           fi
           cargo clippy --no-deps --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets -- -D warnings
 
-      - name: Tests
+      - name: Tests of the other crates
         if: ${{ matrix.mode == 'full' }}
-        env:
-          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
-          runner="node $GITHUB_WORKSPACE/scripts/ci/desktop-test-shards.mjs cargo-runner"
-          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$runner"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER="$runner"
-          crates=()
-          while IFS= read -r crate; do
-            [ -n "$crate" ] && crates+=("$crate")
-          done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
           # Every command runs, so one red test hides no other; the step still ends red.
           failed=0
-          pkg_args=()
-          for crate in "${crates[@]}"; do
-            pkg_args+=(-p "$crate")
-          done
-          if ((${#pkg_args[@]} == 0)); then
-            pkg_args=(--workspace)
-          fi
-          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}" --no-fail-fast || failed=1
+          cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --no-fail-fast --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest || failed=1
           fi
           exit "$failed"
 
-      - name: Plan desktop test parts
-        if: ${{ matrix.mode == 'full' }}
-        id: test_program
-        run: |
-          parts=4
-          [ "${RUNNER_OS:-}" = "macOS" ] && parts=3
-          node ../scripts/ci/desktop-test-shards.mjs plan-main "$RUNNER_TEMP/desktop-parts" "$TARGET" "$parts"
-
-      - name: Upload desktop test program
-        if: ${{ matrix.mode == 'full' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: desktop-parts-program-${{ matrix.target }}
-          path: ${{ runner.temp }}/desktop-parts/program/desktop-tests
-          compression-level: 1
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload desktop test plan
-        if: ${{ matrix.mode == 'full' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: desktop-parts-plan-${{ matrix.target }}
-          path: ${{ runner.temp }}/desktop-parts/plan
-          compression-level: 1
-          if-no-files-found: error
-          retention-days: 1
-
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
+
+      - name: Compile the libraries of the Mac test parts for the cache
+        if: ${{ github.ref == 'refs/heads/main' && runner.os == 'macOS' && steps.desktop_cache.outputs.target-hit != 'true' }}
+        run: cargo test --no-run --locked --offline --target "$TARGET" -p evb-desktop --lib
 
       - name: Save desktop Cargo dependency cache on main
         if: ${{ github.ref == 'refs/heads/main' && ((steps.desktop_cache.outputs.target-hit != 'true' && !(runner.os == 'Windows' && matrix.mode == 'full')) || steps.desktop_cache.outputs.registry-hit != 'true') }}
@@ -1362,102 +1325,6 @@ jobs:
           save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: ${{ matrix.target }}
           profile: debug
-
-  desktop_native_parts:
-    name: Desktop Native Tests (${{ matrix.target }}, ${{ matrix.lane }})
-    needs: [changed_areas, desktop_native]
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native.result == 'success' && needs.changed_areas.outputs.complete_set == 'true' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, os: macos-15, lane: part-1, roundtrip: true }
-          - { target: aarch64-apple-darwin, os: macos-15, lane: part-2, roundtrip: false }
-          - { target: aarch64-apple-darwin, os: macos-15, lane: part-3, roundtrip: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, lane: part-1, roundtrip: true }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, lane: part-2, roundtrip: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, lane: part-3, roundtrip: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, lane: part-4, roundtrip: false }
-    steps:
-      - name: Checkout test inputs
-        if: ${{ !matrix.roundtrip }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/*/
-            /.github/actions/setup-windows-runner/
-            /desktop/
-            /public/fonts/annotation/
-            /packages/
-            /scripts/ci/desktop-test-shards.mjs
-            /scripts/lib/hash-cargo-artifact.mjs
-            /build/shipped-names.nsh
-      - name: Checkout round trip inputs
-        if: ${{ matrix.roundtrip }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-      - name: Setup Windows runner
-        if: ${{ runner.os == 'Windows' }}
-        uses: ./.github/actions/setup-windows-runner
-        with: { lld-link: 'false', cargo-exclusion: 'false' }
-      - shell: bash
-        run: echo "LANE_T0=$(date +%s)" >> "$GITHUB_ENV"
-      - name: Download test program
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { name: 'desktop-parts-program-${{ matrix.target }}', path: '${{ runner.temp }}/program' }
-      - name: Download test plan
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { name: 'desktop-parts-plan-${{ matrix.target }}', path: '${{ runner.temp }}/plan' }
-      - name: Run desktop test part
-        shell: bash
-        run: DOWNLOAD_S="$(($(date +%s) - LANE_T0))" node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$RUNNER_TEMP/plan" desktop "$RUNNER_TEMP/program/desktop-tests" "$RUNNER_TEMP/receipts/${{ matrix.lane }}.json"
-      - name: Install the round trip's dependencies
-        if: ${{ matrix.roundtrip }}
-        uses: ./.github/actions/setup-ci-env
-        with: { node-version: '${{ env.NODE_VERSION }}', skip-install-scripts: 'true', runtime-data-cache: 'false' }
-      - name: Exchange unsaved work with the released Electron app
-        if: ${{ matrix.roundtrip }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="desktop/$(jq -jr .mainRelPath "$RUNNER_TEMP/plan/meta.json" | tr -d '\r')"
-          t0="$(date +%s)"
-          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$bin"
-          run_s="$(($(date +%s) - t0))"
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            import { hashCargoArtifact } from "./scripts/lib/hash-cargo-artifact.mjs";
-            const [bin, metaPath, reportPath, outPath, runS] = process.argv.slice(1);
-            const meta = JSON.parse(readFileSync(metaPath, "utf8"));
-            const { sha256: sha } = await hashCargoArtifact(bin);
-            if (sha !== meta.mainSha256) throw new Error("Roundtrip binary SHA mismatch: " + sha + " != " + meta.mainSha256);
-            const rep = JSON.parse(readFileSync(reportPath, "utf8"));
-            writeFileSync(outPath, JSON.stringify({
-              lane: "roundtrip", mainSha256: sha,
-              scenarios: rep.runs.length,
-              failedCount: rep.runs.filter((r) => r.status === "fail").length,
-              timing: { setupSeconds: 0, downloadSeconds: 0, compileSeconds: 0, runSeconds: Number(runS) },
-            }) + "\n");
-          ' "$bin" "$RUNNER_TEMP/plan/meta.json" .devkit/roundtrip/report.json "$RUNNER_TEMP/receipts/roundtrip.json" "$run_s"
-      - name: Upload the round trip report
-        if: ${{ failure() && matrix.roundtrip }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with: { name: 'roundtrip-${{ matrix.target }}', path: .devkit/roundtrip/report.json, include-hidden-files: true, if-no-files-found: ignore, retention-days: 3 }
-      - name: Upload test receipts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with: { name: 'desktop-part-result-${{ matrix.target }}-${{ matrix.lane }}', path: '${{ runner.temp }}/receipts', compression-level: 1, if-no-files-found: error, retention-days: 1 }
 
   # Compiles only the tests that need this program elsewhere. The test lanes compile their own.
   desktop_native_linux_build:
@@ -1480,13 +1347,16 @@ jobs:
         uses: ./.github/actions/setup-desktop-cargo-cache
         with: { cache-name: desktop-test, target: x86_64-unknown-linux-gnu, profile: debug }
       - *desktop_fetch
-      - name: Compile the round-trip and engine tests
+      - &desktop_engine_program
+        name: Compile the round-trip and engine tests
+        working-directory: desktop
+        env: { CARGO_PROFILE_DEV_DEBUG: '0' }
         run: |
           set -euo pipefail
           EVB_TESTS="roundtrip::adapter $(node -e 'import("../scripts/ci/run-desktop-engine-tests.mjs").then((m) => console.log([...m.ENGINE_TEST_MODULES, ...m.ENGINE_TEST_CASES].join(" ")))')"
           export EVB_TESTS
           cargo test --no-run --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --message-format=json > "$RUNNER_TEMP/tests.jsonl"
-          cp "$(jq -r 'select(.profile.test == true and .executable != null) | .executable' "$RUNNER_TEMP/tests.jsonl")" "$RUNNER_TEMP/desktop-tests"
+          cp "$(jq -jr 'select(.profile.test == true and .executable != null) | .executable' "$RUNNER_TEMP/tests.jsonl")" "$RUNNER_TEMP/desktop-tests"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: desktop-test-program-Linux, path: '${{ runner.temp }}/desktop-tests', compression-level: 1, if-no-files-found: error, retention-days: 1 }
 
@@ -1518,9 +1388,10 @@ jobs:
           cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="node $GITHUB_WORKSPACE/scripts/ci/desktop-test-shards.mjs cargo-runner" \
             cargo test --locked --offline --target "$TARGET" "${args[@]}" --no-fail-fast
-      - run: node ../scripts/ci/desktop-test-shards.mjs part "$RUNNER_TEMP/part.json"
+      - &desktop_run_part
+        run: node ../scripts/ci/desktop-test-shards.mjs part "$RUNNER_TEMP/part.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with: { name: 'desktop-linux-part-${{ strategy.job-index }}', path: '${{ runner.temp }}/part.json', if-no-files-found: error, retention-days: 1 }
+        with: { name: 'desktop-part-x86_64-unknown-linux-gnu-${{ strategy.job-index }}', path: '${{ runner.temp }}/part.json', if-no-files-found: error, retention-days: 1 }
       - if: ${{ matrix.tests == '5/5' && github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with: { cache-key: '${{ steps.desktop_cache.outputs.cache-key }}', save-target: '${{ steps.desktop_cache.outputs.target-hit != ''true'' }}', registry-key: '${{ steps.desktop_cache.outputs.registry-key }}', save-registry: '${{ steps.desktop_cache.outputs.registry-hit != ''true'' }}', target: x86_64-unknown-linux-gnu, profile: debug }
@@ -1553,6 +1424,50 @@ jobs:
       - if: ${{ failure() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: roundtrip-x86_64-unknown-linux-gnu, path: .devkit/roundtrip/report.json, include-hidden-files: true, if-no-files-found: ignore, retention-days: 3 }
+
+  # The Linux test lanes on macOS and Windows. Lint and the tests of the other crates are in desktop_native.
+  # The round trip needs the test roundtrip::adapter, which is in the first lane.
+  desktop_native_parts:
+    name: Desktop Native Tests (${{ matrix.target }}, ${{ matrix.tests }})
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: changed_areas
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && 'macos-15' || 'windows-2025' }}
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { target: [aarch64-apple-darwin, x86_64-pc-windows-msvc], tests: [1-2/5, 3-4/5, 5/5] } }
+    defaults: { run: { shell: bash, working-directory: desktop } }
+    env: { TARGET: '${{ matrix.target }}', CARGO_PROFILE_DEV_DEBUG: '0', EVB_TESTS: '${{ matrix.tests }}' }
+    steps:
+      - *desktop_full_checkout
+      - *desktop_node
+      - *desktop_install_node
+      - *desktop_windows_runner
+      - *desktop_toolchain
+      - id: desktop_cache
+        uses: ./.github/actions/setup-desktop-cargo-cache
+        with: { cache-name: "${{ runner.os == 'Windows' && 'desktop-check' || 'desktop-debug' }}", target: '${{ matrix.target }}', profile: debug }
+      - *desktop_fetch
+      - name: Compile, and run the app's other test programs
+        run: |
+          set -euo pipefail
+          runner="node $GITHUB_WORKSPACE/scripts/ci/desktop-test-shards.mjs cargo-runner"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$runner" CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER="$runner"
+          args=(-p evb-desktop)
+          [ "$EVB_TESTS" = 5/5 ] || args+=(--bin evb-viewer-next)
+          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+          cargo test --locked --offline --target "$TARGET" "${args[@]}" --no-fail-fast
+      - *desktop_run_part
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with: { name: 'desktop-part-${{ matrix.target }}-${{ strategy.job-index }}', path: '${{ runner.temp }}/part.json', if-no-files-found: error, retention-days: 1 }
+      - if: ${{ matrix.tests == '1-2/5' }}
+        uses: ./.github/actions/setup-ci-env
+        with: { node-version: '${{ env.NODE_VERSION }}', skip-install-scripts: 'true', runtime-data-cache: 'false' }
+      - name: Exchange unsaved work with the released Electron app
+        if: ${{ matrix.tests == '1-2/5' }}
+        working-directory: .
+        run: node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$(cat "$RUNNER_TEMP/desktop-parts/main")"
+      - if: ${{ failure() && matrix.tests == '1-2/5' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with: { name: 'roundtrip-${{ matrix.target }}', path: .devkit/roundtrip/report.json, include-hidden-files: true, if-no-files-found: ignore, retention-days: 3 }
 
   # Runs in parallel with desktop_native in the complete set, so Windows D25
   # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
@@ -1827,7 +1742,8 @@ jobs:
           cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore Windows native tools
+      - &windows_native_cache
+        name: Restore Windows native tools
         id: windows_launcher_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1836,7 +1752,8 @@ jobs:
             .tmp/evb-engine
           key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'packages/contracts/text_markup_stroke.rs', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
-      - name: Build Windows native tools
+      - &windows_native_build
+        name: Build Windows native tools
         # This job checks Windows file replacement and process supervision.
         # Keep the expensive single-unit optimized link for packaged releases.
         env:
@@ -1854,17 +1771,6 @@ jobs:
             .tmp/windows-job-launcher
             .tmp/evb-engine
           key: ${{ steps.windows_launcher_cache.outputs.cache-primary-key }}
-
-      - name: Share Windows native tools
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: windows-native-tools
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
 
       - name: Test Windows job launcher and native support crates
         run: >-
@@ -1948,10 +1854,11 @@ jobs:
 
   desktop_engine_tests_windows:
     name: Desktop Engine Tests (Windows)
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.changed_areas.outputs.complete_set == 'true' && needs.desktop_native.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
-    needs: [changed_areas, desktop_native, windows_atomic_pdf_replacement]
-    runs-on: windows-latest
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: changed_areas
+    runs-on: windows-2025
     timeout-minutes: 30
+    env: { TARGET: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
@@ -1972,31 +1879,18 @@ jobs:
           djvu="$(find '/c/Program Files (x86)/DjVuLibre' '/c/Program Files/DjVuLibre' -iname 'c44.exe' -print -quit 2>/dev/null || true)"
           [ -z "$djvu" ] || cygpath -w "$(dirname "$djvu")" >> "$GITHUB_PATH"
 
-      - name: Download the test program
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: desktop-parts-program-x86_64-pc-windows-msvc
-          path: ${{ runner.temp }}/test-program
+      - *desktop_toolchain
+      - id: desktop_cache
+        uses: ./.github/actions/setup-desktop-cargo-cache
+        # It is part of this cache's key. For the whole job it would change the key of the native cache below.
+        env: { CARGO_PROFILE_DEV_DEBUG: '0' }
+        with: { cache-name: desktop-check, target: x86_64-pc-windows-msvc, profile: debug }
+      - *desktop_fetch
+      - *desktop_engine_program
 
-      - name: Download Windows native tools
-        if: ${{ needs.windows_atomic_pdf_replacement.result == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: windows-native-tools
-          path: .tmp
-
-      - name: Restore Windows native tools
-        if: ${{ needs.windows_atomic_pdf_replacement.result != 'success' }}
-        id: windows_tools_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'packages/contracts/text_markup_stroke.rs', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
-
+      - *windows_native_cache
       - name: Restore Windows Rust dependency cache
-        if: ${{ needs.windows_atomic_pdf_replacement.result != 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.windows_launcher_cache.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         env:
           EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
@@ -2011,26 +1905,12 @@ jobs:
           cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Verify native tools
-        env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
-        run: node scripts/build-native-tool.mjs --all
-
-      - name: Save Windows native tools on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.windows_tools_cache.outcome == 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          key: ${{ steps.windows_tools_cache.outputs.cache-primary-key }}
+      - *windows_native_build
 
       - name: Engine tests
         run: >-
           node scripts/ci/run-desktop-engine-tests.mjs
-          --program "$RUNNER_TEMP/test-program/desktop-tests"
+          --program "$RUNNER_TEMP/desktop-tests"
           --tools .tmp/evb-engine --tools .tmp/windows-job-launcher
           --work "$RUNNER_TEMP/engine-tests"
 
@@ -2624,28 +2504,15 @@ jobs:
 
       - if: ${{ needs.desktop_native_linux_tests.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { pattern: desktop-linux-part-*, path: '${{ runner.temp }}/desktop-linux' }
-      - name: Verify Linux desktop test accounting
+        with: { pattern: desktop-part-*, path: '${{ runner.temp }}/desktop-parts' }
+      - name: Verify desktop test accounting
         if: ${{ needs.desktop_native_linux_tests.result == 'success' }}
-        run: node scripts/ci/desktop-test-shards.mjs verify-parts "$RUNNER_TEMP"/desktop-linux/*/part.json
-
-      - name: Download macOS and Windows desktop test plans
-        if: ${{ needs.desktop_native_parts.result == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { pattern: desktop-parts-plan-*, path: '${{ runner.temp }}/desktop-parts/plans' }
-      - name: Download macOS and Windows desktop test receipts
-        if: ${{ needs.desktop_native_parts.result == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { pattern: desktop-part-result-*, path: '${{ runner.temp }}/desktop-parts/receipts' }
-      - name: Verify macOS and Windows desktop test accounting
-        if: ${{ needs.desktop_native_parts.result == 'success' }}
+        env: { MAC_AND_WINDOWS: '${{ needs.desktop_native_parts.result }}' }
         run: |
-          for target in aarch64-apple-darwin x86_64-pc-windows-msvc; do
-            plan="$RUNNER_TEMP/desktop-parts/plans/desktop-parts-plan-$target"
-            receipts="$RUNNER_TEMP/desktop-parts/receipts/$target"
-            mkdir -p "$receipts"
-            cp -R "$RUNNER_TEMP/desktop-parts/receipts/desktop-part-result-$target-"* "$receipts/"
-            DESKTOP_PLATFORM="$target" node scripts/ci/desktop-test-shards.mjs verify "$plan" "$receipts"
+          targets=(x86_64-unknown-linux-gnu)
+          [ "$MAC_AND_WINDOWS" = skipped ] || targets+=(aarch64-apple-darwin x86_64-pc-windows-msvc)
+          for target in "${targets[@]}"; do
+            node scripts/ci/desktop-test-shards.mjs verify-parts "$RUNNER_TEMP"/desktop-parts/desktop-part-"$target"-*/part.json
           done
 
       - name: Write exact-head CI receipt

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for desktop CI. */
+/** Splits the desktop tests over CI lanes and checks that each test is in exactly one. */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,6 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { hashCargoArtifact } from '../lib/hash-cargo-artifact.mjs';
 
-export const ROUNDTRIP_LANE = 'roundtrip';
 export const MAIN_BIN_ID = 'evb-desktop:bin:evb-viewer-next';
 /** Linux times (ms) of the slowest tests, as the runs print them; a test program can name one for all its tests.
  * The others take DEFAULT_TEST_MS on average. */
@@ -79,9 +78,8 @@ function deal(ids, buckets) {
     }
 }
 
-/** @param {Readonly<Record<string, readonly string[]>>} testsByBinary @param {{partCount?: number, roundtripWeightMs?: number}} [options] */
-export function planShards(testsByBinary, options = {}) {
-    const { partCount = 0, roundtripWeightMs = 200_000 } = options;
+/** @param {Readonly<Record<string, readonly string[]>>} testsByBinary @param {number} partCount */
+export function planShards(testsByBinary, partCount) {
     ok(Number.isInteger(partCount) && partCount >= 2, `Invalid part count: ${partCount}`);
     const testLanes = Array.from({ length: partCount }, (_, i) => `part-${i + 1}`);
     const buckets = testLanes.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
@@ -89,52 +87,14 @@ export function planShards(testsByBinary, options = {}) {
         .flatMap(([binId, names]) => [...new Set(names)].map((name) => `${binId}::${name}`))
         .sort();
     const isMain = (/** @type {string} */ id) => id.startsWith(`${MAIN_BIN_ID}::`);
-    // Only the first lane has the other test programs and the roundtrip.
-    const first = buckets.slice(0, 1);
+    // Only the first lane has the other test programs.
     deal(
         allTests.filter((id) => !isMain(id)),
-        first,
+        buckets.slice(0, 1),
     );
-    const mainTests = allTests.filter(isMain);
-    const share = mainTests.reduce((ms, id) => ms + weight(id), 0) / (partCount + 1);
-    first.forEach((b) => (b.ms += Math.min(roundtripWeightMs, share)));
-    deal(mainTests, buckets);
+    deal(allTests.filter(isMain), buckets);
     buckets.forEach((b) => ok(b.items.length > 0, `Planned lane ${b.id} is empty`));
     return { allTests, lanes: Object.fromEntries(buckets.map((b) => [b.id, b.items.sort()])), testLanes };
-}
-
-/** @param {{allTests: readonly string[], mainSha256: string, receipts: ReadonlyArray<{lane: string, mainSha256: string, passed?: readonly string[], failed?: readonly string[], scenarios?: number, failedCount?: number, timing?: Record<string, number>}>, testLanes: readonly string[]}} input */
-export function verifyReceipts({ allTests, mainSha256, receipts, testLanes }) {
-    const byLane = new Map(receipts.map((r) => [r.lane, r]));
-    ok(byLane.size === receipts.length, 'Duplicate receipt for lane');
-    const allowed = new Set([...testLanes, ROUNDTRIP_LANE]);
-    allowed.forEach((l) => ok(byLane.has(l), `Missing receipt for lane: ${l}`));
-    byLane.forEach((_, l) => ok(allowed.has(l), `Unexpected receipt lane: ${l}`));
-    /** @type {Map<string, string>} */
-    const seen = new Map();
-    /** @type {Record<string, number>} */
-    const perLaneCounts = {};
-    for (const lane of testLanes) {
-        const r = /** @type {(typeof receipts)[number]} */ (byLane.get(lane));
-        ok(r.mainSha256 === mainSha256, `Lane ${lane} SHA mismatch`);
-        ok(Array.isArray(r.failed) && r.failed.length === 0 && (r.passed?.length ?? 0) > 0, `Lane ${lane} failed or ran zero tests`);
-        perLaneCounts[lane] = r.passed?.length ?? 0;
-        for (const id of r.passed ?? []) {
-            ok(!seen.has(id), `Doubled test ${id} (${seen.get(id)}, ${lane})`);
-            seen.set(id, lane);
-        }
-    }
-    const exp = new Set(allTests);
-    const missing = allTests.filter((id) => !seen.has(id));
-    const extra = [...seen.keys()].filter((id) => !exp.has(id));
-    ok(missing.length === 0, `Missing ${missing.length} test(s): ${missing.slice(0, 5).join(', ')}`);
-    ok(extra.length === 0, `Unexpected ${extra.length} test(s): ${extra.slice(0, 5).join(', ')}`);
-    const rt = /** @type {(typeof receipts)[number]} */ (byLane.get(ROUNDTRIP_LANE));
-    ok(
-        rt.mainSha256 === mainSha256 && Number.isInteger(rt.scenarios) && (rt.scenarios ?? 0) > 0 && rt.failedCount === 0,
-        'Invalid roundtrip receipt or SHA',
-    );
-    return { total: allTests.length, uniquePassed: seen.size, mainSha256, perLaneCounts, roundtripScenarios: rt.scenarios ?? 0 };
 }
 
 /** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number} th @returns {Promise<string[]>} */
@@ -255,25 +215,6 @@ function cargoRunner([exe = '', ...args]) {
 }
 
 /** @param {string[]} args */
-function planMain([stage = '', target = '', partCountArg = '']) {
-    const desktop = process.cwd();
-    const exe = fs.readFileSync(path.join(stage, 'main'), 'utf8').trim();
-    const helper = path.join(
-        desktop,
-        'target',
-        target,
-        'debug',
-        'examples',
-        process.platform === 'win32' ? 'fake-provider.exe' : 'fake-provider',
-    );
-    const bins = [
-        { id: MAIN_BIN_ID, kind: 'bin', name: 'evb-viewer-next', abs: exe, test: true },
-        { id: 'evb-desktop:example:fake-provider', kind: 'example', name: 'fake-provider', abs: helper, test: false },
-    ].map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') }));
-    return stageTests(desktop, stage, bins, { partCount: Number(partCountArg) });
-}
-
-/** @param {string[]} args */
 function cmdPlan(args) {
     const [desktopArg = 'desktop', stageArg = '', ...jsonFiles] = args;
     const [desktopDir, stageDir] = [path.resolve(desktopArg), path.resolve(stageArg)];
@@ -289,14 +230,13 @@ function cmdPlan(args) {
             bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
-    // The roundtrip is not in these parts.
-    return stageTests(desktopDir, stageDir, [...bins.values()], { partCount: Number(process.env.PARTS), roundtripWeightMs: 0 });
+    return stageTests(desktopDir, stageDir, [...bins.values()], Number(process.env.PARTS));
 }
 
 /** @param {string} desktopDir @param {string} stageDir
  * @param {Array<{id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} bins
- * @param {{partCount?: number, roundtripWeightMs?: number}} options */
-async function stageTests(desktopDir, stageDir, bins, options) {
+ * @param {number} partCount */
+async function stageTests(desktopDir, stageDir, bins, partCount) {
     /** @type {Record<string, string[]>} */
     const testsByBinary = {};
     let totalIgnored = 0;
@@ -312,7 +252,7 @@ async function stageTests(desktopDir, stageDir, bins, options) {
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
     const fp = vals.find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
     ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
-    const { allTests, lanes, testLanes } = planShards(testsByBinary, options);
+    const { allTests, lanes, testLanes } = planShards(testsByBinary, partCount);
     const active = binaries.filter((b) => (testsByBinary[b.id]?.length ?? 0) > 0);
     const extras = [
         ...active.filter((b) => b.id !== MAIN_BIN_ID).map((b) => b.relPath),
@@ -377,46 +317,15 @@ async function cmdRun(args) {
     );
 }
 
-/** @param {string[]} args */
-function cmdVerify(args) {
-    const [planArg = '', receiptsArg = ''] = args;
-    const planDir = path.resolve(planArg);
-    const meta = readJson(path.join(planDir, 'meta.json'));
-    const rDir = path.resolve(receiptsArg);
-    const receipts = fs
-        .readdirSync(rDir, { recursive: true })
-        .map((r) => path.join(rDir, String(r)))
-        .filter((f) => f.endsWith('.json'))
-        .map(readJson);
-    const testLanes = meta.lanes;
-    const s = verifyReceipts({ allTests: lines(path.join(planDir, 'all.txt')), mainSha256: meta.mainSha256, receipts, testLanes });
-    const rows = [...testLanes, ROUNDTRIP_LANE].map((l) => {
-        const t = receipts.find((x) => x.lane === l)?.timing ?? {};
-        return `| ${l} | ${l === ROUNDTRIP_LANE ? s.roundtripScenarios : s.perLaneCounts[l]} | ${t.setupSeconds ?? 0}s | ${t.downloadSeconds ?? 0}s | ${t.compileSeconds ?? 0}s | ${t.runSeconds ?? 0}s |`;
-    });
-    const out = [
-        `## Desktop ${process.env.DESKTOP_PLATFORM} Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
-        '| Lane | Count | Setup | Transfer | Compile | Run |',
-        '|---|---:|---:|---:|---:|---:|',
-        ...rows,
-    ].join('\n');
-    process.stdout.write(`${out}\n`);
-    if (process.env.GITHUB_STEP_SUMMARY) {
-        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${out}\n`);
-    }
-}
-
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [cmd, ...rest] = process.argv.slice(2);
     /** @type {Record<string, (a: string[]) => unknown>} */
     const fns = {
         plan: cmdPlan,
         run: cmdRun,
-        verify: cmdVerify,
         part: cmdPart,
         'verify-parts': (files) => process.stdout.write(`${verifyParts(files.map(readJson))}\n`),
         'cargo-runner': cargoRunner,
-        'plan-main': planMain,
     };
     const run = fns[cmd ?? ''] ?? (() => ok(false, `Usage: ${Object.keys(fns).join(' | ')}`));
     Promise.resolve(run(rest)).catch((e) => {
