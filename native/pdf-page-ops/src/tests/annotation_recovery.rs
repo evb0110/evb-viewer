@@ -1,7 +1,6 @@
 fn recovery_save(mut document: Document, mutations: &NativeMutationsFile, append: bool) -> Document {
     let modified = "D:20260908120000Z";
-    let mut bytes = Vec::new();
-    document.save_to(&mut bytes).unwrap();
+    let bytes = saved_bytes(&mut document);
     let mut saved = if append {
         let input = temp_pdf_path("recovery-input");
         let output = temp_pdf_path("recovery-output");
@@ -18,8 +17,7 @@ fn recovery_save(mut document: Document, mutations: &NativeMutationsFile, append
         validate_appended_revision_postconditions(&loaded, mutations, modified).unwrap();
         loaded
     };
-    let mut bytes = Vec::new();
-    saved.save_to(&mut bytes).unwrap();
+    let bytes = saved_bytes(&mut saved);
     let loaded = Document::load_mem(&bytes).unwrap();
     validate_appended_revision_postconditions(&loaded, mutations, modified).unwrap();
     loaded
@@ -599,17 +597,7 @@ fn free_turned_small_placed_images_survive_all_page_rotations_angles_and_large_c
     let stamp_ref = get_page_annots(&document, page).unwrap()[0]
         .as_reference()
         .unwrap();
-    let ap_ref = document
-        .get_dictionary(stamp_ref)
-        .unwrap()
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let ap_ref = normal_appearance_ref(document.get_dictionary(stamp_ref).unwrap());
     let ap_stream = document
         .get_object_mut(ap_ref)
         .unwrap()
@@ -688,17 +676,7 @@ fn stretched_rotated_stamp_past_f32_half_step_is_refused() {
     let stamp_ref = get_page_annots(&document, page).unwrap()[0]
         .as_reference()
         .unwrap();
-    let ap_ref = document
-        .get_dictionary(stamp_ref)
-        .unwrap()
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let ap_ref = normal_appearance_ref(document.get_dictionary(stamp_ref).unwrap());
     // Set /BBox [0 0 1.41 1.41] and a 45° square image inside it, then stretch /Rect X span to 1.421875.
     {
         let ap_stream = document
@@ -1842,15 +1820,7 @@ fn comment_thread_survives_saved_markup_deletion_and_reopen() {
                     .unwrap(),
                 new_root
             );
-            let ap = nested
-                .get(b"AP")
-                .unwrap()
-                .as_dict()
-                .unwrap()
-                .get(b"N")
-                .unwrap()
-                .as_reference()
-                .unwrap();
+            let ap = normal_appearance_ref(nested);
             assert_eq!(
                 reopened
                     .get_object(ap)
