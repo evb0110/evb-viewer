@@ -1,7 +1,9 @@
 import { IMAGE_EXPORT_FORMATS, type TImageExportFormat } from '@pdf-core/imageExportFileName';
 import type { IFilePickerAcceptType } from '@app/platform/browser/browserCapabilityTier';
+import { BROWSER_COMBINE_IMAGE_EXTENSIONS } from '@app/platform/browser-api/browserPlatformHelpers';
 
-const SUPPORTED_IMAGE_EXTENSIONS = [
+// An image placed on a page is decoded by the browser, which reads more formats than the document engine opens.
+const PLACED_IMAGE_EXTENSIONS = [
     '.apng',
     '.avif',
     '.bmp',
@@ -19,7 +21,7 @@ const SUPPORTED_IMAGE_EXTENSIONS = [
 const OPEN_IMAGE_ACCEPT = 'image/*';
 const OPEN_PDF_ACCEPT = '.pdf,application/pdf';
 const OPEN_DJVU_ACCEPT = '.djvu,.djv';
-const OPEN_PDF_IMAGE_ACCEPT = [OPEN_PDF_ACCEPT, ...SUPPORTED_IMAGE_EXTENSIONS, '.jp2'].join(',');
+const OPEN_PDF_IMAGE_ACCEPT = [OPEN_PDF_ACCEPT, ...BROWSER_COMBINE_IMAGE_EXTENSIONS].join(',');
 const OPEN_INPUT_ACCEPT = [OPEN_PDF_IMAGE_ACCEPT, OPEN_DJVU_ACCEPT].join(',');
 
 const DEFAULT_FILE_PICKER_DESCRIPTIONS = {
@@ -53,8 +55,7 @@ function buildOpenPdfPickerTypes(): IFilePickerAcceptType[] {
             accept: {
                 'application/pdf': ['.pdf'],
                 'application/octet-stream': ['.djvu', '.djv'],
-                'image/*': [...SUPPORTED_IMAGE_EXTENSIONS],
-                'image/jp2': ['.jp2'],
+                'image/*': [...BROWSER_COMBINE_IMAGE_EXTENSIONS],
             },
         },
     ];
@@ -66,8 +67,7 @@ function buildOpenPdfImagePickerTypes(): IFilePickerAcceptType[] {
             description: getFilePickerDescription('documents'),
             accept: {
                 'application/pdf': ['.pdf'],
-                'image/*': [...SUPPORTED_IMAGE_EXTENSIONS],
-                'image/jp2': ['.jp2'],
+                'image/*': [...BROWSER_COMBINE_IMAGE_EXTENSIONS],
             },
         },
     ];
@@ -77,7 +77,7 @@ function buildImagePickerTypes(): IFilePickerAcceptType[] {
     return [
         {
             description: getFilePickerDescription('images'),
-            accept: { 'image/*': [...SUPPORTED_IMAGE_EXTENSIONS] },
+            accept: { 'image/*': [...PLACED_IMAGE_EXTENSIONS] },
         },
     ];
 }

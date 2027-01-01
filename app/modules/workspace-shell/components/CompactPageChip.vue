@@ -51,7 +51,7 @@
                         ref="pageInput"
                         v-model="query"
                         autofocus
-                        inputmode="numeric"
+                        :inputmode="display.effectivePageLabels ? 'text' : 'numeric'"
                         enterkeyhint="go"
                         size="xl"
                         :aria-label="t('mobile.jumpToPage')"
