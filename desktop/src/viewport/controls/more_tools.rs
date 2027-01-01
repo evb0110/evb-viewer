@@ -974,7 +974,8 @@ impl Viewer {
             let Some(&target) = (if last {
                 enabled.last()
             } else {
-                enabled.first()
+                // The first result has the mark while the reader types.
+                (enabled.get(usize::from(sheet.filtering()))).or(enabled.first())
             }) else {
                 return;
             };
@@ -1518,7 +1519,8 @@ impl Viewer {
                     target,
                 } => {
                     let is_submenu = matches!(target, RowTarget::Submenu(_));
-                    let selected = list_focused && !disabled && dialog.selected == index;
+                    let selected =
+                        (list_focused || filtering) && !disabled && dialog.selected == index;
                     let text_color = if primary { theme.primary } else { theme.text };
                     let icon_color = theme.muted;
                     let mut el = div()
@@ -1548,9 +1550,8 @@ impl Viewer {
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .text_size(px(text_size * scale))
                         .text_color(text_color)
-                        .when(selected, |s| {
-                            s.bg(theme.raised.hover).aria_active_descendant()
-                        })
+                        .when(selected, |s| s.bg(theme.raised.hover))
+                        .when(selected && list_focused, |s| s.aria_active_descendant())
                         .when(disabled, |s| {
                             s.opacity(tokens::OPACITY_DISABLED)
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1580,8 +1581,15 @@ impl Viewer {
                         el = el.child(div().size(px(icon_size * scale)).flex_none());
                     }
                     el = el.child(
-                        ui::menu::label_with_note(label.into(), note, scale, theme.muted)
-                            .whitespace_normal(),
+                        ui::menu::label_with_note(
+                            label.into(),
+                            note,
+                            text_size,
+                            scale,
+                            theme.muted,
+                            window,
+                        )
+                        .whitespace_normal(),
                     );
                     if checked {
                         el = el.child(
