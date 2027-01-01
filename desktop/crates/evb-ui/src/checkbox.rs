@@ -108,6 +108,7 @@ pub struct Checkbox {
     size: CheckboxSize,
     label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
+    active: bool,
     press: Press<bool>,
 }
 
@@ -119,8 +120,15 @@ impl Checkbox {
             size: CheckboxSize::Md,
             label: None,
             focus_handle: None,
+            active: false,
             press: Press::Refused(None),
         }
+    }
+
+    /// The dialog around it keeps the focus and has its keyboard cursor here.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
     }
 
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
@@ -230,6 +238,9 @@ impl RenderOnce for Checkbox {
             .role(Role::CheckBox)
             .aria_label(a11y_label)
             .aria_toggled(state.toggled())
+            .when(self.active && !handle.is_focused(window), |el| {
+                el.aria_active_descendant()
+            })
             .track_focus(&handle)
             .flex()
             .items_start()
