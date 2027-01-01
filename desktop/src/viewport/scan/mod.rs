@@ -255,6 +255,8 @@ pub(super) struct Workspace {
     geometry: Option<Arc<Rendered>>,
     pub(in crate::viewport) result: Option<preview::ResultReader>,
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
+    /// The cleaned page last drawn whole, and where: page, turn and sheets.
+    held: Option<preview::HeldSheets>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
@@ -311,6 +313,7 @@ impl Default for Workspace {
             geometry: None,
             result: None,
             demand: Vec::new(),
+            held: None,
             media: None,
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),

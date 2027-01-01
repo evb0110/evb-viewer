@@ -7498,8 +7498,10 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
-        self.last_complete_frame.is_some()
+        self.scan_open() || self.last_complete_frame.is_some()
     }
 
     #[cfg(test)]
