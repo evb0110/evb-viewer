@@ -891,7 +891,7 @@ mod tests {
             io::ErrorKind::StorageFull
         );
         assert_eq!(
-            super::super::take_result(staging.path()).unwrap(),
+            super::super::read_result(staging.path()).unwrap(),
             Some((Reply::Installed, None))
         );
         let lock = handoff_lock(staging.path()).unwrap();

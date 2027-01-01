@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const INCOMPLETE: &str = "dpkg has not finished with the package";
 const PKEXEC: &str = "/usr/bin/pkexec";
 const POLL: Duration = Duration::from_millis(100);
 /// Much longer than the waiter waits, and than dpkg needs for any one step.
@@ -425,7 +426,7 @@ impl Installer for Linux {
         handed_over && !self.stalled()
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
         let waits = self.running();
         let traces = linux::traces(&self.dir).is_some();
         let refused = |problem, detail: &str| Reply::Refused {
@@ -437,21 +438,19 @@ impl Installer for Linux {
                 && (self.complete)() == Some(false)
                 && matches!(self.package_manager_idle(), Ok(true))
             {
-                return Ok(Some((
-                    PreviousHandoff::Linux(refused(
-                        Problem::Incomplete,
-                        "dpkg has not finished with the package",
-                    )),
+                return Ok(Settled::kept(
+                    PreviousHandoff::Linux(refused(Problem::Incomplete, INCOMPLETE)),
                     Some(running.clone()),
-                )));
+                ));
             }
-            return Ok(None);
+            return Ok(Settled::default());
         }
         let unended = waits || (self.work)() != Work::Ended;
         if !waits {
             linux::remove_partial(&self.dir);
         }
-        let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
+        let result = linux::read_result(&self.dir).map_err(|e| e.to_string())?;
+        let told = result.is_some();
         let (reply, tag) = result.map_or((None, None), |(reply, tag)| (Some(reply), tag));
         // That this version runs is not enough: dpkg puts the app in place long
         // before it has finished with the package.
@@ -462,26 +461,31 @@ impl Installer for Linux {
             )
         } else {
             match ((self.complete)(), reply) {
-                (Some(false), _) => refused(
-                    Problem::Incomplete,
-                    "dpkg has not finished with the package",
-                ),
-                // It runs, whatever answer got lost.
-                (Some(true), Some(_)) if tag.as_ref() == Some(running) => Reply::Installed,
+                (Some(false), _) => refused(Problem::Incomplete, INCOMPLETE),
+                // It is in place whatever answer got lost, or a newer one came
+                // another way since.
+                (Some(true), Some(_)) if tag.as_ref().is_some_and(|tag| tag <= running) => {
+                    Reply::Installed
+                }
                 (_, Some(reply)) => reply,
-                (_, None) => return Ok(None),
+                (_, None) => return Ok(Settled::default()),
             }
         };
         // Without a word on it, nothing may still count this version as installed.
+        let previous = PreviousHandoff::Linux(reply);
         let doubted = matches!(
-            reply,
-            Reply::Refused {
-                problem: Problem::RestartComputer | Problem::Incomplete,
-                ..
-            }
+            previous.problem(),
+            Some(Problem::RestartComputer | Problem::Incomplete)
         );
-        let tag = tag.or_else(|| doubted.then(|| running.clone()));
-        Ok(Some((PreviousHandoff::Linux(reply), tag)))
+        Ok(Settled {
+            previous: Some(previous),
+            attempted: tag.or_else(|| doubted.then(|| running.clone())),
+            told,
+        })
+    }
+
+    fn acknowledge(&self) -> Result<(), String> {
+        fs::remove_file(self.dir.join(linux::RESULT_FILE)).map_err(|e| e.to_string())
     }
 
     fn prepare(
