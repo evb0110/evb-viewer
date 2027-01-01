@@ -221,16 +221,19 @@ pub type Look = Box<dyn Fn() -> Result<Option<Settled>, String> + Send>;
 
 /// What the last update left. The start or [`Updates::settle_handoff`] applies it,
 /// and only then is a result that is `told` once given up.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Settled {
-    receipt: Option<Receipt>,
+    previous: Option<PreviousHandoff>,
+    /// The version it was to install. `None` where nobody can tell.
+    attempted: Option<ReleaseTag>,
     told: bool,
 }
 
 impl Settled {
     fn kept(previous: PreviousHandoff, attempted: Option<ReleaseTag>) -> Self {
         Self {
-            receipt: Some((previous, attempted)),
+            previous: Some(previous),
+            attempted,
             told: false,
         }
     }
@@ -306,10 +309,6 @@ impl Attempt {
     }
 }
 
-/// What an earlier handoff came to, and the version it was to install. That is
-/// `None` where nobody can tell.
-type Receipt = (PreviousHandoff, Option<ReleaseTag>);
-
 trait Installer: Send + Sync {
     fn unattended(&self) -> bool {
         cfg!(target_os = "macos")
@@ -359,8 +358,11 @@ trait Installer: Send + Sync {
     fn kept(&self) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
-    /// Settles an earlier handoff, but never counts this start as successful.
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
+    /// Settles an earlier handoff, but never counts this start as successful. Its
+    /// result stays until it is applied.
+    fn read(&self, _running: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled::default())
+    }
     /// Whether a setup that this app did not start is at work on it. Nothing is
     /// staged or handed over beside it.
     fn setup_runs(&self) -> bool {
@@ -371,16 +373,19 @@ trait Installer: Send + Sync {
     fn ends_by_itself(&self) -> bool {
         false
     }
-    /// [`Self::recover`] for a system whose result stays until it is applied.
-    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
-        Ok(Settled {
-            receipt: self.recover(running)?,
-            told: false,
-        })
-    }
     /// What the last [`Self::read`] found has been applied.
     fn acknowledge(&self) -> Result<(), String> {
         Ok(())
+    }
+    /// Both at once, after the start.
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        let settled = self.read(running)?;
+        if settled.told
+            && let Err(error) = self.acknowledge()
+        {
+            log::warn!("the last update will be reported again: {error}");
+        }
+        Ok(settled.previous)
     }
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
@@ -889,31 +894,22 @@ impl Updates {
         }
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
-        let recovery = installer.and_then(|i| {
-            let Settled { receipt, told } = i.read(&running)?;
-            let (previous, attempted) = receipt.unzip();
-            Ok((i, previous, attempted.flatten(), told))
-        });
-        let unconfirmed = match &recovery {
-            Ok((installer, Some(previous), ..)) if previous.is_open() => {
-                Some((installer.clone(), running.clone()))
-            }
-            _ => None,
-        };
-        // None of this says anything about the version that was to be installed.
-        let withdrawn = match &recovery {
-            Ok((_, Some(previous), ..)) => previous.withdraws(),
-            _ => false,
-        };
+        let recovery = installer.and_then(|i| Ok((i.read(&running)?, i)));
+        let unconfirmed = (recovery.as_ref().ok())
+            .filter(|(settled, _)| {
+                (settled.previous.as_ref()).is_some_and(PreviousHandoff::is_open)
+            })
+            .map(|(_, installer)| (installer.clone(), running.clone()));
         // Another version can have been asked for since.
-        if withdrawn
-            && let Ok((_, _, Some(attempted), _)) = &recovery
+        if let Ok((settled, _)) = &recovery
+            && (settled.previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = &settled.attempted
             && let Err(error) = store.withdraw_install(attempted.version())
         {
             return disabled(Disabled::Health(error.to_string()), unconfirmed);
         }
         let mut outdated_marker = None;
-        if let Ok((installer, ..)) = &recovery
+        if let Ok((_, installer)) = &recovery
             && let Some(_locks) = handoff_locks(installer.dir())
         {
             outdated_marker = match store.remove_outdated(running.version()) {
@@ -932,7 +928,7 @@ impl Updates {
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(installer, previous, _, told)| {
+        let handoff = recovery.map(|(Settled { previous, told, .. }, installer)| {
             if told && let Err(error) = installer.acknowledge() {
                 log::warn!("the last update will be reported again: {error}");
             }
@@ -1152,8 +1148,7 @@ impl Updates {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
-                        let receipt = engine.installer.recover(&engine.running);
-                        receipt.map(|receipt| receipt.map(|(previous, _)| previous))
+                        engine.installer.recover(&engine.running)
                     };
                     settled(previous)?;
                 }
@@ -1303,8 +1298,7 @@ impl Updates {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
                 if way == Way::ForMe {
-                    let receipt = engine.installer.recover(&engine.running);
-                    settled(receipt.map(|receipt| receipt.map(|(previous, _)| previous)))?;
+                    settled(engine.installer.recover(&engine.running))?;
                     if let Some(copy) = engine.installer.kept().map_err(Refusal::Storage)? {
                         return Ok(Done::CopyKept(copy));
                     }
@@ -1804,7 +1798,7 @@ impl Updates {
             let at_work = installer.setup_runs();
             match installer.read(&running) {
                 Ok(settled) => {
-                    let open = matches!(settled.receipt, Some((PreviousHandoff::Finalizing, _)));
+                    let open = settled.previous == Some(PreviousHandoff::Finalizing);
                     Ok((!open).then_some(settled))
                 }
                 Err(error) if at_work => Err(error),
@@ -1818,11 +1812,10 @@ impl Updates {
     pub fn settle_handoff(&mut self, settled: Settled) -> Option<&StartupReport> {
         let health = self.health.as_mut()?;
         let (installer, _) = self.unconfirmed.take()?;
-        let (previous, attempted) = settled.receipt.unzip();
         let report = &mut health.report;
         let mut applied = Ok(());
-        if previous.as_ref().is_some_and(PreviousHandoff::withdraws)
-            && let Some(attempted) = attempted.flatten()
+        if (settled.previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = settled.attempted
         {
             applied = (health.store.withdraw_install(attempted.version()))
                 .map_err(|error| error.to_string());
@@ -1836,7 +1829,7 @@ impl Updates {
         if let Err(error) = applied {
             log::warn!("the last update will be reported again: {error}");
         }
-        report.previous_handoff = previous;
+        report.previous_handoff = settled.previous;
         Some(report)
     }
 
