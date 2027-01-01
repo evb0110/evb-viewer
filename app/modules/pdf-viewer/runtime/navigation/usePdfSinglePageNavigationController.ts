@@ -416,9 +416,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 await nextTick();
                 requireIntentDocument(intent, signal);
             }
-            return refineNavigationCommit(intent, commit);
+            return refineNavigationCommit(intent, commit, signal);
         },
-        refineAfterVisual: (intent, commit) => (intent.navigation ? refineNavigationCommit(intent, commit) : Promise.resolve(commit)),
+        refineAfterVisual: (intent, commit, signal) =>
+            intent.navigation ? refineNavigationCommit(intent, commit, signal) : Promise.resolve(commit),
         apply: (intent, commit) => {
             requireIntentDocument(intent);
             const container = options.viewerContainer.value;

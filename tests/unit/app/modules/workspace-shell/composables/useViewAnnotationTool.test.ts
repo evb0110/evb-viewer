@@ -3,7 +3,11 @@ import { effectScope, nextTick, ref } from 'vue';
 import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
 
 function createHarness() {
-    const viewer = { prepareAnnotationToolChange: vi.fn<() => void | Promise<void>>() };
+    const viewer = {
+        prepareAnnotationToolChange: vi.fn<() => void | Promise<void>>(),
+        cancelCropSelection: vi.fn(),
+        cancelRegionCapture: vi.fn(),
+    };
     const keepActive = ref(true);
     const isMutationLocked = ref(false);
     const menuOpen = ref(true);
@@ -106,5 +110,18 @@ describe('useViewAnnotationTool', () => {
         tools.annotationTool.value = 'rectangle';
         expect(tools.handleAnnotationToolChange('none')).toBe(true);
         expect(tools.annotationTool.value).toBe('none');
+    });
+
+    it('cancels active crop and region capture when activating an authoring tool', () => {
+        const { tools, viewer } = createHarness();
+
+        expect(tools.handleAnnotationToolChange('select')).toBe(true);
+        expect(tools.handleAnnotationToolChange('none')).toBe(true);
+        expect(viewer.cancelCropSelection).not.toHaveBeenCalled();
+        expect(viewer.cancelRegionCapture).not.toHaveBeenCalled();
+
+        expect(tools.handleAnnotationToolChange('draw')).toBe(true);
+        expect(viewer.cancelCropSelection).toHaveBeenCalledOnce();
+        expect(viewer.cancelRegionCapture).toHaveBeenCalledOnce();
     });
 });

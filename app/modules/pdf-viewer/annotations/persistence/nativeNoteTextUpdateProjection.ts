@@ -1,6 +1,6 @@
 import type { IAnnotationCommentSummary } from '@app/types/annotations';
-import { normalizePdfAnnotationId, parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
-import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import { resolvePdfAnnotationCommentRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
 import type { IPdfNativeFreeTextNote, IPdfNoteTextUpdate } from '@contracts/electronApiDocuments';
 import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
 import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
@@ -26,14 +26,6 @@ function normalizeAnnotationSubtypeToken(subtype: string | null | undefined) {
         default:
             return normalized;
     }
-}
-
-function resolveNativeNoteTextUpdateRef(stableKey: string, comment: IAnnotationCommentSummary) {
-    return (
-        parsePdfAnnotationStableKeyRef(stableKey)?.ref ??
-        parsePdfAnnotationStableKeyRef(comment.stableKey)?.ref ??
-        parsePdfAnnotationRef(comment.annotationId)
-    );
 }
 
 function buildNativeNoteTextCommentLookup(comments: IAnnotationCommentSummary[]) {
@@ -89,7 +81,7 @@ export function buildNativeNoteTextUpdatesForSave(opts: {
     const updates: IPdfNoteTextUpdate[] = [];
     for (const [stableKey, text] of opts.pendingTexts.entries()) {
         const comment = commentsByStableKey.get(stableKey);
-        const targetRef = comment ? resolveNativeNoteTextUpdateRef(stableKey, comment) : null;
+        const targetRef = comment ? resolvePdfAnnotationCommentRef(comment, stableKey) : null;
         if (
             !comment ||
             comment.source !== 'pdf' ||
