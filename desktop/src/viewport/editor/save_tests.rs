@@ -3,17 +3,44 @@ use super::{
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
-use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
-use crate::workspace::document::SaveKind;
-use std::fs;
+use crate::viewport::tab::tests::{Linked, PAGE, editable_tab, linked};
+use crate::workspace::document::{SaveKind, SharedDocument};
+use gpui::Entity;
+use std::{fs, path::PathBuf};
+
+type Pane = Entity<Viewer>;
+
+impl Linked {
+    fn panes(&self) -> (Pane, Pane, PathBuf) {
+        (self.a.clone(), self.b.clone(), self.dir.clone())
+    }
+
+    fn panes_with_document(&self) -> (Pane, Pane, Entity<SharedDocument>, PathBuf) {
+        (
+            self.a.clone(),
+            self.b.clone(),
+            self.shared.clone(),
+            self.dir.clone(),
+        )
+    }
+
+    fn first_with_document(&self) -> (Pane, Entity<SharedDocument>, PathBuf) {
+        (self.a.clone(), self.shared.clone(), self.dir.clone())
+    }
+}
+
+fn editor_toast(viewer: &Viewer, cx: &gpui::Context<Viewer>) -> crate::ui::ToastItem {
+    viewer
+        .collect_toasts("t", &cx.entity(), cx)
+        .into_iter()
+        .find(|t| t.id.as_ref() == "viewer-editor-t")
+        .unwrap()
+}
 
 #[gpui::test]
 fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "history-with-linked-note");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let mut note = NoteDraft::sticky(3, PAGE, [30., 150.], "#ffd400").unwrap();
     note.text = "Keep this draft".into();
     cx.update(|window, cx| {
@@ -46,15 +73,7 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
 fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
     use crate::history::ledger::Direction;
     let (views, cx) = linked(cx, "history-during-save");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
     let ticket = cx.update(|_, cx| {
         a.update(cx, |viewer, cx| {
@@ -464,11 +483,7 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
                     code => Error::new(code, ""),
                 };
                 viewer.save_refused_intent(error, SaveKind::Repair, cx);
-                let toast = viewer
-                    .collect_toasts("t", &cx.entity(), cx)
-                    .into_iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-t")
-                    .unwrap();
+                let toast = editor_toast(viewer, cx);
                 let told = ["Your edits", "Your changes", "these changes"]
                     .iter()
                     .any(|words| toast.title.contains(words));
@@ -488,11 +503,7 @@ fn writer_exit_keeps_edits_without_suggesting_a_different_folder(cx: &mut gpui::
             crate::engine::Error::new("exited", "engine exited without a reply"),
             cx,
         );
-        let toast = viewer
-            .collect_toasts("t", &cx.entity(), cx)
-            .into_iter()
-            .find(|t| t.id.as_ref() == "viewer-editor-t")
-            .unwrap();
+        let toast = editor_toast(viewer, cx);
         assert!(viewer.unsaved(cx));
         assert_eq!(
             toast.title.as_ref(),
@@ -516,11 +527,7 @@ fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     view.update(cx, |viewer, cx| {
         leave_open_edit(viewer, cx);
         viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
-        let toast = viewer
-            .collect_toasts("t", &cx.entity(), cx)
-            .into_iter()
-            .find(|t| t.id.as_ref() == "viewer-editor-t")
-            .unwrap();
+        let toast = editor_toast(viewer, cx);
         assert_eq!(
             toast.title.as_ref(),
             "Could not save. Try Save As in another folder. Your edits are still open."
@@ -558,12 +565,7 @@ fn status_click_cannot_switch_to_another_panes_save(cx: &mut gpui::TestAppContex
     for next in [SaveKind::Save, SaveKind::SaveAs] {
         view.update(cx, |viewer, cx| {
             let chooser = open_chooser(viewer, cx);
-            viewer.save_as_choice_failed(
-                chooser,
-                crate::engine::Error::new("dialog", "failed"),
-                None,
-                cx,
-            );
+            fail_chooser(viewer, chooser, "failed", cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -607,12 +609,7 @@ fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::Test
             // The test platform's picker only returns Ok. Supply the other outcome here.
             view.update(cx, |viewer, cx| {
                 let chooser = open_chooser(viewer, cx);
-                viewer.save_as_choice_failed(
-                    chooser,
-                    crate::engine::Error::new("dialog", "picker unavailable"),
-                    None,
-                    cx,
-                );
+                fail_chooser(viewer, chooser, "picker unavailable", cx);
             });
         } else {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
@@ -673,10 +670,7 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     let store = crate::store::Store::open(&root).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        let settings = cx.global_mut::<crate::shell::settings::Settings>();
-        settings.active.optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     let disk_full: fn() -> io::Error = || io::ErrorKind::StorageFull.into();
     let interrupted: fn() -> io::Error = || io::Error::other(Forced);
     // The last one fails after the copy is in place: nobody can tell the reader whether it was written.
@@ -861,10 +855,7 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        let settings = cx.global_mut::<crate::shell::settings::Settings>();
-        settings.active.optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     for (moves, cancel) in [(false, false), (true, true), (true, false)] {
         let copy = dir.join(format!("copy-{moves}-{cancel}.pdf"));
         fs::write(&copy, b"approved").unwrap();
@@ -960,10 +951,7 @@ fn save_as_replaces_the_chosen_file_after_a_mark_and_no_other(cx: &mut gpui::Tes
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        let settings = cx.global_mut::<crate::shell::settings::Settings>();
-        settings.active.optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     // What another program does to the chosen file, which keeps its size and modification time.
     let interfere = |case: &str, target: &std::path::Path| -> std::io::Result<()> {
         // chance-ok: the clock of the file system goes in steps
@@ -1097,10 +1085,7 @@ fn save_as_replaces_the_chosen_file_after_a_mark_and_no_other(cx: &mut gpui::Tes
 fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (views, cx) = linked(cx, "save-lost-rights");
-    let (view, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (view, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     shared.update(cx, |doc, cx| {
         let edits = doc.edits.as_mut().unwrap();
         edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
@@ -1173,15 +1158,7 @@ fn close_after_a_save_that_left_bookmarks(
         },
     };
     let (views, cx) = linked(cx, name);
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let source = dir.join("pages.pdf");
     let revision = crate::engine::file_revision(&source).unwrap();
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
@@ -1266,10 +1243,7 @@ fn sticky(text: &str) -> NoteDraft {
 #[gpui::test]
 fn both_tabs_mark_the_draft_and_only_its_owner_can_save_it(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "linked-draft-save");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let save = Action::Reader(Command::Save);
     cx.update(|window, cx| {
         b.update(cx, |viewer, cx| {
@@ -1407,10 +1381,7 @@ fn draft_commands_sibling_save_waits_for_the_focused_label(cx: &mut gpui::TestAp
     use crate::{engine, store::Store, viewport::page_boxes_from_sizes};
 
     let (views, cx) = linked(cx, "draft-sibling-save");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let path = dir.join("pages.pdf");
     fs::copy("tests/fixtures/print/marked-two-page.pdf", &path).unwrap();
     let revision = engine::file_revision(&path).unwrap();
@@ -1505,10 +1476,7 @@ fn draft_commands_sibling_save_waits_for_the_focused_label(cx: &mut gpui::TestAp
 #[gpui::test]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
     label.text = "In progress".into();
     let save = Action::Reader(Command::Save);
@@ -2247,6 +2215,36 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
     let _ = fs::remove_dir_all(dir);
 }
 
+fn import_saved_note(
+    shared: &Entity<SharedDocument>,
+    seed: &crate::history::annotations::Entity,
+    fake_publish: bool,
+    cx: &mut gpui::App,
+) {
+    shared.update(cx, |doc, cx| {
+        let revision = doc.destination().to_string_lossy().into_owned();
+        doc.edits
+            .as_mut()
+            .unwrap()
+            .import(vec![seed.clone()], &revision)
+            .unwrap();
+        if fake_publish {
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+        }
+        cx.notify();
+    });
+}
+
+fn open_saved_note(
+    viewer: &mut Viewer,
+    id: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Viewer>,
+) {
+    let entity = viewer.edit_snapshot().unwrap().1.get(id).unwrap().clone();
+    viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+}
+
 fn saved_sticky_entity(
     id: &str,
     page_index: u32,
@@ -2315,43 +2313,19 @@ fn saved_label_entity(
 #[gpui::test]
 fn note_follow_linked_undo_and_save_does_not_rewrite_old_edit(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "note-follow-linked-undo");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let note_id = "saved-note-linked-undo";
     let seed = saved_sticky_entity(note_id, 0, "Old");
     cx.update(|window, cx| {
         window.activate_window();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, true, cx);
     });
     cx.run_until_parked();
 
     // Pane A: edit "Old" -> "New", Save; card stays open and clean.
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(note_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, note_id, window, cx);
             let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
@@ -2422,15 +2396,7 @@ fn note_follow_linked_undo_and_save_does_not_rewrite_old_edit(cx: &mut gpui::Tes
 #[gpui::test]
 fn minimizing_an_untouched_note_after_a_linked_undo_keeps_redo(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "note-minimize-linked-undo");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let note_id = "saved-note-minimize";
     let contents = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| {
@@ -2486,30 +2452,14 @@ fn note_follow_one_pane_undo_from_menu_and_save_does_not_rewrite(cx: &mut gpui::
     cx.update(|window, cx| {
         window.activate_window();
         let shared = view.read(cx).shared().unwrap().clone();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, true, cx);
     });
     cx.run_until_parked();
 
     // Edit "Old" -> "New", Save -> card stays open.
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(note_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, note_id, window, cx);
             let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
@@ -2562,37 +2512,19 @@ fn note_follow_page_moved_updates_page_and_keeps_cursor_and_card_size(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "note-follow-page-moved");
-    let (a, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (a, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     let note_id = "saved-note-last-page";
     let seed = saved_sticky_entity(note_id, 3, "Pinned note");
     cx.update(|window, cx| {
         window.activate_window();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, false, cx);
     });
     cx.run_until_parked();
 
     let custom_size = gpui::size(gpui::px(420.0), gpui::px(310.0));
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(note_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, note_id, window, cx);
             let draft = viewer.editor.active_mut().unwrap();
             draft.window.size = Some(custom_size);
             let field = draft.field.clone();
@@ -2643,38 +2575,19 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "note-follow-page-deleted");
-    let (a, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (a, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     let note_id = "saved-note-delete-page";
     let seed = saved_sticky_entity(note_id, 3, "On last page");
     cx.update(|window, cx| {
         window.activate_window();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, true, cx);
     });
     cx.run_until_parked();
 
     // Part 1: unsaved typing in A blocks page deletion in B via run_pages.
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(note_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, note_id, window, cx);
             let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("Unsaved typing", window, cx));
             viewer.sync_note(cx);
@@ -2744,43 +2657,19 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "note-follow-typed-survives-undo");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let note_id = "saved-note-typed-survives";
     let seed = saved_sticky_entity(note_id, 0, "Old");
     cx.update(|window, cx| {
         window.activate_window();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, true, cx);
     });
     cx.run_until_parked();
 
     // Pane A: edit "Old" -> "New", Save, then type " plus" without saving.
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(note_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, note_id, window, cx);
             let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
@@ -2861,15 +2750,7 @@ fn a_label_removed_elsewhere_during_its_commit_leaves_the_tab_usable(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "label-removed-during-commit");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let id = "removed-during-commit";
     let seed = saved_label_entity(id, 3, "Label");
     cx.update(|window, cx| {
@@ -2914,28 +2795,12 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "note-follow-freetext-label");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let label_id = "saved-label-follow";
     let seed = saved_label_entity(label_id, 3, "Old label");
     cx.update(|window, cx| {
         window.activate_window();
-        shared.update(cx, |doc, cx| {
-            let revision = doc.destination().to_string_lossy().into_owned();
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .import(vec![seed.clone()], &revision)
-                .unwrap();
-            cx.notify();
-        });
+        import_saved_note(&shared, &seed, false, cx);
     });
     cx.run_until_parked();
 
@@ -2953,14 +2818,7 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx.run_until_parked();
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let entity = viewer
-                .edit_snapshot()
-                .unwrap()
-                .1
-                .get(label_id)
-                .unwrap()
-                .clone();
-            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            open_saved_note(viewer, label_id, window, cx);
             assert_eq!(viewer.note_draft(cx).unwrap().text, "New label");
         });
     });
@@ -3023,10 +2881,7 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
 #[gpui::test]
 fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "note-locked-while-paging");
-    let (a, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (a, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     let note_id = "saved-note-paging";
     let seed = saved_sticky_entity(note_id, 1, "Old");
     cx.update(|window, cx| {
@@ -3088,15 +2943,7 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "note-undone-creation");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let write = |text: &'static str, cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
@@ -3161,10 +3008,7 @@ fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::Tes
 #[gpui::test]
 fn an_emptied_label_keeps_its_new_style_when_the_document_changes(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "label-emptied-style");
-    let (a, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (a, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     let seed = saved_label_entity("saved-label-emptied", 0, "Old label");
     cx.update(|window, cx| {
         shared.update(cx, |doc, cx| {
@@ -3242,10 +3086,7 @@ fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui:
 #[gpui::test]
 fn a_save_from_the_other_pane_writes_the_note_left_open_here(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "note-left-for-other-pane");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     cx.update(|window, cx| {
         window.activate_window();
         let shared = a.read(cx).shared().unwrap().clone();
@@ -3292,10 +3133,7 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "note-refused-while-left");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let mut seed = saved_sticky_entity("locked-note", 0, "Old");
     seed.fields
         .insert("readOnly".into(), serde_json::json!(true));
@@ -3339,10 +3177,7 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "deleted-host-draft");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let v = views.read(cx);
-        (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     let note = saved_sticky_entity("deleted-note", 0, "Old");
     let label = saved_label_entity("deleted-label", 0, "Old");
     let mut markup = saved_sticky_entity("deleted-highlight", 0, "Old");
@@ -3450,11 +3285,7 @@ fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpu
         let key = "errors.save.nativeFailure";
         leave_open_edit(viewer, cx);
         viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
-        let toast = viewer
-            .collect_toasts("t", &cx.entity(), cx)
-            .into_iter()
-            .find(|t| t.id.as_ref() == "viewer-editor-t")
-            .unwrap();
+        let toast = editor_toast(viewer, cx);
         let s = &cx.global::<Settings>().active.strings;
         assert_eq!(toast.title.as_ref(), s.text(key));
         assert_ne!(toast.title.as_ref(), key);
@@ -3475,11 +3306,7 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
         cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
         let key = "errors.annotation.imageFormat";
         viewer.place_image(vec![0, 1, 2], cx);
-        let toast = viewer
-            .collect_toasts("t", &cx.entity(), cx)
-            .into_iter()
-            .find(|t| t.id.as_ref() == "viewer-editor-t")
-            .unwrap();
+        let toast = editor_toast(viewer, cx);
         let s = &cx.global::<Settings>().active.strings;
         assert_eq!(toast.title.as_ref(), s.text(key));
         assert_ne!(toast.title.as_ref(), key);
@@ -3500,10 +3327,7 @@ fn online_only_save_as_always_requires_a_fresh_choice_after_another_pane_fails(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "online-save-as");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let original = fs::read(dir.join("pages.pdf")).unwrap();
     let copy = dir.join("copy.pdf");
     let choose = cx.update(|window, cx| {
@@ -3597,11 +3421,7 @@ fn save_as_witness_error_classifies_online_only_and_offers_save_as_without_retry
             SaveKind::SaveAs,
             cx,
         );
-        let toast = viewer
-            .collect_toasts("t", &cx.entity(), cx)
-            .into_iter()
-            .find(|t| t.id.as_ref() == "viewer-editor-t")
-            .unwrap();
+        let toast = editor_toast(viewer, cx);
         let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
         assert_eq!(
             action_ids,
@@ -3635,10 +3455,7 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        let settings = cx.global_mut::<crate::shell::settings::Settings>();
-        settings.active.optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     for takes_a_copy in [false, true] {
         let case = if takes_a_copy { "copy" } else { "again" };
         let state = dir.join(format!("state-{case}"));
@@ -3774,11 +3591,7 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
             .with_reason(crate::engine::UserReason::SaveUnknown("/state".into()))
     };
     let (views, cx) = linked(cx, "retry-of-its-own-save");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        let (a, b) = (views.a.clone(), views.b.clone());
-        (a, b, views.shared.clone(), views.dir.clone())
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     a.update(cx, |viewer, cx| {
         let (_, mut edits) = viewer.edit_snapshot().unwrap();
         edits
@@ -3908,12 +3721,7 @@ fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppCon
         assert!(view.read(cx).dialog_kind().is_some());
         other.update(cx, |viewer, cx| {
             let chooser = open_chooser(viewer, cx);
-            viewer.save_as_choice_failed(
-                chooser,
-                crate::engine::Error::new("dialog", "failed"),
-                None,
-                cx,
-            );
+            fail_chooser(viewer, chooser, "failed", cx);
         });
         view.update(cx, |viewer, cx| {
             viewer.activate_row(3, window, cx);
@@ -3998,10 +3806,7 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        let settings = cx.global_mut::<crate::shell::settings::Settings>();
-        settings.active.optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     // A conflict whose reader has gone on in another view meanwhile asks nothing either.
     for (is_conflict, is_overtaken) in [(false, false), (true, false), (true, true)] {
         let copy = dir.join(format!("copy-{is_conflict}-{is_overtaken}.pdf"));
@@ -4419,11 +4224,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        cx.global_mut::<crate::shell::settings::Settings>()
-            .active
-            .optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     let state = dir.join("state");
     fs::create_dir_all(&state).unwrap();
     name_locks::begin(&state);
@@ -4597,12 +4398,7 @@ fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppCo
     view.update_in(cx, |viewer, window, cx| {
         leave_open_edit(viewer, cx);
         let chooser = open_chooser(viewer, cx);
-        viewer.save_as_choice_failed(
-            chooser,
-            crate::engine::Error::new("dialog", "failed"),
-            None,
-            cx,
-        );
+        fail_chooser(viewer, chooser, "failed", cx);
         assert_eq!(
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
@@ -4669,12 +4465,7 @@ fn a_superseded_retry_cannot_write_after_shaping_a_label(cx: &mut gpui::TestAppC
             {
                 other.update(cx, |viewer, cx| {
                     let chooser = open_chooser(viewer, cx);
-                    viewer.save_as_choice_failed(
-                        chooser,
-                        crate::engine::Error::new("dialog", "failed"),
-                        None,
-                        cx,
-                    );
+                    fail_chooser(viewer, chooser, "failed", cx);
                 });
             }
         })
@@ -4761,6 +4552,21 @@ fn a_failed_folder_copy_keeps_its_own_chooser(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn disable_save_as_optimization(cx: &mut gpui::App) {
+    cx.global_mut::<crate::shell::settings::Settings>()
+        .active
+        .optimize_pdf_on_save_as = false;
+}
+
+fn fail_chooser(viewer: &mut Viewer, chooser: u64, message: &str, cx: &mut gpui::Context<Viewer>) {
+    viewer.save_as_choice_failed(
+        chooser,
+        crate::engine::Error::new("dialog", message),
+        None,
+        cx,
+    );
 }
 
 fn open_chooser(viewer: &Viewer, cx: &mut gpui::Context<Viewer>) -> u64 {
@@ -5063,11 +4869,7 @@ fn a_file_that_takes_the_chosen_name_before_the_app_looks_is_not_replaced(
 #[gpui::test]
 fn an_older_choice_for_a_copy_never_publishes_after_a_newer_one(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "older-copy");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        let (a, b) = (views.a.clone(), views.b.clone());
-        (a, b, views.shared.clone(), views.dir.clone())
-    });
+    let (a, b, shared, dir) = cx.read(|cx| views.read(cx).panes_with_document());
     cx.update(|_, cx| {
         a.update(cx, |viewer, cx| {
             viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
@@ -5110,10 +4912,7 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
     cx: &mut gpui::TestAppContext,
 ) {
     let (views, cx) = linked(cx, "busy-copy");
-    let (a, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.shared.clone(), views.dir.clone())
-    });
+    let (a, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     for is_saving in [true, false] {
         cx.update(|_, cx| {
             shared.update(cx, |shared, cx| {
@@ -5325,10 +5124,7 @@ fn editing_one_card_preserves_sibling_order_and_linked_tab_text(cx: &mut gpui::T
     use gpui::EntityInputHandler as _;
 
     let (views, cx) = linked(cx, "editing-sibling-cards");
-    let (a, b, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (views.a.clone(), views.b.clone(), views.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     cx.update(|window, cx| {
         b.update(cx, |v, cx| v.edit_draft(sticky("other tab"), window, cx));
         a.update(cx, |v, cx| {
@@ -5587,10 +5383,7 @@ fn rejected_assistant_update_leaves_open_cards_out_of_history(cx: &mut gpui::Tes
 fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
     use gpui::EntityInputHandler as _;
     let (views, cx) = linked(cx, "card-ime-transfer");
-    let (a, b, dir) = cx.read(|cx| {
-        let v = views.read(cx);
-        (v.a.clone(), v.b.clone(), v.dir.clone())
-    });
+    let (a, b, dir) = cx.read(|cx| views.read(cx).panes());
     let note = sticky("before");
     let field = cx.update(|window, cx| {
         a.update(cx, |v, cx| {
@@ -5825,11 +5618,7 @@ fn edited_picture_tab<'a>(
 
     install(cx, None, Some(store));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        cx.global_mut::<crate::shell::settings::Settings>()
-            .active
-            .optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     let (host, cx) = cx.add_window_view(|window, cx| {
         let shared = cx.new(|cx| SharedDocument::new(name, revision.clone(), Some(edits), cx));
         let viewer = cx.new(|cx| {
@@ -6087,11 +5876,7 @@ fn unedited_picture_ctrl_s_opens_save_dialog_while_clean_signed_or_protected_pdf
 
     install(cx, None, Some(store));
     cx.update(crate::field::install);
-    cx.update(|cx| {
-        cx.global_mut::<crate::shell::settings::Settings>()
-            .active
-            .optimize_pdf_on_save_as = false;
-    });
+    cx.update(disable_save_as_optimization);
     let (host, cx) = cx.add_window_view(|window, cx| {
         let shared =
             cx.new(|cx| SharedDocument::new(saved.clone(), revision.clone(), Some(edits), cx));
