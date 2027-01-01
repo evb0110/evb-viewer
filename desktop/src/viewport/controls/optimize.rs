@@ -1413,8 +1413,11 @@ impl Viewer {
             Err(None) => (State::Choosing, json!({"event": "optimize-cancelled"})),
             Err(Some(error)) => {
                 crate::app_log::error(&format!("optimization failed: {error}"));
-                let message_key = crate::shell::catalog::file_error_key(&error)
-                    .unwrap_or("optimizePdf.notice.failed");
+                let message_key = match error.code.as_str() {
+                    "too-large" => "errors.save.tooLarge",
+                    _ => crate::shell::catalog::file_error_key(&error)
+                        .unwrap_or("optimizePdf.notice.failed"),
+                };
                 (
                     State::Notice(
                         "optimizePdf.notice.failedTitle",

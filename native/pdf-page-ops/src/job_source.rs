@@ -13,7 +13,7 @@ pub fn scratch_source<'a, H: Host>(host: &'a H, name: &'a str) -> impl ByteSourc
 }
 
 /// Presents `base` (`0..base_len`) followed by `tail` (`0..tail_len`) without copying either.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
 pub(crate) struct ChainedSource<A, B> {
     pub(crate) base: A,
     pub(crate) base_len: u64,
@@ -21,7 +21,7 @@ pub(crate) struct ChainedSource<A, B> {
     pub(crate) tail_len: u64,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
 impl<A: ByteSource, B: ByteSource> ByteSource for ChainedSource<A, B> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
         if buffer.is_empty() {

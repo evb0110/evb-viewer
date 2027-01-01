@@ -1,7 +1,8 @@
+use evb_pdf_reader::pdf_source::ByteSource;
 use std::{
     cell::{Cell, RefCell},
     fs::{self, File},
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Write},
     path::PathBuf,
 };
 
@@ -102,10 +103,7 @@ impl<'a> Files<'a> {
     }
 
     pub fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        self.with_source(index, |file| {
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(buffer)
-        })
+        self.with_source(index, |file| ByteSource::read_at(file, offset, buffer))
     }
 
     fn invalidate_scratch_handle(&self, name: &str) {
@@ -177,8 +175,7 @@ impl<'a> Files<'a> {
             Some(file) => file,
             None => cached.insert(File::open(self.root.join("output"))?),
         };
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buffer)
+        ByteSource::read_at(file, offset, buffer)
     }
 
     pub fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -207,8 +204,7 @@ impl<'a> Files<'a> {
                     .1
             }
         };
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buffer)
+        ByteSource::read_at(file, offset, buffer)
     }
 
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {

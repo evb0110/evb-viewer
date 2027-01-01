@@ -269,8 +269,7 @@ fn check_source<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
 }
 
 /// Shared indexed modern writer used by `LosslessRewrite`, `OptimizeRewrite`,
-/// and desktop file-backed optimization without materializing whole-file copies.
-#[cfg(not(target_family = "wasm"))]
+/// and Optimize without materializing whole-file copies.
 pub(crate) fn write_modern_document<S: ByteSource>(
     doc: &mut Document,
     reals: &Reals,
@@ -415,43 +414,9 @@ fn execute_rewrite_modern<S: ByteSource>(
             if is_encrypted_trailer(&pdf.document.trailer) {
                 return Err(encrypted_error());
             }
-            let tree = PageTreeResolver::validated(&pdf.document)?;
-            let pages = tree.validated_pages().ok_or("Missing page tree")?;
-            if pages.is_empty() {
-                return Err(no_pages_error());
-            }
-            check_page_count_ceiling(pages.len())?;
-            let page_count = u32::try_from(pages.len())?;
-            assert_plaintext_base(&pdf.document, "Cannot rewrite an encrypted PDF")?;
-            pdf.document.prune_objects();
-            // A full save regenerates these containers. Their old numbers and
-            // those of pruned objects must not inflate the new trailer /Size.
-            pdf.document.objects.retain(|_, obj| {
-                !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized"))
-            });
-            pdf.document.max_id = pdf
-                .document
-                .objects
-                .keys()
-                .next_back()
-                .ok_or("Empty PDF")?
-                .0;
-            if pdf.document.max_id == u32::MAX {
-                return Err("PDF object id overflow".into());
-            }
-            // Enforce the per-stream admission ceiling before writing any output bytes.
-            for (&id, obj) in &pdf.document.objects {
-                if let Object::Stream(stream) = obj {
-                    let raw_len = pdf
-                        .stream_range(id)
-                        .map_or(stream.content.len() as u64, |(_, _, stream_len)| stream_len);
-                    if raw_len > MAX_EAGER_BYTES {
-                        return Err(too_large_stream(raw_len));
-                    }
-                }
-            }
-            write::save_modern_indexed(
-                &pdf.document,
+            let mut doc = std::mem::take(&mut pdf.document);
+            let page_count = write_modern_document(
+                &mut doc,
                 pdf.reals(),
                 source,
                 |id| {
