@@ -1746,14 +1746,20 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     // AccessKit counts heading levels from zero.
     assert_eq!(find_role("Heading")[0].1["aria"]["level"], 0);
 
-    // Outer pages document contains the PDF Document node directly (not flattened cells).
+    // The page holds the PDF Document node directly (not flattened cells).
     let (_, pages_doc) = nodes
         .iter()
         .find(|(_, n)| n["aria"]["label"].as_str() == Some("Pages"))
         .expect("Pages container");
-    assert_eq!(child_roles(pages_doc), vec!["Document"]);
+    assert_eq!(child_roles(pages_doc), vec!["Group"]);
+    let page = &nodes[pages_doc["children"][0].as_str().unwrap()];
+    assert_eq!(
+        page["aria"]["label"].as_str(),
+        Some("Page \u{2068}1\u{2069}")
+    );
+    assert_eq!(child_roles(page), vec!["Document"]);
 
-    let doc_id = pages_doc["children"][0].as_str().unwrap();
+    let doc_id = page["children"][0].as_str().unwrap();
     let pdf_doc = &nodes[doc_id];
     assert_eq!(
         child_roles(pdf_doc),

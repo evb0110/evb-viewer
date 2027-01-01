@@ -12804,7 +12804,8 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
         Some(viewer_b.entity_id())
     );
 
-    // Split again, open both a toolbar menu and the split menu, then join panes.
+    // Split again: opening the split menu closes the toolbar menu, and joining panes
+    // dismisses the open split menu.
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
     });
@@ -12832,12 +12833,16 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
             );
         });
     });
+    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&active_pane_id, window, cx);
         })
         .unwrap();
-    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
+    assert!(
+        !view.read(|cx| split_active.read(cx).menu_open(cx)),
+        "opening the split menu must close an already-open toolbar menu"
+    );
     assert!(
         handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
@@ -12852,14 +12857,52 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
     settle_and_draw(&mut view);
 
     assert!(
-        !view.read(|cx| split_active.read(cx).menu_open(cx)),
-        "joining panes must dismiss any open toolbar menu"
-    );
-    assert!(
         !handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
             .unwrap(),
         "joining panes must dismiss the split menu"
+    );
+
+    // Split once more, open only the toolbar menu, and verify joining panes dismisses it.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    let split_active = handle
+        .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
+        .unwrap();
+    let active_pane_id = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .1
+                .clone()
+        })
+        .unwrap();
+    view.update(|window, cx| {
+        split_active.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Menu,
+                crate::shell::commands::Origin::Menu,
+                window,
+                cx,
+            );
+        });
+    });
+    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_side(&active_pane_id, window, cx);
+        })
+        .unwrap();
+    settle_and_draw(&mut view);
+
+    assert!(
+        !view.read(|cx| split_active.read(cx).menu_open(cx)),
+        "joining panes must dismiss any open toolbar menu"
     );
 
     std::fs::remove_dir_all(root).unwrap();

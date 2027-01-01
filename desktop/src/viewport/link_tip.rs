@@ -204,13 +204,15 @@ mod tests {
                 let doc = view.read(cx).document.as_ref().unwrap();
                 let active = doc.text.active_descendant.take().expect("focused link");
                 let active = active.0.to_string();
-                let node = document["children"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|id| &tree["nodes"][id.as_str().unwrap()])
+                let children = |node: &serde_json::Value| {
+                    let ids = node["children"].as_array().cloned().unwrap_or_default();
+                    ids.into_iter()
+                        .map(|id| &tree["nodes"][id.as_str().unwrap()])
+                };
+                let node = children(document)
+                    .flat_map(children)
                     .find(|node| node["accesskit_id"] == active.as_str())
-                    .expect("active child of the focused document");
+                    .expect("active link on a page of the focused document");
                 let node = &node["aria"];
                 assert_eq!(node["role"], "Link");
                 assert_eq!(node["label"], expected);

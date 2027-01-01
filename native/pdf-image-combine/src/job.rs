@@ -1,5 +1,5 @@
 use crate::{
-    image, jpx::SIGNATURE_BOX, name_has_extension, pdf, tiff_io, too_large_error,
+    file_extension, image, jpx::SIGNATURE_BOX, name_has_extension, pdf, tiff_io, too_large_error,
     validate_image_page_width_points, Result, DEFAULT_MAX_IMAGE_PIXELS,
 };
 use evb_native_support::{
@@ -8,8 +8,8 @@ use evb_native_support::{
     NativeError, NativeErrorEnvelope,
 };
 use std::{
+    borrow::Cow,
     io::{self, Read, Write},
-    path::Path,
     sync::atomic::Ordering,
 };
 
@@ -54,13 +54,9 @@ fn decoded_image_weight(
         if name_has_extension(name, &["tif", "tiff"]) {
             return tiff_io::probe_tiff_weight(data, budget_bytes);
         }
-        let ext = Path::new(name)
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
         Some(
             image::estimate_image_bytes_decode_bytes(
-                ext,
+                file_extension(name),
                 data,
                 image::PdfImageCompression::Auto,
                 max_pixels,
@@ -113,8 +109,7 @@ pub fn report_tiff_pages(host: &impl Host, names: &[String]) -> Result<()> {
 /// The directories of a TIFF. Of any other picture only the signature its decoder asks for is read.
 pub fn count_pages(host: &impl Host, name: &str) -> Result<usize> {
     let mut input = Input::open(host, 0)?;
-    let ending = name.rsplit('.').next().unwrap_or_default();
-    let signature: &[u8] = match ending.to_ascii_lowercase().as_str() {
+    let signature: &[u8] = match file_extension(name).to_ascii_lowercase().as_str() {
         "tif" | "tiff" => return tiff_io::count_tiff_pages(input),
         "png" => b"\x89PNG\r\n\x1a\n",
         "jpg" | "jpeg" => b"\xff\xd8",
@@ -122,7 +117,8 @@ pub fn count_pages(host: &impl Host, name: &str) -> Result<usize> {
         "bmp" => b"BM",
         "webp" => b"RIFF",
         "jp2" => SIGNATURE_BOX,
-        _ => b"",
+        "pgm" | "ppm" => b"P",
+        _ => return Err(format!("Unsupported image extension: {name}").into()),
     };
     let mut head = vec![0; signature.len()];
     input.read_exact(&mut head)?;
@@ -191,35 +187,20 @@ pub fn write_images(
             },
             |(index, name, data), _| {
                 let res = (|| -> Result<Vec<(pdf::ImagePage, u16)>> {
-                    if name_has_extension(name, &["jpeg", "jpg"]) {
-                        let (page, rotation) =
-                            image::read_oriented_jpeg_page(data, max_pixels, None, name)?;
-                        Ok(vec![(page, rotation)])
-                    } else if name_has_extension(name, &["png"]) {
-                        let (page, rotation) =
-                            image::read_oriented_png_page(&data, max_pixels, None)?;
-                        Ok(vec![(page, rotation)])
-                    } else if name_has_extension(name, &["webp"]) {
-                        let (page, rotation) = image::read_oriented_decoded_raster_page(
-                            "webp", &data, max_pixels, None,
-                        )?;
-                        Ok(vec![(page, rotation)])
-                    } else {
-                        let mut pages = Vec::new();
-                        image::visit_image_pages_from_loaded_file_bytes(
-                            Path::new(name),
-                            data,
-                            max_pixels,
-                            None,
-                            tiff_io::DEFAULT_MAX_TIFF_FRAMES,
-                            None,
-                            |page| {
-                                pages.push((page, 0));
-                                Ok(())
-                            },
-                        )?;
-                        Ok(pages)
-                    }
+                    let mut pages = Vec::new();
+                    image::visit_image_pages_from_source_bytes(
+                        name,
+                        Cow::Owned(data),
+                        max_pixels,
+                        None,
+                        tiff_io::DEFAULT_MAX_TIFF_FRAMES,
+                        None,
+                        |page, rotation| {
+                            pages.push((page, rotation));
+                            Ok(())
+                        },
+                    )?;
+                    Ok(pages)
                 })();
                 Ok::<_, NativeError>((index, res.map_err(sendable)))
             },
@@ -634,5 +615,58 @@ fn combine_checks_cancel_before_reading_next_input() {
         host.reads.load(Ordering::SeqCst),
         1,
         "Combine must not read the second input after cancel was requested"
+    );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn extension_rules_agree_on_dotless_leading_dot_and_directory_dots() {
+    struct SliceHost<'a>(&'a [u8]);
+    impl Host for SliceHost<'_> {
+        fn input_len(&self, _: usize) -> io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+        fn read_at(&self, _: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let start = offset as usize;
+            let end = start
+                .checked_add(buf.len())
+                .filter(|&e| e <= self.0.len())
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
+            buf.copy_from_slice(&self.0[start..end]);
+            Ok(())
+        }
+        fn create(&self, _: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(io::sink()))
+        }
+        fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+
+    let png = evb_raster_io::encode_png(evb_raster_io::PixelBuffer::Gray {
+        width: 8,
+        height: 8,
+        stride: 8,
+        data: &[128; 64],
+    })
+    .unwrap();
+    assert!(count_pages(&SliceHost(b"\xff\xd8\xff\xd9"), "jpg").is_err());
+    assert!(count_pages(&SliceHost(b"\xff\xd8\xff\xd9"), "dir.jpg/noext").is_err());
+    assert_eq!(count_pages(&SliceHost(&png), ".png").unwrap(), 1);
+    assert_eq!(
+        decoded_image_weight(".png", &png, DEFAULT_MAX_IMAGE_PIXELS, u64::MAX),
+        decoded_image_weight("a.png", &png, DEFAULT_MAX_IMAGE_PIXELS, u64::MAX)
     );
 }

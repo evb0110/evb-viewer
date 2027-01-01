@@ -124,10 +124,10 @@ export function buildEngineOcrOptions(
 }
 
 export function toOcrDiagnostics(diagnostics: readonly OcrDiagnostic[]): IOcrDiagnostic[] {
-    return diagnostics.map((diagnostic) => ({
-        code: diagnostic.code,
-        severity: diagnostic.severity,
-        message: diagnostic.message,
-        ...(diagnostic.pageNumber === undefined ? {} : { pageNumber: requirePageNumber(diagnostic.pageNumber) }),
-    }));
+    return diagnostics.flatMap(({ code, severity, message, pageNumber }) =>
+        // Only the desktop app names the pages it was not sure of.
+        code === 'OCR_LOW_CONFIDENCE'
+            ? []
+            : [{ code, severity, message, ...(pageNumber === undefined ? {} : { pageNumber: requirePageNumber(pageNumber) }) }],
+    );
 }
