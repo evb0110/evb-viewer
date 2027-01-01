@@ -188,17 +188,8 @@ function schedulePersistenceRetry() {
     persistenceRetryAttempt += 1;
     persistenceRetryTimer = setTimeout(() => {
         persistenceRetryTimer = null;
-        for (const [key, write] of pendingLegacyDocumentUpdates) {
-            if (!isScanCleanupDocumentPersistenceTokenCurrent(write.token)) {
-                pendingLegacyDocumentUpdates.delete(key);
-                continue;
-            }
-            void Promise.resolve()
-                .then(() => saveScanCleanupDocumentPreferencesInStore(write.sourceSha256, write.legacyDocumentKey, write.patch))
-                .then(
-                    () => pendingLegacyDocumentUpdates.delete(key),
-                    () => undefined,
-                );
+        if (pendingLegacyDocumentUpdates.size > 0) {
+            void flushScanCleanupDocumentPreferencesStore().catch(() => undefined);
         }
         if (pendingPreferences) {
             void flushScanCleanupPreferencesStore().catch(() => undefined);
@@ -267,6 +258,7 @@ export async function flushScanCleanupPreferencesStore(): Promise<void> {
 
 function handleWindowLifecycle() {
     void flushScanCleanupPreferencesStore().catch(() => undefined);
+    void flushScanCleanupDocumentPreferencesStore().catch(() => undefined);
 }
 
 function registerLifecycleListeners() {
@@ -344,6 +336,7 @@ export function scheduleScanCleanupDocumentPreferencesInStore(
         patch: mergeScanCleanupDocumentPreferencePatches(usablePrevious?.patch, cloneScanCleanupPreferenceValue(patch)),
         token,
     });
+    registerLifecycleListeners();
     if (documentPersistenceTimer !== null) {
         clearTimeout(documentPersistenceTimer);
     }
@@ -384,5 +377,8 @@ export async function flushScanCleanupDocumentPreferencesStore() {
     if (firstError !== null) {
         schedulePersistenceRetry();
         throw firstError instanceof Error ? firstError : new Error('Scan cleanup document persistence failed');
+    }
+    if (pendingPreferences === null && pendingLegacyDocumentUpdates.size === 0) {
+        persistenceRetryAttempt = 0;
     }
 }

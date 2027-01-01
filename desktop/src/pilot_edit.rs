@@ -2796,10 +2796,11 @@ impl PilotEdit {
         opacity: f64,
         batch: &mut Vec<BatchEdit>,
     ) -> Option<String> {
+        let wanted = crate::history::semantic::normalize_color_str(color);
         let same_color = |value: Option<&Value>| {
             value
                 .and_then(Value::as_str)
-                .is_some_and(|other| other.eq_ignore_ascii_case(color))
+                .is_some_and(|other| crate::history::semantic::normalize_color_str(other) == wanted)
         };
         let candidates: Vec<(&Entity, Vec<geometry::Rect>)> = self
             .live()

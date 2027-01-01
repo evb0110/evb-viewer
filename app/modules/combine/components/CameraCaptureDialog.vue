@@ -4,12 +4,12 @@
         :title="t('combinePdf.scanPages')"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
-        :dismissible="!isCombining"
-        :close="!isCombining"
-        @update:open="if (!$event) emit('close');"
+        :dismissible="!queueMutationLocked"
+        :close="!queueMutationLocked"
+        @update:open="if (!$event && !queueMutationLocked) emit('close');"
     >
         <template
-            v-if="isCompactViewport && !isCombining"
+            v-if="isCompactViewport && !queueMutationLocked"
             #close
         >
             <AppButton
@@ -100,6 +100,21 @@
                         />
                     </li>
                 </ol>
+                <div
+                    v-if="progress"
+                    class="camera-progress"
+                    role="status"
+                    aria-live="polite"
+                    :data-combine-phase="phase"
+                >
+                    <span>
+                        {{ phase === 'opening' ? t('combinePdf.openingTitle') : t('combinePdf.progressTitle') }}
+                        <template v-if="phase !== 'opening'">
+                            {{ t('combinePdf.progressDetail', { processed: progress.processed, total: progress.total }) }}
+                        </template>
+                    </span>
+                    <AppProgressBar :value="phase === 'opening' ? null : progress.percent" />
+                </div>
                 <p
                     v-if="invalid || combineError"
                     role="alert"
@@ -114,6 +129,14 @@
                 variant="outline"
                 :label="t('common.cancel')"
                 @click="cancel"
+            />
+            <AppButton
+                v-if="pendingCombinedResult && !isCombining"
+                color="neutral"
+                variant="outline"
+                icon="i-ph-floppy-disk"
+                :label="t('toolbar.saveAs')"
+                @click="savePendingAs"
             />
             <AppButton
                 v-if="pendingCombinedResult && !isCombining"
@@ -135,6 +158,7 @@
 
 <script setup lang="ts">
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import AppProgressBar from '@app/components/AppProgressBar.vue';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
 import { useDocumentCamera } from '@app/modules/combine/useDocumentCamera';
 import { useBackDismissal } from '@app/composables/androidBackStack';
@@ -151,16 +175,26 @@ const { canUseCamera, busy, failed, stream, hasTorch, torch, start, capture, sto
     toRef(props, 'visible'),
     addPage,
 );
-const { combine, isCombining, phase, combineError, pendingCombinedResult, queueMutationLocked, discardPendingResult, cancel } =
-    useCombinePdfOperation({
-        files,
-        openResult: props.openResult,
-        emitOpenResult: () => emit('close'),
-        translate: t,
-    });
-watch(isCombining, (running) => emit('running-change', running), { flush: 'sync' });
+const {
+    combine,
+    isCombining,
+    phase,
+    progress,
+    combineError,
+    pendingCombinedResult,
+    queueMutationLocked,
+    savePendingAs,
+    discardPendingResult,
+    cancel,
+} = useCombinePdfOperation({
+    files,
+    openResult: props.openResult,
+    emitOpenResult: () => emit('close'),
+    translate: t,
+});
+watch(queueMutationLocked, (running) => emit('running-change', running), { flush: 'sync' });
 useBackDismissal(
-    () => props.visible && isCompactViewport.value && !isCombining.value,
+    () => props.visible && isCompactViewport.value && !queueMutationLocked.value,
     () => emit('close'),
 );
 
@@ -254,6 +288,11 @@ onScopeDispose(() => {
 
 .camera-actions {
     flex-wrap: wrap;
+}
+
+.camera-progress {
+    display: grid;
+    gap: var(--app-space-xs);
 }
 
 .camera-tray {
