@@ -1,9 +1,10 @@
 //! A row the pointer carries through its list: where the drag begins, which click it takes with it,
-//! and how the list scrolls while the row is held near its edge. The list keeps its offset and
-//! decides where a drop lands.
+//! how the list scrolls while the row is held near its edge, and the line where it would land. The
+//! list keeps its offset and decides where that is.
+use crate::theme::Theme;
 use gpui::{
-    AsyncApp, Bounds, Context, MouseMoveEvent, Pixels, Point, ScrollHandle, Task, WeakEntity,
-    point, px,
+    App, AsyncApp, Bounds, Context, DispatchPhase, Div, Entity, MouseMoveEvent, Pixels, Point,
+    ScrollHandle, Task, WeakEntity, Window, canvas, div, fill, point, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -14,6 +15,10 @@ const EDGE: f32 = 40.;
 /// What the list scrolls in one tick at the inner end of that zone, and at the edge itself.
 const STEP: [f32; 2] = [6., 20.];
 const TICK: Duration = Duration::from_millis(16);
+/// How thick the line is that shows where a drop lands.
+pub const LINE: f32 = 3.;
+/// How much of a row shows while it is carried.
+pub const CARRIED: f32 = 0.55;
 
 /// What a movement of the pointer did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +97,11 @@ impl<K> RowDrag<K> {
         self.pointer
     }
 
+    /// Where a drop would land it in `list`: nowhere while the pointer is beside the list.
+    pub fn over(&self, list: Bounds<Pixels>) -> Option<Point<Pixels>> {
+        self.pointer.filter(|pointer| list.contains(pointer))
+    }
+
     /// Ends the press: dropped or given up, as the list decides. Answers only if a row was carried.
     pub fn end(&mut self) -> Option<(K, Point<Pixels>)> {
         self.edge = None;
@@ -158,10 +168,36 @@ pub fn scroll_by(list: &ScrollHandle, step: f32) -> bool {
     (to - at.y).abs() >= px(0.01)
 }
 
+/// Tells `view` where the pointer goes, also beside the list, where a carried row lands nowhere.
+pub fn pointer<V: 'static>(
+    view: Entity<V>,
+    moved: fn(&mut V, &MouseMoveEvent, &mut Window, &mut Context<V>),
+) -> impl IntoElement {
+    let listen = move |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                view.update(cx, |view, cx| moved(view, event, window, cx));
+            }
+        });
+    };
+    canvas(|_, _, _| (), listen).absolute().size_0()
+}
+
+/// The line between two rows where a drop lands. The list places it.
+pub fn line(theme: &Theme) -> Div {
+    let line = div().absolute().h(px(LINE)).rounded(px(LINE / 2.));
+    line.bg(theme.primary)
+}
+
+/// The same line in a list that paints itself.
+pub fn paint_line(bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    window.paint_quad(fill(bounds, theme.primary).corner_radii(px(LINE / 2.)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext, size};
+    use gpui::{TestAppContext, size};
 
     struct List {
         drag: RowDrag<u32>,
@@ -195,6 +231,9 @@ mod tests {
                 view.drag.carry_to(at(y));
                 assert_eq!(view.drag.edge_step(list), step, "at {y}");
             }
+            assert_eq!(view.drag.over(list), Some(at(580.)));
+            view.drag.carry_to(at(620.));
+            assert_eq!(view.drag.over(list), None, "nothing lands beside the list");
             // Never slower than the page list was before this had one owner.
             view.drag.carry_to(at(560.5));
             assert!(view.drag.edge_step(list) >= 6.);
