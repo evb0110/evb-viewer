@@ -2609,7 +2609,7 @@ export default {
         waitsForWork: 'Start opnieuw op zodra het lopende werk klaar is.',
         waitsForDialog: 'Start opnieuw op zodra het dialoogvenster of menu is gesloten.',
         waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
-        waitsForChat: 'Start opnieuw op zodra er geen Assistant-chat meer open is.',
+        waitsForFullscreen: 'Start opnieuw op zodra u het volledige scherm verlaat.',
         waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
         waitsForPause: 'Start opnieuw op na tien minuten pauze.',
         restartNow: 'Nu opnieuw opstarten',

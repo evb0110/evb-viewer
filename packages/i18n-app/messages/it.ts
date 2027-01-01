@@ -2608,7 +2608,7 @@ export default {
         waitsForWork: 'Riavvio al termine del lavoro in corso.',
         waitsForDialog: 'Riavvio alla chiusura della finestra di dialogo o del menu.',
         waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',
-        waitsForChat: 'Riavvio quando nessuna chat dell’Assistant è aperta.',
+        waitsForFullscreen: 'Riavvio all’uscita dallo schermo intero.',
         waitsForCombine: 'Riavvio quando l’elenco dei file da unire è vuoto.',
         waitsForPause: 'Riavvio dopo dieci minuti di pausa.',
         restartNow: 'Riavvia ora',

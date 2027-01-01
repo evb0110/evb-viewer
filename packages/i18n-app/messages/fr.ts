@@ -2621,7 +2621,7 @@ export default {
         waitsForWork: 'Redémarrage dès que le travail en cours sera terminé.',
         waitsForDialog: 'Redémarrage dès que la boîte de dialogue ou le menu sera fermé.',
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
-        waitsForChat: 'Redémarrage dès qu’aucune discussion avec l’Assistant ne sera ouverte.',
+        waitsForFullscreen: 'Redémarrage dès que vous quitterez le plein écran.',
         waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
         waitsForPause: 'Redémarrage après dix minutes de pause.',
         restartNow: 'Redémarrer maintenant',

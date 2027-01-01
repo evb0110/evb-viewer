@@ -2572,7 +2572,7 @@ export default {
         waitsForWork: 'Restarts when the current work is finished.',
         waitsForDialog: 'Restarts when the open dialog or menu is closed.',
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
-        waitsForChat: 'Restarts once no Assistant chat is open.',
+        waitsForFullscreen: 'Restarts when you leave full screen.',
         waitsForCombine: 'Restarts when the Combine list is empty.',
         waitsForPause: 'Restarts after you take a ten-minute break.',
         restartNow: 'Restart now',

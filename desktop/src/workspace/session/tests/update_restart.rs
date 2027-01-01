@@ -19,6 +19,8 @@ struct Profile {
     root: PathBuf,
     store: Store,
     checkpoints: Checkpoints,
+    /// Each start has the Assistant.
+    assistant: bool,
 }
 
 impl Profile {
@@ -30,12 +32,19 @@ impl Profile {
             root,
             store,
             checkpoints,
+            assistant: false,
         }
     }
 
     /// The app as a start leaves it, with the queue its checkpoint writer would read.
     fn app(&self, cx: &mut App) -> (Options, mpsc::Receiver<Job>) {
         let options = test_session(cx);
+        if self.assistant {
+            let on = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
+            Settings::set_preference(on, cx);
+            let profile = Some(self.root.clone());
+            crate::assistant::runtime::install_with(profile, true, vec![], cx);
+        }
         let (sender, writes) = mpsc::channel();
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
@@ -228,6 +237,70 @@ fn restart_result(cx: &mut App) -> Rc<Cell<Option<bool>>> {
     let answer = ready.clone();
     begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx);
     ready
+}
+
+/// A finished chat comes back as it was, and lies on the disk during the restart only.
+#[gpui::test]
+fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::chat::{DocumentTab, Key, Message, Notice, Role};
+    use crate::assistant::{providers::Driver, runtime};
+    let mut profile = Profile::new("update-restart-chat");
+    profile.assistant = true;
+    let on_disk = || {
+        let folder = profile.store.root().join("workspaces");
+        std::fs::read_dir(folder).unwrap().any(|entry| {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            text.contains("Second part")
+        })
+    };
+    let writes = profile.open_changed(cx);
+    let (handle, _view) = first_window(cx);
+    let viewer = first_viewer(handle, cx);
+    let said = vec![
+        Message::for_test(Role::User, "Question", None, Some(7)),
+        Message::for_test(Role::Assistant, "First\n\nSecond part", None, Some(7)),
+        Message::for_test(
+            Role::Notice,
+            "Stopped",
+            Some(Notice::new(
+                "assistant.interrupted",
+                &[("provider", "Codex")],
+            )),
+            None,
+        ),
+    ];
+    cx.update(|cx| {
+        let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
+        let owner = DocumentTab::of(tab, viewer.read(cx), cx);
+        let instance = "codex".to_owned();
+        let chats = runtime::chats(cx).unwrap();
+        let chat = chats.open_for_test(&Key { instance, owner }, Driver::Codex);
+        chat.messages = said.clone();
+        chat.resumable = Some("thread".into());
+        write_checkpoints(cx);
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(!on_disk(), "no start needs it");
+
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(on_disk());
+    cx.update(clear_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(!on_disk(), "the restart did not happen");
+
+    ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    let _open = profile.reopen(cx);
+    cx.update(|cx| {
+        let chats = runtime::chats(cx).unwrap();
+        let (key, chat) = chats.conversations.iter().next().expect("the chat is back");
+        assert_eq!(key.instance, "codex");
+        assert_eq!(chat.messages, said);
+        assert_eq!(chat.messages[1].committed_blocks().len(), 2);
+        assert_eq!(chat.resumable.as_deref(), Some("thread"));
+    });
 }
 
 #[gpui::test]
