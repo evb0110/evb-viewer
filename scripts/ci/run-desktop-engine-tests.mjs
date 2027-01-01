@@ -32,6 +32,7 @@ export const ENGINE_TEST_MODULES = Object.freeze([
 export const ENGINE_TEST_CASES = Object.freeze([
     'scan::process_tests::converting_a_blank_scan_reports_no_output_pages',
     'scan::process_tests::finished_scan_restarts_once',
+    'selection::tests::the_whole_name_of_an_attached_file_in_the_text_is_a_link',
     'output::printing::tests::literal_preview_uses_the_actual_page_without_strict_extraction',
 ]);
 

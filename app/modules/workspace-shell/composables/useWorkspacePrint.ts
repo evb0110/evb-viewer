@@ -661,11 +661,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             printablePdf.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES
         ) {
             const requestId = createNativePrintRequestId();
-            const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
-                if (event.requestId === requestId) {
-                    markPrintHandedOff(printRunOwner);
-                }
-            });
             const stopNativePrintCancellation = registerNativePrintCancellation(documentPdfCapability.cancelPdfPrint, requestId, signal);
             closePrintDialogForSystemDialog();
             if (printRunOwner) {
@@ -692,7 +687,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 }
             } finally {
                 stopNativePrintCancellation();
-                stopNativeDialogOpenedListener?.();
             }
         }
 
@@ -822,11 +816,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                     }),
                 });
             };
-            const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
-                if (event.requestId === requestId) {
-                    markPrintHandedOff(printRunOwner);
-                }
-            });
             const stopPrintLayoutReportListener = documentPdfCapability.onPrintLayoutReport?.((event) => {
                 if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
                     notifyOmittedAnnotations(event.layoutReport.omittedAnnotationCount);
@@ -852,7 +841,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             } finally {
                 stopNativePrintCancellation();
                 stopPrintLayoutReportListener?.();
-                stopNativeDialogOpenedListener?.();
             }
             if (printRunOwner) {
                 assertPrintRunCurrent(printRunOwner);

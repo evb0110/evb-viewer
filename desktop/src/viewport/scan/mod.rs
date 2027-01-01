@@ -1088,8 +1088,11 @@ impl Viewer {
         self.scan.page_list_width = page_list_w;
         self.scan.settings_width = settings_w;
 
-        let rail = self.scan.advanced_open.then(|| self.scan_rail(&theme, cx));
-        let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, cx));
+        let rail = self
+            .scan
+            .advanced_open
+            .then(|| self.scan_rail(&theme, window, cx));
+        let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, window, cx));
         self.scan_sync_handles(window, cx);
         let preview = self.scan_preview(&theme, window, cx);
 
@@ -1206,7 +1209,7 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
-                .children(self.scan_menu_layer(cx))
+                .children(self.scan_menu_layer(window, cx))
                 .into_any_element(),
         )
     }

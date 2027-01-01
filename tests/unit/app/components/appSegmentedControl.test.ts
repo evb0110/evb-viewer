@@ -264,15 +264,26 @@ describe('AppSegmentedControl', () => {
         expect(direct.emitted).toEqual([]);
         expect(direct.model.value).toBe('90');
 
-        const nativeDisabled = mountSegmented({ modelValue: '90' });
+        const nativeDisabled = mountSegmented({ modelValue: '0' });
         nativeDisabled.radios()[1]!.disabled = true;
         nativeDisabled.radios()[2]!.disabled = true;
         nativeDisabled.radios()[2]!.click();
         expect(nativeDisabled.press(1, 'ArrowRight')).toBe(false);
-        expect(nativeDisabled.press(0, 'ArrowRight')).toBe(false);
+        expect(nativeDisabled.press(0, 'ArrowRight')).toBe(true);
         await nextTick();
-        expect(nativeDisabled.emitted).toEqual([]);
-        expect(nativeDisabled.model.value).toBe('90');
+        expect(nativeDisabled.emitted).toEqual(['270']);
+        expect(nativeDisabled.model.value).toBe('270');
+        expect(document.activeElement).toBe(nativeDisabled.radios()[3]);
+
+        expect(nativeDisabled.press(3, 'ArrowLeft')).toBe(true);
+        await nextTick();
+        expect(nativeDisabled.model.value).toBe('0');
+        expect(document.activeElement).toBe(nativeDisabled.radios()[0]);
+
+        nativeDisabled.radios()[0]!.disabled = true;
+        expect(nativeDisabled.press(3, 'Home')).toBe(true);
+        await nextTick();
+        expect(nativeDisabled.model.value).toBe('270');
     });
 });
 

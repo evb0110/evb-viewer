@@ -1,8 +1,9 @@
 //! The Attachments tab of the sidebar: the files attached to the document, each to be saved alone or all
 //! into a folder. Nothing here opens one.
 use super::*;
-use crate::output::attachments::{Attachments, Place, Saved};
+use crate::output::attachments::{Attachments, Place, Saved, save_label};
 use crate::ui::{Button, Press};
+use evb_ui::Look;
 use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
@@ -14,9 +15,14 @@ const MAX_ENDING: usize = 16;
 pub(in crate::viewport) type Listed = ui::kept::Kept<(u64, Arc<str>), Attachments>;
 
 impl Viewer {
-    pub(in crate::viewport) fn has_attachments(&self) -> bool {
+    /// The catalog names them, or a page has a paper clip.
+    pub(in crate::viewport) fn has_attachments(&self, cx: &gpui::App) -> bool {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         extras.is_some_and(|(files, _)| files)
+            || self.shared().is_some_and(|doc| {
+                let read = doc.read(cx).inventory();
+                read.is_some_and(|read| read.paper_clips)
+            })
     }
 
     fn savable_attachments(&self) -> Option<&Attachments> {
@@ -64,13 +70,35 @@ impl Viewer {
         );
     }
 
+    /// Makes paper clips, and links to and names of attached files, save them once the list is here.
+    pub(in crate::viewport) fn link_attachments(&mut self, cx: &mut Context<Self>) {
+        if !self.has_attachments(cx) {
+            return;
+        }
+        self.sidebar_mut(cx);
+        self.read_attachments(cx);
+        if let Some(list) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .unwrap()
+            .attachments
+            .current_entry()
+            && let Some(doc) = &mut self.document
+            && *list.0 == (doc.id, doc.revision.clone())
+        {
+            doc.text.link_files(&list.1.files);
+        }
+    }
+
     pub(in crate::viewport) fn attachments_element(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.read_attachments(cx);
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let strings = active.strings.clone();
         let sidebar = self.tab.sidebar.as_ref().unwrap();
         let Some(list) = sidebar.attachments.shown() else {
@@ -118,9 +146,9 @@ impl Viewer {
         let rows = uniform_list(
             "attachments-list",
             count,
-            cx.processor(move |viewer, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |viewer, range: std::ops::Range<usize>, window, cx| {
                 range
-                    .filter_map(|at| viewer.attachment_row(at, disabled, cx))
+                    .filter_map(|at| viewer.attachment_row(at, disabled, window, cx))
                     .collect()
             }),
         );
@@ -140,16 +168,16 @@ impl Viewer {
         &self,
         at: usize,
         disabled: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let list = self.tab.sidebar.as_ref()?.attachments.shown()?;
         let file = list.files.get(at)?;
         let name = file.name.clone();
         let size = file.size.map(|size| active.strings.format_bytes(size));
-        let save = active.strings.text("toolbar.saveAs");
-        let save = format!("{} {name}", save.trim_end_matches(['…', '.']));
+        let save = save_label(&name, &active.strings);
         // The ending says what a file is. It stays in view however long the name is.
         let ending = name.rfind('.').filter(|dot| name.len() - dot <= MAX_ENDING);
         let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
@@ -168,6 +196,9 @@ impl Viewer {
             .gap_2()
             .h(px(ROW_HEIGHT * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .pr(px(
+                (tokens::SIDEBAR_ROW_PADDING_INLINE * scale).max(ui::Scrollbar::width())
+            ))
             .child(
                 div()
                     .id(("attachment-name", at))
@@ -196,7 +227,11 @@ impl Viewer {
     }
 
     /// Asks where, then saves the attached file at `one` of the list, or all of them.
-    fn save_attachments(&mut self, one: Option<usize>, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn save_attachments(
+        &mut self,
+        one: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(list) = self.savable_attachments() else {
             return;
         };

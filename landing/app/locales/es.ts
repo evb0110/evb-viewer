@@ -529,10 +529,10 @@ export default {
             menuScanOcr: 'Escaneo y OCR',
             menuScanOcrActions: 'Limpiar escaneo, Reconocer texto (OCR), Revisar texto',
             menuWindow: 'Ventana',
-            menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas',
+            menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas, y abrir el Administrador de tareas',
             menuHelp: 'Ayuda',
             menuHelpActions:
-                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (Administrador de tareas y registros), Agradecimientos y Buscar actualizaciones / Acerca de EVB Viewer (Windows/Linux)',
+                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (registros), Agradecimientos y Buscar actualizaciones / Acerca de EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Abrir archivo',
             shortcutSave: 'Guardar',
             shortcutSaveAs: 'Guardar como',

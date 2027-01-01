@@ -1,17 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createExplicitPageSelection } from '@pdf-core/pdfPageSelection';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const resolveDocumentTextCatalogMock = vi.hoisted(() => vi.fn());
 const resolveDocumentTextCatalogWindowMock = vi.hoisted(() => vi.fn());
 const cancelOcrMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true })));
 
-const platformApi = createElectronPlatformApiFixture({
-    ocr: {
-        cancel: cancelOcrMock,
-        resolveDocumentTextCatalog: resolveDocumentTextCatalogMock,
-        resolveDocumentTextCatalogWindow: resolveDocumentTextCatalogWindowMock,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        ocr: {
+            cancel: cancelOcrMock,
+            resolveDocumentTextCatalog: resolveDocumentTextCatalogMock,
+            resolveDocumentTextCatalogWindow: resolveDocumentTextCatalogWindowMock,
+        },
     },
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));

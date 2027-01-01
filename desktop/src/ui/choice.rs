@@ -5,10 +5,11 @@
 //!   radio cards with title, description, optional [`Badge`], trailing size/metadata text in
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
-use super::{Press, tokens};
-use crate::shell::{settings::Settings, theme::Theme};
+use super::{Press, press::refuse, tokens};
+use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
 use accesskit::Toggled;
+use evb_ui::Look;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
@@ -172,12 +173,9 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let (bg, fg, border) = self.colors(dark);
         let s = |v: f32| px(v * scale);
 
@@ -439,11 +437,8 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -602,9 +597,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
                 .when(active_descendant, |el| el.aria_active_descendant())
-                .when(item_disabled, |el| {
-                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .when(item_disabled, refuse)
                 .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
@@ -861,9 +854,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
-            .when(group_refused, |el| {
-                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(group_refused, refuse)
             .flex()
             .flex_col()
             .w_full()
@@ -931,8 +922,7 @@ impl ChoiceRow {
             .min_w_0()
             .map(|row| {
                 if self.press.refused() {
-                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .opacity(tokens::OPACITY_DISABLED)
+                    refuse(row).opacity(tokens::OPACITY_DISABLED)
                 } else {
                     row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |event, window, cx| self.press.go(event, window, cx))
@@ -943,7 +933,7 @@ impl ChoiceRow {
 
 impl RenderOnce for ChoiceRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let states = Theme::new(theme.is_dark()).raised;
@@ -1027,7 +1017,7 @@ impl RadioGroup {
 
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let colors = crate::ui::contrast::palette(theme.is_dark());

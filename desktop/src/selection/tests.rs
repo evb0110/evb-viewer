@@ -1391,13 +1391,128 @@ fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppConte
     }
 }
 
+/// The first page as a view reads it from the engine, and whether it has tags.
+fn read_first_page(path: std::path::PathBuf) -> (layer::Layer, bool) {
+    use crate::{engine::Reply, session::Session};
+    use std::time::Duration;
+
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let mut session = Session::open(path, revision).unwrap();
+    while !matches!(
+        session.next(Duration::from_secs(20)).unwrap().unwrap(),
+        Reply::Opened
+    ) {}
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    let mut generation = 1;
+    let mut tagged = false;
+    while let Some(query) = text.request(generation, 1) {
+        session.read_viewer_data(generation, query).unwrap();
+        let data = loop {
+            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+                Reply::Data {
+                    generation: answered,
+                    data,
+                    ..
+                } if answered == generation => break data,
+                _ => continue,
+            }
+        };
+        let data = data.and_then(layer::PageData::decode);
+        tagged |= matches!(&data, Some(layer::PageData::Structure(Some(_))));
+        text.receive(generation, data);
+        generation += 1;
+    }
+    let _ = session.close();
+    (text, tagged)
+}
+
+#[test]
+#[ignore = "needs evb-engine beside the test binary"]
+fn the_whole_name_of_an_attached_file_in_the_text_is_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.pdf");
+    // The engine reads \256 as the ligature "fi".
+    let lines = [
+        "02-Of\\256ce.mp4",
+        "data.csv.",
+        "old-data.csv",
+        "data.csv.bak",
+        "https://example.org/data.csv",
+        "twice.txt",
+        "notes.txt",
+    ];
+    let shown: String = lines.map(|line| format!("({line}) Tj T*\n")).concat();
+    let stream = format!("BT /F1 12 Tf 30 TL 72 700 Td {shown} ET");
+    write_minimal_pdf(
+        &path,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Annot /Subtype /Link /Rect [70 515 130 535] /Dest [3 0 R /Fit] >>"
+                .to_owned(),
+        ],
+    );
+    let (mut text, _) = read_first_page(path);
+    let on = |line: usize| pointer(80., 88. + 30. * line as f32);
+    let targets = |text: &layer::Layer| -> Vec<_> {
+        (0..lines.len())
+            .map(|line| text.target_at(on(line)))
+            .collect()
+    };
+    let page = Some(layer::LinkTarget::Page(1, Default::default()));
+    assert_eq!(
+        targets(&text),
+        [None, None, None, None, None, None, page.clone()]
+    );
+
+    // The list comes after the text.
+    let names = [
+        "data.csv",
+        "twice.txt",
+        "02-Office.mp4",
+        "twice.txt",
+        "notes.txt",
+    ];
+    text.link_files(&names.map(|name| crate::output::attachments::Attachment {
+        name: name.to_owned(),
+        size: None,
+        links: Vec::new(),
+    }));
+    let file = |at, name: &str| Some(layer::LinkTarget::Attachment(at, name.to_owned()));
+    let office = file(2, "02-Office.mp4");
+    let found = [
+        office.clone(),
+        file(0, "data.csv"),
+        None,
+        None,
+        None,
+        None,
+        page,
+    ];
+    assert_eq!(targets(&text), found);
+
+    text.begin(on(0), 1);
+    let pressed = text.release(on(0)).expect("a click");
+    assert_eq!(text.link_target(pressed), office);
+    text.begin(on(0), 1);
+    text.extend(pointer(110., 88.));
+    assert_eq!(text.release(pointer(140., 88.)), None);
+    assert!(text.copy_text().contains("ce"), "{}", text.copy_text());
+}
+
 /// The page is a tagged scan that names only its picture; the engine's own OCR writer fills it.
 #[gpui::test]
 #[ignore = "needs evb-engine beside the test binary"]
 fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
-    use crate::{engine::Reply, session::Session};
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let scan = dir.path().join("scan.pdf");
     let filled = dir.path().join("filled.pdf");
@@ -1432,34 +1547,7 @@ fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
     });
     crate::ocr::process_tests::with_layer(&scan, &layer, &filled);
 
-    let revision = crate::engine::file_revision(&filled).unwrap();
-    let mut session = Session::open(filled, revision).unwrap();
-    while !matches!(
-        session.next(Duration::from_secs(20)).unwrap().unwrap(),
-        Reply::Opened
-    ) {}
-    let mut text = layer::Layer::default();
-    text.place([placed(1)].into_iter());
-    let mut generation = 1;
-    let mut tagged = false;
-    while let Some(query) = text.request(generation, 1) {
-        session.read_viewer_data(generation, query).unwrap();
-        let data = loop {
-            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
-                Reply::Data {
-                    generation: answered,
-                    data,
-                    ..
-                } if answered == generation => break data,
-                _ => continue,
-            }
-        };
-        let data = data.and_then(layer::PageData::decode);
-        tagged |= matches!(&data, Some(layer::PageData::Structure(Some(_))));
-        text.receive(generation, data);
-        generation += 1;
-    }
-    let _ = session.close();
+    let (text, tagged) = read_first_page(filled);
     assert!(tagged, "OCR keeps the tags of the page");
 
     let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView::new(text, Default::default()));

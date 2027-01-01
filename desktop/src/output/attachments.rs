@@ -20,6 +20,8 @@ pub struct Attachment {
     pub name: String,
     /// As the document states it.
     pub size: Option<u64>,
+    /// The annotations on pages that open it: paper clips and links.
+    pub links: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -147,19 +149,26 @@ impl Source {
     }
 }
 
+/// What a control or menu item that saves the attached file `name` says.
+pub fn save_label(name: &str, strings: &Strings) -> String {
+    let save = strings.text("toolbar.saveAs");
+    format!("{} {name}", save.trim_end_matches(['…', '.']))
+}
+
+/// How a listed name writes `c`.
+pub fn safe_char(c: char) -> Option<char> {
+    // Marks that change the direction of the text around them, or cannot be seen.
+    let hidden = c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    (!hidden).then_some(if "<>:\"|?*".contains(c) { '_' } else { c })
+}
+
 /// The last part of `name` without what a system forbids or what hides its real ending. The list shows
 /// this name, and the file gets it.
 fn safe_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let shown = last.chars().filter(|c| {
-        // Marks that change the direction of the text around them, or cannot be seen.
-        !c.is_control()
-            && !matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    });
-    let name: String = shown
-        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
-        .collect();
+    let name: String = last.chars().filter_map(safe_char).collect();
     // Windows drops dots and spaces at the end. A dot in front hides a file.
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
     let stem = name.split('.').next().unwrap_or_default().trim_end();

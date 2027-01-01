@@ -42,7 +42,6 @@ import type {
 import type {
     IPdfNativePageGeometry as TPlatformPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions as TPlatformPdfNativePageSizesExactOptions,
-    IPdfOpeningGeometry as TPlatformPdfOpeningGeometry,
     IPdfPageDisplayListOptions as TPlatformPdfPageDisplayListOptions,
     IPdfPageDisplayListResult as TPlatformPdfPageDisplayListResult,
     IPdfPageImageOptions as TPlatformPdfPageImageOptions,
@@ -50,7 +49,7 @@ import type {
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import type { TPdfPageImageResult } from '@contracts/pdfPageImage';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
-import type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+import type { IPdfDataPrintOptions, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 import type { IPdfPathValidationOptions as TPlatformPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 export type { IPdfNativeTextBoxSourceDescriptor };
 export type {
@@ -83,7 +82,6 @@ export type {
     IPdfNativePageGeometry,
     IPdfNativePageGeometryPage,
     IPdfNativePageSizesExactOptions,
-    IPdfOpeningGeometry,
     IPdfPageDisplayListOptions,
     IPdfPageDisplayListOptionsWire,
     IPdfPageDisplayListResult,
@@ -93,7 +91,7 @@ export type {
     IPdfViewerDataOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 export type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
-export type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+export type { IPdfDataPrintOptions, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 export type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 
 export interface IPdfSerializedSaveOptions {
@@ -615,9 +613,6 @@ export interface IDocumentsFileCapability {
         requestId?: TRequestId,
         options?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => Promise<TOpenFileResult | null>;
-    cancelOpenDocumentDirectBatch?: (requestId: TRequestId) => Promise<boolean>;
-    /** Dismisses the notice that a file was kept beside this PDF, so later opens stop showing it. */
-    forgetKeptOriginal?: (originalPath: TDocumentRef) => Promise<void>;
     savePdfAs: (
         workingCopyPath: TDocumentRef,
         options: IPdfSaveAsOptions | undefined,
@@ -633,10 +628,8 @@ export interface IDocumentsFileCapability {
         modifiedAt?: TEpochMs;
     }>;
     readFileRange: (path: TDocumentRef, offset: number, length: number) => Promise<Uint8Array>;
-    createManagedTempFileHandle?: (path: TDocumentRef) => Promise<IManagedTempFileHandle>;
     releaseManagedTempFileHandle?: (leaseId: TLeaseId) => Promise<boolean>;
     parsePdfAnnotations: PdfAnnotationParse.TPdfAnnotationParse;
-    getPdfOpeningGeometry?: (path: TDocumentRef) => Promise<TPlatformPdfOpeningGeometry | null>;
     getPdfNativePageSizes?: IPdfNativePageSizesCapability;
     getPdfPageDisplayList: IPdfPageDisplayListCapability;
     getPdfPageImage: IPdfPageImageCapability;
@@ -665,7 +658,6 @@ export interface IDocumentsFileCapability {
         unsupportedReason?: TPlatformUnsupportedReason;
         layoutReport?: TPlatformPdfPrintLayoutReport;
     }>;
-    onNativePrintDialogOpened?: (callback: (event: IPdfNativePrintDialogOpenedEvent) => void) => TMenuEventUnsubscribe;
     onPrintLayoutReport?: (callback: (event: TPlatformPdfPrintLayoutReportEvent) => void) => TMenuEventUnsubscribe;
     writeFile: (path: TDocumentRef, data: Uint8Array, options?: IDocumentMutationRevisionOptions) => Promise<boolean>;
     replaceWorkingCopyFromPath: (
@@ -790,14 +782,6 @@ export interface IDocumentsFileCapability {
     /** The revisions the undo history names; the document keeps those and lets the others go. */
     retainDocumentRevisions: (path: TDocumentRef, revisions: TDocumentRevisionToken[]) => Promise<void>;
     cleanupFile: (path: TDocumentRef) => Promise<void>;
-    /**
-     * Pins `revision`, which must be the document's current one, as an immutable ref a later native read can name,
-     * without copying it now: the bytes are copied only before a change to the document could alter them. Desktop
-     * only; elsewhere a caller copies the document with `createWorkingCopyFromPath`.
-     */
-    pinDocumentRevision?: (path: TDocumentRef, revision: TDocumentRevisionToken) => Promise<TDocumentRef>;
-    /** Ends a pin `pinDocumentRevision` returned, removing any copy it made. */
-    releasePinnedDocumentRevision?: (pinnedRef: TDocumentRef) => Promise<void>;
     setWindowTitle: (title: string) => Promise<void>;
     openExport: (path: TDocumentRef) => Promise<boolean>;
     showItemInFolder: (path: TDocumentRef) => Promise<boolean>;
@@ -855,10 +839,7 @@ export interface IDocumentsPickerCapability extends Pick<
     | 'createCombinedPdfWorkingCopyFromFiles'
 > {}
 
-export interface IDocumentsOpenCapability extends Pick<
-    IDocumentsFileCapability,
-    'openDocumentDirect' | 'openDocumentDirectBatch' | 'cancelOpenDocumentDirectBatch' | 'forgetKeptOriginal'
-> {
+export interface IDocumentsOpenCapability extends Pick<IDocumentsFileCapability, 'openDocumentDirect' | 'openDocumentDirectBatch'> {
     onOpenDocumentDirectBatchProgress: (callback: (progress: TOpenDocumentDirectBatchProgress) => void) => TMenuEventUnsubscribe;
 }
 
@@ -870,8 +851,6 @@ export interface IDocumentsWorkingCopyCapability extends Pick<
     | 'restoreDocumentRevision'
     | 'retainDocumentRevisions'
     | 'cleanupFile'
-    | 'pinDocumentRevision'
-    | 'releasePinnedDocumentRevision'
 > {}
 
 export interface IDocumentsReadCapability extends Pick<
@@ -881,9 +860,7 @@ export interface IDocumentsReadCapability extends Pick<
     | 'readPdfOpeningPage'
     | 'statFile'
     | 'readFileRange'
-    | 'createManagedTempFileHandle'
     | 'releaseManagedTempFileHandle'
-    | 'getPdfOpeningGeometry'
     | 'getPdfNativePageSizes'
     | 'getPdfPageDisplayList'
     | 'getPdfPageImage'
@@ -914,7 +891,7 @@ export type TPreparedPdfOptimizeCandidateSave = (
 
 export interface IDocumentsPdfExternalCapability extends Pick<
     IDocumentsFileCapability,
-    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onNativePrintDialogOpened' | 'onPrintLayoutReport'
+    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onPrintLayoutReport'
 > {}
 export interface IDocumentsPdfPersistenceCapability extends Pick<
     IDocumentsFileCapability,

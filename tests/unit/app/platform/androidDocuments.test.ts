@@ -4,7 +4,7 @@ import { ref, shallowRef } from 'vue';
 import { subscribeBrowserMenuEvent, setBrowserMenuDocumentState } from '@app/platform/browserMenuBar';
 import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -623,7 +623,7 @@ describe('Android document handoffs that cannot finish', () => {
                 await pending.promise;
                 return action === 'save-as' ? a.handleSaveAs() : true;
             };
-            const api = createElectronPlatformApiFixture();
+            const api = createPlatformApiFixture();
             api.documentMenu.onMenuSaveAs = subscribeBrowserMenuEvent('onMenuSaveAs');
             const cleanup = registerTabsMenuBindings(api, {
                 isActive: ref(true),

@@ -24,18 +24,37 @@ function isRtlElement(element: Element | null): boolean {
     return typeof getComputedStyle === 'function' && getComputedStyle(element).direction === 'rtl';
 }
 
-function getNextRadioIndex(key: string, index: number, count: number, rtl: boolean): number | null {
+function getRadioStep(key: string, rtl: boolean): { start: number; step: 1 | -1; wrap: boolean } | null {
     if (key === (rtl ? 'ArrowRight' : 'ArrowLeft') || key === 'ArrowUp') {
-        return (index - 1 + count) % count;
+        return { start: -1, step: -1, wrap: true };
     }
     if (key === (rtl ? 'ArrowLeft' : 'ArrowRight') || key === 'ArrowDown') {
-        return (index + 1) % count;
+        return { start: 1, step: 1, wrap: true };
     }
     if (key === 'Home') {
-        return 0;
+        return { start: 0, step: 1, wrap: false };
     }
     if (key === 'End') {
-        return count - 1;
+        return { start: -1, step: -1, wrap: false };
+    }
+    return null;
+}
+
+function findNextEnabledRadioIndex(
+    radios: NodeListOf<HTMLButtonElement> | undefined,
+    count: number,
+    index: number,
+    nav: { start: number; step: 1 | -1; wrap: boolean },
+): number | null {
+    const startIndex = nav.wrap ? (index + nav.start + count) % count : nav.start === 0 ? 0 : count - 1;
+    for (let offset = 0; offset < count; offset += 1) {
+        const candidate = nav.wrap ? (startIndex + offset * nav.step + count) % count : startIndex + offset * nav.step;
+        if (candidate < 0 || candidate >= count) {
+            break;
+        }
+        if (!radios || !isElementDisabled(radios[candidate])) {
+            return candidate;
+        }
     }
     return null;
 }
@@ -44,12 +63,13 @@ export function handleRadioGroupKeydown({ count, disabled = false, event, group,
     if (count <= 0 || disabled || isElementDisabled(event.currentTarget) || event.altKey || event.ctrlKey || event.metaKey) {
         return false;
     }
-    const nextIndex = getNextRadioIndex(event.key, index, count, isRtlElement(group));
-    if (nextIndex === null) {
+    const nav = getRadioStep(event.key, isRtlElement(group));
+    if (!nav) {
         return false;
     }
     const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    if (radios && isElementDisabled(radios[nextIndex])) {
+    const nextIndex = findNextEnabledRadioIndex(radios, count, index, nav);
+    if (nextIndex === null) {
         return false;
     }
     event.preventDefault();

@@ -130,8 +130,6 @@ const lazyBrowserScanCleanupCapability: IScanCleanupCapability = {
     subscribeJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.subscribeJob(jobId, owner)),
     reconnectJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.reconnectJob(jobId, owner)),
     pruneGeneratedOutputs: () => Promise.resolve(0),
-    getPendingCompletedOutputs: () => Promise.resolve([]),
-    acknowledgeCompletedOutputs: () => Promise.resolve(undefined),
     getSettings: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.getSettings!(request)),
     updateSettings: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.updateSettings!(request)),
     onPreviewRaw: (listener) => scanCleanupLoader.subscribe((capability) => capability.onPreviewRaw(listener)),

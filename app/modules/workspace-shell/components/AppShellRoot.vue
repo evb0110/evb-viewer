@@ -965,7 +965,7 @@ function activateTabById(tabId: string) {
 
 const { loadRecentFiles, clearRecentFiles } = useRecentFiles();
 
-const { persistCheckpointNow } = useAppShellResilience(
+useAppShellResilience(
     {
         editorPanesManager,
         documentSessionsByTabId,
@@ -979,7 +979,6 @@ useScanCleanupRunCoordinator(
     t,
     documentSessionsByTabId,
     activateTabById,
-    persistCheckpointNow,
     editorPanesManager.captureForeground,
 );
 
