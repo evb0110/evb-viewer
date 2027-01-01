@@ -4,6 +4,7 @@
   "pages": [
     {
       "pageNumber": 1,
+      "uncropped": true,
       "evbOcrLayer": false,
       "paintedText": true,
       "hiddenText": true,
@@ -16,6 +17,7 @@
     },
     {
       "pageNumber": 3,
+      "uncropped": false,
       "evbOcrLayer": true,
       "paintedText": false,
       "hiddenText": false,

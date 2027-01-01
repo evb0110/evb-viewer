@@ -2435,6 +2435,7 @@ fn visibility(
 ) -> serde_json::Value {
     serde_json::json!({
         "pageNumber": 1,
+        "uncropped": true,
         "evbOcrLayer": evb_ocr_layer,
         "paintedText": painted_text,
         "hiddenText": hidden_text,
