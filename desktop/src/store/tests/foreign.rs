@@ -1328,46 +1328,6 @@ mod attributes {
     }
 }
 
-/// Times a Save of a large file, for a manual comparison of two builds.
-#[test]
-#[ignore = "manual measurement: EVB_SAVE_BENCH_MB, by hand"]
-fn measure_a_large_save() {
-    let megabytes: usize =
-        std::env::var("EVB_SAVE_BENCH_MB").map_or(1024, |value| value.parse().unwrap());
-    let fixture = Fixture::new("large-save");
-    let book = fixture.files.join("Book.pdf");
-    let block: Vec<u8> = (0..1u32 << 18)
-        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
-        .collect();
-    let mut file = fs::File::create(&book).unwrap();
-    for n in 0..megabytes {
-        io::Write::write_all(&mut file, &n.to_le_bytes()).unwrap();
-        io::Write::write_all(&mut file, &block[8..]).unwrap();
-    }
-    file.sync_all().unwrap();
-    drop(file);
-    let mut doc = fixture.open_from(&book);
-    for _ in 0..5 {
-        append(&mut doc, EDIT_A);
-        let started = Instant::now();
-        assert_saved(&save(&mut doc));
-        eprintln!("save of {megabytes} MB: {:?}", started.elapsed());
-    }
-    // Over an approved file there is no copy to compare with, so its bytes are hashed.
-    let target = fixture.files.join("Copy.pdf");
-    fs::copy(&book, &target).unwrap();
-    let expected = Expected::Version(witness::path_fact(&target).unwrap().unwrap());
-    let started = Instant::now();
-    let result = doc.save(SaveOptions {
-        expected: doc.state().current.map(|current| current.id),
-        save_as: Some(&target),
-        save_as_expected: expected,
-        ..SaveOptions::default()
-    });
-    assert_saved(&result.unwrap());
-    eprintln!("save as of {megabytes} MB: {:?}", started.elapsed());
-}
-
 /// A Save is killed once its bytes are in place, and another program then changes them without a trace in the
 /// metadata. The next start must not take that file for the Save's: a clean close would remove the only copy.
 #[test]
