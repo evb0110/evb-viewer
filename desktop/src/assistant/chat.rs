@@ -59,8 +59,7 @@ pub enum Role {
 }
 
 /// A localized transcript status or a provider's own error message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "StoredNotice")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Notice {
     Localized {
         key: &'static str,
@@ -69,26 +68,25 @@ pub enum Notice {
     ProviderError(String),
 }
 
-#[derive(Deserialize)]
-enum StoredNotice {
-    Localized {
-        key: String,
-        params: Vec<(String, String)>,
-    },
-    ProviderError(String),
-}
-
-impl From<StoredNotice> for Notice {
-    fn from(stored: StoredNotice) -> Self {
+impl<'de> Deserialize<'de> for Notice {
+    fn deserialize<D: serde::Deserializer<'de>>(stored: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        enum Stored {
+            Localized {
+                key: String,
+                params: Vec<(String, String)>,
+            },
+            ProviderError(String),
+        }
         // Catalog keys live as long as the app. One start reads only the few it restores.
         let word = |word: String| -> &'static str { Box::leak(word.into_boxed_str()) };
-        match stored {
-            StoredNotice::Localized { key, params } => Self::Localized {
+        Ok(match Stored::deserialize(stored)? {
+            Stored::Localized { key, params } => Self::Localized {
                 key: word(key),
                 params: params.into_iter().map(|(k, v)| (word(k), v)).collect(),
             },
-            StoredNotice::ProviderError(detail) => Self::ProviderError(detail),
-        }
+            Stored::ProviderError(detail) => Self::ProviderError(detail),
+        })
     }
 }
 
@@ -754,6 +752,10 @@ impl Chats {
     }
 
     pub fn restore(&mut self, owner: DocumentTab, kept: Kept) {
+        // Steps and messages belong together by their turn, so no later turn may repeat one.
+        let turns = kept.messages.iter().filter_map(|m| m.turn);
+        let last = turns.chain(kept.work_items.iter().map(|i| i.turn)).max();
+        self.scopes.skip_turns(last.unwrap_or(0));
         let instance = kept.instance;
         let chat = self.open(&Key { instance, owner }, kept.driver);
         chat.messages = kept.messages;
@@ -767,10 +769,6 @@ impl Chats {
         chat.turn_outcomes = kept.turn_outcomes;
         chat.completed_answer = kept.completed_answer;
         chat.resumable = kept.resumable;
-        // Steps and messages belong together by their turn, so no later turn may repeat one.
-        let turns = chat.messages.iter().filter_map(|m| m.turn);
-        let last = turns.chain(chat.work_items.iter().map(|i| i.turn)).max();
-        self.scopes.skip_turns(last.unwrap_or(0));
         if chat.resumable.is_none() {
             chat.starts_afresh();
         }
