@@ -7028,4 +7028,85 @@ fn recovery_opens_full_private_copy_while_online_only_original_is_offline_and_re
         assert!(directory.state().damaged);
         assert!(directory.state().current.is_none());
     }
+
+    // 4. Interrupted save with matching private copy defers while online-only, verifies on return
+    // (both matching and same-length mismatched bytes), and preserves discard refusal without reoffer.
+    for (bytes_match, discard_while_online) in [(true, false), (false, false), (true, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let doc_dir = store.root().join("documents").join(&id);
+        let mut disk_bytes = std::fs::read(doc_dir.join("r1.pdf")).unwrap();
+        if !bytes_match {
+            let last = disk_bytes.last_mut().unwrap();
+            *last ^= 0xff;
+        }
+        // Same-length file at destination: would settle or fail verification immediately if read.
+        std::fs::write(&source, &disk_bytes).unwrap();
+        let published_witness = crate::store::witness::path_fact(&source).unwrap().unwrap();
+        let manifest_path = doc_dir.join("manifest.json");
+        let mut record: serde_json::Map<String, Value> =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        record.insert("baseline".into(), json!("size:1:mtime:1"));
+        record["current"]["witness"] = json!(published_witness);
+        record.insert(
+            "pendingPublish".into(),
+            json!({
+                "destination": source.to_string_lossy(),
+                "witness": published_witness,
+            }),
+        );
+        std::fs::write(&manifest_path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let online = crate::application::online::FakeOnline::mark(&source);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert!(
+            directory.snapshot().pending_publish.is_some(),
+            "pending publish must stay deferred while destination is online-only"
+        );
+        assert_eq!(
+            directory.snapshot().baseline.as_deref(),
+            Some("size:1:mtime:1")
+        );
+        assert!(directory.snapshot().current.is_some());
+        assert!(directory.snapshot().needs_publication());
+        if discard_while_online {
+            assert!(
+                directory.remove().is_err(),
+                "unsettled online-only directory must not be deleted on remove"
+            );
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.snapshot().pending_publish.is_some());
+            assert!(reopened.snapshot().is_discarded());
+            drop(reopened);
+            drop(online);
+            let settled = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(settled.snapshot().pending_publish.is_none());
+            assert!(settled.snapshot().is_discarded());
+            continue;
+        }
+        let (recovered, _, _) =
+            PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                assert_ne!(input, source);
+                assert!(input.starts_with(store.root()));
+                move |i| (i < 2).then(page)
+            })
+            .expect("private copy must open while interrupted save is deferred");
+        assert!(recovered.dirty());
+        drop(recovered);
+
+        // Once the destination is local again, ordinary verification settles the pending save.
+        drop(online);
+        let settled = DocumentDirectory::open(&store, &id).unwrap();
+        assert!(
+            settled.snapshot().pending_publish.is_none(),
+            "pending publish must settle once destination is local again"
+        );
+        assert_eq!(settled.snapshot().needs_publication(), !bytes_match);
+        assert_eq!(
+            settled.snapshot().baseline.as_deref() == Some("size:1:mtime:1"),
+            !bytes_match
+        );
+    }
 }

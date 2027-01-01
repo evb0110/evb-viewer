@@ -695,7 +695,7 @@ impl DocumentDirectory {
             self.drafts_seen = self.check_drafts(&self.manifest)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending().map(drop)
+        self.resolve_pending(true).map(drop)
     }
 
     fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -1456,8 +1456,7 @@ impl DocumentDirectory {
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok((publication::Destination::Missing, None, false));
         };
-        if self.is_away() || (self.manifest.current.is_some() && self.is_online_only_destination())
-        {
+        if self.defers_destination_read() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let path = Path::new(path);
@@ -1477,8 +1476,14 @@ impl DocumentDirectory {
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
+    /// Whether recovery and display skip reading the external destination: its drive
+    /// does not answer, or it is an online-only cloud file with a full private copy.
+    pub fn defers_destination_read(&self) -> bool {
+        self.is_away() || (self.manifest.current.is_some() && self.is_online_only_destination())
+    }
+
     /// Whether the document's external file is marked online-only in the cloud.
-    pub fn is_online_only_destination(&self) -> bool {
+    fn is_online_only_destination(&self) -> bool {
         let destination = self.manifest.destination.as_deref();
         destination.is_some_and(|path| crate::application::online::is_online_only(Path::new(path)))
     }
@@ -1632,7 +1637,7 @@ impl DocumentDirectory {
     /// It notes there that the work was given up, so no later start offers it (`Manifest::is_discarded`).
     /// Answers the versions settling kept beside their files.
     pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
-        self.resolve_pending()?;
+        self.resolve_pending(true)?;
         if !self.manifest.is_settled() && !self.manifest.is_discarded() {
             let mut next = self.manifest.discarding();
             self.replace_meanwhile(&mut next);
@@ -1660,7 +1665,7 @@ impl DocumentDirectory {
         mut self,
         record: impl FnOnce(&Path, &str),
     ) -> Result<Vec<KeptOriginal>, StoreError> {
-        self.resolve_pending()?;
+        self.resolve_pending(true)?;
         if !self.manifest.is_settled() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
@@ -1793,7 +1798,7 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        if let Some(error) = self.resolve_pending()?
+        if let Some(error) = self.resolve_pending(false)?
             && save_as.is_none()
             && let Some(pending) = self.manifest.pending_publish.clone()
         {
@@ -2538,7 +2543,10 @@ impl DocumentDirectory {
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
     /// A failed installation flush is reported on Save, but must not prevent opening the edits.
-    fn resolve_pending(&mut self) -> Result<Option<io::Error>, StoreError> {
+    fn resolve_pending(
+        &mut self,
+        defer_online_only: bool,
+    ) -> Result<Option<io::Error>, StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
@@ -2588,11 +2596,17 @@ impl DocumentDirectory {
         let mut pending_sync_error = None;
         let mut next = manifest.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
-            if reach::is_known_silent(Path::new(&record.destination))
+            let defer = |path: &Path| {
+                reach::is_known_silent(path)
+                    || (defer_online_only
+                        && manifest.current.is_some()
+                        && crate::application::online::is_online_only(path))
+            };
+            if defer(Path::new(&record.destination))
                 || publication::owed_files(record)
                     .into_iter()
                     .flatten()
-                    .any(reach::is_known_silent)
+                    .any(defer)
             {
                 return None;
             }
