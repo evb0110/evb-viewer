@@ -1235,7 +1235,6 @@ impl Viewer {
                         .debug_selector(|| "notes-empty-scroll".into())
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .child(
                             div()
                                 .id("notes-empty")
@@ -1289,7 +1288,8 @@ impl Viewer {
                                         ),
                                     )
                                 }),
-                        ),
+                        )
+                        .map(ui::scroll_y),
                 )
                 .into_any_element();
         }
@@ -1298,7 +1298,7 @@ impl Viewer {
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
         let query_for_rows = normalized_query;
-        let listed = list(state, move |ix, window, cx| {
+        let listed = list(state.clone(), move |ix, window, cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
@@ -1617,7 +1617,14 @@ impl Viewer {
         .flex_1()
         .size_full();
         panel
-            .child(div().id("notes-list").flex_1().min_h_0().child(listed))
+            .child(
+                div()
+                    .id("notes-list")
+                    .flex_1()
+                    .min_h_0()
+                    .child(listed)
+                    .child(ui::list_bar(&state)),
+            )
             .into_any_element()
     }
 

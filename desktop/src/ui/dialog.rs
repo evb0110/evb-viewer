@@ -21,7 +21,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
     px, rgba, svg,
 };
-use gpui_component::{InteractiveElementExt as _, scroll::ScrollableElement as _};
+use gpui_component::InteractiveElementExt as _;
 use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -374,25 +374,11 @@ fn scrolling_section(
     id: &'static str,
     scroll: Option<ScrollHandle>,
 ) -> AnyElement {
-    let section = section.flex_1().min_h_0();
-    let Some(scroll) = scroll else {
-        return section.overflow_y_scrollbar().id(id).into_any_element();
-    };
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .child(
-            section
-                .id(id)
-                .overflow_y_scroll()
-                .lock_scroll_axis()
-                .track_scroll(&scroll),
-        )
-        .vertical_scrollbar(&scroll)
-        .into_any_element()
+    let section = section.id(id).flex_1().min_h_0().lock_scroll_axis();
+    match scroll {
+        Some(handle) => super::scroll_area(section, &handle).into_any_element(),
+        None => super::scroll_y(section).into_any_element(),
+    }
 }
 
 #[derive(Clone, Copy)]

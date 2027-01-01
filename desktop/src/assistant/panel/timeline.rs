@@ -1307,8 +1307,6 @@ fn render_timeline_contents(
         .size_full()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
         .on_scroll(move |_: &ScrollEvent, _, cx| {
             let max_y = f32::from(on_scroll_handle.max_offset().y).max(0.0);
             let scroll_top = (-f32::from(on_scroll_handle.offset().y)).clamp(0.0, max_y);
@@ -1377,36 +1375,33 @@ fn render_timeline_contents(
             )
     });
 
-    crate::ui::vertical_scrollbar(
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(viewport)
-            .children(
-                timeline_state
-                    .read(cx)
-                    .announcement
-                    .clone()
-                    .map(|(index, text)| {
-                        div()
-                            .id(("assistant-reply-status", index))
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size(px(1.))
-                            .overflow_hidden()
-                            .opacity(0.)
-                            .message(Voice::Status, text)
-                    }),
-            )
-            .children(scroll_to_end_pill),
-        scroll,
-    )
-    .into_any_element()
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(crate::ui::scroll_area(viewport, scroll))
+        .children(
+            timeline_state
+                .read(cx)
+                .announcement
+                .clone()
+                .map(|(index, text)| {
+                    div()
+                        .id(("assistant-reply-status", index))
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(1.))
+                        .overflow_hidden()
+                        .opacity(0.)
+                        .message(Voice::Status, text)
+                }),
+        )
+        .children(scroll_to_end_pill)
+        .into_any_element()
 }
 
 #[cfg(test)]

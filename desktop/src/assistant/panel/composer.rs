@@ -1472,13 +1472,13 @@ pub(super) fn render_composer(
                     .message(Voice::Alert, error.clone())
                     .flex_none()
                     .max_h(px(f32::from(window.viewport_size().height) * 0.15))
-                    .overflow_y_scroll()
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_3XL))
                     .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(error),
+                    .child(error)
+                    .map(crate::ui::scroll_y),
             )
         })
         .child(
@@ -1536,8 +1536,8 @@ pub(super) fn render_composer(
                         .min_h_0()
                         .flex_shrink(1.)
                         .max_h(px(f32::from(window.viewport_size().height) * 0.25))
-                        .overflow_y_scroll()
-                        .child(notice),
+                        .child(notice)
+                        .map(crate::ui::scroll_y),
                 )
             })
             .when_some(waiting_strip, |col, strip| col.child(strip))

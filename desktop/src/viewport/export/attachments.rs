@@ -96,6 +96,13 @@ impl Viewer {
                     .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
                 )
         });
+        let scroll = self
+            .tab
+            .sidebar
+            .as_ref()
+            .unwrap()
+            .attachments_scroll
+            .clone();
         let rows = uniform_list(
             "attachments-list",
             count,
@@ -111,7 +118,8 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .children(note)
-            .child(rows.flex_1())
+            .child(rows.flex_1().track_scroll(&scroll))
+            .child(ui::list_bar(&scroll))
             .children(all)
             .into_any_element()
     }

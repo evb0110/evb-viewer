@@ -1290,9 +1290,7 @@ fn render_picker_content(
         .gap(px(tokens::SPACE_3XS))
         .py(px(tokens::SPACE_LG))
         .pl(px(tokens::SPACE_3XL))
-        .pr(px(tokens::SPACE_SM))
-        .overflow_y_scroll()
-        .track_scroll(&panel.picker_state.list_scroll);
+        .pr(px(tokens::SPACE_SM));
 
     let mut announcement = None;
     let hide_star_until_hover = snapshot.tab == FAVORITES_TAB && !snapshot.is_searching;
@@ -1642,7 +1640,7 @@ fn render_picker_content(
                     .message(Voice::Status, label),
             )
         }))
-        .child(list_box);
+        .child(ui::scroll_area(list_box, &panel.picker_state.list_scroll));
 
     let list_and_rail = div()
         .debug_selector(|| "assistant-picker-list-and-rail".to_owned())
@@ -1721,9 +1719,7 @@ fn render_picker_content(
             .flex_col()
             .gap(px(tokens::SPACE_3XS))
             .px(px(tokens::SPACE_3XL))
-            .py(px(tokens::SPACE_LG))
-            .overflow_y_scroll()
-            .track_scroll(&panel.picker_state.effort_scroll);
+            .py(px(tokens::SPACE_LG));
 
         for (idx, level) in efforts.iter().enumerate() {
             let is_selected = level.id == snapshot.selected_effort;
@@ -1781,7 +1777,7 @@ fn render_picker_content(
                     }),
             );
         }
-        rows_div.into_any_element()
+        ui::scroll_area(rows_div, &panel.picker_state.effort_scroll).into_any_element()
     };
 
     let effort_nav_owner = owner.clone();

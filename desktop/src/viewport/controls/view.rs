@@ -1720,11 +1720,7 @@ impl Viewer {
             .p(px(8.0 * scale))
             .when_some(
                 crate::ui::menu::toolbar_menu_max_height(window, anchor_pos.y),
-                |panel, height| {
-                    panel
-                        .max_h((height - px(2.)).max(px(0.)))
-                        .overflow_y_scroll()
-                },
+                |panel, height| panel.max_h((height - px(2.)).max(px(0.))),
             )
             .child(
                 div()
@@ -1874,7 +1870,8 @@ impl Viewer {
                         Action::RightToLeftPages,
                         cx,
                     )),
-            );
+            )
+            .map(crate::ui::scroll_y);
 
         let content = div()
             .id("zoom-popover")
@@ -3489,12 +3486,7 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .when(page_scrolls, |d| d.flex_none())
-                .when(!page_scrolls, |d| {
-                    d.flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                });
+                .when(!page_scrolls, |d| d.flex_1().min_h_0());
 
             // Above the list, not in it: the headings stay while the rows scroll.
             let col_head = (!compact_table).then(|| {
@@ -3851,20 +3843,9 @@ impl Viewer {
                         .border_t_1()
                         .border_color(divider)
                         .children(col_head);
-                    if page_scrolls {
-                        frame.child(list).into_any_element()
-                    } else {
-                        let rows = div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(list);
-                        frame
-                            .child(crate::ui::vertical_scrollbar(rows, scroll))
-                            .into_any_element()
-                    }
+                    frame.child(
+                        list.when(!page_scrolls, |list| crate::ui::scroll_area(list, scroll)),
+                    )
                 })
                 .when(!compact_table, |d| {
                     d.child(

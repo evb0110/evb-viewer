@@ -3750,10 +3750,10 @@ impl Viewer {
                 )
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
+                .map(crate::ui::scroll_y)
                 .into_any_element();
         };
         self.bookmarks_load
@@ -3976,7 +3976,6 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .gap_2()
                 .py(px(14.0 * scale))
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
@@ -4020,7 +4019,7 @@ impl Viewer {
                     )
                 });
             }
-            container.child(empty)
+            container.child(crate::ui::scroll_y(empty))
         } else {
             let entity = cx.entity();
             let row_height = px(row_height);
@@ -4575,28 +4574,31 @@ impl Viewer {
             .track_scroll(&scroll)
             .flex_1()
             .min_h_0();
-            container.child(list).when(can_edit, |d| {
-                d.child(
-                    div()
-                        .id("bookmark-drop-end")
-                        .relative()
-                        .flex_none()
-                        .w_full()
-                        .h(px(20. * scale))
-                        .when(root_end_active, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left(px(15. * scale))
-                                    .right(px(15. * scale))
-                                    .top(px(4. * scale))
-                                    .h(px(2. * scale))
-                                    .rounded_full()
-                                    .bg(theme.primary),
-                            )
-                        }),
-                )
-            })
+            container
+                .child(list)
+                .child(crate::ui::list_bar(&scroll))
+                .when(can_edit, |d| {
+                    d.child(
+                        div()
+                            .id("bookmark-drop-end")
+                            .relative()
+                            .flex_none()
+                            .w_full()
+                            .h(px(20. * scale))
+                            .when(root_end_active, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(15. * scale))
+                                        .right(px(15. * scale))
+                                        .top(px(4. * scale))
+                                        .h(px(2. * scale))
+                                        .rounded_full()
+                                        .bg(theme.primary),
+                                )
+                            }),
+                    )
+                })
         };
 
         div()

@@ -1337,7 +1337,6 @@ impl Render for ToastHost {
                         .id(SharedString::from(format!("toast-details-body-{id}")))
                         .w_full()
                         .max_h(px(140.))
-                        .overflow_y_scroll()
                         .px(px(tokens::SPACE_3XL))
                         .py(px(tokens::SPACE_LG))
                         .rounded(px(tokens::RADIUS_XS))
@@ -1349,6 +1348,7 @@ impl Render for ToastHost {
                         .text_color(popover_fg)
                         .whitespace_normal()
                         .child(details)
+                        .map(super::scroll_y)
                 });
 
                 let phase = item.phase.clone().and_then(|(key, says)| {
