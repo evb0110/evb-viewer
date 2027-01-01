@@ -46,6 +46,28 @@ pub fn runs(pages: impl IntoIterator<Item = u32>) -> Vec<(u32, u32)> {
     merge_ranges(pages.into_iter().map(|page| (page, page)))
 }
 
+/// Formats inclusive `(first, last)` runs using `dash` between range ends, `sep` between runs,
+/// and `num` to format each page number.
+pub fn format_runs(
+    runs: impl IntoIterator<Item = (u32, u32)>,
+    dash: &str,
+    sep: &str,
+    mut num: impl FnMut(u32) -> String,
+) -> String {
+    let mut out = String::new();
+    for (first, last) in runs {
+        if !out.is_empty() {
+            out.push_str(sep);
+        }
+        out.push_str(&num(first));
+        if first != last {
+            out.push_str(dash);
+            out.push_str(&num(last));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

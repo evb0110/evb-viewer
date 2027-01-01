@@ -1816,9 +1816,8 @@ impl Viewer {
                             &strings.format_uint(downloads as u64),
                         );
                     let packs = format!(
-                        "{packs} ({} {})",
-                        session::megabytes(form.download_bytes(&state), &strings),
-                        strings.text("common.unitMegabyte"),
+                        "{packs} ({})",
+                        strings.format_bytes(form.download_bytes(&state)),
                     );
                     footer_leading = Some(
                         div()

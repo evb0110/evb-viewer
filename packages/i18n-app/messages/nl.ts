@@ -1536,7 +1536,7 @@ export default {
         },
         preparing: 'OCR voorbereiden...',
         modelDownload: {
-            progress: '{language} downloaden: {received} / {total} MB ({percent}%)',
+            progress: '{language} downloaden: {received} / {total} ({percent}%)',
             retrying: 'Download van {language} opnieuw proberen (poging {attempt} van {attempts})',
         },
         progressStage: {

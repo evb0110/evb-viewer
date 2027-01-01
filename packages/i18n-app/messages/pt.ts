@@ -1540,7 +1540,7 @@ export default {
         },
         preparing: 'A preparar OCR...',
         modelDownload: {
-            progress: 'A transferir {language}: {received} / {total} MB ({percent}%)',
+            progress: 'A transferir {language}: {received} / {total} ({percent}%)',
             retrying: 'A repetir a transferência de {language} (tentativa {attempt} de {attempts})',
         },
         progressStage: {

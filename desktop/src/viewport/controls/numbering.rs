@@ -257,12 +257,8 @@ fn contiguous_selection(selected: &BTreeSet<usize>) -> Option<(u32, u32)> {
     }
 }
 
-fn format_range((first, last): (u32, u32)) -> String {
-    if first == last {
-        first.to_string()
-    } else {
-        format!("{first}-{last}")
-    }
+fn format_range(span: (u32, u32)) -> String {
+    page_range::format_runs([span], "-", ", ", |n| n.to_string())
 }
 
 struct Numbering {

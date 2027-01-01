@@ -904,7 +904,7 @@ export default {
         },
         preparing: 'Подготовка OCR...',
         modelDownload: {
-            progress: 'Загрузка модели «{language}»: {received} / {total} МБ ({percent} %)',
+            progress: 'Загрузка модели «{language}»: {received} / {total} ({percent} %)',
             retrying: 'Повторная загрузка модели «{language}» (попытка {attempt} из {attempts})',
         },
         progressStage: {

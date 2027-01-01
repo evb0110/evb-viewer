@@ -1544,7 +1544,7 @@ export default {
         },
         preparing: 'OCR wird vorbereitet...',
         modelDownload: {
-            progress: 'Download für {language}: {received} / {total} MB ({percent} %)',
+            progress: 'Download für {language}: {received} / {total} ({percent} %)',
             retrying: 'Download für {language} wird wiederholt (Versuch {attempt} von {attempts})',
         },
         progressStage: {

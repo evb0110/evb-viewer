@@ -18685,7 +18685,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         cx.global::<Settings>()
             .active
             .strings
-            .format_log_bytes(week_written.len() as u64)
+            .format_bytes(week_written.len() as u64)
     });
     assert!(
         week_description.ends_with(&size),
@@ -18809,7 +18809,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
                 },
                 PeriodSummary {
                     period: Period::All,
-                    text: std::sync::Arc::new("x".repeat(20_000_000)),
+                    text: std::sync::Arc::new("x".repeat(20 * 1024 * 1024)),
                     truncated: true,
                     earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
                     written_from: Some(from_ts),
