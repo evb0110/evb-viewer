@@ -2815,7 +2815,6 @@ impl Viewer {
 
         // Compare Presets horizontal segmented strip
         let field_border: Hsla = rgba(palette.field_border).into();
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let mut compare_strip = div()
             .id("optimize-compare-strip")
             .role(Role::Group)
@@ -2895,7 +2894,7 @@ impl Viewer {
                         .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if is_current { primary_fg } else { theme.muted })
+                        .when(!is_current, |el| el.text_color(theme.muted))
                         .child(tag),
                 );
             }
