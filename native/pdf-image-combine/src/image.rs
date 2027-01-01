@@ -2698,53 +2698,25 @@ mod tests {
             ImageCompression::Auto,
             ImageCompression::Jpeg { quality: 85 },
         ] {
-            let specs: Vec<PdfPageSpec<'_>> = vec![
-                PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source: InputSource::Bytes {
-                            file_name: "page1.bmp",
-                            data: &bmp,
-                        },
-                        compression,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
+            let specs: Vec<PdfPageSpec<'_>> = [
+                ("page1.bmp", bmp.as_slice()),
+                ("page2.gif", gif_bytes.as_slice()),
+                ("page3.webp", webp_bytes.as_slice()),
+            ]
+            .into_iter()
+            .map(|(file_name, data)| PageSpec::Image {
+                page_size: None,
+                placement: None,
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes { file_name, data },
+                    compression,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
                 },
-                PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source: InputSource::Bytes {
-                            file_name: "page2.gif",
-                            data: &gif_bytes,
-                        },
-                        compression,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                },
-                PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source: InputSource::Bytes {
-                            file_name: "page3.webp",
-                            data: &webp_bytes,
-                        },
-                        compression,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                },
-            ];
+                frames: FramePolicy::All,
+            })
+            .collect();
 
             let pdf = write_pdf(Vec::new(), specs, &PdfBuildOptions::default(), |_| {}).unwrap();
             let text = String::from_utf8_lossy(&pdf);

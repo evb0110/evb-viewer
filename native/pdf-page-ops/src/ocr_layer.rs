@@ -3679,8 +3679,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         assert!(serde_json::from_str::<OcrTextVisibilityReport>(&with_unknown).is_err());
     }
 
-    fn blank_target_pdf(page_count: usize) -> Vec<u8> {
-        let mut doc = Document::with_version("1.5");
+    fn blank_target_document(
+        page_count: usize,
+        header_version: &str,
+        catalog_version: Option<&str>,
+    ) -> Document {
+        let mut doc = Document::with_version(header_version);
         let pages_id = doc.new_object_id();
         let page_ids: Vec<ObjectId> = (0..page_count)
             .map(|_| {
@@ -3700,8 +3704,17 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 "Count" => page_count as i64,
             },
         );
-        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+        if let Some(version) = catalog_version {
+            catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
+        }
+        let catalog_id = doc.add_object(catalog);
         doc.trailer.set("Root", catalog_id);
+        doc
+    }
+
+    fn blank_target_pdf(page_count: usize) -> Vec<u8> {
+        let mut doc = blank_target_document(page_count, "1.5", None);
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
         bytes
@@ -4193,28 +4206,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     fn blank_target_pdf_classic_xref(page_count: usize) -> Vec<u8> {
-        let mut doc = Document::with_version("1.5");
-        let pages_id = doc.new_object_id();
-        let page_ids: Vec<ObjectId> = (0..page_count)
-            .map(|_| {
-                doc.add_object(dictionary! {
-                    "Type" => "Page",
-                    "Parent" => pages_id,
-                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-                    "Resources" => dictionary! {},
-                })
-            })
-            .collect();
-        doc.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => page_ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
-                "Count" => page_count as i64,
-            },
-        );
-        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", catalog_id);
+        let mut doc = blank_target_document(page_count, "1.5", None);
         doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
@@ -4222,28 +4214,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     fn blank_target_pdf_xref_stream(page_count: usize) -> Vec<u8> {
-        let mut doc = Document::with_version("1.5");
-        let pages_id = doc.new_object_id();
-        let page_ids: Vec<ObjectId> = (0..page_count)
-            .map(|_| {
-                doc.add_object(dictionary! {
-                    "Type" => "Page",
-                    "Parent" => pages_id,
-                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-                    "Resources" => dictionary! {},
-                })
-            })
-            .collect();
-        doc.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => page_ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
-                "Count" => page_count as i64,
-            },
-        );
-        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", catalog_id);
+        let mut doc = blank_target_document(page_count, "1.5", None);
         doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
         let mut bytes = Vec::new();
         doc.save_modern(&mut bytes).unwrap();
@@ -5718,32 +5689,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         header_version: &str,
         catalog_version: Option<&str>,
     ) -> Vec<u8> {
-        let mut doc = Document::with_version(header_version);
-        let pages_id = doc.new_object_id();
-        let page_ids: Vec<ObjectId> = (0..page_count)
-            .map(|_| {
-                doc.add_object(dictionary! {
-                    "Type" => "Page",
-                    "Parent" => pages_id,
-                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-                    "Resources" => dictionary! {},
-                })
-            })
-            .collect();
-        doc.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => page_ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
-                "Count" => page_count as i64,
-            },
-        );
-        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
-        if let Some(version) = catalog_version {
-            catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
-        }
-        let catalog_id = doc.add_object(catalog);
-        doc.trailer.set("Root", catalog_id);
+        let mut doc = blank_target_document(page_count, header_version, catalog_version);
         // Classic xref tables keep pre-1.5 headers intact under lopdf 0.47, which
         // otherwise promotes CrossReferenceStream outputs to %PDF-1.5 on save.
         doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
