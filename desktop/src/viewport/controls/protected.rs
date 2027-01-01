@@ -1074,7 +1074,6 @@ impl Viewer {
                             .mt(pad(tokens::SPACE_SM))
                             .child(
                                 ui::text_field(&password.field, "password-input", "", cx)
-                                    .disabled(password.checking)
                                     .invalid(too_long),
                             ),
                     )
@@ -1096,7 +1095,11 @@ impl Viewer {
             .body_scroll(&password.scroll)
             .child(body)
             .button(ui::DialogButton::ghost(cancel, press(CANCEL)))
-            .button(ui::DialogButton::primary(open, press(OPEN)).disabled(password.checking))
+            .button(ui::DialogButton::with(
+                ui::ButtonLook::Primary,
+                open,
+                ui::Press::task(!password.checking, press(OPEN)),
+            ))
             .into_any_element()
     }
 

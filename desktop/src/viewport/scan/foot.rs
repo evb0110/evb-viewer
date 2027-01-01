@@ -6,7 +6,7 @@
 //! The primary button keeps its exact width and slot across idle, checking, and running
 //! so nothing shifts when cleanup starts or ends.
 use super::{super::Viewer, text};
-use crate::ui::{Button, ButtonLook};
+use crate::ui::{Button, ButtonLook, Press};
 use crate::{
     jobs::eta,
     ocr::session::fill,
@@ -1583,12 +1583,14 @@ impl Viewer {
                 } else {
                     copy_hint.to_owned()
                 })
-                .disabled(!ready)
-                .on_click(cx.listener(move |viewer, event, window, cx| {
-                    if viewer.scan_start_displayed_run(&displayed, cx) {
-                        viewer.scan_action_pressed(event, window, cx);
-                    }
-                }))
+                .press(Press::when(
+                    ready,
+                    cx.listener(move |viewer, event, window, cx| {
+                        if viewer.scan_start_displayed_run(&displayed, cx) {
+                            viewer.scan_action_pressed(event, window, cx);
+                        }
+                    }),
+                ))
         }
         .wide();
 
