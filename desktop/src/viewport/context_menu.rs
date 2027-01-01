@@ -800,8 +800,7 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Outline (bookmarks) context menu: opens directly on right-click, `⋯`, or menu key
-    /// whenever the document's bookmarks can be edited.
+    /// Outline (bookmarks) context menu: opens directly on right-click, `⋯`, or menu key.
     pub(super) fn bookmark_context_menu(
         &mut self,
         path: Vec<usize>,
@@ -832,19 +831,12 @@ impl Viewer {
         );
     }
 
-    /// The rows of the menu of the bookmark at `path`, or `None` on DjVu.
+    /// The rows of the menu of the bookmark at `path`.
     pub(super) fn bookmark_menu_entries(
         &mut self,
         path: &[usize],
         cx: &gpui::App,
     ) -> Option<Vec<ui::MenuEntry<Choice>>> {
-        if self
-            .document
-            .as_ref()
-            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)))
-        {
-            return None;
-        }
         let state = self.bookmark_menu_state(path)?;
         let (bold, italic, color) = (state.bold, state.italic, state.color);
         let locked = !state.editable;
