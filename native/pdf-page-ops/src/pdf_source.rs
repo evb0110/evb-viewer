@@ -1,5 +1,6 @@
 //! EVB-specific append-base and mutation loading extensions on top of
 //! `evb_pdf_reader::pdf_source`.
+use crate::annotation_parse::{for_each_tolerant_page, TolerantPageSlot};
 use crate::annotations::{get_page_annots, mutation_page_number};
 use crate::incremental_document::IncrementalDocument;
 #[cfg(test)]
@@ -256,6 +257,39 @@ fn load_annotation_object<S: ByteSource + ?Sized>(
     }
 }
 
+/// Loads what the paper clips on pages and the links to embedded files name.
+fn load_page_files<S: ByteSource + ?Sized>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
+    let _ = target.load_page_tree_all(false);
+    let mut open = Vec::new();
+    let pages = &target.document;
+    let _ = for_each_tolerant_page(pages, |_, slot| {
+        if let TolerantPageSlot::Readable(id) = slot {
+            open.extend(pages.get_dictionary(id)?.get(b"Annots").ok().cloned());
+        }
+        Ok(())
+    });
+    let (mut seen, mut files) = (HashSet::new(), Vec::new());
+    while let Some(object) = open.pop() {
+        match object {
+            Object::Array(items) => open.extend(items),
+            Object::Reference(id) => {
+                if seen.insert(id) && load_annotation_object(target, id)? {
+                    open.extend(target.document.objects.get(&id).cloned());
+                }
+            }
+            Object::Dictionary(dict) => {
+                let link = dict.get(b"S").and_then(Object::as_name) == Ok(b"GoToE");
+                if let Ok(file) = dict.get(if link { b"T" } else { b"FS".as_slice() }) {
+                    collect_object_references(file, &mut files);
+                }
+                open.extend(dict.get(b"A").ok().cloned());
+            }
+            _ => {}
+        }
+    }
+    failed_annotation_objects(target, files).map(drop)
+}
+
 /// Walk shared objects once. A failed child taints *all* paths to that
 /// child, including cycles and objects reached through the form first.
 fn failed_annotation_objects<S: ByteSource + ?Sized>(
@@ -319,6 +353,8 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 }
             }
             failed_annotation_objects(&mut target, pending)?;
+            // Damaged pages cost the document's own files nothing.
+            let _ = load_page_files(&mut target);
             target.into_parts()
         };
         Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))

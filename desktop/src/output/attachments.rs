@@ -20,6 +20,8 @@ pub struct Attachment {
     pub name: String,
     /// As the document states it.
     pub size: Option<u64>,
+    /// The annotations on pages that open it: paper clips and links.
+    pub links: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]

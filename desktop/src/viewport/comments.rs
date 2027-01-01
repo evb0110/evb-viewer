@@ -1747,7 +1747,7 @@ impl Viewer {
                 "sidebar.search",
                 "ph:magnifying-glass",
             ))
-            .children(self.has_attachments().then(|| {
+            .children(self.has_attachments(cx).then(|| {
                 tab(
                     "sidebar-attachments",
                     Panel::Attachments,
@@ -2581,6 +2581,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                 });
                 for action in ["annotation.list", "annotation.list_notes"] {
@@ -2614,6 +2615,7 @@ mod tests {
                         scanned_page_count: 2280,
                         total_records: 10001,
                         unreadable_pages: Vec::new(),
+                        paper_clips: false,
                     });
                     cx.notify();
                 });

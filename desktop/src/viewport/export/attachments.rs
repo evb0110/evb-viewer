@@ -14,9 +14,14 @@ const MAX_ENDING: usize = 16;
 pub(in crate::viewport) type Listed = ui::kept::Kept<(u64, Arc<str>), Attachments>;
 
 impl Viewer {
-    pub(in crate::viewport) fn has_attachments(&self) -> bool {
+    /// The catalog names them, or a page has a paper clip.
+    pub(in crate::viewport) fn has_attachments(&self, cx: &App) -> bool {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         extras.is_some_and(|(files, _)| files)
+            || self.shared().is_some_and(|doc| {
+                let read = doc.read(cx).inventory();
+                read.is_some_and(|read| read.paper_clips)
+            })
     }
 
     fn savable_attachments(&self) -> Option<&Attachments> {
@@ -64,9 +69,9 @@ impl Viewer {
         );
     }
 
-    /// Makes the names of attached files in the page text links, once the list is here.
+    /// Makes paper clips, and links to and names of attached files, save them once the list is here.
     pub(in crate::viewport) fn link_attachments(&mut self, cx: &mut Context<Self>) {
-        if !self.has_attachments() {
+        if !self.has_attachments(cx) {
             return;
         }
         self.sidebar_mut(cx);
@@ -81,8 +86,7 @@ impl Viewer {
             && let Some(doc) = &mut self.document
             && *list.0 == (doc.id, doc.revision.clone())
         {
-            let names = list.1.files.iter().map(|file| file.name.as_str());
-            doc.text.link_files(names);
+            doc.text.link_files(&list.1.files);
         }
     }
 

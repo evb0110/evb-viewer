@@ -3259,7 +3259,7 @@ impl Viewer {
         }
         // Keep `self.page` current before the lists read it, in fullscreen too, where no toolbar runs.
         self.fit_before_toolbar(window, cx);
-        let has_attachments = self.has_attachments();
+        let has_attachments = self.has_attachments(cx);
         let sidebar = self.sidebar_mut(cx);
         if !has_attachments && sidebar.panel == Panel::Attachments {
             sidebar.panel = Panel::Pages;
