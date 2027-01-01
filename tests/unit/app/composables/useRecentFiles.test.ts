@@ -17,7 +17,6 @@ const browserRecentFilesRemoveIfMissing = vi.fn<(path: string) => Promise<boolea
 const toastAdd = vi.fn();
 const browserStorage = new Map<string, string>();
 const browserPlatformApi = createPlatformApiFixture({
-    backend: 'browser',
     overrides: {
         documentRecentFiles: {
             recentFiles: {

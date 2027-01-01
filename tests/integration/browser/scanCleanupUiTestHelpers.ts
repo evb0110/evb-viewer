@@ -58,56 +58,59 @@ export async function installProbe(page: Page) {
                 true,
             );
         }
-        const post = Worker.prototype.postMessage;
         const basePreviewPages = new WeakMap<Worker, number>();
-        Worker.prototype.postMessage = function (message, transfer) {
-            const job = (
-                message as {
-                    job?: {
-                        kind?: string;
-                        options?: { preview?: number; review?: { detail?: unknown } };
-                    };
-                } | null
-            )?.job;
-            if (job?.kind === 'scan-detect') {
-                probe.detectionStarts += 1;
-            }
-            if (job?.kind === 'scan-convert' && typeof job.options?.preview === 'number' && job.options.review?.detail === undefined) {
-                basePreviewPages.set(this, job.options.preview);
-            }
-            return transfer === undefined ? Reflect.apply(post, this, [message]) : Reflect.apply(post, this, [message, transfer]);
-        };
-        const onmessageDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
-        if (onmessageDescriptor?.set) {
-            Object.defineProperty(Worker.prototype, 'onmessage', {
-                configurable: true,
-                enumerable: onmessageDescriptor.enumerable ?? true,
-                get() {
-                    return onmessageDescriptor.get?.call(this);
-                },
-                set(listener: ((this: Worker, event: MessageEvent) => unknown) | null) {
-                    if (typeof listener !== 'function') {
-                        onmessageDescriptor.set!.call(this, listener);
+        const replayed = new WeakSet<Event>();
+        const BaseWorker = window.Worker;
+        // Intercept worker replies through the first message listener so holding
+        // works whether the page consumes them via onmessage or addEventListener.
+        class ProbedWorker extends BaseWorker {
+            constructor(...args: ConstructorParameters<typeof Worker>) {
+                super(...args);
+                this.addEventListener('message', (event) => {
+                    if (replayed.has(event)) {
                         return;
                     }
-                    onmessageDescriptor.set!.call(this, function (this: Worker, event: MessageEvent) {
-                        const deliver = () => listener.call(this, event);
-                        const reply = event.data as { type?: string } | null;
-                        if (
-                            probe.holdNextBasePreviewPage !== null &&
-                            reply?.type === 'result' &&
-                            basePreviewPages.get(this) === probe.holdNextBasePreviewPage
-                        ) {
-                            // Hold a real base preview result from the document engine worker.
-                            probe.holdNextBasePreviewPage = null;
-                            probe.heldBasePreview = deliver;
-                        } else {
-                            deliver();
-                        }
-                    });
-                },
-            });
+                    const reply = event.data as { type?: string } | null;
+                    if (
+                        probe.holdNextBasePreviewPage !== null &&
+                        reply?.type === 'result' &&
+                        basePreviewPages.get(this) === probe.holdNextBasePreviewPage
+                    ) {
+                        event.stopImmediatePropagation();
+                        // Hold a real base preview result from the document engine worker.
+                        probe.holdNextBasePreviewPage = null;
+                        probe.heldBasePreview = () => {
+                            const copy = new MessageEvent('message', { data: event.data, ports: [...event.ports] });
+                            replayed.add(copy);
+                            this.dispatchEvent(copy);
+                        };
+                    }
+                });
+            }
+
+            override postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
+                const job = (
+                    message as {
+                        job?: {
+                            kind?: string;
+                            options?: { preview?: number; review?: { detail?: unknown } };
+                        };
+                    } | null
+                )?.job;
+                if (job?.kind === 'scan-detect') {
+                    probe.detectionStarts += 1;
+                }
+                if (job?.kind === 'scan-convert' && typeof job.options?.preview === 'number' && job.options.review?.detail === undefined) {
+                    basePreviewPages.set(this, job.options.preview);
+                }
+                if (transfer === undefined) {
+                    super.postMessage(message);
+                } else {
+                    super.postMessage(message, transfer as StructuredSerializeOptions);
+                }
+            }
         }
+        Reflect.set(window, 'Worker', ProbedWorker);
     });
 }
 

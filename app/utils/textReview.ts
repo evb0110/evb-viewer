@@ -7,7 +7,8 @@ import type {
 } from '@contracts/documentTextCatalog';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import { resolveDocxParagraphDirection, type TDocxTextPage } from '@app/utils/docxStreaming';
+import { resolveDocxParagraphDirection } from '@app/utils/docxParagraphDirection';
+import type { TDocxTextPage } from '@app/utils/docxStreaming';
 
 export type TReviewDirection = 'auto' | TDocumentTextDirection;
 export interface IReviewParagraph {

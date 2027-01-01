@@ -33,7 +33,7 @@ async function sample(dir, mixed, phone = false) {
     await writeFile(fixture, await pdf.save());
     return fixture;
 }
-async function layout({ page, dir, phone, button, act, open, shot, target, step, swipe }, mixed) {
+async function layout({ page, dir, phone, t, button, act, open, shot, target, step, swipe }, mixed) {
     await open(await sample(dir, mixed, phone));
     const rects = () =>
         page.locator('.page_container[data-page]:visible').evaluateAll((els) =>
@@ -48,15 +48,15 @@ async function layout({ page, dir, phone, button, act, open, shot, target, step,
         await page.waitForTimeout(520);
     }
     const before = await rects();
-    const zoom = phone ? button('More tools') : page.locator('.zoom-controls-display:visible').first();
-    const label = mixed ? 'Equalize page widths' : 'Facing (First Page Single)';
+    const zoom = phone ? button(t('toolbar.moreTools')) : page.locator('.zoom-controls-display:visible').first();
+    const label = t(mixed ? 'zoom.equalizePageWidths' : 'zoom.facingWithFirstSingle');
     const control = phone ? page.getByRole(mixed ? 'menuitemcheckbox' : 'menuitemradio', { name: label, exact: true }) : button(label);
     const menu = async () => {
         await target(zoom, 2.8, phone ? [242, 0, 148, 56] : [566, 0, 265, 76]);
         await act(zoom);
         await shot(1.3);
         if (phone) {
-            const view = page.getByRole('menuitem', { name: 'View', exact: true });
+            const view = page.getByRole('menuitem', { name: t('menu.view'), exact: true });
             await view.waitFor();
             for (let i = 0; (await bounds(view))[1] > 788; i++) {
                 assert(i < 4);
@@ -118,14 +118,14 @@ async function layout({ page, dir, phone, button, act, open, shot, target, step,
         await shot(2);
     }
 }
-async function split({ page, dir, open, shot, target, step, wheel }) {
+async function split({ page, dir, t, open, shot, target, step, wheel }) {
     await open(await sample(dir, false));
     step('split-right');
     await shot(1.8);
     const tab = page.locator('.tab-label').first();
     await target(tab, 2.1, [0, 0, 265, 110]);
     await tab.click({ button: 'right' });
-    const item = page.getByRole('menuitem', { name: 'Split Right', exact: true });
+    const item = page.getByRole('menuitem', { name: t('menu.splitEditorRight'), exact: true });
     await target(item, 3.2);
     await item.click();
     const offsets = () =>
@@ -171,11 +171,11 @@ async function type(ctx, field, word, area) {
     await page.keyboard.press('Enter');
 }
 async function search(ctx) {
-    const { page, dir, button, open, shot, target, step } = ctx;
+    const { page, dir, t, button, open, shot, target, step } = ctx;
     await open(await sample(dir, false));
     step('search');
     await shot(1.5);
-    await sidebarTab(ctx, 'Search');
+    await sidebarTab(ctx, t('sidebar.search'));
     step('query');
     const input = page.getByRole('textbox').first();
     await target(input, 1.6, [0, 89, 272, 132]);
@@ -186,11 +186,12 @@ async function search(ctx) {
     assert.equal(await matches(), 6);
     await shot(2.2, { detail: [0, 211, 272, 127] }, 560);
     step('whole-word');
-    const whole = button('Whole word');
+    const whole = button(t('search.wholeWord'));
     await target(whole, 2.9, [0, 127, 272, 128]);
     await whole.click();
-    await target(button('Search'), 2.5, [0, 127, 272, 128]);
-    await button('Search').click();
+    const runSearch = button(t('search.runSearch'));
+    await target(runSearch, 2.5, [0, 127, 272, 128]);
+    await runSearch.click();
     await button('Match 1 01 BAYVIEW').waitFor({ state: 'hidden' });
     await shot(2.3, { detail: [0, 211, 272, 127] }, 660);
     assert.equal(await matches(), 3);
@@ -214,18 +215,18 @@ async function jump(ctx, n) {
     assert((await current.innerText()).startsWith(String(n)));
 }
 async function bookmarks(ctx) {
-    const { page, dir, button, open, shot, target, step } = ctx;
+    const { page, dir, t, button, open, shot, target, step } = ctx;
     await open(await sample(dir, false));
     step('choose-page');
     await shot(1.7);
     await jump(ctx, 2);
     step('bookmarks');
-    await sidebarTab(ctx, 'Bookmarks');
+    await sidebarTab(ctx, t('sidebar.bookmarks'));
     step('add-bookmark');
-    const edit = button('Enter bookmark edit mode');
+    const edit = button(t('bookmarks.enterEditMode'));
     await target(edit, 2.2, [0, 87, 272, 129]);
     await edit.click();
-    const add = button('Add top-level bookmark');
+    const add = button(t('bookmarks.addTopLevel'));
     await target(add, 2.2, [0, 87, 272, 129]);
     await add.click();
     const input = page.getByRole('textbox').first();
@@ -234,12 +235,13 @@ async function bookmarks(ctx) {
     await type(ctx, input, 'Lagoon', [0, 113, 272, 125]);
     await shot(1, { detail: [0, 113, 272, 125] });
     step('save');
-    const leave = button('Exit bookmark edit mode');
+    const leave = button(t('bookmarks.exitEditMode'));
     await target(leave, 2.2, [0, 96, 272, 134]);
     await leave.click();
-    await target(button('Save'), 2.5, [0, 0, 268, 102]);
+    const saveButton = button(t('toolbar.save'));
+    await target(saveButton, 2.5, [0, 0, 268, 102]);
     const event = page.waitForEvent('download');
-    await button('Save').click();
+    await saveButton.click();
     const download = await event;
     const result = dir + '/saved/' + download.suggestedFilename();
     await download.saveAs(result);
@@ -250,13 +252,13 @@ async function bookmarks(ctx) {
     console.log('Saved', result, 'Lagoon 2');
     await shot(1.5, {}, 680);
     step('reopen');
-    const close = button('Close Tab');
+    const close = button(t('tabs.closeTab'));
     await target(close, 1.8, [0, 0, 268, 104]);
     await close.click();
-    await target(button('Open File'), 2.2);
+    await target(button(t('toolbar.openPdf')), 2.2);
     await open(result);
     await shot(1.3);
-    await sidebarTab(ctx, 'Bookmarks');
+    await sidebarTab(ctx, t('sidebar.bookmarks'));
     step('jump');
     const lagoon = button('Lagoon');
     await target(lagoon, 2.6, [0, 112, 272, 134]);
@@ -267,17 +269,17 @@ async function bookmarks(ctx) {
     console.log('Reopened', number);
 }
 async function resume(ctx) {
-    const { page, dir, button, open, shot, target, step, detail } = ctx;
-    const dismiss = page.getByRole('button', { name: /^Dismiss install/i });
+    const { page, dir, t, button, open, shot, target, step, detail } = ctx;
+    const dismiss = button(t('webApp.dismissInstallDesktop'));
     if (await dismiss.isVisible()) {
         await dismiss.click();
     }
     step('settings');
     await shot(1.8);
-    const settings = page.locator('.rail-item', { hasText: 'Settings' });
+    const settings = page.locator('.rail-item', { hasText: t('toolbar.settings') });
     await target(settings, 2.3, detail(await bounds(settings), 268, 80));
     await settings.click();
-    const remember = page.getByRole('switch', { name: 'Reopen documents where I left off' });
+    const remember = page.getByRole('switch', { name: t('settings.rememberDocumentView') });
     await remember.waitFor();
     console.log('Setting position', await bounds(remember));
     await shot(1.6);
@@ -289,15 +291,15 @@ async function resume(ctx) {
     await shot(1.6, { detail: area });
     assert.equal(await remember.getAttribute('aria-checked'), 'true');
     step('open');
-    const recent = page.locator('.rail-item', { hasText: 'Recent Files' });
+    const recent = page.locator('.rail-item', { hasText: t('emptyState.recentFiles') });
     await target(recent, 2.5, detail(await bounds(recent), 268, 80));
     await recent.click();
-    await target(button('Open File'), 2.5);
+    await target(button(t('toolbar.openPdf')), 2.5);
     await open(await sample(dir, false));
     await shot(1.6);
     step('jump');
     await jump(ctx, 4);
-    const close = button('Close Tab');
+    const close = button(t('tabs.closeTab'));
     await target(close, 2.2, [0, 0, 268, 108]);
     await close.click();
     const file = page.locator('[data-recent-open-actionable="true"] .recent-open').filter({ hasText: 'Coast.pdf' });

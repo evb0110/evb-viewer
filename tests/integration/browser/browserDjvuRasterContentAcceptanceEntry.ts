@@ -4,6 +4,7 @@ import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { runBrowserDjvuConversion, withBrowserDjvuWorker } from '@app/platform/browser-api/browserDjvuConversion';
 import { requireJobId } from '@contracts/shared';
+import { stageDjvuFixture } from './acceptanceHelpers';
 
 function countInkPixels(pixels: Uint8ClampedArray) {
     let count = 0;
@@ -59,17 +60,7 @@ async function readSavedScanPixels(bytes: Uint8Array) {
 }
 
 async function installBrowserDjvuRasterContentAcceptance() {
-    const response = await fetch('/fixtures/bitonal-faint-pencil.djvu');
-    if (!response.ok) {
-        throw new Error(`DjVu fixture failed to load: ${response.status}`);
-    }
-    const fixture = new Uint8Array(await response.arrayBuffer());
-    const source = await browserDocumentStore.createStoredDocument('scan.djvu', fixture, {
-        kind: 'source',
-        retention: 'transient',
-        mimeType: 'image/vnd.djvu',
-        saveKind: 'generic',
-    });
+    const source = await stageDjvuFixture('/fixtures/bitonal-faint-pencil.djvu', 'scan.djvu');
     const output = await browserDocumentStore.createStoredDocument('scan.pdf', new Uint8Array(), {
         kind: 'working',
         retention: 'transient',

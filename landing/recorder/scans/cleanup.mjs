@@ -1,17 +1,16 @@
-import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { launchChrome } from '../guides/browser.mjs';
 import { button, fixture, hash, label, openScan, session, verifyEnds } from './session.mjs';
 
 async function take(browser, mode, locale) {
-    const t = (en, ru) => (locale === 'ru' ? ru : en);
     const dir = '.devkit/scans-v2/clean-scans/' + mode + '-' + locale;
     const inputHash = await hash(fixture);
-    const { p, action, viewport } = await openScan(browser, mode, locale);
+    const { p, action, viewport, t } = await openScan(browser, mode, locale);
     const snap = await session(p, dir);
-    const tool = t('Scan cleanup', 'Очистка скана');
+    const tool = t('scanCleanup.button');
     let copy;
     try {
         if (mode === 'wide') {
@@ -30,11 +29,11 @@ async function take(browser, mode, locale) {
                 'landing/public/films/clean-scans/v2-wide' + (locale === 'ru' ? '-ru' : '') + '.webp',
             ]);
             await direct.click();
-            await button(p, t('Clean up', 'Очистить')).waitFor();
+            await button(p, t('scanCleanup.cleanUp')).waitFor();
             await snap('wide-preview');
             return;
         }
-        const more = button(p, t('More tools', 'Ещё'));
+        const more = button(p, t('toolbar.moreTools'));
         await snap('reader', more);
         await action(more);
         await p.waitForTimeout(480);
@@ -44,11 +43,11 @@ async function take(browser, mode, locale) {
         assert(row.y > 50 && row.y + row.height < viewport.height - 20, 'cleanup not in menu viewport');
         await snap('tool', command);
         await action(command);
-        const count = label(p, t('4 source pages → 4 output pages', '4 исходных страниц → 4 страниц результата'));
+        const count = label(p, t('scanCleanup.estimateExact', { input: 4, output: 4 }));
         await count.waitFor({ state: mode === 'phone' ? 'attached' : 'visible', timeout: 60000 });
         await p.waitForTimeout(2100);
-        const original = label(p, t('Original', 'Оригинал'));
-        const cleaned = label(p, t('Cleaned', 'Результат'));
+        const original = label(p, t('scanCleanup.preview.original'));
+        const cleaned = label(p, t('scanCleanup.preview.cleaned'));
         await snap('preview', original);
         await action(original);
         await p.waitForTimeout(750);
@@ -56,13 +55,13 @@ async function take(browser, mode, locale) {
         await action(cleaned);
         await p.waitForTimeout(800);
         if (mode === 'phone') {
-            const controls = button(p, t('Controls', 'Управление'));
+            const controls = button(p, t('mobile.cleanupControls'));
             await snap('edges', controls);
             await action(controls);
             await count.waitFor();
             await p.waitForTimeout(460);
             await snap('count', count);
-            const back = button(p, t('Back', 'Назад'));
+            const back = button(p, t('common.back'));
             await snap('back', back);
             await action(back);
             await controls.waitFor();
@@ -70,12 +69,12 @@ async function take(browser, mode, locale) {
         } else {
             await snap('edges', count);
         }
-        const clean = button(p, t('Clean up', 'Очистить'));
+        const clean = button(p, t('scanCleanup.cleanUp'));
         await snap('run', clean);
         await action(clean);
         await p.waitForTimeout(180);
         await snap('processing');
-        const save = button(p, t('Save as…', 'Сохранить как…'));
+        const save = button(p, t('scanCleanup.saveAs'));
         await save.waitFor({ timeout: 90000 });
         await p.waitForTimeout(620);
         await snap('done', save);
@@ -111,7 +110,7 @@ async function take(browser, mode, locale) {
     );
 }
 
-const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', executablePath: process.env.CHROME_EXECUTABLE });
+const browser = await launchChrome();
 try {
     for (const id of process.argv.slice(2)) {
         const [mode, locale] = id.split('-');

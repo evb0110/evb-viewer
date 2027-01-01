@@ -54,6 +54,24 @@ class FakeIdbRequest<T> extends EventTarget implements IDBRequest<T> {
     public transaction: IDBTransaction | null = null;
     public onsuccess: IDBRequest<T>['onsuccess'] = null;
     public onerror: IDBRequest<T>['onerror'] = null;
+
+    public complete(result: T) {
+        this.result = result;
+        this.readyState = 'done';
+        this.onsuccess?.(new Event('success'));
+    }
+
+    public fail(error: DOMException) {
+        this.error = error;
+        this.readyState = 'done';
+        this.onerror?.(new Event('error'));
+    }
+}
+
+function scheduleIdbRequest<T>(compute: () => T) {
+    const request = new FakeIdbRequest<T>();
+    queueMicrotask(() => request.complete(compute()));
+    return request;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -176,18 +194,14 @@ class FakeIndex implements IDBIndex {
     }
 
     public getAllKeys(value?: IDBValidKey | IDBKeyRange | null, _count?: number) {
-        const request = new FakeIdbRequest<IDBValidKey[]>();
-        queueMicrotask(() => {
-            request.result = Array.from(this.state.records.entries())
+        return scheduleIdbRequest<IDBValidKey[]>(() =>
+            Array.from(this.state.records.entries())
                 .filter(
                     ([, record]) =>
                         isRecord(record) && (value === undefined || value === null || String(record[this.keyPath]) === String(value)),
                 )
-                .map(([key]) => key);
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+                .map(([key]) => key),
+        );
     }
 
     public openCursor(_query?: IDBValidKey | IDBKeyRange | null, direction?: IDBCursorDirection) {
@@ -205,28 +219,27 @@ class FakeIndex implements IDBIndex {
             queueMicrotask(() => {
                 const entry = entries[cursorIndex];
                 if (!entry) {
-                    request.result = null;
-                    request.onsuccess?.(new Event('success'));
+                    request.complete(null);
                     return;
                 }
                 const [key, value] = entry;
-                request.result = new FakeCursorWithValue(
-                    key,
-                    value,
-                    direction ?? 'next',
-                    request,
-                    this,
-                    () => {
-                        cursorIndex += 1;
-                        advance();
-                    },
-                    () => {
-                        this.state.records.delete(key);
-                        return new FakeIdbRequest<undefined>();
-                    },
+                request.complete(
+                    new FakeCursorWithValue(
+                        key,
+                        value,
+                        direction ?? 'next',
+                        request,
+                        this,
+                        () => {
+                            cursorIndex += 1;
+                            advance();
+                        },
+                        () => {
+                            this.state.records.delete(key);
+                            return new FakeIdbRequest<undefined>();
+                        },
+                    ),
                 );
-                request.readyState = 'done';
-                request.onsuccess?.(new Event('success'));
             });
         advance();
         return request;
@@ -301,88 +314,47 @@ class FakeObjectStore implements IDBObjectStore {
         queueMicrotask(() => {
             const recordKey = key ?? (isRecord(record) ? record[this.state.keyPath] : undefined);
             if (!isIdbValidKey(recordKey)) {
-                request.error = new DOMException('Fake IndexedDB record key is missing');
-                request.onerror?.(new Event('error'));
+                request.fail(new DOMException('Fake IndexedDB record key is missing'));
                 return;
             }
             this.state.records.set(String(recordKey), record);
-            request.result = recordKey;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
+            request.complete(recordKey);
         });
         return request;
     }
 
     public get(ref: IDBValidKey) {
-        const request = new FakeIdbRequest<unknown>();
-        queueMicrotask(() => {
-            request.result = this.state.records.get(String(ref));
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<unknown>(() => this.state.records.get(String(ref)));
     }
 
     public delete(ref: IDBValidKey) {
-        const request = new FakeIdbRequest<undefined>();
-        queueMicrotask(() => {
+        return scheduleIdbRequest<undefined>(() => {
             this.state.records.delete(String(ref));
-            request.result = undefined;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
+            return undefined;
         });
-        return request;
     }
 
     public clear() {
-        const request = new FakeIdbRequest<undefined>();
-        queueMicrotask(() => {
+        return scheduleIdbRequest<undefined>(() => {
             this.state.records.clear();
-            request.result = undefined;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
+            return undefined;
         });
-        return request;
     }
 
     public count(_query?: IDBValidKey | IDBKeyRange) {
-        const request = new FakeIdbRequest<number>();
-        queueMicrotask(() => {
-            request.result = this.state.records.size;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest(() => this.state.records.size);
     }
 
     public getAll(_queryOrOptions?: IDBValidKey | IDBKeyRange | null, _count?: number) {
-        const request = new FakeIdbRequest<unknown[]>();
-        queueMicrotask(() => {
-            request.result = Array.from(this.state.records.values());
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<unknown[]>(() => Array.from(this.state.records.values()));
     }
 
     public getAllKeys(_queryOrOptions?: IDBValidKey | IDBKeyRange | null, _count?: number) {
-        const request = new FakeIdbRequest<IDBValidKey[]>();
-        queueMicrotask(() => {
-            request.result = Array.from(this.state.records.keys());
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<IDBValidKey[]>(() => Array.from(this.state.records.keys()));
     }
 
     public getKey(ref: IDBValidKey) {
-        const request = new FakeIdbRequest<IDBValidKey | undefined>();
-        queueMicrotask(() => {
-            request.result = this.state.records.has(String(ref)) ? ref : undefined;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<IDBValidKey | undefined>(() => (this.state.records.has(String(ref)) ? ref : undefined));
     }
 
     public deleteIndex(name: string) {
@@ -390,23 +362,11 @@ class FakeObjectStore implements IDBObjectStore {
     }
 
     public openCursor(_query?: IDBValidKey | IDBKeyRange | null, _direction?: IDBCursorDirection) {
-        const request = new FakeIdbRequest<IDBCursorWithValue | null>();
-        queueMicrotask(() => {
-            request.result = null;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<IDBCursorWithValue | null>(() => null);
     }
 
     public openKeyCursor(_query?: IDBValidKey | IDBKeyRange | null, _direction?: IDBCursorDirection) {
-        const request = new FakeIdbRequest<IDBCursor | null>();
-        queueMicrotask(() => {
-            request.result = null;
-            request.readyState = 'done';
-            request.onsuccess?.(new Event('success'));
-        });
-        return request;
+        return scheduleIdbRequest<IDBCursor | null>(() => null);
     }
 }
 
@@ -555,7 +515,13 @@ interface IFakeLock {
     mode: LockMode;
 }
 
-export class FakeLockManager {
+export interface IFakeLockManagerHooks {
+    onRequest?: (name: string, options: LockOptions) => Promise<void> | void;
+    onAfterDecision?: (name: string, granted: boolean) => Promise<void> | void;
+    onQuery?: () => Promise<void> | void;
+}
+
+export class FakeLockManager implements LockManager {
     private readonly held = new Map<string, Set<IFakeLock>>();
     private readonly waiting = new Map<
         string,
@@ -564,6 +530,19 @@ export class FakeLockManager {
             grant: () => void;
         }>
     >();
+    private hooks: IFakeLockManagerHooks;
+
+    public constructor(hooks: IFakeLockManagerHooks = {}) {
+        this.hooks = hooks;
+    }
+
+    public setHooks(hooks: IFakeLockManagerHooks) {
+        this.hooks = hooks;
+    }
+
+    public heldNames(): Set<string> {
+        return new Set(this.held.keys());
+    }
 
     public holdElsewhere(name: string, mode: LockMode = 'exclusive') {
         this.add({
@@ -579,26 +558,44 @@ export class FakeLockManager {
         }
     }
 
-    // Required by the LockManager-shaped object consumed structurally by the browser lease store.
+    public acquireExternal(name: string): Promise<(() => void) | null> {
+        return new Promise((resolve) => {
+            let release: () => void = () => {};
+            const heldPromise = new Promise<void>((resolveHeld) => {
+                release = resolveHeld;
+            });
+            void this.request(name, { ifAvailable: true }, (lock) => {
+                resolve(lock ? release : null);
+                return lock ? heldPromise : undefined;
+            });
+        });
+    }
+
+    public request<T>(name: string, callback: LockGrantedCallback<T>): Promise<T>;
+    public request<T>(name: string, options: LockOptions, callback: LockGrantedCallback<T>): Promise<T>;
     public async request<T>(
         name: string,
-        options: {
-            mode?: LockMode;
-            ifAvailable?: boolean;
-            signal?: AbortSignal;
-        },
-        callback: (lock: IFakeLock | null) => Promise<T>,
+        optionsOrCallback: LockOptions | LockGrantedCallback<T>,
+        maybeCallback?: LockGrantedCallback<T>,
     ): Promise<T> {
+        const options: LockOptions = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
+        const callback: LockGrantedCallback<T> = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!;
         const lock: IFakeLock = {
             name,
             mode: options.mode ?? 'exclusive',
         };
+        const abortReason = () => options.signal?.reason ?? new DOMException('The lock request was aborted.', 'AbortError');
         if (options.signal?.aborted) {
-            throw new DOMException('The lock request was aborted.', 'AbortError');
+            throw abortReason();
         }
-        if (!this.canGrant(lock) || this.waiting.get(name)?.length) {
+        await this.hooks.onRequest?.(name, options);
+        if (options.signal?.aborted) {
+            throw abortReason();
+        }
+        if (!this.canGrant(lock) || (this.waiting.get(name)?.length ?? 0) > 0) {
             if (options.ifAvailable) {
-                return callback(null);
+                await this.hooks.onAfterDecision?.(name, false);
+                return (await callback(null)) as T;
             }
             await new Promise<void>((granted, withdrawn) => {
                 const queue = this.waiting.get(name) ?? [];
@@ -611,8 +608,14 @@ export class FakeLockManager {
                     },
                 };
                 const withdraw = () => {
-                    queue.splice(queue.indexOf(waiter), 1);
-                    withdrawn(new DOMException('The lock request was aborted.', 'AbortError'));
+                    const index = queue.indexOf(waiter);
+                    if (index !== -1) {
+                        queue.splice(index, 1);
+                        if (queue.length === 0) {
+                            this.waiting.delete(name);
+                        }
+                    }
+                    withdrawn(abortReason());
                     this.pump(name);
                 };
                 options.signal?.addEventListener('abort', withdraw, { once: true });
@@ -623,15 +626,18 @@ export class FakeLockManager {
             this.add(lock);
         }
         try {
-            return await callback(lock);
+            return (await callback(lock)) as T;
         } finally {
             this.release(lock);
         }
     }
 
-    // fallow-ignore-next-line unused-class-member
-    public async query() {
-        return { held: Array.from(this.held.values()).flatMap((locks) => [...locks]) };
+    public async query(): Promise<LockManagerSnapshot> {
+        await this.hooks.onQuery?.();
+        return {
+            held: Array.from(this.held.values()).flatMap((locks) => Array.from(locks, ({ name, mode }) => ({ name, mode }))),
+            pending: Array.from(this.waiting.values()).flatMap((queue) => queue.map(({ lock: { name, mode } }) => ({ name, mode }))),
+        };
     }
 
     private canGrant(lock: IFakeLock) {

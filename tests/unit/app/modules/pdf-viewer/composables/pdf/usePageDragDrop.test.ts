@@ -99,7 +99,6 @@ describe('usePageDragDrop', () => {
             });
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: {
                     documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen },
                     documentWorkingCopy: { cleanupFile },
@@ -134,7 +133,6 @@ describe('usePageDragDrop', () => {
             );
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: { documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } },
             }),
         );
@@ -164,7 +162,6 @@ describe('usePageDragDrop', () => {
         });
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: { documentPicker: { registerFilesForOpen } },
             }),
         );

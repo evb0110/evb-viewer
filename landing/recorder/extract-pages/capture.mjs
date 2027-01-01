@@ -6,7 +6,7 @@ import { bounds, center, record } from '../reading/walkthrough.mjs';
 const view = process.argv[2] || 'computer';
 const lang = process.argv[3] || 'en';
 assert(['computer', 'phone'].includes(view) && ['en', 'ru'].includes(lang));
-await record('extract-pages', view, lang, async ({ page, dir, phone, more, sidebar, open, act, step, shot, target, wheel, swipe }) => {
+await record('extract-pages', view, lang, async ({ page, dir, phone, t, more, sidebar, open, act, step, shot, target, wheel, swipe }) => {
     await open(fixture);
     const rail = (n) => page.locator('[data-thumbnail-page="' + n + '"]:visible').first();
     const check = (n) => rail(n).locator('.pdf-thumbnail-selection-toggle');
@@ -83,7 +83,7 @@ await record('extract-pages', view, lang, async ({ page, dir, phone, more, sideb
     step('extract');
     const extract = page
         .locator('.page-selection-bar-actions:visible')
-        .getByRole('button', { name: lang === 'ru' ? 'Извлечь в новый PDF' : 'Extract to New PDF', exact: true });
+        .getByRole('button', { name: t('pageOps.extractPages'), exact: true });
     const focus = await bounds(extract);
     const area = phone ? actions : [0, focus[1] - 15, 274, 83];
     if (!phone) {

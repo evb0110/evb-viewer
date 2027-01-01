@@ -1,8 +1,8 @@
-import { chromium } from 'playwright';
 import { readFile, writeFile } from 'node:fs/promises';
 import { PDFDocument } from 'pdf-lib';
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { bounds, chooseFiles, createAppTranslator, launchChrome, openViewerPage } from '../guides/browser.mjs';
 
 const dir = '.devkit/conversions/';
 const source = await readFile('.devkit/extract-pages/Atlas.pdf');
@@ -12,24 +12,10 @@ await writeFile(broken, damaged);
 const diagnostic = spawnSync('qpdf', ['--check', broken], { encoding: 'utf8' });
 assert.equal(diagnostic.status, 3);
 assert.match(diagnostic.stderr, /xref not found/);
-const browser = await chromium.launch({ channel: 'chromium' });
+const t = await createAppTranslator('en');
+const browser = await launchChrome({ channel: process.env.CHROME_CHANNEL || 'chromium' });
 const commands = process.argv.slice(2);
-const opts = { viewport: { width: 1320, height: 900 }, deviceScaleFactor: 4, colorScheme: 'light', locale: 'en' };
-async function openStart() {
-    const page = await browser.newPage(opts);
-    page.setDefaultTimeout(15000);
-    await page.addInitScript(() => {
-        Reflect.set(window, 'showOpenFilePicker', undefined);
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-    });
-    await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, null, { timeout: 30000 });
-    const close = page.getByRole('button', { name: /^Dismiss install/ });
-    if (await close.isVisible()) {
-        await close.click();
-    }
-    return page;
-}
+const openStart = () => openViewerPage(browser, { viewport: { width: 1320, height: 900 }, locale: 'en', dismissInstall: true });
 async function capture(task, expected) {
     let p = await openStart();
     const path = dir + task + '.pdf';
@@ -42,16 +28,11 @@ async function capture(task, expected) {
         await p.waitForTimeout(550);
         await p.screenshot({ path: dir + task + '-' + key + '.png' });
         if (el) {
-            const { x, y, width, height } = await el.boundingBox();
-            targets[key] = [x, y, width, height].map(Math.round);
+            targets[key] = await bounds(el);
             console.log(key, targets[key]);
         }
     };
-    const choose = async (button, files) => {
-        const pending = p.waitForEvent('filechooser');
-        await button.click();
-        await (await pending).setFiles(files);
-    };
+    const choose = (button, files) => chooseFiles(p, button, files);
     const loaded = () => p.locator('.page_container canvas').first().waitFor({ timeout: 35000 });
     const download = async (el) => {
         const event = p.waitForEvent('download', { timeout: 30000 });
@@ -62,37 +43,44 @@ async function capture(task, expected) {
         if (!process.env.RECHECK) {
             await shot('start');
             if (task === 'images') {
-                await shot('combine', btn('Combine Files'));
-                await btn('Combine Files').click();
-                await shot('choose', btn('Choose Files'));
-                await choose(btn('Choose Files'), [dir + 'Coast.tif', dir + 'Ridge.png']);
+                const combine = btn(t('dialogs.combineFiles'));
+                await shot('combine', combine);
+                await combine.click();
+                const chooseButton = btn(t('combinePdf.chooseFiles'));
+                await shot('choose', chooseButton);
+                await choose(chooseButton, [dir + 'Coast.tif', dir + 'Ridge.png']);
                 await p.locator('[data-combine-row]').last().waitFor();
-                await shot('order', btn('Combine 2 files'));
-                await btn('Combine 2 files').click();
+                const merge = btn(t('combinePdf.combineCountAction', { count: 2 }));
+                await shot('order', merge);
+                await merge.click();
             } else {
-                await shot('open', btn('Open File'));
-                await choose(btn('Open File'), task === 'djvu' ? dir + 'Coast.djvu' : broken);
+                const open = btn(t('toolbar.openPdf'));
+                await shot('open', open);
+                await choose(open, task === 'djvu' ? dir + 'Coast.djvu' : broken);
             }
             if (task === 'djvu') {
-                const cv = p.getByText(/^Convert to PDF/).first();
+                const cv = p.getByText(t('menu.convertToPdf'), { exact: true }).first();
                 await cv.waitFor({ timeout: 30000 });
                 await p.waitForTimeout(800);
                 await shot('convert', cv);
                 await cv.click();
-                await shot('dialog', btn('Convert'));
-                await btn('Convert').click();
+                const convert = btn(t('common.convert'));
+                await shot('dialog', convert);
+                await convert.click();
             }
             await loaded();
             if (task === 'repair') {
-                await shot('menu', btn('Menu'));
-                await btn('Menu').click();
-                const option = p.getByText('Repair PDF and Save', { exact: true }).first();
+                const menu = btn(t('toolbar.appMenu'));
+                await shot('menu', menu);
+                await menu.click();
+                const option = p.getByText(t('menu.repairAndSave'), { exact: true }).first();
                 await shot('files', option);
                 await download(option);
             } else {
-                await shot('save', btn('Save options'));
-                await btn('Save options').click();
-                const save = p.getByText(/^Save As/).first();
+                const saveOptions = btn(t('toolbar.saveOptions'));
+                await shot('save', saveOptions);
+                await saveOptions.click();
+                const save = p.getByText(t('toolbar.saveAs'), { exact: true }).first();
                 await shot('saveas', save);
                 await download(save);
             }
@@ -108,11 +96,12 @@ async function capture(task, expected) {
             assert.equal(execFileSync('pdftotext', [path, '-'], { encoding: 'utf8' }).replace(/[^0-9]/g, ''), '123456');
         }
         execFileSync('pdftoppm', ['-scale-to', '600', path, dir + task]);
-        await shot('again', btn('Open File'));
-        await choose(btn('Open File'), path);
+        const openAgain = btn(t('toolbar.openPdf'));
+        await shot('again', openAgain);
+        await choose(openAgain, path);
         await loaded();
         await shot('reopen');
-        const advance = task === 'repair' ? 'Last Page' : 'Next Page';
+        const advance = t(task === 'repair' ? 'pageDropdown.lastPage' : 'pageDropdown.nextPage');
         for (let n = task === 'repair' ? expected : 2; n <= expected; n++) {
             const control = btn(advance);
             await shot('to' + n, control);

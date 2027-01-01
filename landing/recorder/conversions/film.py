@@ -28,14 +28,6 @@ def step(name, *shots):
 
 def write(slug, steps, mac=False):
     width, height = (900, 635) if mac else (1320, 900)
-    for group in steps:
-        for shot in group['shots']:
-            with Image.open(work / shot['file']) as frame:
-                assert frame.size == (width * 4, height * 4), shot
-            for key in ('focus', 'detail'):
-                if key in shot:
-                    x, y, w, h = shot[key]
-                    assert 0 <= x < x + w <= width and 0 <= y < y + h <= height, shot
     data = dict(slug=slug, view='mac' if mac else 'computer', lang='en',
                 width=width, height=height, steps=steps)
     path = work / f"{slug}.json"
