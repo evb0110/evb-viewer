@@ -203,10 +203,14 @@ pub fn list_bar<H: ScrollbarHandle + Clone>(handle: &H) -> impl IntoElement + us
 }
 
 // ListState freezes its estimated total height for a drag, until release or unmount.
-struct Drag<H: ScrollbarHandle>(H, Grip);
+struct Drag<H: ScrollbarHandle> {
+    handle: H,
+    at: Grip,
+    _activation: gpui::Subscription,
+}
 impl<H: ScrollbarHandle> Drop for Drag<H> {
     fn drop(&mut self) {
-        self.0.end_drag();
+        self.handle.end_drag();
     }
 }
 
@@ -228,16 +232,18 @@ pub(super) fn overlay<H: ScrollbarHandle + Clone>(
                 -f64::from(handle.offset().along(axis)),
                 false,
             )?;
-            let hit = window.insert_hitbox(bar.track, HitboxBehavior::BlockMouseExceptScroll);
+            // As on a painted list, only a press on the bar can take a drag.
+            // A blocking hitbox would hide rows during a drag started elsewhere.
+            let hit = window.insert_hitbox(bar.track, HitboxBehavior::Normal);
             Some((bar, hit, handle))
         },
         move |_, state, window, cx| {
             let Some((bar, hit, handle)) = state else {
                 return;
             };
-            let grip =
-                window.use_keyed_state(id, cx, |_, _| std::cell::RefCell::new(None::<Drag<H>>));
-            let held = grip.read(cx).borrow().is_some();
+            // GPUI scopes this key by the enclosing list's element id.
+            let grip = window.use_keyed_state(id, cx, |_, _| None::<Drag<H>>);
+            let held = grip.read(cx).is_some();
             bar.paint(held, &super::colors(cx), window.scale_factor(), window);
             let set = move |h: &H, to: f64| {
                 h.set_offset(h.offset().apply_along(axis, |_| px(-to as f32)))
@@ -247,12 +253,21 @@ pub(super) fn overlay<H: ScrollbarHandle + Clone>(
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && hit.is_hovered(window)
+                    && !cx.has_active_drag()
                 {
                     match bar.press(event.position) {
-                        Press::Thumb(at) => {
+                        Press::Thumb(at) => down.update(cx, |drag, cx| {
                             handle.start_drag();
-                            down.read(cx).replace(Some(Drag(handle.clone(), at)));
-                        }
+                            *drag = Some(Drag {
+                                handle: handle.clone(),
+                                at,
+                                _activation: cx.observe_window_activation(window, |drag, w, _| {
+                                    if !w.is_window_active() {
+                                        drag.take();
+                                    }
+                                }),
+                            });
+                        }),
                         Press::Page(to) => set(&handle, to),
                     }
                     cx.stop_propagation();
@@ -264,20 +279,20 @@ pub(super) fn overlay<H: ScrollbarHandle + Clone>(
                 if phase != DispatchPhase::Capture {
                     return;
                 }
-                let mut held = held.read(cx).borrow_mut();
-                let Some(drag) = held.as_ref() else { return };
+                let Some(drag) = held.read(cx) else { return };
                 if event.dragging() {
-                    set(&drag.0, bar.drag(event.position, drag.1));
+                    set(&drag.handle, bar.drag(event.position, drag.at));
                 } else {
-                    held.take();
+                    held.update(cx, |drag, _| *drag = None);
                 }
                 window.refresh();
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && event.button == MouseButton::Left
-                    && grip.read(cx).take().is_some()
+                    && grip.read(cx).is_some()
                 {
+                    grip.update(cx, |drag, _| *drag = None);
                     cx.stop_propagation();
                     window.refresh();
                 }
