@@ -1343,6 +1343,7 @@ mod tests {
     #[gpui::test]
     fn a_match_found_while_another_window_was_drawn_is_scrolled_to(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-two-displays", cx);
+        cx.simulate_scale_factor_change(1.);
         panel(&view, cx);
         cx.refresh().unwrap();
         cx.run_until_parked();

@@ -4,7 +4,8 @@
 //! localized label/description strings, and updates state in [`Switch::press`].
 use super::Press;
 use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
+use evb_ui::Look;
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -89,9 +90,8 @@ impl Switch {
 
 impl RenderOnce for Switch {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dark = cx
-            .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+        let look = Look::of(cx);
+        let dark = look.dark;
         let theme = Theme::new(dark);
         let disabled = self.press.refused();
         let a11y_name = self
@@ -132,7 +132,7 @@ impl RenderOnce for Switch {
         if let Some(label) = self.label {
             copy = copy.child(
                 div()
-                    .text_size(super::font_px(cx, font_size))
+                    .text_size(look.font_px(font_size))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if disabled { theme.muted } else { theme.text })
                     .child(label),
@@ -141,7 +141,7 @@ impl RenderOnce for Switch {
         if let Some(description) = self.description {
             copy = copy.child(
                 div()
-                    .text_size(super::font_px(cx, FONT_SIZE_XS))
+                    .text_size(look.font_px(FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(description),
             );
@@ -169,6 +169,7 @@ impl RenderOnce for Switch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
     use std::{cell::Cell, rc::Rc};
 

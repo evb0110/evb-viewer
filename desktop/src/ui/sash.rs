@@ -168,10 +168,7 @@ impl Sash {
         if let Some(theme) = cx.try_global::<gpui_component::theme::Theme>() {
             (theme.border, theme.primary)
         } else {
-            let dark = cx
-                .try_global::<crate::shell::settings::Settings>()
-                .is_some_and(|s| s.active.dark);
-            let colors = crate::shell::theme::Theme::new(dark);
+            let colors = evb_ui::Look::of(cx).theme();
             (colors.border, colors.primary)
         }
     }

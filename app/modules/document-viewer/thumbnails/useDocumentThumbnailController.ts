@@ -14,7 +14,6 @@ import {
     resolveThumbnailRasterWidth,
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailRenderMetrics';
 import { useEventListener, useResizeObserver } from '@vueuse/core';
-import { getHostCapability } from '@app/utils/getHostCapability';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { resolveDocumentWheelInteraction } from '@app/modules/document-viewer/input/documentWheelInteraction';
 import {
@@ -1346,9 +1345,6 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     );
 
     useEventListener('resize', scheduleRefresh);
-    const unsubscribeWheelScrollSequence = getHostCapability().onWheelScrollSequenceChange((boundary) => {
-        viewportWritePort.observeWheelScrollSequence(boundary);
-    });
     useResizeObserver(options.scrollRoot, (entries) => {
         const entry = entries[0];
         const rawBox = entry?.contentBoxSize;
@@ -1403,7 +1399,6 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         cleanupPendingWork();
         viewportWritePort.retire();
         slotShapeRequest?.abort();
-        unsubscribeWheelScrollSequence();
         scheduler.dispose();
         states.clear();
         clearRenderFailures();

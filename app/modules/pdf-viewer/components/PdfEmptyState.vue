@@ -147,8 +147,7 @@
                         :recent-files-error="recentFilesError"
                         :is-recent-open-ready="isRecentOpenReady"
                         :is-visible="isVisible"
-                        @press-recent="emit('press-recent', $event)"
-                        @open-recent="(file, pressed, follow) => emit('open-recent', file, pressed, follow)"
+                        @open-recent="(file, follow) => emit('open-recent', file, follow)"
                         @remove-recent="emit('remove-recent', $event)"
                         @clear-recent="emit('clear-recent')"
                         @retry-recent="emit('retry-recent')"
@@ -405,8 +404,7 @@ const emit = defineEmits<{
     /** Whether this Start runs a combine, which its tab must stay mounted for. */
     'update:busy': [busy: boolean];
     'open-file': [];
-    'press-recent': [file: IRecentFile];
-    'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
+    'open-recent': [file: IRecentFile, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
     'clear-recent': [];
     'retry-recent': [];

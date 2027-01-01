@@ -15,6 +15,7 @@ use crate::shell::{
 };
 use crate::ui::ControlStates as _;
 use crate::ui::{Button, ButtonLook, tokens, tooltip::TooltipExt as _};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, ClipboardItem,
     Context, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -1131,9 +1132,8 @@ impl Render for ToastHost {
                 }),
             ]);
         }
-        let dark = cx
-            .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+        let look = Look::of(cx);
+        let dark = look.dark;
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let (popover_bg, popover_fg, muted_bg, muted_fg, border_default, tone_colors) =
@@ -1168,7 +1168,7 @@ impl Render for ToastHost {
         let shadows = popup_shadows(dark);
         let labels = self.labels.clone();
         let show_dismiss_all = self.dismissible_count() >= 2;
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = look.scale(window);
         let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
         let gap = tokens::TOAST_DISMISS_ALL_GAP;
         let available =
@@ -1239,7 +1239,7 @@ impl Render for ToastHost {
                 let details_text = item.details.clone();
                 let has_copy = item.copy_text.is_some();
 
-                let scale = super::text_scale(cx);
+                let scale = look.text_scale();
                 let button = |id: String, label: SharedString| {
                     Button::outline(SharedString::from(id), label, theme, scale).small()
                 };
@@ -1315,7 +1315,7 @@ impl Render for ToastHost {
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_SM))
-                        .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
+                        .text_size(look.font_px(tokens::FONT_SIZE_XS))
                         .text_color(muted_fg)
                         .hover(move |s| s.text_color(popover_fg))
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -1344,7 +1344,7 @@ impl Render for ToastHost {
                         .border_color(border_default)
                         .bg(muted_bg)
                         .font_family(tokens::FONT_MONO[0])
-                        .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
+                        .text_size(look.font_px(tokens::FONT_SIZE_XS))
                         .text_color(popover_fg)
                         .whitespace_normal()
                         .child(details)
@@ -1442,7 +1442,7 @@ impl Render for ToastHost {
                                     .gap(px(tokens::SPACE_SM))
                                     .child(
                                         div()
-                                            .text_size(super::font_px(cx, tokens::FONT_SIZE_SM))
+                                            .text_size(look.font_px(tokens::FONT_SIZE_SM))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(popover_fg)
                                             .whitespace_normal()
@@ -1456,7 +1456,7 @@ impl Render for ToastHost {
                                     .when_some(item.description.clone(), |message, desc| {
                                         message.child(
                                             div()
-                                                .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
+                                                .text_size(look.font_px(tokens::FONT_SIZE_XS))
                                                 .text_color(muted_fg)
                                                 .whitespace_normal()
                                                 .child(desc),
@@ -1532,13 +1532,13 @@ impl Render for ToastHost {
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
-                    .h(super::font_px(cx, tokens::TOAST_DISMISS_ALL_HEIGHT))
+                    .h(look.font_px(tokens::TOAST_DISMISS_ALL_HEIGHT))
                     .px(px(tokens::SPACE_9XL))
                     .rounded(px(tokens::RADIUS_FULL))
                     .border_1()
                     .border_color(border_default)
                     .bg(theme.chrome)
-                    .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
+                    .text_size(look.font_px(tokens::FONT_SIZE_XS))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(muted_fg)
                     .shadow(shadows.clone())
