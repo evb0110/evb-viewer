@@ -1983,4 +1983,111 @@ mod tests {
             .expect("MatchesTarget category");
         assert_eq!(matched.page_count, 6);
     }
+
+    #[gpui::test]
+    fn tab_and_enter_reach_equalize_and_optimize_dialog_buttons(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use crate::ui::focused_label;
+        cx.executor().allow_parking();
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("equalize-optimize-tab", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+
+        // 1. Equalize page sizes: Apply and Close are reachable by Tab, and Enter on Close dismisses.
+        let (apply_label, close_label, optimize_label) = cx.read(|cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            (
+                strings.text("equalizeSizes.apply").to_owned(),
+                strings.text("common.close").to_owned(),
+                strings.text("optimizePdf.optimizeAction").to_owned(),
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.run_action(Action::EqualizePageSizes, Origin::Toolbar, window, cx);
+                let dialog = viewer.equalize_dialog().unwrap();
+                dialog.target = if (dialog.most_common.0 - A4_PORTRAIT.0).abs() < 2.0 {
+                    TargetChoice::Letter
+                } else {
+                    TargetChoice::A4
+                };
+                dialog.reclassify();
+                assert!(dialog.apply_page_count() > 0);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let mut eq_reached = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if let Some(label) = focused_label(cx) {
+                eq_reached.insert(label);
+            }
+        }
+        assert!(
+            eq_reached.contains(&apply_label),
+            "Tab must reach Equalize Apply ({apply_label:?}): {eq_reached:?}"
+        );
+        assert!(
+            eq_reached.contains(&close_label),
+            "Tab must reach Equalize Close ({close_label:?}): {eq_reached:?}"
+        );
+        // Tab onto Close and press Enter to dismiss without mouse.
+        for _ in 0..80 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if focused_label(cx).as_deref() == Some(close_label.as_str()) {
+                evb_ui::press::activate_key(cx, "enter");
+                break;
+            }
+        }
+        assert!(
+            cx.read(|cx| view.read(cx).controls.dialog.is_none()),
+            "Enter on focused Close must dismiss Equalize"
+        );
+
+        // 2. Optimize ("smaller file"): Optimize and Close are reachable by Tab, and
+        // Enter on Close dismisses.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.run_action(
+                    Action::Reader(Command::OptimizePdfForInteraction),
+                    Origin::Toolbar,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut opt_reached = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if let Some(label) = focused_label(cx) {
+                opt_reached.insert(label);
+            }
+        }
+        for needed in [&optimize_label, &close_label] {
+            assert!(
+                opt_reached.contains(needed),
+                "Tab must reach Optimize {needed:?}: {opt_reached:?}"
+            );
+        }
+        for _ in 0..80 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if focused_label(cx).as_deref() == Some(close_label.as_str()) {
+                evb_ui::press::activate_key(cx, "enter");
+                break;
+            }
+        }
+        assert!(
+            cx.read(|cx| view.read(cx).controls.dialog.is_none()),
+            "Enter on focused Close must dismiss Optimize"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

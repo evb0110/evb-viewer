@@ -335,6 +335,12 @@ fn bounded<T: Send + 'static>(
     if drills::limit().is_none() {
         return Some(work());
     }
+    #[cfg(test)]
+    let limit = if drills::stalls(file) {
+        limit
+    } else {
+        limit.max(SILENCE)
+    };
     let (tx, rx) = mpsc::channel();
     let wanted = Work::new();
     let asked = wanted.clone();
@@ -970,6 +976,12 @@ pub(crate) mod drills {
 
     pub(crate) fn copy(source: &Path) {
         wait_for(Step::Copy, source);
+    }
+
+    pub(super) fn stalls(file: &Path) -> bool {
+        dead()
+            .iter()
+            .any(|(_, stalled)| stalled.as_path() == file || stalled.starts_with(file))
     }
 
     pub(crate) fn stalls_rename(target: &Path) -> bool {
@@ -1718,5 +1730,30 @@ mod tests {
         assert!(!is_silent(dir.path()));
         assert!(!is_silent(&dir.path().join("missing/none.pdf")));
         assert!(require(&dir.path().join("missing")).is_ok());
+    }
+
+    #[test]
+    fn a_dead_drive_does_not_shorten_a_brief_wait_on_a_live_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = dir.path().join("dead.pdf");
+        let live = dir.path().join("live.pdf");
+        let drive = drills::Dead::new(&dead);
+        assert_eq!(within(&dead, Duration::from_millis(20), || true), None);
+        let (started, began) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            assert!(began.recv_timeout(Duration::from_secs(10)).is_ok());
+            let _ = release.send(());
+        });
+        assert_eq!(
+            within(&live, Duration::ZERO, move || {
+                let _ = started.send(());
+                proceed.recv_timeout(Duration::from_secs(10)).is_ok()
+            }),
+            Some(true)
+        );
+        worker.join().unwrap();
+        drop(drive);
+        drills::next_start(&dead);
     }
 }
