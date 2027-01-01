@@ -12,8 +12,8 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings,
-        job::{Layout, PageRecord, Records},
-        settings::{LayoutMode, PageLayout, PageOverride},
+        job::{Layout, Records},
+        settings::{LayoutMode, PageLayout},
     },
     shell::{
         catalog::Strings,
@@ -122,49 +122,6 @@ enum TopBarState {
     },
 }
 
-fn exact_page_delta(
-    own: &PageOverride,
-    layout_mode: LayoutMode,
-    record: Option<&PageRecord>,
-) -> Option<u32> {
-    match own.layout_override {
-        PageLayout::Single | PageLayout::KeepLeft | PageLayout::KeepRight => Some(1),
-        PageLayout::Spread => Some(2),
-        PageLayout::Auto => match layout_mode {
-            LayoutMode::ForceSingle => Some(1),
-            LayoutMode::ForceTwoPage => Some(2),
-            LayoutMode::Auto => match record?.layout {
-                Layout::Spread => Some(2),
-                Layout::Single | Layout::Offcut => Some(1),
-            },
-        },
-    }
-}
-
-/// Single owner for the exact `(input_scans, output_pages)` calculation.
-#[cfg(test)]
-pub(super) fn exact_output_counts_for(
-    total: u32,
-    options: &crate::scan::settings::Options,
-    records: Option<&crate::scan::job::Records>,
-) -> Option<(u32, u32)> {
-    if options.skip_blank_pages || total == 0 {
-        return None;
-    }
-    let mut input_pages: u32 = 0;
-    let mut output_pages: u32 = 0;
-    for page in 1..=total {
-        let own = options.page_ref(page);
-        if own.excluded {
-            continue;
-        }
-        let delta = exact_page_delta(own, options.layout_mode, records.and_then(|r| r.page(page)))?;
-        input_pages += 1;
-        output_pages += delta;
-    }
-    (input_pages > 0).then_some((input_pages, output_pages))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DocSummaryKey {
     document_id: Option<EntityId>,
@@ -183,6 +140,8 @@ struct DocSummaryKey {
 struct DocSummary {
     all_included_pages: usize,
     exact_counts: Option<(u32, u32)>,
+    /// Whether a page is, or may be, cut in two.
+    may_split: bool,
     has_current_records: bool,
     check_failed: bool,
     flagged_pages: Arc<Vec<u32>>,
@@ -482,21 +441,19 @@ impl Viewer {
         let options = &document.scan.options;
         let has_current_records = current.is_some();
         let mut all_included_pages: usize = 0;
-        let mut exact_possible = !options.skip_blank_pages && total > 0;
-        let mut exact_output: u32 = 0;
+        let mut exact_output = (!options.skip_blank_pages).then_some(0);
+        let mut may_split = false;
         let mut flagged_pages = Vec::new();
         for page in 1..=total {
             let own = options.page_ref(page);
             let record = current.as_deref().and_then(|r| r.page(page));
             if !own.excluded {
                 all_included_pages += 1;
-                if exact_possible {
-                    if let Some(delta) = exact_page_delta(own, options.layout_mode, record) {
-                        exact_output += delta;
-                    } else {
-                        exact_possible = false;
-                    }
-                }
+                let halves = findings::output_halves(options.layout_mode, own, record);
+                may_split |= halves.is_none_or(|halves| halves.len() > 1);
+                exact_output = exact_output
+                    .zip(halves)
+                    .map(|(pages, halves)| pages + halves.len() as u32);
             }
             if !own.excluded
                 && let Some(record) = record
@@ -518,11 +475,13 @@ impl Viewer {
                 flagged_pages.push(page);
             }
         }
-        let exact_counts = (exact_possible && all_included_pages > 0)
-            .then_some((all_included_pages as u32, exact_output));
+        let exact_counts = exact_output
+            .filter(|_| all_included_pages > 0)
+            .map(|pages| (all_included_pages as u32, pages));
         let summary = DocSummary {
             all_included_pages,
             exact_counts,
+            may_split,
             has_current_records,
             check_failed,
             flagged_pages: Arc::new(flagged_pages),
@@ -538,6 +497,16 @@ impl Viewer {
     /// Cached 1-based flagged page list shared across the top toolbar and thumbnail rail.
     pub(super) fn scan_flagged_pages(&mut self, cx: &App) -> Arc<Vec<u32>> {
         self.scan_doc_summary(cx).1.flagged_pages
+    }
+
+    /// Whether a page is, or may be, cut in two, so that Reading Order has something to order.
+    pub(super) fn scan_may_split(&mut self, cx: &App) -> bool {
+        self.scan_doc_summary(cx).1.may_split
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan_exact_output_counts(&mut self, cx: &App) -> Option<(u32, u32)> {
+        self.scan_doc_summary(cx).1.exact_counts
     }
 
     fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, ScopeSummary, DisplayedRunScope) {
@@ -572,28 +541,23 @@ impl Viewer {
                 let (current, _, _) = self.scan_preview_plan(cx);
                 let mut valid_count: usize = 0;
                 let mut included_pages = Vec::new();
-                let mut exact_possible = false;
-                let mut exact_output: u32 = 0;
+                let mut exact_output = None;
                 if let Some(shared) = self.shared() {
                     let options = &shared.read(cx).scan.options;
-                    exact_possible = !options.skip_blank_pages;
+                    exact_output = (!options.skip_blank_pages).then_some(0);
                     for &page in self.scan.selected.iter() {
                         if (1..=total).contains(&page) {
                             valid_count += 1;
                             let own = options.page_ref(page);
                             if !own.excluded {
                                 included_pages.push(page);
-                                if exact_possible {
-                                    if let Some(delta) = exact_page_delta(
-                                        own,
+                                exact_output = exact_output
+                                    .zip(findings::output_halves(
                                         options.layout_mode,
+                                        own,
                                         current.as_deref().and_then(|r| r.page(page)),
-                                    ) {
-                                        exact_output += delta;
-                                    } else {
-                                        exact_possible = false;
-                                    }
-                                }
+                                    ))
+                                    .map(|(pages, halves)| pages + halves.len() as u32);
                             }
                         }
                     }
@@ -612,8 +576,9 @@ impl Viewer {
                             selected: true,
                             pages: included_count,
                         },
-                        exact_counts: (exact_possible && included_count > 0)
-                            .then_some((included_count as u32, exact_output)),
+                        exact_counts: exact_output
+                            .filter(|_| included_count > 0)
+                            .map(|pages| (included_count as u32, pages)),
                         selected_included_pages: Some(Arc::new(included_pages)),
                     }
                 } else {
@@ -952,19 +917,14 @@ impl Viewer {
         }
     }
 
-    /// Commits pending numeric fields, verifies that what the button promises (document,
-    /// generation, total pages, selection revision, scope, and frozen page list) still matches,
-    /// and admits cleanup at once with the just-committed options (or refreshes without starting
-    /// if the set of pages changed).
+    /// Verifies that what the button promises (document, generation, total pages, selection
+    /// revision, scope, and frozen page list) still matches, and starts the cleanup, or
+    /// refreshes without starting if the set of pages changed.
     pub(super) fn scan_start_displayed_run(
         &mut self,
         displayed: &DisplayedRunScope,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.scan_commit_active_numbers(cx);
-        if self.scan_run_in_progress(cx) || self.scan_loading(cx) {
-            return false;
-        }
         let current_doc_id = self.shared().map(gpui::Entity::entity_id);
         let current_generation = self.shared().map_or(0, |shared| shared.read(cx).generation);
         let current_total_pages = self.scan_page_count();
@@ -995,8 +955,7 @@ impl Viewer {
         } else {
             None
         };
-        self.scan_start_run(frozen_pages, cx);
-        true
+        self.scan_start_run(frozen_pages, cx)
     }
 
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
