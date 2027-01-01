@@ -1340,6 +1340,15 @@ impl Shared {
                 return Workspace::browse(profile, identity(), attempt);
             }
             if let Storage::Result(profile, action) = &spec.storage {
+                // Combine never resumes. Reserve its receipt before doing the work,
+                // without reading the inputs a second time to key a checkpoint.
+                if action["kind"] == "combine" {
+                    let id = Identity {
+                        key: crate::store::fsio::random_hex(32),
+                        engine: self.engine_identity.clone(),
+                    };
+                    return Workspace::prepare(profile, id, attempt, action);
+                }
                 match Workspace::prepare(profile, identity(), attempt, action) {
                     Ok(work) => return Ok(work),
                     Err(e) => {
