@@ -914,23 +914,11 @@ impl Dialog {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::shell::settings::Settings;
     use gpui::{Context, Entity, Focusable as _, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
-
-    pub(crate) fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let tree = window.debug_a11y_tree_json().unwrap();
-            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-            let focus = tree["gpui_focus"].as_str()?;
-            tree["nodes"][focus]["aria"]["label"]
-                .as_str()
-                .map(str::to_owned)
-        })
-    }
 
     struct Host {
         focus: FocusHandle,
@@ -1713,15 +1701,15 @@ pub(crate) mod tests {
         let mut visited = Vec::new();
         for _ in 0..8 {
             cx.update(|window, cx| window.focus_next(cx));
-            if let Some(label) = focused_label(cx) {
-                if !visited.contains(&label) {
-                    visited.push(label.clone());
-                    match label.as_str() {
-                        "Close" => evb_ui::press::activate_key(cx, "enter"),
-                        "Apply" => evb_ui::press::activate_key(cx, "enter"),
-                        "Done" => evb_ui::press::activate_key(cx, "space"),
-                        _ => {}
-                    }
+            if let Some(label) = crate::ui::focused_label(cx)
+                && !visited.contains(&label)
+            {
+                visited.push(label.clone());
+                match label.as_str() {
+                    "Close" => evb_ui::press::activate_key(cx, "enter"),
+                    "Apply" => evb_ui::press::activate_key(cx, "enter"),
+                    "Done" => evb_ui::press::activate_key(cx, "space"),
+                    _ => {}
                 }
             }
         }
@@ -1751,7 +1739,7 @@ pub(crate) mod tests {
         let mut hosted_visited = Vec::new();
         for _ in 0..8 {
             cx.update(|window, cx| window.focus_next(cx));
-            if let Some(label) = focused_label(cx) {
+            if let Some(label) = crate::ui::focused_label(cx) {
                 hosted_visited.push(label);
             }
         }

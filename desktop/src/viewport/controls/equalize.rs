@@ -1990,7 +1990,7 @@ mod tests {
             catalog::Command,
             commands::{Action, Origin},
         };
-        use crate::ui::dialog::tests::focused_label;
+        use crate::ui::focused_label;
         cx.executor().allow_parking();
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("equalize-optimize-tab", cx);

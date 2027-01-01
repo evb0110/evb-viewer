@@ -647,6 +647,20 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
     }
 }
 
+/// The accessible label of the currently GPUI-focused node after drawing the window.
+#[cfg(test)]
+pub(crate) fn focused_label(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focus = tree["gpui_focus"].as_str()?;
+        tree["nodes"][focus]["aria"]["label"]
+            .as_str()
+            .map(str::to_owned)
+    })
+}
+
 /// The drawn controls, headings and lists a screen reader cannot name, with where each was made.
 #[cfg(test)]
 pub(crate) fn a11y_unnamed(surface: &str, window: &gpui::Window) -> Vec<String> {
