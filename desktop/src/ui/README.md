@@ -40,7 +40,7 @@
   - What is on has blue ink and a quiet soft blue fill while keeping the ordinary thin outline icon (controls where the shape itself is the information, such as a filled star or crossed-out eye, pass that icon directly). In a contrast theme it also gets a thin frame.
   - The current row of a list and the current page are "on": one soft blue shape with round corners and bold blue text, no stripe. A row chosen for the next command (ticked pages, pages to clean up, chosen bookmarks) has a 2 px blue line around it, also when it is the current one. `RowMark` draws both and the ring of the keys. In a menu or list box the pointed row is gray and the chosen one has its check.
   - There is one keyboard ring, `state::focus_ring`: inset, so it shifts nothing. `KeyboardControl::keyboard_control` draws it, over whatever state the control is in. A dialog's main button, a switch and a tick box keep their solid blue.
-- `ui::contrast::palette(dark)` is the only place that picks a palette. A Windows contrast theme replaces light and dark there, so never name `tokens::DARK` or `tokens::LIGHT` in other code.
+- `ui::contrast::palette(dark)` is the only place that picks a palette. A Windows contrast theme, or Increase Contrast on a Mac, replaces light and dark there, so never name `tokens::DARK` or `tokens::LIGHT` in other code.
 - Code inside `ui/` reads `cx.theme()` (`gpui_component::ActiveTheme`), which `ui/mod.rs::sync()` keeps synchronized with `Settings` (light/dark mode, locale, palette, font family, and radii) via `cx.observe_global::<Settings>(sync)`.
 
 ## 5. Strings
