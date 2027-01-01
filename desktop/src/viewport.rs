@@ -5631,6 +5631,17 @@ impl Viewer {
         let live = self.gesture.is_some() && !all_complete && !cannot_draw && !pressed;
         let holding =
             !live && self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
+        // Change the held picture and its hit positions together, once per new fit.
+        let mut refit = holding
+            && frame.waiting
+            && !pressed
+            && self.resize_anchor.is_some()
+            && self.page_turn_hold.as_ref().is_some_and(|hold| {
+                hold.frame.pages != frame.pages
+                    && hold
+                        .zoom_before()
+                        .is_some_and(|b| b.scale_factor == scale_factor)
+            });
         let suppress_missing =
             self.gesture.is_none() && self.update_quiet(frame.waiting, holding, now);
         if !holding {
@@ -5699,8 +5710,10 @@ impl Viewer {
                     &summary,
                     suppress_missing,
                     self.zoom_waiting_sharp,
+                    refit.then(|| page.viewport_rect(self.viewport, f64::from(sf))),
                 )
             };
+            refit &= matches!(reveal, PageReveal::StandIns(_));
             match reveal {
                 PageReveal::Suppressed => {
                     frame.missing += page_keys.len();
@@ -5759,11 +5772,10 @@ impl Viewer {
                                 })
                                 .clone()
                         };
-                        frame.images.push((
-                            to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
-                            painted_image,
-                            Some(key.clone()),
-                        ));
+                        let rect = to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy);
+                        if !refit || rect.intersects(&bounds) {
+                            frame.images.push((rect, painted_image, Some(key.clone())));
+                        }
                     }
                 }
                 PageReveal::Shell => {
@@ -5801,9 +5813,8 @@ impl Viewer {
             }
             let viewer = cx.entity_id();
             cx.defer(move |cx| cx.notify(viewer));
-        } else if all_complete && !pressed {
-            self.zoom_waiting_sharp = false;
-            self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
+        } else if (all_complete && !pressed) || refit {
+            let shown = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: Some(doc_id),
                 zoom: frame.zoom,
                 scale_factor,
@@ -5823,7 +5834,18 @@ impl Viewer {
                     .map(|(b, img, _)| (*b, Arc::clone(img)))
                     .collect(),
             });
-            self.end_page_turn_hold(false);
+            if refit {
+                let mut shown = shown.expect("covered view");
+                document
+                    .tiles
+                    .set_held(shown.keys.clone(), &mut self.ledger);
+                shown.places = self.placements(placed, scale_factor);
+                self.page_turn_hold.as_mut().expect("resizing").frame = shown;
+            } else {
+                self.zoom_waiting_sharp = false;
+                self.last_complete_frame = shown;
+                self.end_page_turn_hold(false);
+            }
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
@@ -14669,10 +14691,11 @@ mod tests {
     fn settled_fit_width_resize_reuses_earlier_width_tiles_while_cancelled_zoom_retires_them(
         cx: &mut gpui::TestAppContext,
     ) {
-        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(800.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(1600.)));
+        let narrow = Bounds::new(point(px(280.), px(0.)), size(px(920.), px(1600.)));
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1u64;
+            viewer.continuous = false;
             viewer.zoom = Zoom::FitWidth;
 
             // 1. Settle FitWidth at the wider viewport (sidebar closed).
@@ -14684,11 +14707,24 @@ mod tests {
             viewer.retire_painted_tiles(&wide_keys, cx);
 
             // 2. Resize to the narrower viewport (sidebar open) and settle through rest.
-            let _ = viewer.prepare(narrow, 1.0, false, cx);
-            assert!(viewer.zoom_hold_before().is_some());
+            let first = viewer.prepare(narrow, 1.0, false, cx);
+            let hit = |v: &Viewer| v.document.as_ref().unwrap().text.placement(1).unwrap();
+            let before = hit(viewer);
+            assert!(first.waiting && first.zoom < wide_frame.zoom);
+            assert_eq!(before.bounds, first.pages[0]);
+            assert!(!first.images.is_empty());
+            assert!(first.images.iter().all(|(_, image, _)| {
+                wide_frame
+                    .images
+                    .iter()
+                    .any(|(_, old, _)| Arc::ptr_eq(old, image))
+            }));
+            assert_eq!(viewer.prepare(narrow, 1.0, false, cx).pages, first.pages);
             deliver_tiles(viewer, &mut generation);
             let narrow_frame = viewer.prepare(narrow, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
+            assert_eq!(first.pages, narrow_frame.pages);
+            assert_eq!(before.matrix, hit(viewer).matrix);
             let narrow_keys = keys_of(&narrow_frame);
             assert!(!narrow_keys.is_empty());
             viewer.retire_painted_tiles(&narrow_keys, cx);
@@ -14724,6 +14760,8 @@ mod tests {
                 None,
                 "toggling back to earlier width must reuse cached tiles without requesting"
             );
+            assert_eq!(back.pages, wide_frame.pages);
+            assert_eq!(hit(viewer).bounds, back.pages[0]);
             let back_keys = keys_of(&back);
             assert_eq!(back_keys, wide_keys);
 
