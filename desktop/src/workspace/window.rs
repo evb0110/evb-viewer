@@ -345,6 +345,7 @@ pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
+    restoring: bool,
     cx: &mut App,
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
@@ -355,8 +356,8 @@ fn open_window(
     let (display_id, bounds) =
         Placement::opening(placement, cx.global::<session::Session>().size, cx);
     let initial = Placement::initial(bounds, display_id, cx);
-    let options = window_options(frame, display_id, bounds);
-    let activate = !options.show;
+    let options = window_options(frame, display_id, bounds, restoring);
+    let activate = !options.show && options.focus;
     #[cfg(test)]
     if let Err(error) = crate::store::drill::point("open-workspace-window") {
         return gpui::Task::ready(Err(error.into()));
@@ -724,11 +725,14 @@ fn window_options(
     frame: Frame,
     display_id: Option<gpui::DisplayId>,
     bounds: gpui::WindowBounds,
+    _restoring: bool,
 ) -> WindowOptions {
     frame.window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(windows)]
+            focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
             show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
             window_bounds: Some(bounds),
@@ -760,7 +764,8 @@ pub fn open(
             .map(Placement::cascade),
         None => cx.global::<Settings>().placement(),
     };
-    let task = open_window(placement, cx, |initial, window, cx| {
+    let first = cx.windows().is_empty();
+    let task = open_window(placement, first, cx, |initial, window, cx| {
         let workspace =
             WorkspaceWindow::new(options, Model::new(), seeds, initial, None, window, cx);
         if let Some(ready) = ready
@@ -897,6 +902,7 @@ pub fn open_restored(
     let sidebar_open = workspace.sidebar_open();
     let task = open_window(
         workspace.native_placement.clone(),
+        true,
         cx,
         move |initial, window, cx| {
             let mut workspace =
@@ -5289,7 +5295,7 @@ impl WorkspaceWindow {
                 Target::NewWindow => {
                     let task = cx.update(|cx| {
                         let options = cx.global::<session::Session>().options.clone();
-                        open_window(placement, cx, move |initial, window, cx| {
+                        open_window(placement, false, cx, move |initial, window, cx| {
                             let mut workspace = WorkspaceWindow::new(
                                 options,
                                 Model::new(),
@@ -7460,6 +7466,50 @@ impl Render for WorkspaceWindow {
 mod tests {
     use super::{pane_title_row_reserve_end, window_title};
     use gpui::px;
+
+    #[cfg(windows)]
+    #[test]
+    fn restart_keeps_the_foreground_window() {
+        for behind in ["0", "1"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "restart_focus_child"])
+                .env("EVB_RESTORE_BACKGROUND", behind)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(42), "background={behind}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs its own native event loop"]
+    fn restart_focus_child() {
+        use super::*;
+        use gpui::Empty;
+        use gpui::WindowBounds::{Maximized, Windowed};
+        use gpui_platform_windows::is_window_in_front;
+        let behind = std::env::var("EVB_RESTORE_BACKGROUND").unwrap() == "1";
+        gpui_platform::application().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let b = Bounds::new(point(px(60.), px(60.)), size(px(700.), px(480.)));
+                let empty = |_: &mut Window, cx: &mut App| cx.new(|_| Empty);
+                let front = cx.open_window(Default::default(), empty).await.unwrap();
+                let cases = [Windowed(b), Maximized(b)];
+                for &bounds in &cases[..if behind { 2 } else { 1 }] {
+                    let opts = window_options(Frame::System, None, bounds, true);
+                    let restored = cx.open_window(opts, empty).await.unwrap();
+                    let inspect = |_: &mut Empty, w: &mut Window, _: &mut Context<Empty>| {
+                        (w.is_visible(), w.is_maximized(), is_window_in_front(w))
+                    };
+                    let state = restored.update(cx, inspect).unwrap();
+                    assert_eq!(state, (true, matches!(bounds, Maximized(_)), !behind));
+                    assert_eq!(front.update(cx, inspect).unwrap().2, behind);
+                }
+                std::process::exit(42);
+            })
+            .detach();
+        });
+    }
 
     #[gpui::test]
     fn closing_an_opening_restored_tab_settles_the_checkpoint(cx: &mut gpui::TestAppContext) {

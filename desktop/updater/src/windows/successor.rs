@@ -401,7 +401,7 @@ impl Place for Successor {
 
 fn start(app: &Path) -> Result<(), String> {
     WindowsPlatform
-        .launch_app(app)
+        .launch_app(app, false)
         .map_err(|error| error.to_string())
 }
 

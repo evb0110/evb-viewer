@@ -146,6 +146,11 @@ pub fn attention_target(window: &gpui::Window) -> Option<AttentionTarget> {
     ))
 }
 
+/// EVB Viewer patch: the launcher handed this session back without asking for focus.
+pub fn restore_in_background() -> bool {
+    std::env::var("EVB_RESTORE_BACKGROUND").as_deref() == Ok("1")
+}
+
 /// EVB Viewer patch: whether `window` is the system foreground window and not
 /// minimized (unlike `GetActiveWindow`, which reflects only this thread's queue).
 pub fn is_window_in_front(window: &gpui::Window) -> bool {
@@ -677,10 +682,16 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
+        // GPUI stages maximized windows hidden, then calls zoom. Create them
+        // maximized already: SW_MAXIMIZE would also activate the window.
+        let behind = !params.focus && restore_in_background();
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
             (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
         } else {
             let mut dwstyle = WS_SYSMENU;
+            if behind && !params.show {
+                dwstyle |= WS_MAXIMIZE;
+            }
 
             if params.is_resizable {
                 dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
@@ -767,7 +778,22 @@ impl WindowsWindow {
         this.state.border_offset.update(hwnd)?;
         let placement =
             retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
-        if params.show {
+        if behind {
+            let mut placement = placement;
+            placement.showCmd = SW_HIDE.0 as u32;
+            unsafe {
+                SetWindowPlacement(hwnd, &placement)?;
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_BOTTOM),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+        } else if params.show {
             let mut placement = placement;
             if !params.focus {
                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
@@ -1178,7 +1204,9 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.inner.hwnd).as_bool() {
-                ShowWindowAsync(self.inner.hwnd, SW_MAXIMIZE).ok().log_err();
+                if !self.state.is_maximized() {
+                    ShowWindowAsync(self.inner.hwnd, SW_MAXIMIZE).ok().log_err();
+                }
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
                 self.state.initial_placement.set(Some(status));

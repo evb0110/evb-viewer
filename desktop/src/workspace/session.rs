@@ -1331,7 +1331,7 @@ pub(crate) fn idle_restart_background(cx: &mut App) -> Option<bool> {
         && about_window(cx).is_none()
         && workspaces(cx).into_iter().all(|w| {
             w.update(cx, |workspace, window, cx| {
-                background &= !window.is_window_active();
+                background &= !attention::is_front_window(window, cx);
                 !crate::shell::fullscreen(window)
                     && !workspace.has_dialog(window, cx)
                     && !workspace

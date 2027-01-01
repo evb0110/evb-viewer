@@ -311,6 +311,9 @@ impl Attempt {
 type Receipt = (PreviousHandoff, Option<ReleaseTag>);
 
 trait Installer: Send + Sync {
+    fn unattended(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
     fn dir(&self) -> &Path;
     fn verifier(&self) -> &dyn PublisherVerifier;
     /// What will keep this installation from becoming `tag`, as far as that is
@@ -1020,6 +1023,12 @@ impl Updates {
         self.engine
             .as_ref()
             .is_some_and(|engine| engine.installer.has_own_copy())
+    }
+
+    pub fn unattended(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.installer.unattended())
     }
 
     pub fn way(&self) -> &Way {
