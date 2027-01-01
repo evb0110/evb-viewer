@@ -332,14 +332,14 @@ pub(super) mod tests {
                 delta: ScrollDelta::Lines(point(0., -1.)),
                 ..Default::default()
             };
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             viewer.select_match(0, cx);
             let landing = viewer.scroll;
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             assert!(viewer.found().unwrap().reveal);
             assert_eq!(viewer.scroll, landing, "same-page hit fences the tail too");
             event.touch_phase = TouchPhase::Started;
-            viewer.on_wheel(&event, cx);
+            viewer.hear(&event, cx);
             assert!(!viewer.found().unwrap().reveal);
             assert_eq!(viewer.found().unwrap().current, Some(0));
         });

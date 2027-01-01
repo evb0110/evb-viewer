@@ -13,7 +13,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
-    jobs::{self, Stop, files},
+    jobs::{self, Ran, Stop, files},
     pilot_edit::optimize::{
         self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized, PRESETS,
         QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
@@ -1077,12 +1077,11 @@ impl Viewer {
             json!({"event": "optimize-started", "preset": preset, "removePdfa": remove_pdfa,
             "settings": choice.settings().overrides()}),
         );
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (reporter, mut reports) = jobs::reports(None);
         let run_choice = choice.clone();
         let run_stop = stop.clone();
         crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
-            let progress = tx.clone();
             let result = refused
                 .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
@@ -1094,9 +1093,7 @@ impl Viewer {
                         &run_choice,
                         remove_pdfa,
                         &run_stop,
-                        &mut |d, t| {
-                            let _ = progress.unbounded_send(Ok((d, t)));
-                        },
+                        &mut |d, t| reporter.progress((d, t)),
                     )
                     .map_err(|error| {
                         error.map(|mut error| {
@@ -1111,23 +1108,24 @@ impl Viewer {
                         })
                     })
                 });
-            let _ = tx.unbounded_send(Err(Box::new(result)));
+            reporter.done(Box::new(result));
         });
         let run = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
-            while let Some(event) = rx.next().await {
+            while let Some(event) = reports.next().await {
                 match event {
-                    Ok((done, total)) => {
+                    Ran::Progress(counts) => {
                         let _ = this.update(cx, |viewer, cx| {
                             if let Some((_, dialog)) = viewer.optimize_dialog()
                                 && let State::Running(run) = &mut dialog.state
+                                && run.stop.same(&stop)
                             {
-                                (run.done, run.total) = (done, total);
+                                (run.done, run.total) = counts;
                                 cx.notify();
                             }
                         });
                     }
-                    Err(result) => {
+                    Ran::Done(result) => {
                         let _ = this.update(cx, |viewer, cx| {
                             let result = if stop.stopped() { Err(None) } else { *result };
                             viewer.optimize_ran(result, choice, revision, cx);

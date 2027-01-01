@@ -352,7 +352,8 @@ fn answer<T: Send + 'static>(
     call: impl Future<Output = zbus::Result<T>> + Send + 'static,
 ) -> zbus::Result<T> {
     let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || tx.send(futures_lite::future::block_on(call)));
+    crate::worker::builder("evb-bus")
+        .spawn(move || tx.send(futures_lite::future::block_on(call)))?;
     rx.recv_timeout(UNSEEN)
         .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
 }
@@ -403,7 +404,7 @@ pub(super) fn dialog(title: &str, description: &str) {
     };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let (title, description) = (wide(title), wide(description));
-    let shown = std::thread::spawn(move || {
+    if let Ok(shown) = crate::worker::builder("evb-dialog").spawn(move || {
         // SAFETY: both buffers are NUL terminated and live through the modal call.
         unsafe {
             MessageBoxW(
@@ -413,8 +414,9 @@ pub(super) fn dialog(title: &str, description: &str) {
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
             )
         };
-    });
-    let _ = shown.join();
+    }) {
+        let _ = shown.join();
+    }
 }
 
 #[cfg(target_os = "macos")]
