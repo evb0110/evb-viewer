@@ -19,9 +19,9 @@ use crate::{
     ui::{IconButton, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px,
-    relative, rgba, svg,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, MouseButton, Role as A11y,
+    ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px, relative, rgba,
+    svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -1324,8 +1324,6 @@ fn render_timeline_contents(
         let scroll_label = strings.text("assistant.scrollToEnd").to_owned();
         let click_scroll = scroll.clone();
         let click_state = timeline_state.clone();
-        let key_scroll = scroll.clone();
-        let key_state = timeline_state.clone();
         let jump = |handle: &ScrollHandle, state: &Entity<TimelineState>, cx: &mut App| {
             let max_y = f32::from(handle.max_offset().y).max(0.0);
             let current_x = handle.offset().x;
@@ -1367,14 +1365,7 @@ fn render_timeline_contents(
                     .on_click(move |_: &ClickEvent, _, cx| {
                         jump(&click_scroll, &click_state, cx);
                     })
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.keystroke.modifiers.modified()
-                        {
-                            cx.stop_propagation();
-                            jump(&key_scroll, &key_state, cx);
-                        }
-                    })
+                    .keeps_press_keys()
                     .child(
                         svg()
                             .path("ph:caret-down")

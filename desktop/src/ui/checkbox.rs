@@ -10,13 +10,15 @@ use super::tokens::{
     FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_XS,
     SPACE_3XL, SPACE_3XS,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::{
+    settings::Settings,
+    theme::{KeyboardControl as _, Theme},
+};
 use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, rgba,
-    svg,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px, relative, rgba, svg,
 };
 use std::rc::Rc;
 
@@ -253,15 +255,7 @@ impl RenderOnce for Checkbox {
                     handler(state.next_checked(), window, cx);
                 }
             })
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if disabled {
-                    return;
-                }
-                // GPUI makes the click itself when the key is released.
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                }
-            })
+            .keeps_press_keys()
             .child(
                 div()
                     .flex()

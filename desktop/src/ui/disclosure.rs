@@ -13,10 +13,13 @@ use super::{
         RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
     },
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::{
+    settings::Settings,
+    theme::{KeyboardControl as _, Theme},
+};
 use gpui::{
     AnyElement, App, BoxShadow, ElementId, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg,
 };
 use std::{cell::Cell, rc::Rc};
@@ -211,15 +214,7 @@ impl RenderOnce for Disclosure {
                     handler(!open, window, cx);
                 }
             })
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if disabled {
-                    return;
-                }
-                // GPUI makes the click itself when the key is released.
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                }
-            });
+            .keeps_press_keys();
 
         match self.caret_side {
             CaretSide::Leading => {

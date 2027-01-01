@@ -808,14 +808,7 @@ fn strip_button(
         .control_states(theme.raised, false)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_activate)
-        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            // GPUI makes the click itself when the key is released.
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                cx.stop_propagation();
-            }
-        })
+        .keeps_press_keys()
 }
 
 fn strip_card(id: &'static str, bg: gpui::Hsla, theme: Theme) -> gpui::Stateful<gpui::Div> {
@@ -1067,8 +1060,6 @@ fn composer_round_button(
     theme: Theme,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let act = Rc::new(on_activate);
-    let key_act = act.clone();
     div()
         .id(id)
         .debug_selector(move || selector.to_owned())
@@ -1092,15 +1083,8 @@ fn composer_round_button(
                 .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_act(window, cx);
-                        cx.stop_propagation();
-                    }
-                })
+                .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+                .keeps_press_keys()
         })
         .child(
             svg()
@@ -1329,9 +1313,7 @@ pub(super) fn render_composer(
 
     for (index, (id, name, thumb)) in pasted.iter().cloned().enumerate() {
         let preview_owner = owner.clone();
-        let preview_key_owner = owner.clone();
         let remove_owner = owner.clone();
-        let remove_key_owner = owner.clone();
         let preview_label = text(cx, "assistant.previewImage").replace("{name}", &name);
         let remove_label = text(cx, "assistant.removeImageAttachment").replace("{name}", &name);
         thumbs = thumbs.child(
@@ -1354,14 +1336,7 @@ pub(super) fn render_composer(
                         .on_click(move |_: &ClickEvent, _, cx| {
                             open_image_preview(&preview_owner, index, cx);
                         })
-                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                open_image_preview(&preview_key_owner, index, cx);
-                                cx.stop_propagation();
-                            }
-                        })
+                        .keeps_press_keys()
                         .child(
                             gpui::img(thumb)
                                 .size(px(THUMBNAIL_SIZE))
@@ -1396,14 +1371,7 @@ pub(super) fn render_composer(
                                 remove_image(&remove_owner, id, window, cx);
                             }
                         })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                remove_image(&remove_key_owner, id, window, cx);
-                                cx.stop_propagation();
-                            }
-                        })
+                        .keeps_press_keys()
                         .child(svg().path("ph:x").size(px(12.0)).text_color(theme.text))
                         .app_tooltip(SharedString::from(remove_label), ""),
                 ),

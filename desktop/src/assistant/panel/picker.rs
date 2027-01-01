@@ -792,7 +792,6 @@ pub(super) fn render_picker_control(
         .map(|p| p.picker_state.trigger_focus.clone());
 
     let toggle_owner = owner.clone();
-    let key_owner = owner.clone();
     let mut trigger = div()
         .id("assistant-model-picker-trigger")
         .debug_selector(|| "assistant-model-picker-trigger".to_owned())
@@ -815,14 +814,7 @@ pub(super) fn render_picker_control(
         .on_click(move |_: &ClickEvent, window, cx| {
             toggle_picker(&toggle_owner, window, cx);
         })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                toggle_picker(&key_owner, window, cx);
-                cx.stop_propagation();
-            }
-        });
+        .keeps_press_keys();
 
     if let Some(ref inst) = snapshot.selected_instance {
         let badge = instance_badge(inst, &all_instances);
@@ -983,7 +975,6 @@ fn render_picker_content(
         let fav_selected = snapshot.tab == FAVORITES_TAB && !snapshot.is_searching;
         let fav_focus = panel.picker_state.rail_focus.get(FAVORITES_TAB).cloned();
         let fav_owner = owner.clone();
-        let fav_key_owner = owner.clone();
         let mut rail = div()
             .id("assistant-picker-rail")
             .role(A11y::Toolbar)
@@ -1036,19 +1027,7 @@ fn render_picker_content(
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 select_tab(&fav_owner, FAVORITES_TAB.to_owned(), window, cx);
                             })
-                            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                    && !event.keystroke.modifiers.modified()
-                                {
-                                    select_tab(
-                                        &fav_key_owner,
-                                        FAVORITES_TAB.to_owned(),
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }
-                            })
+                            .keeps_press_keys()
                             .app_tooltip(SharedString::from(text(cx, "assistant.favorites")), ""),
                     ),
             )
@@ -1065,8 +1044,6 @@ fn render_picker_content(
             let focus = panel.picker_state.rail_focus.get(&inst.id).cloned();
             let click_owner = owner.clone();
             let click_id = inst.id.clone();
-            let key_owner = owner.clone();
-            let key_id = inst.id.clone();
 
             rail = rail.child(
                 div()
@@ -1087,14 +1064,7 @@ fn render_picker_content(
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 select_tab(&click_owner, click_id.clone(), window, cx);
                             })
-                            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                    && !event.keystroke.modifiers.modified()
-                                {
-                                    select_tab(&key_owner, key_id.clone(), window, cx);
-                                    cx.stop_propagation();
-                                }
-                            })
+                            .keeps_press_keys()
                             .size(px(36.0))
                             .flex()
                             .items_center()
@@ -1759,8 +1729,6 @@ fn render_picker_content(
             let is_selected = level.id == snapshot.selected_effort;
             let level_id = level.id.clone();
             let click_owner = owner.clone();
-            let key_owner = owner.clone();
-            let key_level_id = level.id.clone();
             let fh = panel.picker_state.effort_focus.get(idx).cloned();
             let default_text = text(cx, "assistant.effortDefault");
             let name = effort_name(level, cx);
@@ -1791,15 +1759,7 @@ fn render_picker_content(
                         let id = level_id.clone();
                         choose(&click_owner, cx, |c| c.effort = Some(id));
                     })
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.keystroke.modifiers.modified()
-                        {
-                            let id = key_level_id.clone();
-                            choose(&key_owner, cx, |c| c.effort = Some(id));
-                            cx.stop_propagation();
-                        }
-                    })
+                    .keeps_press_keys()
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .when(is_selected, |el| {
                         el.child(
