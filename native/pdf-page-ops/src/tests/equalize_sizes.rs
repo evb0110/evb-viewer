@@ -102,11 +102,7 @@ mod equalize_sizes_tests {
             .unwrap()
     }
 
-    type ExternalRender = (
-        &'static str,
-        &'static str,
-        std::io::Result<std::process::Output>,
-    );
+    type ExternalRender = (&'static str, &'static str, std::process::Output);
 
     fn render_with_external_tools(pdf: &Path, scratch_dir: &Path) -> [ExternalRender; 2] {
         use std::process::Command;
@@ -119,7 +115,8 @@ mod equalize_sizes_tests {
                     .args(["-r", "72"])
                     .arg(pdf)
                     .arg(scratch_dir.join("poppler"))
-                    .output(),
+                    .output()
+                    .unwrap(),
             ),
             (
                 "Ghostscript",
@@ -134,7 +131,8 @@ mod equalize_sizes_tests {
                         &format!("-sOutputFile={}", scratch_dir.join("gs-%d.ppm").display()),
                     ])
                     .arg(pdf)
-                    .output(),
+                    .output()
+                    .unwrap(),
             ),
         ]
     }
@@ -1216,34 +1214,31 @@ mod equalize_sizes_tests {
             }),
         );
 
-        // 1. Structural verification via qpdf --check (when installed on host).
-        if let Ok(out) = Command::new("qpdf").arg("--check").arg(&pdf).output() {
-            assert!(
-                out.status.success(),
-                "qpdf --check failed:\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        // 1. Structural verification via qpdf --check.
+        let out = Command::new("qpdf").arg("--check").arg(&pdf).output().unwrap();
+        assert!(
+            out.status.success(),
+            "qpdf --check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
 
         // 2. Render all 4 pages in Poppler (pdftoppm) and Ghostscript (gs) at 72 DPI.
         let scratch_dir = temp_pdf_path("equalize-render-dir");
-        for (engine, prefix, cmd) in render_with_external_tools(&pdf, &scratch_dir) {
-            if let Ok(out) = cmd {
+        for (engine, prefix, out) in render_with_external_tools(&pdf, &scratch_dir) {
+            assert!(
+                out.status.success(),
+                "{engine} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            for page_no in 1..=4 {
+                let ppm = scratch_dir.join(format!("{prefix}-{page_no}.ppm"));
+                let (w, h, (r, g, b)) = ppm_pixel(&ppm, 595 / 2, 842 / 2);
+                assert_eq!((w, h), (595, 842), "{engine} page {page_no} size");
                 assert!(
-                    out.status.success(),
-                    "{engine} failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
+                    r < 240 || g < 240 || b < 240,
+                    "{engine} page {page_no} blank: ({r},{g},{b})"
                 );
-                for page_no in 1..=4 {
-                    let ppm = scratch_dir.join(format!("{prefix}-{page_no}.ppm"));
-                    let (w, h, (r, g, b)) = ppm_pixel(&ppm, 595 / 2, 842 / 2);
-                    assert_eq!((w, h), (595, 842), "{engine} page {page_no} size");
-                    assert!(
-                        r < 240 || g < 240 || b < 240,
-                        "{engine} page {page_no} blank: ({r},{g},{b})"
-                    );
-                }
             }
         }
 
@@ -1412,31 +1407,28 @@ mod equalize_sizes_tests {
         }
 
         // 2. Render all 3 pages in Poppler (pdftoppm) and Ghostscript (gs) + qpdf --check.
-        if let Ok(out) = Command::new("qpdf").arg("--check").arg(&pdf).output() {
-            assert!(
-                out.status.success(),
-                "qpdf --check failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        let out = Command::new("qpdf").arg("--check").arg(&pdf).output().unwrap();
+        assert!(
+            out.status.success(),
+            "qpdf --check failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let scratch_dir = temp_pdf_path("equalize-q-balance-render");
-        for (engine, prefix, cmd) in render_with_external_tools(&pdf, &scratch_dir) {
-            if let Ok(out) = cmd {
-                assert!(out.status.success());
-                for page_no in 1..=3 {
-                    let ppm = scratch_dir.join(format!("{prefix}-{page_no}.ppm"));
-                    let (w, h, (r, g, b)) = ppm_pixel(&ppm, 200, 550);
-                    assert_eq!((w, h), (600, 800));
-                    assert!(
-                        is_blue(r, g, b),
-                        "{engine} page {page_no} expected blue at (200,550), got ({r},{g},{b})"
-                    );
-                    let (_, _, (wr, wg, wb)) = ppm_pixel(&ppm, 450, 200);
-                    assert!(
-                        is_white(wr, wg, wb),
-                        "{engine} page {page_no} expected white at (450,200), got ({wr},{wg},{wb})"
-                    );
-                }
+        for (engine, prefix, out) in render_with_external_tools(&pdf, &scratch_dir) {
+            assert!(out.status.success());
+            for page_no in 1..=3 {
+                let ppm = scratch_dir.join(format!("{prefix}-{page_no}.ppm"));
+                let (w, h, (r, g, b)) = ppm_pixel(&ppm, 200, 550);
+                assert_eq!((w, h), (600, 800));
+                assert!(
+                    is_blue(r, g, b),
+                    "{engine} page {page_no} expected blue at (200,550), got ({r},{g},{b})"
+                );
+                let (_, _, (wr, wg, wb)) = ppm_pixel(&ppm, 450, 200);
+                assert!(
+                    is_white(wr, wg, wb),
+                    "{engine} page {page_no} expected white at (450,200), got ({wr},{wg},{wb})"
+                );
             }
         }
 
@@ -1584,33 +1576,32 @@ mod equalize_sizes_tests {
         // Verify Poppler `pdftotext -bbox` extracts HELLO at the right box on ALL 3 pages (including underflow page 3).
         let pdf_ocr = temp_pdf_path("equalize-q-balance-ocr");
         fs::write(&pdf_ocr, &with_ocr).unwrap();
-        if let Ok(out) = Command::new("pdftotext")
+        let out = Command::new("pdftotext")
             .args(["-bbox"])
             .arg(&pdf_ocr)
             .arg("-")
             .output()
-        {
-            assert!(out.status.success());
-            let xhtml = String::from_utf8_lossy(&out.stdout);
-            assert_eq!(
-                xhtml.matches(">HELLO<").count(),
-                3,
-                "pdftotext -bbox must extract HELLO on all 3 pages:\n{xhtml}"
+            .unwrap();
+        assert!(out.status.success());
+        let xhtml = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            xhtml.matches(">HELLO<").count(),
+            3,
+            "pdftotext -bbox must extract HELLO on all 3 pages:\n{xhtml}"
+        );
+        for line in xhtml.lines().filter(|l| l.contains(">HELLO<")) {
+            assert!(
+                line.contains("xMin=\"60.")
+                    || line.contains("xMin=\"59.")
+                    || line.contains("xMin=\"61."),
+                "pdftotext HELLO xMin drifted (expected ~60, not scaled 30): {line}"
             );
-            for line in xhtml.lines().filter(|l| l.contains(">HELLO<")) {
-                assert!(
-                    line.contains("xMin=\"60.")
-                        || line.contains("xMin=\"59.")
-                        || line.contains("xMin=\"61."),
-                    "pdftotext HELLO xMin drifted (expected ~60, not scaled 30): {line}"
-                );
-                assert!(
-                    line.contains("yMin=\"8")
-                        || line.contains("yMin=\"7")
-                        || line.contains("yMin=\"9"),
-                    "pdftotext HELLO yMin drifted (expected ~80): {line}"
-                );
-            }
+            assert!(
+                line.contains("yMin=\"8")
+                    || line.contains("yMin=\"7")
+                    || line.contains("yMin=\"9"),
+                "pdftotext HELLO yMin drifted (expected ~80): {line}"
+            );
         }
         let _ = remove_file(&pdf_ocr);
 
