@@ -185,7 +185,7 @@
       "postcss": "8.5.28",
       "postcss-selector-parser": "7.1.8",
       "stylelint-config-html": "2.0.0",
-      "tar": "8.0.2",
+      "tar": "8.1.12",
       "tmp": "0.2.7",
       "tsx@^4.0.0>esbuild": "0.28.2",
       "undici@6": "6.29.1",
