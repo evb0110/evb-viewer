@@ -581,6 +581,7 @@ fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
         tone_picture_mask: None,
         text_mask: None,
         text_vicinity_mask: None,
+        written_columns: None,
         options: &CleanupOptions::default(),
         half: PageHalf::Right,
         region: source_right,
@@ -1093,4 +1094,105 @@ fn the_automatic_crop_leaves_out_soft_letters_from_the_reverse_side() {
         });
         assert!(left >= 190.0, "{mode:?}: {left}");
     }
+}
+
+/// The lines the darkening step counts on each leaf of a spread, in the page
+/// analysis and in the finished page. `protect` gives the leaf columns from
+/// that place on to a picture.
+fn darkened_lines(gray: &GrayImage, protect: Option<f64>) -> [Vec<usize>; 2] {
+    let point = |x, y| crate::NormalizedZonePoint { x, y };
+    let options = CleanupOptions {
+        dpi: 150.0,
+        layout: crate::LayoutMode::TwoPage,
+        manual_split_x: Some(crate::NormalizedSplit {
+            x: 0.5,
+            rotation: crate::OrthogonalRotation::None,
+        }),
+        output_mode: OutputMode::Grayscale,
+        manual_zones: crate::ManualZones {
+            picture: protect
+                .map(|from| crate::PictureZone {
+                    layer: crate::PictureZoneLayer::Painter2,
+                    polygon: crate::NormalizedZonePolygon {
+                        points: vec![
+                            point(from, 0.05),
+                            point(0.98, 0.05),
+                            point(0.98, 0.95),
+                            point(from, 0.95),
+                        ],
+                        rotation: crate::OrthogonalRotation::None,
+                    },
+                })
+                .into_iter()
+                .collect(),
+            fill: Vec::new(),
+        },
+        ..CleanupOptions::default()
+    };
+    let planned = crate::engine::render::analyze_page(gray, &options).expect("a sheet is analyzed");
+    let finished = crate::engine::render::clean_page_with_color(gray, None, &options, 0)
+        .expect("a sheet is cleaned");
+    let lines = |tone: Option<crate::text_tone::TextToneDiagnostics>| {
+        tone.expect("a grey leaf has a tone finding")
+            .text_line_count
+    };
+    [
+        planned
+            .outputs
+            .iter()
+            .map(|leaf| lines(leaf.text_tone_diagnostics))
+            .collect(),
+        finished
+            .outputs
+            .iter()
+            .map(|leaf| lines(leaf.metadata.text_tone_diagnostics))
+            .collect(),
+    ]
+}
+
+/// A spread of signs, a closed box with a cross in it, at the given places.
+fn sign_spread(width: usize, places: &[(usize, usize)]) -> GrayImage {
+    let mut gray = GrayImage::new(1600, 1100, 226);
+    for &(left, top) in places {
+        for i in 0..width {
+            for j in 0..14 {
+                let stroke = |at: usize, size: usize| {
+                    at < 2 || at + 2 >= size || (size / 2 - 1..size / 2 + 1).contains(&at)
+                };
+                if stroke(i, width) || stroke(j, 14) {
+                    gray.set(left + i, top + j, 50);
+                }
+            }
+        }
+    }
+    gray
+}
+
+#[test]
+fn each_leaf_written_in_columns_is_darkened_by_its_own_columns() {
+    // Eight columns on the left leaf, eleven on the right.
+    let places: Vec<_> = (0..8)
+        .map(|column| 160 + column * 60)
+        .chain((0..11).map(|column| 900 + column * 50))
+        .flat_map(|left| (0..40).map(move |sign| (left, 150 + left % 7 + sign * 18)))
+        .collect();
+    let gray = sign_spread(14, &places);
+    assert_eq!(darkened_lines(&gray, None), [vec![8, 11], vec![8, 11]]);
+    // A picture over the last four columns takes them out of the count.
+    let protect = Some((900.0 + 6.0 * 50.0 + 30.0) / 1600.0);
+    assert_eq!(darkened_lines(&gray, protect), [vec![8, 7], vec![8, 7]]);
+}
+
+#[test]
+fn a_sparse_table_is_darkened_by_its_rows() {
+    // Four rows of eight two-digit numbers on each leaf: too few to darken by,
+    // though the numbers stand in eight columns.
+    let places: Vec<_> = [120, 920]
+        .into_iter()
+        .flat_map(|leaf| (0..8).map(move |number| leaf + number * 70))
+        .flat_map(|left| [left, left + 11])
+        .flat_map(|left| (0..4).map(move |row| (left, 400 + row * 40)))
+        .collect();
+    let gray = sign_spread(8, &places);
+    assert_eq!(darkened_lines(&gray, None), [vec![4, 4], vec![4, 4]]);
 }

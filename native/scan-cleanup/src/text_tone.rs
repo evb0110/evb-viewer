@@ -406,6 +406,7 @@ pub fn derive_text_tone_diagnostics(
     text_mask: &BinaryImage,
     text_vicinity_mask: &BinaryImage,
     picture_mask: &BinaryImage,
+    written_columns: Option<&BinaryImage>,
 ) -> TextToneDiagnostics {
     debug_assert_eq!(
         (normalized.width(), normalized.height()),
@@ -424,11 +425,14 @@ pub fn derive_text_tone_diagnostics(
         .saturating_mul(normalized.height())
         .max(1);
     let unprotected_text_mask = text_mask.subtract(picture_mask);
-    let mut text_line_count = horizontal_band_count(&unprotected_text_mask);
-    if text_line_count < MINIMUM_TEXT_LINES {
-        // On a page written from top to bottom the lines stand side by side.
-        text_line_count = text_line_count.max(vertical_band_count(text_vicinity_mask));
-    }
+    let text_line_count = written_columns.map_or_else(
+        || horizontal_band_count(&unprotected_text_mask),
+        |columns| {
+            let counts =
+                ComponentMap::from_binary(columns).mask_counts_by_component(&unprotected_text_mask);
+            counts.iter().filter(|&&ink| ink > 0).count()
+        },
+    );
     // This is the strong source-tone protection mask, not the deliberately
     // overbroad routing mask. It is derived from distributed local histograms
     // independently of text segmentation. It excludes protected pixels from
@@ -635,19 +639,6 @@ fn horizontal_band_count(mask: &BinaryImage) -> usize {
     bands
 }
 
-fn vertical_band_count(mask: &BinaryImage) -> usize {
-    let mut occupied = vec![false; mask.width()];
-    for y in 0..mask.height() {
-        for (x, occupied) in occupied.iter_mut().enumerate() {
-            *occupied |= mask.get(x, y);
-        }
-    }
-    occupied
-        .split(|&occupied| !occupied)
-        .filter(|band| !band.is_empty())
-        .count()
-}
-
 pub fn apply_text_tone(image: &mut GrayImage, diagnostics: TextToneDiagnostics) {
     apply_text_tone_excluding(image, diagnostics, None);
 }
@@ -750,45 +741,16 @@ mod tests {
     }
 
     #[test]
-    fn text_written_in_columns_is_darkened_like_text_in_rows() {
-        let (image, mask, vicinity) = text_fixture(226, 128);
-        let (w, h) = (image.height(), image.width() + 12);
-        let mut turned = (
-            GrayImage::new(w, h, 226),
-            BinaryImage::new(w, h),
-            BinaryImage::new(w, h),
-        );
-        // The signs of neighbouring columns do not stand on common rows.
-        for x in 0..w {
-            for y in 0..image.width() {
-                let down = y + (x + 6) / 25 % 4 * 3;
-                turned.0.set(x, down, image.get(y, x));
-                turned.1.set(x, down, mask.get(y, x));
-                turned.2.set(x, down, vicinity.get(y, x));
-            }
-        }
-        let rows = derive_text_tone_diagnostics(
-            &image,
-            &mask,
-            &vicinity,
-            &BinaryImage::new(image.width(), image.height()),
-        );
-        let columns =
-            derive_text_tone_diagnostics(&turned.0, &turned.1, &turned.2, &BinaryImage::new(w, h));
-        assert_eq!(rows.text_line_count, 12);
-        assert_eq!(
-            (columns.text_line_count, columns.rule, columns.ink_anchor),
-            (12, rows.rule, rows.ink_anchor)
-        );
-        assert_eq!(columns.text_ink_pixels, rows.text_ink_pixels);
-    }
-
-    #[test]
     fn gray_paper_text_gets_a_monotone_white_preserving_curve() {
         let (mut image, text_mask, text_vicinity_mask) = text_fixture(255, 138);
         let picture_mask = BinaryImage::new(image.width(), image.height());
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         let before = (0u8..=255).collect::<Vec<_>>();
         let mut ramp = GrayImage::from_vec(256, 1, 256, before).unwrap();
@@ -819,7 +781,7 @@ mod tests {
             }
         }
         let empty = BinaryImage::new(image.width(), image.height());
-        let diagnostics = derive_text_tone_diagnostics(&image, &empty, &empty, &empty);
+        let diagnostics = derive_text_tone_diagnostics(&image, &empty, &empty, &empty, None);
 
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         assert_eq!(diagnostics.text_line_count, 0);
@@ -846,7 +808,7 @@ mod tests {
             }
         }
         let empty = BinaryImage::new(image.width(), image.height());
-        let diagnostics = derive_text_tone_diagnostics(&image, &empty, &empty, &empty);
+        let diagnostics = derive_text_tone_diagnostics(&image, &empty, &empty, &empty, None);
 
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         assert!(
@@ -868,8 +830,13 @@ mod tests {
         }
         let original = image.clone();
         let picture_mask = BinaryImage::new(image.width(), image.height());
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
         assert_eq!(diagnostics.rule, TextToneRule::TonalMassOutsideText);
         apply_text_tone(&mut image, diagnostics);
         assert_eq!(image, original);
@@ -884,8 +851,13 @@ mod tests {
             }
         }
         let picture_mask = BinaryImage::new(image.width(), image.height());
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         assert_eq!(
             diagnostics.outside_midtone_largest_component_fraction, 0.0,
@@ -934,8 +906,13 @@ mod tests {
         let (mut image, text_mask, text_vicinity_mask) = text_fixture(255, 48);
         let original = image.clone();
         let picture_mask = BinaryImage::new(image.width(), image.height());
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
         assert_eq!(diagnostics.rule, TextToneRule::AlreadyDark);
         apply_text_tone(&mut image, diagnostics);
         assert_eq!(image, original);
@@ -946,8 +923,13 @@ mod tests {
         let (image, text_mask, text_vicinity_mask) = text_fixture(255, 138);
         let mut picture_mask = BinaryImage::new(image.width(), image.height());
         picture_mask.set(3, 3, true);
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         assert!(diagnostics.picture_fraction > 0.0);
         assert!(diagnostics.picture_fraction < 0.012);
@@ -957,8 +939,13 @@ mod tests {
     fn strong_tone_protection_overrides_overlapping_text_segmentation() {
         let (image, text_mask, text_vicinity_mask) = text_fixture(255, 138);
         let picture_mask = text_vicinity_mask.clone();
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
 
         assert_eq!(diagnostics.rule, TextToneRule::InsufficientText);
         assert!(diagnostics.picture_fraction >= 0.012);
@@ -983,8 +970,13 @@ mod tests {
             }
         }
         let original_picture = image.clone();
-        let diagnostics =
-            derive_text_tone_diagnostics(&image, &text_mask, &text_vicinity_mask, &picture_mask);
+        let diagnostics = derive_text_tone_diagnostics(
+            &image,
+            &text_mask,
+            &text_vicinity_mask,
+            &picture_mask,
+            None,
+        );
 
         assert_eq!(diagnostics.rule, TextToneRule::Applied);
         assert!(diagnostics.picture_fraction >= 0.012);

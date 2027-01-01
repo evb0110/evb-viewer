@@ -35,6 +35,8 @@ pub(crate) struct ContentAnalysisEvidence {
     pub protected_blocks: Vec<ContentBlockEvidence>,
     pub text_mask: BinaryImage,
     pub text_vicinity_mask: BinaryImage,
+    /// The columns of a page written from top to bottom, each filled whole.
+    pub written_columns: Option<BinaryImage>,
 }
 
 enum ContentScan {
@@ -872,6 +874,7 @@ fn detect_content_at_analysis_scale(
             protected_blocks,
             text_mask: text.mask,
             text_vicinity_mask: text.vicinity_mask,
+            written_columns: text.written_columns,
         });
     }
     let protected_mask = build_protected_mask(
@@ -2793,6 +2796,7 @@ struct TextLineMask {
     median_line_height: usize,
     mask: BinaryImage,
     vicinity_mask: BinaryImage,
+    written_columns: Option<BinaryImage>,
     summary: ContentTextMaskSummary,
 }
 
@@ -2915,13 +2919,16 @@ fn build_text_line_mask(
         },
         mask,
         vicinity_mask,
+        written_columns: None,
     }
 }
 
 /// On a page written from top to bottom the columns are its lines. Rows
 /// across them hold none, only chance gaps between signs. Such a page has most
-/// of its ink in long columns one sign wide with clean paper between them; any
-/// other page keeps the lines found in `text`.
+/// of its ink in long columns one sign wide with clean paper between them,
+/// and the signs of a column follow each other closer than half a sign. The
+/// numbers of a table stand farther apart, a line gap each. Any other page
+/// keeps the lines found in `text`.
 fn with_written_columns(
     mut text: TextLineMask,
     content: &BinaryImage,
@@ -2940,30 +2947,42 @@ fn with_written_columns(
         }
         ink += histogram.iter().sum::<usize>();
         let mut left = block.left;
-        for column in histogram.split(|&count| count == 0) {
-            let width = column.len();
-            if (0.5 * sign..=2.5 * sign).contains(&(width as f64)) && block.height() >= 4 * width {
-                column_ink += column.iter().sum::<usize>();
-                columns.push((left, left + width - 1, block.top, block.bottom));
-            }
+        for band in histogram.split(|&count| count == 0) {
+            let (column_left, width) = (left, band.len());
             left += width + 1;
+            if !(0.5 * sign..=2.5 * sign).contains(&(width as f64)) {
+                continue;
+            }
+            let right = column_left + width - 1;
+            let inked: Vec<usize> = (block.top..=block.bottom)
+                .filter(|&y| content.count_black_in_row_range(y, column_left, right) > 0)
+                .collect();
+            let (top, bottom) = (inked[0], inked[inked.len() - 1]);
+            let mut gaps: Vec<usize> = inked
+                .windows(2)
+                .map(|pair| pair[1] - pair[0] - 1)
+                .filter(|&gap| gap > 0)
+                .collect();
+            let middle = gaps.len() / 2;
+            let close = gaps.is_empty() || *gaps.select_nth_unstable(middle).1 as f64 <= 0.5 * sign;
+            if close && bottom + 1 - top >= 4 * width {
+                column_ink += band.iter().sum::<usize>();
+                columns.push((column_left, right, top, bottom));
+            }
         }
     }
     if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
         return text;
     }
+    let mut filled = BinaryImage::new(content.width(), content.height());
     for &(left, right, top, bottom) in &columns {
-        let inked = |y: &usize| content.count_black_in_row_range(*y, left, right) > 0;
-        let (Some(top), Some(bottom)) =
-            ((top..=bottom).find(inked), (top..=bottom).rev().find(inked))
-        else {
-            continue;
-        };
         for y in top..=bottom {
-            text.vicinity_mask.set_row_range(y, left, right);
+            filled.set_row_range(y, left, right);
             text.mask.or_row_range_from(content, y, left, right);
         }
     }
+    text.vicinity_mask = text.vicinity_mask.or(&filled);
+    text.written_columns = Some(filled);
     let mut widths: Vec<usize> = columns
         .iter()
         .map(|column| column.1 + 1 - column.0)
@@ -4319,46 +4338,87 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_page_written_in_columns_counts_its_columns_as_lines() {
-        let page = |columns: bool| {
-            let mut image = GrayImage::new(620, 620, 235);
-            for line in 0..14 {
-                for sign in 0..26 {
-                    let (along, across) = (80 + sign * 18, 90 + line * 32);
-                    for i in 0..14 {
-                        for j in (0..14).filter(|j| !(2..12).contains(j) || !(2..12).contains(&i)) {
-                            let (x, y) = if columns {
-                                (across + i, along + j)
-                            } else {
-                                (along + i, across + j)
-                            };
-                            image.set(x, y, 30);
-                        }
+    /// The evidence of a page with a `width` by 14 pixel sign, a closed box with
+    /// a cross in it, at each place. `columns` turns the page on its side.
+    fn signs(
+        width: usize,
+        columns: bool,
+        places: impl Iterator<Item = (usize, usize)>,
+    ) -> ContentAnalysisEvidence {
+        let mut image = GrayImage::new(760, 760, 235);
+        for (along, across) in places {
+            for i in 0..width {
+                for j in 0..14 {
+                    let stroke = |at: usize, size: usize| {
+                        at < 2 || at + 2 >= size || (size / 2 - 1..size / 2 + 1).contains(&at)
+                    };
+                    if stroke(i, width) || stroke(j, 14) {
+                        let (x, y) = (along + i, across + j);
+                        let (x, y) = if columns { (y, x) } else { (x, y) };
+                        image.set(x, y, 30);
                     }
                 }
             }
-            analyze_content_evidence_calibrated_with_wolf(
-                &image,
-                None,
-                calibration_at_150_dpi(2.0, 14.0),
-                None,
-            )
-        };
+        }
+        analyze_content_evidence_calibrated_with_wolf(
+            &image,
+            None,
+            calibration_at_150_dpi(2.0, 14.0),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_page_written_in_columns_counts_its_columns_as_lines() {
         for columns in [true, false] {
-            let evidence = page(columns);
+            let text =
+                (0..14).flat_map(|line| (0..26).map(move |sign| (80 + sign * 18, 90 + line * 32)));
+            let evidence = signs(14, columns, text);
             assert_eq!(evidence.text_line_count, 14, "columns={columns}");
+            assert_eq!(evidence.written_columns.is_some(), columns);
             assert!(
                 (12..=16).contains(&evidence.median_line_height),
                 "columns={columns} {}",
                 evidence.median_line_height
             );
             let ink = evidence.text_mask.count_black();
-            assert!(ink > 14 * 26 * 80, "columns={columns} {ink}");
+            assert!(ink > 14 * 26 * 100, "columns={columns} {ink}");
             let gap = (95, 90 + 32 - 9);
             let (x, y) = if columns { (gap.1, gap.0) } else { gap };
             assert!(!evidence.text_vicinity_mask.get(x, y), "columns={columns}");
         }
+    }
+
+    #[test]
+    fn rows_of_numbers_captions_and_short_marks_are_not_written_columns() {
+        // Columns of numbers, as (rows, digits, row pitch).
+        for (rows, digits, pitch) in [
+            (4, 2, 34),
+            (5, 1, 24),
+            (24, 1, 24),
+            (24, 2, 24),
+            (14, 3, 32),
+        ] {
+            let table = (0..rows).flat_map(|row| {
+                (0..8).flat_map(move |number| {
+                    (0..digits).map(move |digit| (80 + number * 70 + digit * 11, 80 + row * pitch))
+                })
+            });
+            let evidence = signs(8, false, table);
+            let name = format!("{rows} rows of {digits} digits, {pitch} apart");
+            assert!(evidence.written_columns.is_none(), "{name}");
+            assert_eq!(evidence.text_line_count, rows, "{name}");
+        }
+        let caption =
+            (0..3).flat_map(|line| (0..40).map(move |sign| (80 + sign * 14, 600 + line * 24)));
+        let evidence = signs(10, false, caption);
+        assert!(evidence.written_columns.is_none());
+        assert_eq!(evidence.text_line_count, 3);
+        // One long column and short ones at its head share one tall block.
+        let heads = (0..30).map(|sign| (80 + sign * 18, 80)).chain(
+            (1..9).flat_map(|line| (0..2).map(move |sign| (80 + sign * 18, 80 + line * 20))),
+        );
+        assert!(signs(14, true, heads).written_columns.is_none());
     }
 
     #[test]
