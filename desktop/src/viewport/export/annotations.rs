@@ -144,7 +144,7 @@ fn partial(words: &Marked) -> bool {
 }
 
 /// What the job did.
-struct Done {
+pub(super) struct Done {
     text: String,
     count: usize,
     gaps: FilterGaps,
