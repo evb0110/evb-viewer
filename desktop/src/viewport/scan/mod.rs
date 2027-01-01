@@ -340,6 +340,11 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    /// Whether `key` belongs to the picture that stays until the next one is whole.
+    pub(super) fn keeps(&self, key: &crate::tiles::TileKey) -> bool {
+        (self.held.as_ref()).is_some_and(|held| held.has(key))
+    }
+
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
         self.drag
             .as_ref()

@@ -295,10 +295,19 @@ type Picture = (Bounds<Pixels>, Arc<RenderImage>);
 /// What the stage last drew whole. It stays until the next picture is whole, whatever changed
 /// but the zoom and the place under it.
 pub(super) struct HeldStage {
+    page: u32,
+    /// Ends it once the reader went on to another page.
+    left: Option<gpui::Task<()>>,
     stage: Bounds<Pixels>,
     zoom: (f32, (f32, f32)),
     sheets: Vec<Bounds<Pixels>>,
     tiles: Vec<(crate::tiles::TileKey, Bounds<Pixels>)>,
+}
+
+impl HeldStage {
+    pub(super) fn has(&self, key: &crate::tiles::TileKey) -> bool {
+        self.tiles.iter().any(|(held, _)| held == key)
+    }
 }
 
 fn paint_sheet(pictures: &[Picture], window: &mut gpui::Window) {
@@ -634,12 +643,14 @@ impl Viewer {
             }
             let (sheets, tiles) = (sheets.to_vec(), keys.clone());
             self.scan.held = Some(HeldStage {
+                page: self.scan.page,
+                left: None,
                 stage,
                 zoom,
                 sheets,
                 tiles,
             });
-        } else if let Some(held) = &self.scan.held
+        } else if let Some(held) = &mut self.scan.held
             && held.zoom == zoom
             && (held.stage == stage || !halves.is_empty())
             && doc.tiles.all_ready(held.tiles.iter().map(|(k, _)| k))
@@ -647,6 +658,19 @@ impl Viewer {
             (self.scan.demand).extend(held.tiles.iter().map(|(k, _)| k.clone()));
             keys = held.tiles.clone();
             kept = Some(held.sheets.clone());
+            if held.page != self.scan.page {
+                held.left.get_or_insert_with(|| {
+                    cx.spawn(async move |this, cx| {
+                        (cx.background_executor()
+                            .timer(super::super::PAGE_TURN_HOLD_LIMIT))
+                        .await;
+                        let _ = this.update(cx, |viewer, cx| {
+                            viewer.scan.held = None;
+                            cx.notify();
+                        });
+                    })
+                });
+            }
             // Nothing on another picture can be taken hold of.
             self.scan.image = None;
         } else {
