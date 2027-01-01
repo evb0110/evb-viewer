@@ -141,7 +141,8 @@ impl Outline {
         self.kept().filter_map(|d| d.page)
     }
 
-    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
+    /// The listed notices of pages that kept their own text.
+    pub fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
