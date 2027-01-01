@@ -1206,7 +1206,7 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
-                .children(self.scan_menu_layer(cx))
+                .children(self.scan_menu_layer(window, cx))
                 .into_any_element(),
         )
     }

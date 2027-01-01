@@ -90,30 +90,6 @@ export interface IDocumentTextCatalogWindow {
     readonly contentDigest: string;
 }
 
-export interface IDocumentOcrPageRange {
-    readonly firstPage: number;
-    readonly lastPage: number;
-}
-
-export interface IDocumentOcrAvailability {
-    readonly documentRevision: TDocumentRevisionToken;
-    readonly pageCount: number;
-    /** Number of mapped pages, independent of how many ranges are returned. */
-    readonly mappedPageCount?: number;
-    /** Sorted, disjoint mapped-page ranges. */
-    readonly pageRanges?: readonly IDocumentOcrPageRange[];
-    /** False when the range list was capped and page probing is required. */
-    readonly rangesComplete?: boolean;
-    /** v3 wire compatibility. New producers must return pageRanges instead. */
-    readonly pageNumbers?: readonly TPageNumber[];
-}
-
-export interface IDocumentOcrPageSnapshot {
-    readonly documentRevision: TDocumentRevisionToken;
-    readonly pageCount: number;
-    readonly page: IDocumentTextCatalogPage | null;
-}
-
 export const MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH = 8 * 1024 * 1024;
 export const MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES = 64;
 export const MAX_DOCUMENT_TEXT_CATALOG_WINDOW_TOTAL_TEXT_LENGTH = 64 * 1024 * 1024;

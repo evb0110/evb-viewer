@@ -17,7 +17,6 @@ import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import { didOpenDocument } from '@app/types/documentOpenOutcome';
 import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
 import type { IWorkspaceOpenRequest } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import { describeRefusedDocumentOpen } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 
@@ -378,7 +377,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         return outcome;
     }
 
-    function handleOpenFileDirectWithPersist(path: TDocumentRef, pageShape?: IPdfPageShapeRead | null) {
+    function handleOpenFileDirectWithPersist(path: TDocumentRef) {
         const pending = pendingDirectOpenRequests.get(path);
         if (pending) {
             return pending;
@@ -388,7 +387,6 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             {
                 kind: 'open',
                 target: describeDocumentTarget(path),
-                ...(pageShape === undefined ? {} : { pageShape }),
             },
             () => runOpenFileDirectWithPersist(path),
         );

@@ -121,16 +121,14 @@ pub(crate) fn nested_vertical_wheel(
     gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
 }
 
-/// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
+/// Text that follows only a size the reader chose: [`evb_ui::Look::font_px`].
 pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
-    px(size * text_scale(cx))
+    evb_ui::Look::of(cx).font_px(size)
 }
 
 /// The scale of [`font_px`], for a part that takes one.
 pub(crate) fn text_scale(cx: &App) -> f32 {
-    cx.try_global::<Settings>()
-        .filter(|s| !cfg!(windows) || s.active.scale_id() != "auto")
-        .map_or(1., |s| s.active.scale())
+    evb_ui::Look::of(cx).text_scale()
 }
 
 /// Give a control the hand cursor when it navigates to a destination.
@@ -552,7 +550,13 @@ fn sync(cx: &mut App) {
         return;
     };
     let dark = settings.active.dark;
-    cx.set_global(evb_ui::Look { dark });
+    cx.set_global(evb_ui::Look {
+        dark,
+        size: settings.active.size(),
+        mono: mono_font(cx),
+        display: display_font(cx),
+        decimal: settings.active.strings.decimal_separator(),
+    });
     let settings = cx.global::<Settings>();
     let locale = LANGUAGES[settings.active.strings.language].0;
     if *gpui_component::locale() != *locale {

@@ -856,6 +856,7 @@ impl Viewer {
                     if let Some(to) = target
                         && page.move_file(row, to, &strings)
                     {
+                        page.scroll.scroll_to_item(to);
                         cx.notify();
                         return true;
                     }
@@ -869,6 +870,7 @@ impl Viewer {
                     Some(row) => (row + 1).min(len - 1),
                 };
                 page.selected = Some(next);
+                page.scroll.scroll_to_item(next);
                 cx.notify();
                 return true;
             }
@@ -2543,21 +2545,35 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_file_held_at_the_edge_is_carried_past_the_files_in_view(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-edge", cx);
+    /// The Combine page with `00.pdf` to `29.pdf`, more than it can show at once.
+    fn thirty_files<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
         let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i:02}.pdf"))).collect();
         for file in &files {
             std::fs::write(file, b"%PDF-1.4\n").unwrap();
         }
         cx.simulate_resize(gpui::size(px(1200.), px(820.)));
         cx.update(|window, cx| {
+            window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(files, cx);
             });
         });
         cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_file_held_at_the_edge_is_carried_past_the_files_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-edge", cx);
         let none = gpui::Modifiers::none();
         let grip = cx.debug_bounds("combine-drag-0").unwrap().center();
         let list = cx.debug_bounds("combine-file-list").unwrap();
@@ -2572,6 +2588,34 @@ mod tests {
         cx.run_until_parked();
         let names = cx.read(|cx| view.read(cx).combine_names_for_test());
         assert_eq!(names.last().map(String::as_str), Some("00.pdf"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_keep_the_chosen_file_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-keys", cx);
+        // Down to the last file, carry it to the top, and down again.
+        for (keys, chosen) in [("down ", 29), ("alt-up ", 0), ("down ", 29)] {
+            cx.simulate_keystrokes(keys.repeat(29).trim());
+            cx.run_until_parked();
+            let list = cx.debug_bounds("combine-file-list").unwrap();
+            let row = cx
+                .debug_bounds(["combine-row-0", "combine-row-29"][chosen / 29])
+                .unwrap();
+            assert!(
+                row.top() >= list.top() && row.bottom() <= list.bottom(),
+                "{keys}: {row:?} outside {list:?}"
+            );
+            let selected = cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .unwrap()
+                    .selected
+            });
+            assert_eq!(selected, Some(chosen));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
