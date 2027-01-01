@@ -3432,10 +3432,10 @@ mod tests {
             viewer.scale_factor = 2.;
             viewer.sides.start(false, false);
             viewer.rested = true;
-            viewer.backdate_last_input_for_test(Duration::from_millis(400));
+            viewer.backdate_last_input_for_test(Duration::from_millis(900));
             viewer.plan_first_screen(window, cx);
             assert!(viewer.rail.wanted_overscan.is_empty());
-            viewer.backdate_last_input_for_test(Duration::from_millis(600));
+            viewer.backdate_last_input_for_test(Duration::from_millis(1100));
             viewer.plan_first_screen(window, cx);
             let sent = deliver_rail(viewer, 12);
             let rail_bounds = Bounds::new(point(px(8.), px(100.)), size(px(256.), px(900.)));

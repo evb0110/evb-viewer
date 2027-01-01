@@ -1944,7 +1944,9 @@ impl WorkspaceWindow {
         };
         let m = stroke.modifiers;
         let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
-        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+        // Coming back with Alt+Tab ends in a lone "alt" too, before the window counts as active.
+        let tapped_alt = stroke.key == "alt" && window.is_window_active();
+        if plain && (stroke.key == "f10" || tapped_alt) {
             viewer.update(cx, |viewer, cx| {
                 viewer.toggle_app_menu_from(anchor, window, cx);
             });
@@ -2924,8 +2926,6 @@ impl WorkspaceWindow {
         let mut items = session::finished::items(cx);
         if let Some(item) = crate::application::update::update_notice(window, cx)
             && session::front(cx).is_some_and(|front| front.window_id() == self.window)
-            && !self.has_dialog(window, cx)
-            && field::focused_edit_state(window, cx).is_none()
         {
             items.push(item);
         }
@@ -5234,7 +5234,12 @@ impl WorkspaceWindow {
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
         let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut message = strings.text("tabs.transferErrors.rolledBack").to_owned();
+            if let Some((key, _)) = viewer.read(cx).view_jobs().next() {
+                message = format!("{} · {message}", strings.text(key));
+            }
+            self.add_notices(vec![message], cx);
             return;
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {

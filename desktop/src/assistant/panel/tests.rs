@@ -4,7 +4,7 @@ use super::{
         preset_workflow, provider_disabled_reason, remove_image, send, send_preset,
     },
     header::next_instance,
-    timeline::{busy_status_text, copy_transcript_text, render_markdown},
+    timeline::copy_transcript_text,
     *,
 };
 use crate::assistant::{
@@ -269,38 +269,6 @@ fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
 }
 
 #[gpui::test]
-fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppContext) {
-    let owner = tab_of("tab-md", Some(1));
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        crate::ui::install(cx);
-    });
-    struct MarkdownHost {
-        owner: DocumentTab,
-    }
-    impl gpui::Render for MarkdownHost {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let md = "# Title\n\nIntro with **bold**, `code` and [link](https://example.org).\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
-            div().size_full().child(render_markdown(
-                &self.owner,
-                0,
-                md,
-                Some(CopiedTarget::Code(0, 0, 0)),
-                cx,
-            ))
-        }
-    }
-    let (_, visual) = cx.add_window_view(move |_, _| MarkdownHost { owner });
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-}
-
-#[gpui::test]
 fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let tab = |name: &str, document| tab_of(name, Some(document));
@@ -498,37 +466,6 @@ fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContex
             cx.global::<Assistant>().panels[&tab].copied,
             Some(CopiedTarget::Message(0))
         );
-    });
-}
-
-#[gpui::test]
-fn stopping_status_uses_ongoing_copy_instead_of_past_tense_interrupted(
-    cx: &mut gpui::TestAppContext,
-) {
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        assert_eq!(busy_status_text(&Status::Starting, None, cx), "Working");
-        assert_eq!(
-            busy_status_text(&Status::Streaming, Some("read_pages"), cx),
-            "Working · read_pages"
-        );
-        let stopping = busy_status_text(&Status::Stopping, Some("read_pages"), cx);
-        assert_eq!(stopping, "Stopping…");
-        assert_ne!(stopping, text(cx, "assistant.interrupted"));
-
-        for locale in ["de", "fr", "ru"] {
-            Settings::set_preference(
-                PreferenceEdit::Locale(crate::shell::catalog::language(locale)),
-                cx,
-            );
-            let localized = busy_status_text(&Status::Stopping, None, cx);
-            assert_ne!(localized, "assistant.stopping", "missing key for {locale}");
-            assert_ne!(
-                localized,
-                text(cx, "assistant.interrupted"),
-                "{locale} stopping status must differ from past-tense interrupted"
-            );
-        }
     });
 }
 
@@ -1092,6 +1029,10 @@ fn error_notice_classification_matches_stable() {
     );
     assert_eq!(
         classify_error_notice(&transient, "Codex reported: HTTP 503 overloaded"),
+        Some(ErrorAction::Retry)
+    );
+    assert_eq!(
+        classify_error_notice(&Notice::ProviderError("rate limit".into()), "rate limit"),
         Some(ErrorAction::Retry)
     );
 

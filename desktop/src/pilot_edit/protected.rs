@@ -27,60 +27,7 @@ use std::{
     sync::Arc,
 };
 
-/// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
-pub(crate) const MAX_PASSWORD_BYTES: usize = 4_095;
-
-/// A typed password. Its bytes are wiped when it is dropped; it has no `Debug` or `Display`.
-#[derive(Default)]
-pub struct Secret(String);
-
-impl Secret {
-    pub fn from_owned(text: String) -> Self {
-        Self(text)
-    }
-
-    #[cfg(test)]
-    pub fn push(&mut self, text: &str) -> bool {
-        if self.0.len() + text.len() <= MAX_PASSWORD_BYTES {
-            self.0.push_str(text);
-            true
-        } else {
-            false
-        }
-    }
-
-    #[cfg(test)]
-    pub fn pop(&mut self) {
-        self.0.pop();
-    }
-
-    #[cfg(test)]
-    pub fn chars(&self) -> usize {
-        self.0.chars().count()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Moves the typed password out, leaving this one empty.
-    #[cfg(test)]
-    pub fn take(&mut self) -> Self {
-        Self(std::mem::take(&mut self.0))
-    }
-}
-
-pub(crate) fn wipe_string(text: &mut String) {
-    // SAFETY: zero bytes are valid UTF-8, and the string is emptied right after.
-    unsafe { text.as_bytes_mut().fill(0) };
-    text.clear();
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        wipe_string(&mut self.0);
-    }
-}
+pub use evb_ui::secret::{MAX_PASSWORD_BYTES, Secret};
 
 /// Export and prepared opens protect an original when full conformance is inconclusive.
 pub(crate) fn signed_or_inconclusive(path: &Path, stopped: &dyn Fn() -> bool) -> bool {
@@ -123,7 +70,7 @@ impl PilotEdit {
         let scratch = Scratch::create()?;
         let mut options = json!({"operation": "decryptFile"});
         if let Some(password) = password.filter(|password| !password.is_empty()) {
-            options["payload"] = Value::String(password.0.clone());
+            options["payload"] = Value::String(password.expose().to_owned());
         }
         let job = json!({"kind": "pdf-operation", "options": options});
         let run = engine::run(&[source], &scratch, job);
@@ -340,16 +287,5 @@ mod secret_tests {
         assert_eq!(open(version).err().unwrap().code, "revision");
         assert!(open(witness::path_fact(&source).unwrap()).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {
-        let mut secret = Secret::default();
-        assert!(secret.push(&"a".repeat(2_000)));
-        assert_eq!(secret.chars(), 2_000);
-        assert!(secret.push(&"b".repeat(2_095)));
-        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
-        assert!(!secret.push("x"));
-        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
     }
 }

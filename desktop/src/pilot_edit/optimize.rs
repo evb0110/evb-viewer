@@ -767,20 +767,6 @@ pub fn copy_name(source: &Path) -> String {
     .unwrap_or_else(|| "document-optimized.pdf".into())
 }
 
-/// The reduction as the dialog shows it (`formatPdfOptimizeReduction`).
-#[cfg(test)]
-pub fn reduction(original: u64, optimized: u64) -> String {
-    if original == 0 || optimized >= original {
-        return "0%".into();
-    }
-    let percent = (1. - optimized as f64 / original as f64) * 100.;
-    if percent < 1. {
-        "<1%".into()
-    } else {
-        format!("{}%", (percent.round() as u64).min(99))
-    }
-}
-
 /// Locale-formatted reduction (`0%`, `<1%`, `N%`) matching the active interface language.
 pub fn reduction_localized(
     strings: &crate::shell::catalog::Strings,
@@ -823,9 +809,6 @@ mod tests {
             matches!(refusal(&message("PDF/A-2b")), Some(Optimized::Pdfa(level)) if level == "PDF/A-2b")
         );
         assert!(refusal("something else").is_none());
-        assert_eq!(reduction(1000, 300), "70%");
-        assert_eq!(reduction(1000, 995), "<1%");
-        assert_eq!(reduction(1000, 1000), "0%");
         assert_eq!(
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
