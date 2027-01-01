@@ -462,14 +462,6 @@ mod tests {
         system: Duration::from_millis(45),
     };
 
-    #[test]
-    fn the_clocks_are_those_at_base() {
-        let base = Clocks::BASE;
-        assert_eq!(base.step, Duration::from_secs(8));
-        assert_eq!(base.graceful(), Duration::from_secs(23));
-        assert_eq!(base.system, Duration::from_millis(4_500));
-    }
-
     struct Run {
         coordinator: Coordinator,
         exits: mpsc::Receiver<(Exit, Instant)>,

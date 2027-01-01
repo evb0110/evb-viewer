@@ -70,9 +70,7 @@ fn encrypt(plain: &Path, out: &Path, user: &str) {
 }
 
 fn secret(text: &str) -> Secret {
-    let mut secret = Secret::default();
-    secret.push(text);
-    secret
+    Secret::from_owned(text.to_owned())
 }
 
 fn opened(unlock: Unlock) -> PilotEdit {
