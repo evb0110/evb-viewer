@@ -4541,7 +4541,11 @@ impl Viewer {
         self.silent().is_some()
             || !(self.is_cold()
                 || matches!(self.status, Status::Opening)
-                || !self.scan_open() && !self.is_tool_page() && self.waits_for_page())
+                || !self.scan_open()
+                    && !self.is_tool_page()
+                    // Until the reader is asked again no picture is on its way.
+                    && !self.retry_delayed()
+                    && self.waits_for_page())
     }
 
     /// Whether the page to show here still lacks a part of its picture, and nothing stands in for it.
