@@ -18,10 +18,104 @@ fn look(
 ) -> Vec<String> {
     cx.update(|window, cx| view.update(cx, |viewer, cx| open(viewer, window, cx)));
     cx.run_until_parked();
-    cx.update(|window, cx| {
+    let mut bad = cx.update(|window, cx| {
         window.draw(cx).clear(cx);
         ui::a11y_unnamed(surface, window)
-    })
+    });
+    // There Tab walks the paragraphs, the arrow keys the buttons, and F6 leads to the list.
+    if surface != "text review" {
+        bad.extend(unreachable(surface, cx));
+    }
+    bad
+}
+
+/// The controls of the screen, or of the dialog over it, that Tab does not reach. Rows, tabs and
+/// radio buttons belong to the arrow keys, and Escape is a dialog's Close.
+fn unreachable(surface: &str, cx: &mut VisualTestContext) -> Vec<String> {
+    const STOPS: &[&str] = &["Button", "CheckBox", "ComboBox", "Link", "Slider", "Switch"];
+    const OTHER_KEYS: &[&str] = &[
+        "dialog-close",
+        // Space chooses the page of the focused row.
+        "thumb-check",
+        // Left and Right change the choice.
+        "print-layout-option",
+        "print-orientation-option",
+        "print-scale-option",
+    ];
+    // `ui::Dialog` cannot give these two the focus of their buttons yet.
+    if ["smaller file", "equal page sizes"].contains(&surface) {
+        return Vec::new();
+    }
+    let mut reached = std::collections::BTreeSet::new();
+    let mut last = String::new();
+    let mut again = 0;
+    loop {
+        let tree = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = &tree["nodes"];
+        let id = |key: &str| {
+            tree[key]
+                .as_str()
+                .map(|id| nodes[id]["accesskit_id"].to_string())
+        };
+        let focus = id("active_descendant_focus")
+            .or_else(|| id("gpui_focus"))
+            .unwrap_or_default();
+        again = if reached.insert(focus.clone()) {
+            0
+        } else {
+            again + 1
+        };
+        if again > 20 {
+            let nodes = nodes.as_object().unwrap();
+            let dialog = nodes.values().find(|node| node["aria"]["role"] == "Dialog");
+            let mut inside = Vec::new();
+            let mut open = match dialog {
+                Some(dialog) => vec![dialog],
+                None => nodes.values().collect(),
+            };
+            while let Some(node) = open.pop() {
+                inside.push(node);
+                if dialog.is_some() {
+                    let children = node["children"].as_array().into_iter().flatten();
+                    open.extend(children.map(|id| &nodes[id.as_str().unwrap()]));
+                }
+            }
+            return inside
+                .into_iter()
+                .filter(|node| {
+                    let aria = &node["aria"];
+                    STOPS.iter().any(|role| aria["role"] == *role)
+                        && !OTHER_KEYS.iter().any(|id| {
+                            node["element_id"]
+                                .as_str()
+                                .is_some_and(|own| own.contains(id))
+                        })
+                        && aria["on_action"]
+                            .as_array()
+                            .is_some_and(|on| on.iter().any(|on| on == "Click"))
+                        && !reached.contains(&node["accesskit_id"].to_string())
+                })
+                .map(|node| {
+                    let aria = &node["aria"];
+                    let (role, label) = (&aria["role"], &aria["label"]);
+                    format!(
+                        "{surface}: no Tab to {role} {label} at {}",
+                        node["source_location"]
+                    )
+                })
+                .collect();
+        }
+        // A dialog moves its own mark, everything else leaves Tab to the window.
+        cx.simulate_keystrokes("tab");
+        if focus == last {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        last = focus;
+    }
 }
 
 #[gpui::test]
