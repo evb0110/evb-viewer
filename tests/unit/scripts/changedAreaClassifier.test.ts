@@ -322,10 +322,10 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
         inputs: readonly string[];
         platform: string;
         reason: string;
-        afterMerge?: true;
+        afterMerge?: true | 'onMain';
     }[];
     CI_POLICY_MODE: 'desktop-focus' | 'full';
-    listAfterMergeLaneIds: () => string[];
+    listAfterMergeLaneIds: (event?: string) => string[];
     listDeclaredWorkflowJobIds: (file: 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml') => string[];
     selectBreakpointJobs: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => string[];
     selectBreakpointLanes: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => readonly { id: string }[];
@@ -355,6 +355,7 @@ const RUST_PR = {
 };
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
 const AFTER_MERGE_JOBS = lanesTable.listAfterMergeLaneIds();
+const AFTER_PUSH_JOBS = lanesTable.listAfterMergeLaneIds('push');
 const LANDING_SPEC = 'tests/integration/browser/landingBrowserEntry.test.ts';
 const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
     .split('\n')
@@ -611,11 +612,8 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('keeps full browser coverage on schedule and dispatch, reduces push under desktop-focus, and scopes a test-only PR', () => {
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual([]);
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push', desktopFocus: false }).browser_specs).toEqual(
-            ALL_BROWSER_SPECS,
-        );
+    it('keeps full browser coverage on schedule, dispatch and push, and scopes a test-only PR', () => {
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'schedule' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'workflow_dispatch' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], COMPLETE_PR).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
@@ -723,8 +721,8 @@ describe('changed-area classifier', () => {
             ]);
             expect(hostedPush).toMatchObject({
                 files: null,
-                selected: ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)),
-                browser_specs: [],
+                selected: ALL_JOBS.filter((job) => !AFTER_PUSH_JOBS.includes(job)),
+                browser_specs: ALL_BROWSER_SPECS,
                 complete_set: false,
             });
             expect(hostedDispatch).toMatchObject({
@@ -961,7 +959,7 @@ describe('changed-area classifier', () => {
         expect(nullDiffSchedule.selected).toEqual([...ALL_GATED_JOBS]);
 
         const nullDiffPush = classifyChangedFiles(null, { event: 'push' });
-        expect(nullDiffPush.selected).toEqual(ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)));
+        expect(nullDiffPush.selected).toEqual(ALL_JOBS.filter((job) => !AFTER_PUSH_JOBS.includes(job)));
         expect(nullDiffPush.complete_set).toBe(false);
     });
 
@@ -1613,6 +1611,37 @@ describe('changed-area classifier', () => {
             }
         });
 
+        it('leaves the web lanes out of the gate of a push only, where they turn just the run red', () => {
+            const web = ['strict_build', 'browser_integration_esbuild', 'browser_integration'];
+            const withoutWeb = (gate.needs as string[]).filter((job) => ![...web, 'scan_cleanup_oracles'].includes(job));
+            expect(jobs.gates_ok_push?.needs).toEqual(withoutWeb);
+            expect(jobs.gates_ok_push?.steps).toEqual(gate.steps);
+            // Nothing the push gate waits for may wait for a web lane itself.
+            expect(withoutWeb.filter((job) => [jobs[job]?.needs ?? []].flat().some((need) => web.includes(need)))).toEqual([]);
+
+            const all = makeNeeds(['app/app.vue'], 'push');
+            expect(all.strict_build?.result).toBe('success');
+            const push: IWorkflowNeeds = {
+                changed_areas: all.changed_areas,
+                ...Object.fromEntries(withoutWeb.map((job) => [job, all[job]!])),
+            };
+            expect(() => requireWorkflowGates(push, 'push')).not.toThrow();
+            push.lint = { result: 'failure' };
+            expect(() => requireWorkflowGates(push, 'push')).toThrow('lint: failure');
+
+            for (const [event, options] of [
+                ['schedule', {}],
+                ['workflow_dispatch', {}],
+                ['pull_request', { prLabels: [FULL_CI_LABEL] }],
+            ] as const) {
+                for (const job of web) {
+                    const full = makeNeeds(['app/app.vue'], event, options);
+                    full[job] = { result: 'failure' };
+                    expect(() => requireWorkflowGates(full, event), `${event} ${job}`).toThrow(`${job}: failure`);
+                }
+            }
+        });
+
         it('requires desktop_native, desktop_native_windows_exe, and the desktop-only decision before accepting a desktop-only selection', () => {
             const needs = makeNeeds(['desktop/src/main.rs']);
             expect(needs.changed_areas.outputs.desktop_only).toBe('true');
@@ -1823,14 +1852,18 @@ describe('changed-area classifier', () => {
             expect(bpWorkflow.concurrency['cancel-in-progress']).toBe(false);
             expect(jobs.publication_policy?.name).toBe('Publication Policy');
             // GitHub counts a skipped required check as passed, so a draft must not publish the required name.
+            // GitHub shows a skipped job's name unevaluated: as an expression it never equals gates_ok, and
+            // its first word keeps it out of the Nightly's release notes.
             expect(gate.name).toBe(
-                "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}",
+                "gates_ok${{ github.event_name == 'pull_request' && github.event.pull_request.draft && ' (draft, not run)' || '' }}",
             );
+            expect(jobs.gates_ok_push?.name).toBe("gates_ok${{ github.event_name != 'push' && ' (push only)' || '' }}");
+            expect(jobs.gates_ok_push?.if).toBe("${{ always() && github.event_name == 'push' }}");
             expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(
                 "${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             expect(gate.if?.replace(/\s+/gu, ' ').trim()).toBe(
-                "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
+                "${{ always() && github.event_name != 'push' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
@@ -1908,12 +1941,11 @@ describe('changed-area classifier', () => {
                 'id-token': 'write',
                 'pull-requests': 'read',
             });
-            const attestSteps = Object.values(jobs).flatMap(({ steps }) =>
-                steps.filter(({ uses }) => uses?.startsWith('actions/attest-build-provenance@')),
-            );
-            expect(attestSteps).toHaveLength(1);
+            const attests = ({ uses }: { uses?: string }) => uses?.startsWith('actions/attest-build-provenance@');
+            expect(Object.keys(jobs).filter((id) => jobs[id]!.steps.some(attests))).toEqual(['gates_ok', 'gates_ok_push']);
+            expect(gate.steps.filter(attests)).toHaveLength(1);
+            expect(jobs.gates_ok_push?.permissions).toEqual(gate.permissions);
             const attestStep = gate.steps.find(({ name }) => name === 'Attest browser WASM transfer')!;
-            expect(attestSteps[0]).toBe(attestStep);
             expect(attestStep.if).toBe("${{ needs.build_wasm.result == 'success' }}");
             expect(attestStep.with).toEqual({
                 'subject-name': 'browser-wasm.tar',
@@ -2559,13 +2591,14 @@ describe('changed-area classifier', () => {
             expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
             expect(mixedNativeTs.selected).not.toContain('android_build');
 
-            // Android and web/renderer are deferred off main pushes to daily schedule and Stable candidates.
+            // Main pushes run the web lanes when the web part changed, and leave Android to the daily run.
             for (const file of ['android/app/build.gradle', '.github/actions/setup-android/action.yml', 'app/app.vue']) {
                 const { selected, complete_set } = classifyChangedFiles([file], mainFocus);
                 expect(complete_set, file).toBe(false);
-                expect(selected, file).not.toContain('strict_build');
                 expect(selected, file).not.toContain('android_build');
-                expect(selected, file).not.toContain('browser_integration');
+                for (const job of ['strict_build', 'browser_integration']) {
+                    expect(selected.includes(job), `${job} for ${file}`).toBe(file === 'app/app.vue');
+                }
             }
 
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
@@ -2757,9 +2790,7 @@ describe('changed-area classifier', () => {
             expect(
                 lanesTable.CI_LANES.filter(
                     (lane) =>
-                        lane.workflows.some((ref) => ref.file === 'ci.yml') &&
-                        lane.id !== 'notify_scheduled_failure' &&
-                        lane.afterMerge !== true,
+                        lane.workflows.some((ref) => ref.file === 'ci.yml') && lane.id !== 'notify_scheduled_failure' && !lane.afterMerge,
                 )
                     .map((lane) => lane.id)
                     .sort(),

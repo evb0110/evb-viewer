@@ -16,9 +16,9 @@ on:
       - main
       - '*/integration'
       - 't3code/*integration*'
-    # Under desktop-focus, each main push runs only Linux jobs (7 peak, 0 macOS,
-    # ~8m wall), so grouping pushes by commit lets rapid merges finish without
-    # waiting behind an earlier commit (at most ~14-21/40 jobs in a burst).
+    # Under desktop-focus, each main push runs only Linux jobs (0 macOS, ~8m wall,
+    # 6 more jobs after a web change), so grouping pushes by commit lets rapid
+    # merges finish without waiting behind an earlier commit (at most ~14-21/40 jobs in a burst).
     # Revert push concurrency to github.ref if CI_POLICY_MODE ever returns to full.
     # The release cutter trusts only push runs, so a path filter would leave
     # commits it cannot release from.
@@ -2406,8 +2406,9 @@ jobs:
     # A skipped required check counts as passed. A draft skips this job, so it
     # must not publish the required name, or auto-merge would merge the head as
     # soon as the draft is marked ready.
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}
-    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+    # GitHub shows the name of a skipped job unevaluated. cut-next.mjs knows both gates by its first word.
+    name: gates_ok${{ github.event_name == 'pull_request' && github.event.pull_request.draft && ' (draft, not run)' || '' }}
+    if: ${{ always() && github.event_name != 'push' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     needs:
       - publication_policy
       - changed_areas
@@ -2442,14 +2443,14 @@ jobs:
     timeout-minutes: 5
     # Attesting here, after every gate passed, keeps Sigstore off the critical
     # path: same-run consumers pin build_wasm's digest output instead.
-    permissions:
+    permissions: &gate_permissions
       actions: read
       attestations: write
       contents: read
       id-token: write
       pull-requests: read
 
-    steps:
+    steps: &gate_steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2572,6 +2573,16 @@ jobs:
           path: ${{ runner.temp }}/ci-exact-head-receipt.json
           retention-days: 7
           if-no-files-found: error
+
+  # The gate of a push. The web lanes turn only its run red, which starts the repair agent. This job does not wait for them.
+  gates_ok_push:
+    name: gates_ok${{ github.event_name != 'push' && ' (push only)' || '' }}
+    if: ${{ always() && github.event_name == 'push' }}
+    needs: [publication_policy, changed_areas, build_wasm, build_native_linux, lint, typecheck, unit_app, unit, unit_wasm, rust, desktop_native, desktop_native_parts, desktop_native_linux_build, desktop_native_linux_tests, desktop_native_linux_roundtrip, desktop_native_windows_exe, desktop_engine_tests, desktop_engine_tests_windows, packaging_scripts, scan_cleanup_catastrophe, native_pdf_integration, windows_atomic_pdf_replacement, landing, android_build, android_e2e]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: *gate_permissions
+    steps: *gate_steps
 
   notify_scheduled_failure:
     name: Sync scheduled full-CI status issue

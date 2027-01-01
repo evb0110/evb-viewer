@@ -43,8 +43,8 @@ export interface ICiLaneDefinition {
     readonly platform: TCiPlatform;
     readonly reason: string;
     readonly matrix?: IDesktopMatrixSpec;
-    /** Deferred to daily full CI and Stable candidates (and breakpoints for macOS/Windows desktop). */
-    readonly afterMerge?: true;
+    /** Deferred to daily full CI and Stable candidates. `onMain`: also on a push to `main` that changed its part, outside `gates_ok`. */
+    readonly afterMerge?: true | 'onMain';
 }
 
 /**
@@ -53,9 +53,9 @@ export interface ICiLaneDefinition {
  * - `'desktop-focus'`: pull requests and pushes to `main` run the Linux lanes
  *   and Linux engine tests for their changed paths (PRs also run a Windows
  *   `cargo check`). The `afterMerge` lanes (macOS, Windows, Windows engine,
- *   Electron, browser, Android) run daily (`schedule`) and on Stable candidates
- *   (`workflow_dispatch`). Label a PR `full-ci` only for engine file writing,
- *   updater, or packaging changes.
+ *   browser, Android) run daily (`schedule`) and on Stable candidates
+ *   (`workflow_dispatch`), the `onMain` ones also on pushes to `main`. Label a
+ *   PR `full-ci` only for engine file writing, updater, or packaging changes.
  * - `'full'`: pull requests and pushes run the complete set.
  */
 export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';
@@ -174,7 +174,10 @@ export const CI_LANES = [
     },
     {
         id: 'gates_ok',
-        workflows: [{ file: 'ci.yml', jobId: 'gates_ok' }],
+        workflows: [
+            { file: 'ci.yml', jobId: 'gates_ok' },
+            { file: 'ci.yml', jobId: 'gates_ok_push' },
+        ],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: ['**'],
         platform: 'linux-x64',
@@ -452,7 +455,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS, 'electron-builder.yml'],
         platform: 'linux-x64',
         reason: 'Renderer production bundle; on main pushes for app sources, daily full CI, and before Stable releases',
-        afterMerge: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'native_pdf_integration',
@@ -478,7 +481,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
         reason: 'Browser integration esbuild shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
-        afterMerge: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'browser_integration',
@@ -487,7 +490,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
         reason: 'Browser integration UI shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
-        afterMerge: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'scan_cleanup_oracles',
@@ -495,7 +498,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**'],
         platform: 'linux-x64',
-        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup web sources, daily full CI, and before Stable releases',
+        reason: 'Scan cleanup PDF/OCR export oracles; daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {
@@ -512,7 +515,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ANDROID_OWN_INPUTS,
         platform: 'linux-x64',
-        reason: 'Android APK assembly, signing, and channel checks; on main pushes for android/**, daily full CI, and before Android releases',
+        reason: 'Android APK assembly, signing, and channel checks; daily full CI, and before Android releases',
         afterMerge: true,
     },
     {
@@ -521,7 +524,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ANDROID_OWN_INPUTS,
         platform: 'linux-x64',
-        reason: 'Android AOSP emulator smoke; on main pushes for android/**, daily full CI, and before Android releases',
+        reason: 'Android AOSP emulator smoke; daily full CI, and before Android releases',
         afterMerge: true,
     },
 
@@ -669,9 +672,9 @@ export function listDeclaredWorkflowJobIds(file: TCiWorkflowFile): string[] {
     return [...ids].sort();
 }
 
-/** ci.yml lanes deferred to daily full CI and Stable candidates under `desktop-focus`. */
-export function listAfterMergeLaneIds(): string[] {
-    return CI_LANES.filter((lane: ICiLaneDefinition) => lane.afterMerge === true).map((lane) => lane.id);
+/** ci.yml lanes that this event leaves to a later run under `desktop-focus`. */
+export function listAfterMergeLaneIds(event = 'pull_request'): string[] {
+    return CI_LANES.filter(({ afterMerge: later }: ICiLaneDefinition) => later && (event !== 'push' || later === true)).map(({ id }) => id);
 }
 
 /** Pull requests run Linux clippy + Windows check; main pushes run Linux clippy only; complete sets run all three OSes. */
@@ -838,7 +841,7 @@ export function buildCiRunLaneSummary(options: {
         mode: options.mode,
         event: options.event,
         running: ciLanes.filter(runs).map(toEntry),
-        deferred: options.completeSet ? [] : ciLanes.filter((lane: ICiLaneDefinition) => lane.afterMerge === true).map(toEntry),
+        deferred: options.completeSet ? [] : ciLanes.filter(({ id }) => listAfterMergeLaneIds(options.event).includes(id)).map(toEntry),
     });
 }
 

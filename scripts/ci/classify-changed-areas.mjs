@@ -117,7 +117,6 @@ export const REUSABLE_BASELINE_JOBS = Object.freeze([...BASELINE_JOBS, 'build_wa
 
 /** PR label that asks for the complete set before merging. */
 export const FULL_CI_LABEL = 'full-ci';
-const AFTER_MERGE_JOBS = Object.freeze(listAfterMergeLaneIds());
 const REUSE_SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const REUSE_POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/u;
 
@@ -756,7 +755,7 @@ export function requireWorkflowGates(needs, event) {
     }
     /** @type {Set<string>} */
     const jobs = new Set(selected);
-    if (!completeSet && AFTER_MERGE_JOBS.some((job) => jobs.has(job))) {
+    if (!completeSet && listAfterMergeLaneIds(event).some((job) => jobs.has(job))) {
         throw new Error('Incomplete changed-area job selection');
     }
     const publicationRequired = event === 'push' || event === 'pull_request';
@@ -864,7 +863,9 @@ export function requireWorkflowGates(needs, event) {
         throw new Error('Incomplete changed-area job selection');
     }
     const nativeCacheHit = nativeCacheHitRaw === 'true';
-    const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
+    // On a push these turn only the run red. The export oracles wait for the strict build.
+    const outsideGate = event === 'push' ? ['strict_build', 'browser_integration', ...STRICT_BUILD_CONSUMERS] : [];
+    const rejected = CANONICAL_JOB_ORDER.filter((job) => !outsideGate.includes(job)).flatMap((job) => {
         if (job === 'browser_integration') {
             /** @type {string[]} */
             const failures = [];
@@ -1026,6 +1027,7 @@ export function classifyChangedFiles(files, options = {}) {
     const mergeGateOnly =
         (event === 'pull_request' || event === 'push') && desktopFocus && !(options.prLabels ?? []).includes(FULL_CI_LABEL);
     const completeSet = !mergeGateOnly;
+    const laterJobs = mergeGateOnly ? listAfterMergeLaneIds(event) : [];
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
     const normalizedFiles = files?.map(normalizePath).filter(Boolean);
     const docsOnly =
@@ -1169,8 +1171,7 @@ export function classifyChangedFiles(files, options = {}) {
     };
 
     /** @param {Set<string>} jobs @returns {string[]} */
-    const closeSelection = (jobs) =>
-        finalizeSelectedJobs(mergeGateOnly ? new Set([...jobs].filter((job) => !AFTER_MERGE_JOBS.includes(job))) : jobs);
+    const closeSelection = (jobs) => finalizeSelectedJobs(new Set([...jobs].filter((job) => !laterJobs.includes(job))));
 
     /** @param {string | null} [file] @param {string} [pattern] @returns {IChangedAreaSelection} */
     const selectAll = (file = null, pattern = 'unclassified_fallback') => {
@@ -1182,7 +1183,7 @@ export function classifyChangedFiles(files, options = {}) {
             {
                 ...fullRustTests,
                 rust_shards: expandRustShardMatrix(true, []),
-                browser_specs: mergeGateOnly ? [] : listBrowserSpecs(),
+                browser_specs: laterJobs.includes('browser_integration') ? [] : listBrowserSpecs(),
                 desktop_crates: [],
                 complete_set: completeSet,
                 docsOnly,
@@ -1395,7 +1396,7 @@ export function classifyChangedFiles(files, options = {}) {
         {
             ...rustTests,
             rust_shards: expandRustShardMatrix(finalSelected.includes('rust'), rustTests.rust_crates),
-            browser_specs: mergeGateOnly
+            browser_specs: laterJobs.includes('browser_integration')
                 ? []
                 : allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
                   ? listBrowserSpecs()

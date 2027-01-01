@@ -481,12 +481,17 @@ describe('EVB Viewer native Nightly', () => {
                 job(9, 'Desktop Native Windows Exe & Package Dry-Run', 'skipped'),
                 job(10, 'Linux Package Dry-Run', 'skipped'),
             ],
-            ciJobs: [job(6, 'gates_ok', 'success'), job(8, 'Desktop Engine Tests (Linux)', 'success'), job(4, 'Lint')],
+            ciJobs: [
+                job(6, 'gates_ok', 'success'),
+                job(7, "gates_ok${{ github.event_name == 'pull_request' && ' (draft, not run)' || '' }}", 'skipped'),
+                job(8, 'Desktop Engine Tests (Linux)', 'success'),
+                job(4, 'Browser Integration (UI 1/4)'),
+            ],
         });
         expect(mac.publish().published).toBe(true);
         expect(mac.body()).toContain('Back up your work before installing.');
         expect(mac.body()).toContain('Checked on this commit: Linux gate and Linux engine tests, macOS desktop tests and package dry-run');
-        expect(mac.body()).toContain('Failed on this commit:\n- Lint');
+        expect(mac.body()).toContain('Failed on this commit:\n- Browser Integration (UI 1/4)');
         expect(mac.body()).toContain(
             'Not run on this commit:\n- Desktop Native (Windows)\n- Desktop Native Windows Exe & Package Dry-Run\n- Linux Package Dry-Run',
         );
