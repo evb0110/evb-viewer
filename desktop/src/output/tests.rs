@@ -325,6 +325,9 @@ fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
     fs::write(&destination, b"original").unwrap();
     let _placeholder = crate::application::online::FakeOnline::mark(&destination);
     let strings = Strings::default();
+    let log = root.join("log.txt");
+    fs::write(&log, b"original").unwrap();
+    let _log_placeholder = crate::application::online::FakeOnline::mark(&log);
     for (kind, key) in [
         (io::ErrorKind::TimedOut, "errors.file.onlineOnly"),
         (
@@ -337,6 +340,8 @@ fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
         let copy =
             pdf_copy::PdfCopy::select(destination.clone(), &[], source.store.root(), &strings);
         let chosen = request(Format::Pdf, &[1]).choose(&source, &destination, &strings);
+        let saved = log_file::LogFile::choose(log.clone(), root.join("records"), &strings);
+        assert_eq!(saved.err().unwrap().line, strings.text(key));
         testing::clear();
         assert_eq!(copy.err().unwrap().message, strings.text(key));
         assert_eq!(chosen.err().unwrap().line, strings.text(key));

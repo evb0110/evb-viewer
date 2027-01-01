@@ -414,6 +414,26 @@ fn cancellation_after_the_last_promotion_before_commit_removes_both_files() {
 }
 
 #[test]
+fn a_late_stop_cannot_hide_a_full_disk() {
+    use crate::output::{ConversionReport, Outcome};
+    let b = Batch::new();
+    let stop = crate::jobs::Stop::default();
+    let cancel = stop.clone();
+    testing::on("export-promote", move || {
+        cancel.stop();
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let result = b.publish(&|| crate::output::snapshot::check(&stop));
+    let strings = crate::shell::catalog::Strings::default();
+    let Outcome::Warning(note) = ConversionReport::default().published(result, &stop, &strings)
+    else {
+        panic!("cancellation hid the full disk")
+    };
+    assert_eq!(note.line, strings.text("errors.disk.full"));
+    assert!(!b.path("out-001.png").exists() && !b.path("out-002.png").exists());
+}
+
+#[test]
 fn cancellation_on_either_side_of_commit_reports_the_bytes_left_on_disk() {
     for (point, committed) in [("export-installed", false), ("export-committed", true)] {
         let b = Batch::new();
@@ -499,7 +519,8 @@ fn an_export_never_takes_the_place_of_a_whiteboard() {
             let strings = crate::shell::catalog::Strings::default();
             assert!(
                 Failure::Failed(error)
-                    .notice(&strings)
+                    .report(&strings)
+                    .line
                     .contains("whiteboard")
             );
             true
@@ -2844,7 +2865,8 @@ fn an_export_marker_that_did_not_sync_waits_before_retiring_any_original() {
             let strings = crate::shell::catalog::Strings::default();
             assert!(
                 failure
-                    .notice(&strings)
+                    .report(&strings)
+                    .line
                     .contains(strings.text("errors.export.completionUnconfirmed"))
             );
 

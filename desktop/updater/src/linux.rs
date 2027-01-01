@@ -52,7 +52,7 @@ pub const HANDOFF_SCHEMA: u32 = 1;
 pub const COMMIT: &[u8] = b"commit\n";
 /// Held while the installer works and the app is closed.
 pub const HANDOFF_LOCK_FILE: &str = "handoff.lock";
-const RESULT_FILE: &str = "handoff-result.json";
+pub const RESULT_FILE: &str = "handoff-result.json";
 const MAX_LINE_BYTES: usize = 16 * 1024;
 /// Room beside the unpacked files for dpkg's own records.
 const SPARE_BYTES: u64 = 16 * 1024 * 1024;
@@ -371,14 +371,12 @@ pub fn remove_partial(staging: &Path) {
 }
 
 /// What the last handoff left in the app's staging directory, and the release it
-/// was to install if the waiter was told. Reported once.
-pub fn take_result(staging: &Path) -> io::Result<Option<(Reply, Option<ReleaseTag>)>> {
-    let path = staging.join(RESULT_FILE);
-    let bytes = match fs::read(&path) {
+/// was to install if the waiter was told. The app removes it once it is applied.
+pub fn read_result(staging: &Path) -> io::Result<Option<(Reply, Option<ReleaseTag>)>> {
+    let bytes = match fs::read(staging.join(RESULT_FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         bytes => bytes?,
     };
-    fs::remove_file(&path)?;
     let tag = bytes
         .split(|byte| *byte == b'\n')
         .next()
@@ -461,9 +459,9 @@ mod tests {
     }
 
     #[test]
-    fn the_last_answer_is_reported_once() {
+    fn the_last_answer_is_reported_with_its_release() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(take_result(dir.path()).unwrap(), None);
+        assert_eq!(read_result(dir.path()).unwrap(), None);
         let silent = || Reply::Refused {
             problem: Problem::Other,
             detail: "the installer ended without an answer".into(),
@@ -488,8 +486,7 @@ mod tests {
         ] {
             fs::write(dir.path().join(RESULT_FILE), written).unwrap();
             let tag = tag.map(|version| ReleaseTag::parse_version(version).unwrap());
-            assert_eq!(take_result(dir.path()).unwrap(), Some((expected, tag)));
-            assert_eq!(take_result(dir.path()).unwrap(), None);
+            assert_eq!(read_result(dir.path()).unwrap(), Some((expected, tag)));
         }
     }
 }

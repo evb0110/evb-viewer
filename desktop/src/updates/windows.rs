@@ -211,12 +211,12 @@ impl Installer for Windows {
                 log::warn!("cannot tell whether the installation is complete: {reason}");
             }
         }
-        let receipt = result.and_then(|value| {
+        let attempted = result.as_ref().and_then(version);
+        let previous = result.and_then(|value| {
             let text = |name| value.get(name).and_then(serde_json::Value::as_str);
             let outcome = text("outcome")?.to_owned();
             // It is in place whatever became of its first start, or a newer one
             // came another way since.
-            let attempted = version(&value);
             let installed = outcome == "installed"
                 || attempted.as_ref().is_some_and(|version| version <= running);
             // Launchers up to 0.1.637 name no problem.
@@ -225,7 +225,7 @@ impl Installer for Windows {
             } else {
                 Problem::Other
             };
-            let previous = PreviousHandoff::Windows {
+            Some(PreviousHandoff::Windows {
                 outcome,
                 problem: (!installed).then(|| {
                     value
@@ -235,21 +235,17 @@ impl Installer for Windows {
                 }),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
                 raw: value.to_string(),
-            };
-            Some((previous, attempted))
+            })
         });
         Ok(Settled {
-            receipt,
+            previous,
+            attempted,
             told: left,
         })
     }
 
     fn acknowledge(&self) -> Result<(), String> {
         fs::remove_file(self.dir.join(RESULT_FILE)).map_err(|e| e.to_string())
-    }
-
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        Ok(self.read(running)?.receipt)
     }
 
     fn prepare(
