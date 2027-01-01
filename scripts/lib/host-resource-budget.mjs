@@ -52,7 +52,7 @@ const LARGE_CHECKER_MEMORY_MB = 16_384;
  */
 
 /** @param {string | undefined} raw @returns {number | null} */
-function parsePositiveInteger(raw) {
+export function parsePositiveInteger(raw) {
     if (typeof raw !== 'string') {
         return null;
     }
@@ -62,6 +62,29 @@ function parsePositiveInteger(raw) {
     }
     const parsed = Number.parseInt(trimmed, 10);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Parses `--maxWorkers` / `--max-workers` from Vitest CLI arguments, requiring
+ * a strict positive integer (rejecting trailing garbage such as `1foo`).
+ *
+ * @param {readonly string[]} cliArgs
+ * @returns {number | null}
+ */
+export function parseVitestMaxWorkersArg(cliArgs) {
+    for (let index = 0; index < cliArgs.length; index += 1) {
+        const arg = cliArgs[index] ?? '';
+        const equalsMatch = arg.match(/^--max-?[Ww]orkers=(.+)$/u);
+        const rawValue = equalsMatch ? equalsMatch[1] : arg === '--maxWorkers' || arg === '--max-workers' ? cliArgs[index + 1] : undefined;
+        if (rawValue === undefined) {
+            continue;
+        }
+        const parsed = parsePositiveInteger(rawValue);
+        if (parsed !== null) {
+            return parsed;
+        }
+    }
+    return null;
 }
 
 /**

@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { UNIT_CORE_TEST_FILES, UNIT_TEST_SETUP_FILES, VITEST_RESOLVE_ALIAS_ENTRIES } from '../vitestResolveAlias.ts';
 
 export const MUTANTS_CONFIG_PATH = 'scripts/mutation/mutants.toml';
 export const STRYKER_CONFIG_PATH = 'scripts/mutation/stryker.config.mjs';
@@ -680,20 +681,11 @@ export function formatHumanSummary(report) {
  * @returns {string}
  */
 export function renderUnitCoreVitestConfig(testFile) {
-    const includeLiteral = JSON.stringify(
-        testFile
-            ? [testFile]
-            : [
-                  'tests/unit/contracts/**/*.test.ts',
-                  'tests/unit/helpers/**/*.test.ts',
-                  'tests/unit/i18n/**/*.test.ts',
-                  'tests/unit/packages/**/*.test.ts',
-                  'tests/unit/pdf/**/*.test.ts',
-                  'tests/unit/pdf-core/**/*.test.ts',
-                  'tests/unit/pdf-viewer/**/*.test.ts',
-                  'tests/unit/server/**/*.test.ts',
-              ],
+    const includeLiteral = JSON.stringify(testFile ? [testFile] : [...UNIT_CORE_TEST_FILES]);
+    const aliasLines = Object.entries(VITEST_RESOLVE_ALIAS_ENTRIES).map(
+        ([alias, relativePath]) => `            ${JSON.stringify(alias)}: r(${JSON.stringify(relativePath)}),`,
     );
+    const setupFilesLiteral = JSON.stringify([...UNIT_TEST_SETUP_FILES]);
     return [
         "import path from 'node:path';",
         "import {defineConfig} from 'vitest/config';",
@@ -704,28 +696,7 @@ export function renderUnitCoreVitestConfig(testFile) {
         'export default defineConfig({',
         '    resolve: {',
         '        alias: {',
-        "            '#build': r('.nuxt'),",
-        "            '@app': r('app'),",
-        "            '@contracts': r('packages/contracts'),",
-        "            '@document-store': r('packages/document-store'),",
-        "            '@node-runtime': r('packages/node-runtime'),",
-        "            '@pdf-core': r('packages/pdf-core'),",
-        "            '@djvu-core': r('packages/djvu-core'),",
-        "            '@ocr-core': r('packages/ocr-core'),",
-        "            '@wasm-runtime': r('packages/wasm-runtime'),",
-        "            '@evb/scan-cleanup': r('packages/scan-cleanup'),",
-        "            '@evb/scan-cleanup/core': r('packages/scan-cleanup/core'),",
-        "            '@evb/scan-cleanup/adapters': r('packages/scan-cleanup/adapters'),",
-        "            '@i18n-core': r('packages/i18n-core'),",
-        "            '@i18n-app': r('packages/i18n-app'),",
-        "            '@releaseSelection': r('packages/release-selection'),",
-        "            '@usageAnalytics': r('packages/usage-analytics'),",
-        "            '@scripts': r('scripts'),",
-        "            '@server': r('server'),",
-        "            '@landing': r('landing'),",
-        "            '~/i18n': r('landing/app/i18n'),",
-        "            '@tests': r('tests'),",
-        "            '@root-package': r('package.json'),",
+        ...aliasLines,
         '        },',
         '    },',
         '    test: {',
@@ -736,7 +707,7 @@ export function renderUnitCoreVitestConfig(testFile) {
         "        pool: 'threads',",
         '        testTimeout: 30_000,',
         '        hookTimeout: 60_000,',
-        "        setupFiles: ['tests/setup.ts', 'tests/setupDesktopWasmPins.ts'],",
+        `        setupFiles: ${setupFilesLiteral},`,
         '    },',
         '});',
         '',

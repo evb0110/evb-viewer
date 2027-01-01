@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -88,6 +89,14 @@ export function normalizeCacheInputLabel(projectRoot, filePath) {
 }
 
 /**
+ * @param {Uint8Array | string} bytes
+ * @returns {string}
+ */
+export function sha256Hex(bytes) {
+    return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
  * Fail-open read from the local artifact cache.
  * @param {string} targetPath
  * @returns {Buffer | null}
@@ -115,24 +124,128 @@ export function touchLocalCacheFile(targetPath) {
 }
 
 /**
+ * Atomically writes a file by writing to a unique sibling temp file, applying
+ * optional permissions before rename, and cleaning up on failure.
+ * @param {string} targetPath
+ * @param {Uint8Array | string} content
+ * @param {{mode?: number}} [options]
+ */
+export function writeFileAtomicSync(targetPath, content, { mode } = {}) {
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tempPath, content);
+        if (mode !== undefined) {
+            chmodSync(tempPath, mode);
+        }
+        renameSync(tempPath, targetPath);
+    } finally {
+        rmSync(tempPath, { force: true });
+    }
+}
+
+/**
+ * Async atomic file write with optional permissions applied before rename.
+ * @param {string} targetPath
+ * @param {Uint8Array | string} content
+ * @param {{mode?: number}} [options]
+ */
+export async function writeFileAtomic(targetPath, content, { mode } = {}) {
+    await mkdir(path.dirname(targetPath), { recursive: true });
+    const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        await writeFile(tempPath, content);
+        if (mode !== undefined) {
+            await chmod(tempPath, mode);
+        }
+        await rename(tempPath, targetPath);
+    } finally {
+        await rm(tempPath, { force: true });
+    }
+}
+
+/**
  * Atomically writes a cache entry so concurrent worktrees never observe
  * truncated bytes. Fail-open: filesystem errors return `false` instead of
  * failing the build.
  * @param {string} targetPath
  * @param {Uint8Array | string} content
+ * @param {{mode?: number}} [options]
  * @returns {boolean}
  */
-export function writeLocalCacheFileAtomic(targetPath, content) {
-    const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+export function writeLocalCacheFileAtomic(targetPath, content, options) {
     try {
-        mkdirSync(path.dirname(targetPath), { recursive: true });
-        writeFileSync(tempPath, content);
-        renameSync(tempPath, targetPath);
+        writeFileAtomicSync(targetPath, content, options);
         return true;
     } catch {
-        rmSync(tempPath, { force: true });
         return false;
     }
+}
+
+/**
+ * Reads a cached artifact payload and its companion `.sha256` file, verifies
+ * the digest and optional extra validator, evicts both files on corruption,
+ * and touches the payload on hit so LRU pruning keeps active entries warm.
+ * @param {{
+ *   cacheDir: string,
+ *   cacheKey: string,
+ *   payloadExt: string,
+ *   validate?: (bytes: Buffer) => void,
+ *   onInvalid?: (error: unknown) => void,
+ * }} options
+ * @returns {{bytes: Buffer, payloadPath: string, sha256: string} | null}
+ */
+export function readVerifiedLocalCacheEntry({ cacheDir, cacheKey, payloadExt, validate, onInvalid }) {
+    const payloadPath = path.join(cacheDir, `${cacheKey}${payloadExt}`);
+    const shaPath = path.join(cacheDir, `${cacheKey}.sha256`);
+    const bytes = readLocalCacheFile(payloadPath);
+    const expectedShaRaw = readLocalCacheFile(shaPath);
+    if (!bytes || !expectedShaRaw) {
+        return null;
+    }
+    const expectedSha = expectedShaRaw.toString('utf8').trim();
+    const sha256 = sha256Hex(bytes);
+    try {
+        if (!expectedSha || sha256 !== expectedSha) {
+            throw new Error('cached artifact differs from its recorded digest');
+        }
+        validate?.(bytes);
+    } catch (error) {
+        onInvalid?.(error);
+        rmSync(payloadPath, { force: true });
+        rmSync(shaPath, { force: true });
+        return null;
+    }
+    touchLocalCacheFile(payloadPath);
+    return { bytes, payloadPath, sha256 };
+}
+
+/**
+ * Publishes an artifact's `.sha256` digest before its payload so concurrent
+ * readers never observe a payload without its digest, then prunes old entries.
+ * @param {{
+ *   bytes: Uint8Array,
+ *   cacheDir: string,
+ *   cacheKey: string,
+ *   keepCount: number,
+ *   payloadExt: string,
+ *   sha256?: string,
+ * }} options
+ * @returns {boolean}
+ */
+export function storeVerifiedLocalCacheEntry({ bytes, cacheDir, cacheKey, keepCount, payloadExt, sha256 }) {
+    const digest = sha256 ?? sha256Hex(bytes);
+    const shaPath = path.join(cacheDir, `${cacheKey}.sha256`);
+    const payloadPath = path.join(cacheDir, `${cacheKey}${payloadExt}`);
+    if (!writeLocalCacheFileAtomic(shaPath, `${digest}\n`) || !writeLocalCacheFileAtomic(payloadPath, bytes)) {
+        return false;
+    }
+    pruneLocalCacheDirectory(cacheDir, {
+        keepCount,
+        relatedExtensions: ['.sha256'],
+        suffix: payloadExt,
+    });
+    return true;
 }
 
 /**

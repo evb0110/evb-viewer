@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bookedWorkers, resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
+import { writeFileAtomicSync } from './lib/local-artifact-cache.mjs';
 import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 
 const ROOT_AUTO_IMPORT_DIRS = ['app/components', 'app/composables', 'app/utils', 'server', 'shared'];
@@ -69,18 +70,6 @@ export function computeNuxtPrepareKey({ workspaceDir, target = 'root' }) {
     }
 
     return hash.digest('hex');
-}
-
-/** @param {string} filePath @param {string} content */
-function writeTextFileAtomic(filePath, content) {
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        writeFileSync(tempPath, content, 'utf8');
-        renameSync(tempPath, filePath);
-    } finally {
-        rmSync(tempPath, { force: true });
-    }
 }
 
 /** @param {string} keyPath @returns {string | null} */
@@ -246,14 +235,14 @@ async function runTypecheck() {
         if (prepareResult.code !== 0) {
             return prepareResult;
         }
-        writeTextFileAtomic(prepareKeyPath, `${prepareKey}\n`);
+        writeFileAtomicSync(prepareKeyPath, `${prepareKey}\n`);
     }
     if (hasLandingWorkspace && !skipLandingPrepare) {
         const landingPrepareResult = await runNode([nuxtBin, 'prepare'], landingDir, landingEnv);
         if (landingPrepareResult.code !== 0) {
             return landingPrepareResult;
         }
-        writeTextFileAtomic(landingPrepareKeyPath, `${landingPrepareKey}\n`);
+        writeFileAtomicSync(landingPrepareKeyPath, `${landingPrepareKey}\n`);
     }
     if (process.argv.includes('--prepare-only')) {
         return {

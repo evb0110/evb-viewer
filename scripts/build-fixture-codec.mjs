@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-    pruneLocalCacheDirectory,
     readLocalCacheFile,
+    readVerifiedLocalCacheEntry,
     resolveLocalArtifactCacheDir,
-    touchLocalCacheFile,
+    storeVerifiedLocalCacheEntry,
     writeLocalCacheFileAtomic,
 } from './lib/local-artifact-cache.mjs';
 
@@ -82,11 +82,6 @@ export async function computeFixtureCodecCacheKey(root = projectRoot, { platform
     return hash.digest('hex');
 }
 
-/** @param {Uint8Array} bytes */
-function sha256Hex(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
-}
-
 /** @param {string} binaryPath @param {string} expectedKey */
 function hasCurrentWorktreeBinary(binaryPath, expectedKey) {
     if (!existsSync(binaryPath)) {
@@ -108,28 +103,17 @@ function writeWorktreeReceipt(binaryPath, cacheKey) {
  * @param {{binaryPath: string, cacheDir: string, cacheKey: string, platformArch: string}} options
  */
 export function restoreCachedFixtureCodec({ binaryPath, cacheDir, cacheKey, platformArch }) {
-    const codecCacheDir = path.join(cacheDir, 'fixture-codec', platformArch);
-    const binPath = path.join(codecCacheDir, `${cacheKey}.bin`);
-    const shaPath = path.join(codecCacheDir, `${cacheKey}.sha256`);
-    const bytes = readLocalCacheFile(binPath);
-    const expectedShaRaw = readLocalCacheFile(shaPath);
-    if (!bytes || !expectedShaRaw) {
+    const entry = readVerifiedLocalCacheEntry({
+        cacheDir: path.join(cacheDir, 'fixture-codec', platformArch),
+        cacheKey,
+        payloadExt: '.bin',
+    });
+    if (!entry) {
         return false;
     }
-    const expectedSha = expectedShaRaw.toString('utf8').trim();
-    if (!expectedSha || sha256Hex(bytes) !== expectedSha) {
-        rmSync(binPath, { force: true });
-        rmSync(shaPath, { force: true });
+    if (!writeLocalCacheFileAtomic(binaryPath, entry.bytes, process.platform !== 'win32' ? { mode: 0o755 } : undefined)) {
         return false;
     }
-    mkdirSync(path.dirname(binaryPath), { recursive: true });
-    if (!writeLocalCacheFileAtomic(binaryPath, bytes)) {
-        return false;
-    }
-    if (process.platform !== 'win32') {
-        chmodSync(binaryPath, 0o755);
-    }
-    touchLocalCacheFile(binPath);
     writeWorktreeReceipt(binaryPath, cacheKey);
     return true;
 }
@@ -143,17 +127,13 @@ export function storeCachedFixtureCodec({ binaryPath, cacheDir, cacheKey, platfo
     if (!bytes) {
         return;
     }
-    const codecCacheDir = path.join(cacheDir, 'fixture-codec', platformArch);
-    const binPath = path.join(codecCacheDir, `${cacheKey}.bin`);
-    const shaPath = path.join(codecCacheDir, `${cacheKey}.sha256`);
-    const digest = sha256Hex(bytes);
-    if (writeLocalCacheFileAtomic(shaPath, `${digest}\n`) && writeLocalCacheFileAtomic(binPath, bytes)) {
-        pruneLocalCacheDirectory(codecCacheDir, {
-            keepCount: 32,
-            relatedExtensions: ['.sha256'],
-            suffix: '.bin',
-        });
-    }
+    storeVerifiedLocalCacheEntry({
+        bytes,
+        cacheDir: path.join(cacheDir, 'fixture-codec', platformArch),
+        cacheKey,
+        keepCount: 32,
+        payloadExt: '.bin',
+    });
 }
 
 /**

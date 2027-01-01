@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
-import { ARTIFACT_CACHE_MISS_EXIT_CODE } from './lib/local-artifact-cache.mjs';
+import { ARTIFACT_CACHE_MISS_EXIT_CODE, writeFileAtomicSync } from './lib/local-artifact-cache.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -176,15 +176,8 @@ function writePnpmInstallStamp(root) {
         return;
     }
     const stampPath = path.join(root, '.devkit', 'cache', 'worktree-ready-lockfile.sha256');
-    mkdirSync(path.dirname(stampPath), { recursive: true });
     const hash = createHash('sha256').update(readFileSync(lockfilePath)).digest('hex');
-    const tempPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        writeFileSync(tempPath, `${hash}\n`, 'utf8');
-        renameSync(tempPath, stampPath);
-    } finally {
-        rmSync(tempPath, { force: true });
-    }
+    writeFileAtomicSync(stampPath, `${hash}\n`);
 }
 
 /**

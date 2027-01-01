@@ -98,3 +98,65 @@ export async function compareCapture(before: TBaseline, runtime: TRuntime, out: 
 }
 
 export type TReviewRow = TCapture & { rerun: string; comparison: Awaited<ReturnType<typeof compareCapture>> | null };
+
+export interface ICaptureClassification {
+    readonly kind: 'failed' | 'changed' | 'missing' | 'incompatible' | 'unavailable' | 'identical' | 'captured';
+    readonly badge: string | null;
+    readonly badgeTone: 'alert' | 'muted';
+    readonly needsAttention: boolean;
+    readonly subtle: boolean;
+    readonly cliLabel: string;
+    readonly description: string;
+}
+
+/**
+ * Single classification rule for a visual-review capture used by the HTML
+ * report, PNG contact sheets, and CLI log so status priority never disagrees.
+ */
+export function classifyCapture(row: Pick<TReviewRow, 'image' | 'error' | 'notes' | 'comparison'>): ICaptureClassification {
+    const hasNotes = row.notes.length > 0;
+    const diff = row.comparison;
+    if (!row.image || row.error) {
+        return {
+            kind: 'failed',
+            badge: 'FAILED',
+            badgeTone: 'alert',
+            needsAttention: true,
+            subtle: false,
+            cliLabel: row.error ?? 'failed',
+            description: 'Capture failed',
+        };
+    }
+    if (diff?.status === 'changed') {
+        return {
+            kind: 'changed',
+            badge: hasNotes ? 'CHANGED*' : 'CHANGED',
+            badgeTone: 'alert',
+            needsAttention: true,
+            subtle: !hasNotes && diff.maxDelta === 1,
+            cliLabel: 'changed',
+            description: `${diff.pixels.toLocaleString('en')} pixels changed · largest channel difference ${diff.maxDelta}/255`,
+        };
+    }
+    if (diff && 'reason' in diff) {
+        return {
+            kind: diff.status,
+            badge: diff.status.toUpperCase(),
+            badgeTone: 'alert',
+            needsAttention: true,
+            subtle: false,
+            cliLabel: diff.status,
+            description: `Comparison ${diff.status} · ${diff.reason}`,
+        };
+    }
+    const kind = diff?.status === 'identical' ? 'identical' : 'captured';
+    return {
+        kind,
+        badge: hasNotes ? 'REVIEW' : kind === 'identical' ? 'IDENTICAL' : null,
+        badgeTone: hasNotes ? 'alert' : 'muted',
+        needsAttention: hasNotes,
+        subtle: false,
+        cliLabel: kind,
+        description: kind === 'identical' ? 'Identical pixels' : 'Captured',
+    };
+}

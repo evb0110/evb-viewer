@@ -16,6 +16,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { matchesLibtestPassedResult, parseTestList, readBookedRustTestThreads } from './desktop-test-shards.mjs';
 
 /** The test modules of desktop/ that this lane runs. */
 export const ENGINE_TEST_MODULES = Object.freeze([
@@ -50,7 +51,7 @@ const MEASURED_WIDTH = 160;
 
 /** @param {string} listing What the test program prints for `--list`. @returns {string[]} */
 export function readTestNames(listing) {
-    return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
+    return parseTestList(listing);
 }
 
 /** Require every selected module and named test, including after renames. @param {string[]} names */
@@ -64,7 +65,7 @@ export function assertEngineTestSelection(names) {
 
 /** @param {{status: number | null, stdout: string}} result */
 export function ranOneTest(result) {
-    return result.status === 0 && /^test result: ok\. 1 passed; 0 failed;/mu.test(result.stdout);
+    return result.status === 0 && matchesLibtestPassedResult(result.stdout, 1);
 }
 
 /** @param {string} folder @param {string} name */
@@ -169,8 +170,8 @@ export async function runEngineTests({ program, tools, work, concurrency = DEFAU
     const failed = [];
     let cursor = 0;
     // Each program runs exactly one test. Limit the process pool itself.
-    const booked = process.env.AGENT_ENV_BOOKED === '1' ? Number(process.env.RUST_TEST_THREADS) : 0;
-    const limit = Number.isSafeInteger(booked) && booked > 0 ? Math.min(concurrency, booked) : concurrency;
+    const booked = readBookedRustTestThreads(process.env);
+    const limit = booked !== null ? Math.min(concurrency, booked) : concurrency;
     const workers = Math.max(1, Math.min(limit, parallel.length));
     await Promise.all(
         Array.from({ length: workers }, async () => {

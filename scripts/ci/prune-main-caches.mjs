@@ -9,6 +9,9 @@ import { CI_POLICY_MODE } from './lanes.ts';
 export const CANONICAL_REPOSITORY = 'evb0110/evb-viewer';
 export const MAIN_REF = 'refs/heads/main';
 
+const RUST_WASM_MAIN_PATTERN = /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u;
+const RUST_WASM_PR_PATTERN = /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u;
+
 // Strictly anchored main caches pruned on refs/heads/main so the 10 GB repo
 // cache quota never LRU-evicts active desktop, native Rust, or release caches.
 // Intentionally excludes lookup-only / fail-on-cache-miss keys (`wasm-v6-*`,
@@ -21,8 +24,8 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin(?:-engine)?-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    RUST_WASM_MAIN_PATTERN,
+    RUST_WASM_PR_PATTERN,
     /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|gradle-v1-Linux-X64|native-tools-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
 ]);
 
@@ -55,8 +58,8 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
 // paused job stays < 60% of its `timeout-minutes` when cold. Flipping
 // `CI_POLICY_MODE` back to `'full'` restores all paused caches in one line.
 const DESKTOP_FOCUS_PAUSED_MAIN_CACHE_PATTERNS = Object.freeze([
-    /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    RUST_WASM_MAIN_PATTERN,
+    RUST_WASM_PR_PATTERN,
     /^wasm-pr-v1-Linux-.+$/u,
     /^wasm-simd-oracle-pr-v1-Linux-.+$/u,
     /^v0-rust-native-ci-linux-x64-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,

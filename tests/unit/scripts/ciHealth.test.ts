@@ -78,6 +78,10 @@ interface ITargetEvaluation {
 }
 
 interface ICiHealthModule {
+    median: (values: number[]) => number | null;
+    summarizeJobs: (inspected: { run: Partial<ILandingRunFixture>; jobs: IJobFixture[] }[]) => {
+        slowestJobs: { medianMinutes: number; name: string; samples: number }[];
+    };
     summarizeLanding: (
         inspected: { run: ILandingRunFixture; attempts: { number: number; jobs: IJobFixture[] }[] }[],
         prs: ILandingPrFixture[],
@@ -716,5 +720,22 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
         // Non-API commands delegate to fallbackGh.
         expect(await runGh(['issue', 'list', '--label', 'ci-regression'])).toBe('[]');
         expect(fallbackCalls).toEqual([['issue', 'list', '--label', 'ci-regression']]);
+    });
+
+    it('uses the midpoint median and skips invalid or negative job durations in summarizeJobs', () => {
+        expect(ciHealth.median([10, 20])).toBe(15);
+        expect(ciHealth.median([10, 20, 30])).toBe(20);
+        const jobs = ciHealth.summarizeJobs([
+            {
+                run: { id: 1 },
+                jobs: [
+                    makeJob(1, { name: 'Build', started_at: '2026-12-02T10:00:00Z', completed_at: '2026-12-02T10:10:00Z' }),
+                    makeJob(2, { name: 'Build', started_at: '2026-12-02T10:00:00Z', completed_at: '2026-12-02T10:20:00Z' }),
+                    makeJob(3, { name: 'Build', started_at: '2026-12-02T10:10:00Z', completed_at: '2026-12-02T10:05:00Z' }),
+                    makeJob(4, { name: 'Build', started_at: 'not-a-date', completed_at: '2026-12-02T10:10:00Z' }),
+                ],
+            },
+        ]);
+        expect(jobs.slowestJobs).toEqual([{ medianMinutes: 15, name: 'Build', samples: 2 }]);
     });
 });

@@ -55,6 +55,13 @@ describe('desktop engine tests', () => {
     it('counts a program that ran no test as red', () => {
         expect(ranOneTest({ status: 0, stdout: `running 1 test\n${passes}` })).toBe(true);
         expect(ranOneTest({ status: 0, stdout: 'test result: ok. 0 passed; 0 failed; 0 ignored' })).toBe(false);
+        expect(ranOneTest({ status: 0, stdout: 'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured' })).toBe(false);
+        expect(
+            ranOneTest({
+                status: 0,
+                stdout: `${passes}\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured`,
+            }),
+        ).toBe(false);
         expect(ranOneTest({ status: null, stdout: passes })).toBe(false);
     });
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { collectStaticCargoCrateRoots } from './cargo-artifacts.mjs';
 
 const WORKSPACE_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 
@@ -42,24 +43,6 @@ export function getNativeExternalBuildInputs(crateName) {
     return inputs;
 }
 
-/** @param {string} nativeRoot @param {string} crateName @returns {string[]} */
-function crateClosure(nativeRoot, crateName) {
-    const closure = new Set();
-    const pending = [crateName];
-    while (pending.length > 0) {
-        const name = /** @type {string} */ (pending.pop());
-        if (closure.has(name)) {
-            continue;
-        }
-        closure.add(name);
-        const manifest = readFileSync(path.join(nativeRoot, name, 'Cargo.toml'), 'utf8');
-        for (const match of manifest.matchAll(/\bpath\s*=\s*"\.\.\/([^"/]+)"/gu)) {
-            pending.push(/** @type {string} */ (match[1]));
-        }
-    }
-    return [...closure].sort();
-}
-
 /** @param {string} directory @returns {string[]} */
 function listFiles(directory) {
     return readdirSync(directory, {
@@ -80,11 +63,14 @@ function listFiles(directory) {
  */
 function hashNativeBuildInputs(projectRoot, crateName) {
     const nativeRoot = path.join(projectRoot, 'native');
-    const closure = crateClosure(nativeRoot, crateName);
+    const crateRoots = collectStaticCargoCrateRoots(nativeRoot, path.join(nativeRoot, crateName));
+    if (!crateRoots) {
+        throw new Error(`Could not resolve native crate closure for ${crateName}`);
+    }
     const files = WORKSPACE_FILES.map((name) => path.join(nativeRoot, name));
-    for (const name of closure) {
-        files.push(path.join(nativeRoot, name, 'Cargo.toml'), ...listFiles(path.join(nativeRoot, name, 'src')));
-        const buildScript = path.join(nativeRoot, name, 'build.rs');
+    for (const crateRoot of crateRoots) {
+        files.push(path.join(crateRoot, 'Cargo.toml'), ...listFiles(path.join(crateRoot, 'src')));
+        const buildScript = path.join(crateRoot, 'build.rs');
         if (existsSync(buildScript)) {
             files.push(buildScript);
         }
@@ -93,7 +79,7 @@ function hashNativeBuildInputs(projectRoot, crateName) {
         files.push(path.join(projectRoot, input));
     }
     const hash = createHash('sha256');
-    for (const file of files.map((filePath) => path.relative(nativeRoot, filePath).split(path.sep).join('/')).sort()) {
+    for (const file of [...new Set(files.map((filePath) => path.relative(nativeRoot, filePath).split(path.sep).join('/')))].sort()) {
         hash.update(`${file}\0`);
         hash.update(readFileSync(path.join(nativeRoot, file)));
         hash.update('\0');

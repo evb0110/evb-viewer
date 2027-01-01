@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { writeFileAtomicSync } from './lib/local-artifact-cache.mjs';
 import { resolvePythonVenvDir, resolveVenvPythonPath } from './lib/python.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,17 +32,6 @@ function isPidAlive(pid) {
     }
 }
 
-/** @param {string} filePath @param {string} content */
-function writeTextFileAtomic(filePath, content) {
-    const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        writeFileSync(tempPath, content, 'utf8');
-        renameSync(tempPath, filePath);
-    } finally {
-        rmSync(tempPath, { force: true });
-    }
-}
-
 /**
  * Serializes updates to the shared cross-worktree Python venv directory using
  * an atomic lock directory so concurrent `worktree:ready` invocations never
@@ -61,7 +51,7 @@ export function withVenvLock(venvDir, callback, { lockWaitMs = VENV_LOCK_WAIT_MS
     while (true) {
         try {
             mkdirSync(lockDir);
-            writeTextFileAtomic(ownerPath, `${JSON.stringify({ pid: process.pid, createdAtMs: Date.now() })}\n`);
+            writeFileAtomicSync(ownerPath, `${JSON.stringify({ pid: process.pid, createdAtMs: Date.now() })}\n`);
             break;
         } catch (error) {
             if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') {
@@ -234,7 +224,7 @@ export function ensurePythonEnv({
             runChecked(venvPython, ['-m', 'pip', 'install', '-r', requirementsPath], env);
         }
 
-        writeTextFileAtomic(stampPath, `${expectedHash}\n`);
+        writeFileAtomicSync(stampPath, `${expectedHash}\n`);
         console.log(`Python env installed (${venvDir}, ${expectedHash.slice(0, 12)}).`);
         return {
             created: true,

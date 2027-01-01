@@ -1,6 +1,6 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildWasmArtifact, createWasmToolBuildPlan, runCargo, stageWasmArtifact } from './build-wasm-tool.mjs';
@@ -12,10 +12,12 @@ import {
     getArtifactCliExitCode,
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
-    pruneLocalCacheDirectory,
     readLocalCacheFile,
+    readVerifiedLocalCacheEntry,
     resolveLocalArtifactCacheDir,
-    touchLocalCacheFile,
+    sha256Hex,
+    storeVerifiedLocalCacheEntry,
+    writeFileAtomicSync,
     writeLocalCacheFileAtomic,
 } from './lib/local-artifact-cache.mjs';
 import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
@@ -106,7 +108,7 @@ function mergeWasmStageRecords(root, updates) {
         ...readWasmStageRecords(root),
         ...updates,
     };
-    writeWasmFileAtomic(wasmStageRecordsPath(root), `${JSON.stringify(merged, null, 2)}\n`);
+    writeFileAtomicSync(wasmStageRecordsPath(root), `${JSON.stringify(merged, null, 2)}\n`);
 }
 
 /** @param {string} root */
@@ -168,11 +170,6 @@ function planNativeWasm(root, env, { rebuildAll, verifyAbi = false, localCacheDi
 
 const PREBUILT_WASM_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
-/** @param {Uint8Array} bytes */
-function sha256Hex(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
-}
-
 /**
  * The public paths of a prebuilt browser file that are missing or differ from its pinned digest.
  * @param {string} root
@@ -198,18 +195,6 @@ function readPinnedWasmBytes(filePath, file) {
         return undefined;
     }
     return bytes.byteLength === file.bytes && sha256Hex(bytes) === file.sha256 ? bytes : undefined;
-}
-
-/** @param {string} filePath @param {Uint8Array | string} bytes */
-function writeWasmFileAtomic(filePath, bytes) {
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const partialPath = `${filePath}.${process.pid}.${randomUUID()}.partial`;
-    try {
-        writeFileSync(partialPath, bytes);
-        renameSync(partialPath, filePath);
-    } finally {
-        rmSync(partialPath, { force: true });
-    }
 }
 
 /** @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
@@ -249,20 +234,20 @@ export async function ensurePrebuiltWasmFiles(root = projectRoot, { env = proces
             bytes = readPinnedWasmBytes(sharedCachePath, file);
             if (bytes) {
                 sharedCacheHit = true;
-                writeWasmFileAtomic(cachePath, bytes);
+                writeFileAtomicSync(cachePath, bytes);
             }
         }
         if (!bytes) {
             const currentPath = getPrebuiltWasmPublicPaths(file).find((publicPath) => !stale.includes(publicPath));
             bytes = currentPath ? readPinnedWasmBytes(path.join(root, currentPath), file) : undefined;
             bytes ??= await fetchPrebuiltWasmFile(file);
-            writeWasmFileAtomic(cachePath, bytes);
+            writeFileAtomicSync(cachePath, bytes);
         }
         if (sharedCachePath && !sharedCacheHit) {
             writeLocalCacheFileAtomic(sharedCachePath, bytes);
         }
         for (const publicPath of stale) {
-            writeWasmFileAtomic(path.join(root, publicPath), bytes);
+            writeFileAtomicSync(path.join(root, publicPath), bytes);
         }
     }
 }
@@ -428,36 +413,29 @@ export function partitionWasmBuildLanes(entries, { defaultTargetDirectory, root 
  * @returns {string | null}
  */
 export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }) {
-    const cacheBase = path.join(cacheDir, 'wasm', 'built', artifact.id, cacheKey);
-    const cachedPath = `${cacheBase}.wasm`;
-    const digestPath = `${cacheBase}.sha256`;
-    const bytes = readLocalCacheFile(cachedPath);
-    const digestBytes = readLocalCacheFile(digestPath);
-    if (!bytes || !digestBytes) {
-        return null;
-    }
-    const sha256 = sha256Hex(bytes);
-    try {
-        if (sha256 !== digestBytes.toString('utf8').trim()) {
-            throw new Error('cached WASM differs from its recorded digest');
-        }
-        if (artifact.lowerBulkMemory) {
-            const left = countWasmBulkMemory(bytes);
-            if (left.copy + left.fill > 0) {
-                throw new Error('bulk memory instructions present in cached artifact');
+    const entry = readVerifiedLocalCacheEntry({
+        cacheDir: path.join(cacheDir, 'wasm', 'built', artifact.id),
+        cacheKey,
+        payloadExt: '.wasm',
+        validate: (bytes) => {
+            if (artifact.lowerBulkMemory) {
+                const left = countWasmBulkMemory(bytes);
+                if (left.copy + left.fill > 0) {
+                    throw new Error('bulk memory instructions present in cached artifact');
+                }
             }
-        }
-        assertWasmBinaryAbi(bytes, artifact.abi, artifact.label);
-    } catch (error) {
-        console.warn(`Discarding invalid cached ${artifact.label}: ${getCliErrorMessage(error)}`);
-        rmSync(cachedPath, { force: true });
-        rmSync(digestPath, { force: true });
+            assertWasmBinaryAbi(bytes, artifact.abi, artifact.label);
+        },
+        onInvalid: (error) => {
+            console.warn(`Discarding invalid cached ${artifact.label}: ${getCliErrorMessage(error)}`);
+        },
+    });
+    if (!entry) {
         return null;
     }
     try {
-        writeWasmFileAtomic(path.join(root, artifact.publicRelativePath), bytes);
-        touchLocalCacheFile(cachedPath);
-        return sha256;
+        writeFileAtomicSync(path.join(root, artifact.publicRelativePath), entry.bytes);
+        return entry.sha256;
     } catch (error) {
         console.warn(`Ignoring unusable cached ${artifact.label}: ${getCliErrorMessage(error)}`);
         return null;
@@ -471,17 +449,14 @@ export const WASM_LOCAL_CACHE_KEEP_COUNT = 16;
  * @param {{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, bytes: Uint8Array, cacheDir: string, cacheKey: string, sha256: string}} options
  */
 export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, sha256 }) {
-    const artifactCacheDir = path.join(cacheDir, 'wasm', 'built', artifact.id);
-    const cacheBase = path.join(artifactCacheDir, cacheKey);
-    // Publish the digest before the payload so concurrent readers never observe
-    // a newly written `.wasm` without its companion `.sha256` file.
-    if (writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`) && writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes)) {
-        pruneLocalCacheDirectory(artifactCacheDir, {
-            keepCount: WASM_LOCAL_CACHE_KEEP_COUNT,
-            relatedExtensions: ['.sha256'],
-            suffix: '.wasm',
-        });
-    }
+    storeVerifiedLocalCacheEntry({
+        bytes,
+        cacheDir: path.join(cacheDir, 'wasm', 'built', artifact.id),
+        cacheKey,
+        keepCount: WASM_LOCAL_CACHE_KEEP_COUNT,
+        payloadExt: '.wasm',
+        sha256,
+    });
 }
 
 /**

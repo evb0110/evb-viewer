@@ -48,6 +48,35 @@ const wr = (/** @type {string} */ p, /** @type {string} */ s) => {
 };
 export const parseTestList = (/** @type {string} */ s) =>
     [...new Set(s.split(/\r?\n/u).flatMap((l) => (l.trim().endsWith(': test') ? [l.trim().slice(0, -6)] : [])))].sort();
+
+/**
+ * Checks the final libtest summary line to verify that `expectedCount` tests
+ * passed with zero failures and zero ignored tests.
+ * @param {string} stdout
+ * @param {number} expectedCount
+ */
+export function matchesLibtestPassedResult(stdout, expectedCount) {
+    const match = [...stdout.matchAll(/^test result:\s+ok\.\s+(\d+)\s+passed;\s+0\s+failed;\s+0\s+ignored;/gmu)].at(-1);
+    return Number(match?.[1] ?? -1) === expectedCount;
+}
+
+/**
+ * Reads the booked `RUST_TEST_THREADS` limit exported by `agent-env` using
+ * strict positive-integer validation.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {number | null}
+ */
+export function readBookedRustTestThreads(env = process.env) {
+    if (env.AGENT_ENV_BOOKED !== '1') {
+        return null;
+    }
+    const raw = env.RUST_TEST_THREADS?.trim();
+    if (!raw || !/^\d+$/u.test(raw)) {
+        return null;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
 const cpExec = (/** @type {string} */ s, /** @type {string} */ d) => {
     fs.mkdirSync(path.dirname(d), { recursive: true });
     fs.copyFileSync(s, d);
@@ -130,10 +159,13 @@ async function runLibtest(exe, names, cwd, th) {
         c.on('close', (code, sig) => {
             clearTimeout(stuck);
             process.stdout.write(rest);
-            const m = [...out.matchAll(/^test result:\s+ok\.\s+(\d+)\s+passed;\s+0\s+failed;\s+0\s+ignored;/gmu)].at(-1);
-            return code !== 0 || sig || Number(m?.[1] ?? -1) !== names.length
-                ? reject(new Error(`libtest failed (${m?.[1] ?? 0}/${names.length}, code=${code ?? sig})`))
-                : resolve([...names].sort());
+            const passedAll = code === 0 && !sig && matchesLibtestPassedResult(out, names.length);
+            if (!passedAll) {
+                const last = [...out.matchAll(/^test result:\s+ok\.\s+(\d+)\s+passed;\s+0\s+failed;\s+0\s+ignored;/gmu)].at(-1);
+                reject(new Error(`libtest failed (${last?.[1] ?? 0}/${names.length}, code=${code ?? sig})`));
+                return;
+            }
+            resolve([...names].sort());
         });
     });
 }
@@ -148,8 +180,7 @@ function list(exe, cwd, ...args) {
 /** One process per CPU takes the next batch, the longest first: one process alone would leave a long test for the end.
  * @param {string} exe @param {string} binId @param {readonly string[]} names @param {string} cwd */
 async function runTests(exe, binId, names, cwd) {
-    const booked = process.env.AGENT_ENV_BOOKED === '1' ? Number(process.env.RUST_TEST_THREADS) : 0;
-    const cpus = Number.isSafeInteger(booked) && booked > 0 ? booked : Math.max(2, os.availableParallelism());
+    const cpus = readBookedRustTestThreads(process.env) ?? Math.max(2, os.availableParallelism());
     const slots = Array.from({ length: binId === MAIN_BIN_ID ? cpus * 6 : 1 }, () => ({
         id: '',
         ms: 0,

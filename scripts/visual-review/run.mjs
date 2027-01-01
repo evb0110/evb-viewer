@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { startBrowserIntegrationHarness } from '../run-browser-integration.mjs';
 import { describePlan, planReview } from '@scripts/visual-review/plan';
 import { capture } from '@scripts/visual-review/capture';
-import { compareCapture, readBaseline } from '@scripts/visual-review/compare';
+import { classifyCapture, compareCapture, readBaseline } from '@scripts/visual-review/compare';
 import { writeReview } from '@scripts/visual-review/report';
 
 async function main() {
@@ -58,10 +58,11 @@ async function main() {
                 const result = await capture(browser, server.origin, out, item);
                 const comparison = baseline ? await compareCapture(baseline, runtime, out, result) : null;
                 const rerun = `pnpm run visual:review${prebuilt ? ' --prebuilt' : ''} --states=${item.state.id} --profiles=${item.profile.id} --locales=${item.locale}`;
-                captures.push({ ...result, comparison, rerun });
+                const row = { ...result, comparison, rerun };
+                captures.push(row);
                 const count = result.notes.length;
                 console.log(
-                    `[${captures.length}/${cases.length}] ${item.id} ${result.error ?? comparison?.status ?? 'captured'}${count ? ` · ${count} ${count === 1 ? 'note' : 'notes'}` : ''}`,
+                    `[${captures.length}/${cases.length}] ${item.id} ${classifyCapture(row).cliLabel}${count ? ` · ${count} ${count === 1 ? 'note' : 'notes'}` : ''}`,
                 );
             }
         } finally {

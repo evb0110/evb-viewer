@@ -1,14 +1,19 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { isRecord } from '@contracts/runtimeGuards';
-import { isPluralMessage } from '@i18n-core';
+import { isRecord } from '../packages/contracts/runtimeGuards.ts';
+import { isPluralMessage } from '../packages/i18n-core/messageFormat.ts';
 
 interface IToken {
     value: string;
     line: number;
     string?: boolean;
 }
-const TEST_FILE = /(?:^|\/)(?:tests(?:\/|\.rs$)|[^/]+_tests\.rs$)/u;
+const TEST_FILE = /(?:^|\/)(?:tests(?:\/|\.rs$)|[^/]+_tests?\.rs$|test\.rs$)/u;
+const RUST_TEST_ATTR = /^(?:cfg\((?:test|all\(.*\btest\b.*\))\)|(?:[A-Za-z_][A-Za-z0-9_]*::)*test(?:\(|$))/u;
+
+export function isRustTestFile(file: string): boolean {
+    return TEST_FILE.test(file);
+}
 const DIAGNOSTIC = /(?:^|\/)probe\.rs$/u;
 // These owners also contain dotted MCP action IDs, not catalogue key tables.
 const TECHNICAL_KEYS = /(?:^|\/)(?:assistant\/(?:mcp\/|bridge\.rs$|workspace\.rs$)|viewport\/agent(?:\/|\.rs$))/u;
@@ -145,50 +150,81 @@ function endGroup(items: readonly IToken[], start: number): number {
     }
     return items.length - 1;
 }
+function skipRustTestItem(items: readonly IToken[], attrStart: number): number | null {
+    if (items[attrStart]?.string || items[attrStart]?.value !== '#' || items[attrStart + 1]?.value !== '[') {
+        return null;
+    }
+    const end = endGroup(items, attrStart + 1);
+    const attr = items
+        .slice(attrStart + 2, end)
+        .map((t) => t.value)
+        .join('');
+    if (!RUST_TEST_ATTR.test(attr)) {
+        return null;
+    }
+    let i = end + 1;
+    while (items[i]?.value === '#' && items[i + 1]?.value === '[') {
+        i = endGroup(items, i + 1) + 1;
+    }
+    const item = items
+        .slice(i, i + 12)
+        .some(
+            (t, j) =>
+                !t.string &&
+                ['fn', 'mod', 'impl', 'struct', 'enum', 'trait', 'const', 'static', 'type', 'use'].includes(t.value) &&
+                !items.slice(i, i + j).some((token) => [':', ',', '{'].includes(token.value)),
+        );
+    // Consume exact test-only item or field, not the surrounding production block.
+    while (i < items.length) {
+        const value = items[i]!.value;
+        if (value === ';' || (!item && value === ',')) {
+            break;
+        }
+        if (value === '}') {
+            i--;
+            break;
+        }
+        if (value === '{') {
+            i = endGroup(items, i);
+            break;
+        }
+        if (value === '(' || value === '[') {
+            i = endGroup(items, i);
+        }
+        i++;
+    }
+    return Math.min(i, items.length - 1);
+}
+
+/**
+ * 1-based inclusive `[startLine, endLine]` ranges of items annotated with a
+ * Rust test attribute (`#[cfg(test)]`, `#[cfg(all(..., test, ...))]`, `#[test]`,
+ * `#[gpui::test]`, etc.), parsed with the full Rust tokenizer so strings and
+ * comments never confuse brace matching.
+ */
+export function findRustTestLineRanges(source: string): Array<[number, number]> {
+    const items = tokens(source);
+    const ranges: Array<[number, number]> = [];
+    for (let i = 0; i < items.length; i++) {
+        const end = skipRustTestItem(items, i);
+        if (end !== null) {
+            ranges.push([items[i]!.line, items[end]!.line]);
+            i = end;
+        }
+    }
+    return ranges;
+}
+
 function production(items: IToken[]): IToken[] {
     const out: IToken[] = [];
     for (let i = 0; i < items.length; i++) {
         if (!items[i]!.string && items[i]!.value === '#' && items[i + 1]?.value === '[') {
-            const end = endGroup(items, i + 1);
-            const attr = items
-                .slice(i + 2, end)
-                .map((t) => t.value)
-                .join('');
-            if (attr === 'cfg(test)' || attr === 'test' || attr === 'gpui::test') {
-                i = end + 1;
-                while (items[i]?.value === '#' && items[i + 1]?.value === '[') {
-                    i = endGroup(items, i + 1) + 1;
-                }
-                const item = items
-                    .slice(i, i + 12)
-                    .some(
-                        (t, j) =>
-                            !t.string &&
-                            ['fn', 'mod', 'impl', 'struct', 'enum', 'trait', 'const', 'static', 'type', 'use'].includes(t.value) &&
-                            !items.slice(i, i + j).some((token) => [':', ',', '{'].includes(token.value)),
-                    );
-                // Consume exact test-only item or field, not the surrounding production block.
-                while (i < items.length) {
-                    const value = items[i]!.value;
-                    if (value === ';' || (!item && value === ',')) {
-                        break;
-                    }
-                    if (value === '}') {
-                        i--;
-                        break;
-                    }
-                    if (value === '{') {
-                        i = endGroup(items, i);
-                        break;
-                    }
-                    if (value === '(' || value === '[') {
-                        i = endGroup(items, i);
-                    }
-                    i++;
-                }
+            const testEnd = skipRustTestItem(items, i);
+            if (testEnd !== null) {
+                i = testEnd;
                 continue;
             }
-            i = end;
+            i = endGroup(items, i + 1);
             continue;
         }
         out.push(items[i]!);

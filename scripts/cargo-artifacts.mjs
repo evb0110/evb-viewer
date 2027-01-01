@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { hashCargoArtifact } from './lib/hash-cargo-artifact.mjs';
+import { writeFileAtomic, writeFileAtomicSync } from './lib/local-artifact-cache.mjs';
 
 export function parseCargoToolBuildRequest(argv, usage) {
     if (argv.includes('--help') || argv.includes('-h')) {
@@ -115,17 +116,6 @@ export function computeCargoWrapperFlagsIdentity({ env, projectRoot }) {
     return hash.digest('hex');
 }
 
-function writeStampAtomic(stampPath, identity) {
-    mkdirSync(path.dirname(stampPath), { recursive: true });
-    const tempStampPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        writeFileSync(tempStampPath, identity);
-        renameSync(tempStampPath, stampPath);
-    } finally {
-        rmSync(tempStampPath, { force: true });
-    }
-}
-
 function resolveWrapperFlagsMirrorStampPath({ env, profileDirectory, projectRoot, targetDirectory }) {
     const mirrorRoot = env.EVB_WRAPPER_FLAGS_MIRROR_DIR?.trim();
     if (!mirrorRoot) {
@@ -175,7 +165,7 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
         stampExists = true;
         if (existingStamp === identity) {
             if (mirrorStampPath) {
-                writeStampAtomic(mirrorStampPath, identity);
+                writeFileAtomicSync(mirrorStampPath, identity);
             }
             return;
         }
@@ -186,7 +176,7 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
     if (!stampExists && mirrorStampPath && existsSync(profileDirectory)) {
         try {
             if (readFileSync(mirrorStampPath, 'utf8') === identity) {
-                writeStampAtomic(stampPath, identity);
+                writeFileAtomicSync(stampPath, identity);
                 return;
             }
         } catch {
@@ -198,9 +188,9 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
         force: true,
         recursive: true,
     });
-    writeStampAtomic(stampPath, identity);
+    writeFileAtomicSync(stampPath, identity);
     if (mirrorStampPath) {
-        writeStampAtomic(mirrorStampPath, identity);
+        writeFileAtomicSync(mirrorStampPath, identity);
     }
 }
 
@@ -274,14 +264,7 @@ export async function writeCargoBuildReceipt({ artifact, binaryPath, fileCount, 
         schemaVersion: 1,
         toolchain,
     };
-    await mkdir(path.dirname(receiptPath), { recursive: true });
-    const temporaryPath = `${receiptPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        await writeFile(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`);
-        await rename(temporaryPath, receiptPath);
-    } finally {
-        await rm(temporaryPath, { force: true });
-    }
+    await writeFileAtomic(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
     return receipt;
 }
 
@@ -306,6 +289,94 @@ export async function copyCargoArtifactVerified(sourcePath, destinationPath, { m
     }
 }
 
+function collectCargoPackageSourceInputs(workspaceRoot, packageRoots) {
+    const sourceInputs = [path.join(workspaceRoot, 'Cargo.toml'), path.join(workspaceRoot, 'Cargo.lock')];
+    const workspaceToolchain = path.join(workspaceRoot, 'rust-toolchain.toml');
+    if (existsSync(workspaceToolchain)) {
+        sourceInputs.push(workspaceToolchain);
+    }
+    for (const packageRoot of packageRoots) {
+        sourceInputs.push(path.join(packageRoot, 'Cargo.toml'), path.join(packageRoot, 'src'));
+        const buildScript = path.join(packageRoot, 'build.rs');
+        if (existsSync(buildScript)) {
+            sourceInputs.push(buildScript);
+        }
+    }
+    for (const configPath of [path.join(workspaceRoot, '.cargo', 'config'), path.join(workspaceRoot, '.cargo', 'config.toml')]) {
+        if (existsSync(configPath)) {
+            sourceInputs.push(configPath);
+        }
+    }
+    return [...new Set(sourceInputs)];
+}
+
+/**
+ * Resolves the transitive local crate closure for a workspace package from
+ * `Cargo.toml` manifests alone (supporting both inline `path = "..."` and
+ * `workspace = true` dependencies). Returns `null` if any referenced manifest
+ * or `src/` directory is missing.
+ * @param {string} workspaceRoot
+ * @param {string} startPackageRoot
+ * @returns {string[] | null}
+ */
+export function collectStaticCargoCrateRoots(workspaceRoot, startPackageRoot) {
+    const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
+    const workspaceManifestPath = path.join(resolvedWorkspaceRoot, 'Cargo.toml');
+    if (!existsSync(workspaceManifestPath)) {
+        return null;
+    }
+    const workspaceToml = readFileSync(workspaceManifestPath, 'utf8');
+    const workspacePathDeps = new Map();
+    for (const match of workspaceToml.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bpath\s*=\s*"([^"]+)"/gmu)) {
+        if (match[1] && match[2]) {
+            workspacePathDeps.set(match[1], path.resolve(resolvedWorkspaceRoot, match[2]));
+        }
+    }
+
+    const pendingRoots = [path.resolve(startPackageRoot)];
+    const visitedRoots = new Set();
+    while (pendingRoots.length > 0) {
+        const packageRoot = pendingRoots.pop();
+        if (!packageRoot || visitedRoots.has(packageRoot)) {
+            continue;
+        }
+        const manifestPath = path.join(packageRoot, 'Cargo.toml');
+        const srcDir = path.join(packageRoot, 'src');
+        if (!existsSync(manifestPath) || !existsSync(srcDir)) {
+            return null;
+        }
+        visitedRoots.add(packageRoot);
+        const manifestText = readFileSync(manifestPath, 'utf8');
+        for (const match of manifestText.matchAll(/\{[^}\n]*\bpath\s*=\s*"([^"]+)"/gu)) {
+            if (match[1]) {
+                pendingRoots.push(path.resolve(packageRoot, match[1]));
+            }
+        }
+        for (const match of manifestText.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bworkspace\s*=\s*true/gmu)) {
+            const depRoot = match[1] ? workspacePathDeps.get(match[1]) : undefined;
+            if (depRoot) {
+                pendingRoots.push(depRoot);
+            }
+        }
+    }
+    return [...visitedRoots].sort();
+}
+
+/**
+ * Collects source inputs for a workspace package without invoking `cargo metadata`.
+ * @param {string} root
+ * @param {string} manifestRelativePath
+ * @returns {string[] | null}
+ */
+export function collectStaticCargoSourceInputs(root, manifestRelativePath) {
+    const workspaceRoot = path.join(root, 'native');
+    if (!existsSync(path.join(workspaceRoot, 'Cargo.lock'))) {
+        return null;
+    }
+    const packageRoots = collectStaticCargoCrateRoots(workspaceRoot, path.resolve(root, path.dirname(manifestRelativePath)));
+    return packageRoots ? collectCargoPackageSourceInputs(workspaceRoot, packageRoots) : null;
+}
+
 export function collectCargoSourceInputs(metadata, rootManifestPath) {
     if (!metadata || !Array.isArray(metadata.packages) || typeof metadata.workspace_root !== 'string') {
         throw new Error('Cargo metadata is missing packages or workspace_root');
@@ -318,11 +389,6 @@ export function collectCargoSourceInputs(metadata, rootManifestPath) {
     const pendingRoots = [path.resolve(path.dirname(rootManifestPath))];
     const visitedRoots = new Set();
     const workspaceRoot = path.resolve(metadata.workspace_root);
-    const sourceInputs = [path.join(workspaceRoot, 'Cargo.toml'), path.join(workspaceRoot, 'Cargo.lock')];
-    const workspaceToolchain = path.join(workspaceRoot, 'rust-toolchain.toml');
-    if (existsSync(workspaceToolchain)) {
-        sourceInputs.push(workspaceToolchain);
-    }
 
     while (pendingRoots.length > 0) {
         const packageRoot = pendingRoots.pop();
@@ -334,23 +400,13 @@ export function collectCargoSourceInputs(metadata, rootManifestPath) {
         if (!pkg) {
             throw new Error(`Cargo metadata does not describe local package ${packageRoot}`);
         }
-        sourceInputs.push(path.resolve(pkg.manifest_path), path.join(packageRoot, 'src'));
-        const buildScript = path.join(packageRoot, 'build.rs');
-        if (existsSync(buildScript)) {
-            sourceInputs.push(buildScript);
-        }
         for (const dependency of pkg.dependencies ?? []) {
             if (typeof dependency?.path === 'string') {
                 pendingRoots.push(path.resolve(dependency.path));
             }
         }
     }
-    sourceInputs.push(
-        ...[path.join(workspaceRoot, '.cargo', 'config'), path.join(workspaceRoot, '.cargo', 'config.toml')].filter((sourcePath) =>
-            existsSync(sourcePath),
-        ),
-    );
-    return [...new Set(sourceInputs)];
+    return collectCargoPackageSourceInputs(workspaceRoot, visitedRoots);
 }
 
 async function newestSourceFile(sourcePaths) {

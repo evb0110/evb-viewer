@@ -295,8 +295,24 @@ function summarizeRuns(runs) {
     };
 }
 
+/** @param {string | null | undefined} start @param {string | null | undefined} end */
+function elapsedMinutes(start, end) {
+    const elapsed = Date.parse(end ?? '') - Date.parse(start ?? '');
+    return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed / 60_000 : null;
+}
+
+/** @param {number[]} values @returns {number | null} */
+export function median(values) {
+    if (values.length === 0) {
+        return null;
+    }
+    const sorted = [...values].sort((left, right) => left - right);
+    const middle = Math.floor(sorted.length / 2);
+    return (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
+}
+
 /** @param {{run: IRun, jobs: IJob[]}[]} inspected */
-function summarizeJobs(inspected) {
+export function summarizeJobs(inspected) {
     const failures = new Map();
     const durations = new Map();
     for (const { jobs } of inspected) {
@@ -317,16 +333,14 @@ function summarizeJobs(inspected) {
                 }
                 failures.set(job.name, entry);
             }
-            if (job.conclusion === 'success' && job.started_at && job.completed_at) {
-                const minutes = (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 60_000;
-                durations.set(job.name, [...(durations.get(job.name) ?? []), minutes]);
+            if (job.conclusion === 'success') {
+                const minutes = elapsedMinutes(job.started_at, job.completed_at);
+                if (minutes !== null) {
+                    durations.set(job.name, [...(durations.get(job.name) ?? []), minutes]);
+                }
             }
         }
     }
-    const median = (values) => {
-        const sorted = [...values].sort((left, right) => left - right);
-        return sorted[Math.floor(sorted.length / 2)];
-    };
     return {
         failingJobs: [...failures]
             .sort((left, right) => right[1].count - left[1].count)
@@ -343,7 +357,7 @@ function summarizeJobs(inspected) {
         inspectedRuns: inspected.length,
         slowestJobs: [...durations]
             .map(([name, values]) => ({
-                medianMinutes: median(values),
+                medianMinutes: /** @type {number} */ (median(values)),
                 name,
                 samples: values.length,
             }))
@@ -683,7 +697,7 @@ function summarizeVerdictWindow(chronological, fromMs, toMs, cancelled) {
         from: new Date(fromMs).toISOString().slice(0, 16),
         hoursWithoutGreenShare: hoursWithoutGreenShare(chronological, fromMs, toMs),
         longestRedStreak,
-        medianMinutes: nearestRank(minutes, 0.5),
+        medianMinutes: median(minutes),
         p90Minutes: nearestRank(minutes, 0.9),
         redShare: candidates.length === 0 ? null : reds / candidates.length,
         to: new Date(toMs).toISOString().slice(0, 16),
@@ -1020,19 +1034,6 @@ const DRAFT_JOBS = new Set([
 ]);
 const NON_LANDING_WORKFLOWS = ['ci-nightly.yml', 'release.yml', 'store-appx.yml'];
 const PR_TRIGGER_ACTIONS = new Set(['opened', 'synchronize', 'labeled', 'reopened', 'ready_for_review']);
-
-/** @param {string | null | undefined} start @param {string | null | undefined} end */
-function elapsedMinutes(start, end) {
-    const elapsed = Date.parse(end ?? '') - Date.parse(start ?? '');
-    return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed / 60_000 : null;
-}
-
-/** @param {number[]} values */
-function landingMedian(values) {
-    const sorted = [...values].sort((left, right) => left - right);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length ? (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2 : null;
-}
 
 /** @param {ILandingRun} run @param {IAttempt} attempt */
 function attemptStartedAt(run, attempt) {
@@ -1382,9 +1383,9 @@ export function summarizeLanding(inspected, prs, { from, to, branch }) {
     return {
         matrixRunsPerPr: merged.length ? readyAttempts / merged.length : null,
         runnerMinutesPerLandedPr: merged.length ? totalRunnerMinutes / merged.length : null,
-        prOpenToMergeMedianMin: landingMedian(landingTimes),
+        prOpenToMergeMedianMin: median(landingTimes),
         prOpenToMergeP90Min: nearestRank(landingTimes, 0.9),
-        readyMatrixVerdictMedianMin: landingMedian(verdictTimes),
+        readyMatrixVerdictMedianMin: median(verdictTimes),
         readyMatrixVerdictP90Min: nearestRank(verdictTimes, 0.9),
         sameShaFlips: findSameShaFlips(chronological, to),
         consecutiveHeadSameJobFailures: [...byPr].flatMap(([prNumber, entries]) =>
@@ -1466,13 +1467,116 @@ export function evaluateLandingTargets(metrics) {
     };
 }
 
-const JQ_LANDING_PRS =
-    'map({number, created_at, closed_at, updated_at, merged_at, merge_commit_sha, base: .base.ref, head: .head.sha, headBranch: .head.ref, repositoryId: .head.repo.id})';
-const JQ_JOB_FIELDS = '{id, name, conclusion, created_at, started_at, completed_at, steps: [.steps[] | {name, conclusion}]}';
-const JQ_ATTEMPT_JOBS = `.jobs[] | ${JQ_JOB_FIELDS}`;
-const JQ_NON_LANDING_RUNS = '.workflow_runs[] | {id, run_attempt, status, conclusion, created_at, run_started_at, updated_at}';
-const JQ_LANDING_RUNS =
-    '.workflow_runs[] | {id, run_number, run_attempt, run_started_at, head_sha, head_branch, event, status, conclusion, created_at, html_url, repositoryId: .head_repository.id, pullNumbers: [.pull_requests[].number]}';
+/**
+ * Compact projection specs: each field is `'key'` (pass-through), `['key', 'a.b']`
+ * (nested path, null-defaulted), `['key', 'arr', 'itemKey']` (scalar array map),
+ * or `['key', 'arr', ['a', 'b']]` (object array map). One table drives both `--jq`
+ * and in-process native HTTP projection so the two cannot drift.
+ *
+ * @typedef {string | readonly [string, string] | readonly [string, string, string | readonly string[]]} TProjField
+ * @typedef {{ collection: 'jobs' | 'workflow_runs' | null, fields: readonly TProjField[] }} IProjSpec
+ */
+
+const NULLABLE_KEYS = new Set(['closed_at', 'merged_at', 'merge_commit_sha', 'conclusion', 'created_at', 'started_at', 'completed_at']);
+
+/** @param {readonly TProjField[]} fields */
+function formatJqObj(fields) {
+    return `{${fields
+        .map((f) =>
+            typeof f === 'string'
+                ? f
+                : f.length === 2
+                  ? `${f[0]}: .${f[1]}`
+                  : typeof f[2] === 'string'
+                    ? `${f[0]}: [.${f[1]}[].${f[2]}]`
+                    : `${f[0]}: [.${f[1]}[] | {${f[2].join(', ')}}]`,
+        )
+        .join(', ')}}`;
+}
+
+/** @param {IProjSpec} spec */
+function buildJq(spec) {
+    const obj = formatJqObj(spec.fields);
+    return spec.collection === null ? `map(${obj})` : `.${spec.collection}[] | ${obj}`;
+}
+
+/** @param {Record<string, any>} row @param {readonly TProjField[]} fields */
+function projectRow(row, fields) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const f of fields) {
+        if (typeof f === 'string') {
+            out[f] = NULLABLE_KEYS.has(f) ? (row[f] ?? null) : row[f];
+        } else if (f.length === 2) {
+            out[f[0]] = f[1].split('.').reduce((acc, k) => acc?.[k], row) ?? null;
+        } else {
+            const list = Array.isArray(row[f[1]]) ? row[f[1]] : [];
+            const sub = f[2];
+            out[f[0]] = typeof sub === 'string' ? list.map((x) => x?.[sub]) : list.map((x) => projectRow(x ?? {}, sub));
+        }
+    }
+    return out;
+}
+
+/** @type {IProjSpec} */
+const LANDING_PRS_SPEC = {
+    collection: null,
+    fields: [
+        'number',
+        'created_at',
+        'closed_at',
+        'updated_at',
+        'merged_at',
+        'merge_commit_sha',
+        ['base', 'base.ref'],
+        ['head', 'head.sha'],
+        ['headBranch', 'head.ref'],
+        ['repositoryId', 'head.repo.id'],
+    ],
+};
+/** @type {IProjSpec} */
+const ATTEMPT_JOBS_SPEC = {
+    collection: 'jobs',
+    fields: ['id', 'name', 'conclusion', 'created_at', 'started_at', 'completed_at', ['steps', 'steps', ['name', 'conclusion']]],
+};
+/** @type {IProjSpec} */
+const NON_LANDING_RUNS_SPEC = {
+    collection: 'workflow_runs',
+    fields: ['id', 'run_attempt', 'status', 'conclusion', 'created_at', 'run_started_at', 'updated_at'],
+};
+/** @type {IProjSpec} */
+const LANDING_RUNS_SPEC = {
+    collection: 'workflow_runs',
+    fields: [
+        'id',
+        'run_number',
+        'run_attempt',
+        'run_started_at',
+        'head_sha',
+        'head_branch',
+        'event',
+        'status',
+        'conclusion',
+        'created_at',
+        'html_url',
+        ['repositoryId', 'head_repository.id'],
+        ['pullNumbers', 'pull_requests', 'number'],
+    ],
+};
+
+const JQ_LANDING_PRS = buildJq(LANDING_PRS_SPEC);
+const JQ_JOB_FIELDS = formatJqObj(ATTEMPT_JOBS_SPEC.fields);
+const JQ_ATTEMPT_JOBS = buildJq(ATTEMPT_JOBS_SPEC);
+const JQ_NON_LANDING_RUNS = buildJq(NON_LANDING_RUNS_SPEC);
+const JQ_LANDING_RUNS = buildJq(LANDING_RUNS_SPEC);
+
+/** @type {ReadonlyMap<string, IProjSpec>} */
+const LANDING_PROJECTIONS_BY_JQ = new Map([
+    [JQ_LANDING_PRS, LANDING_PRS_SPEC],
+    [JQ_ATTEMPT_JOBS, ATTEMPT_JOBS_SPEC],
+    [JQ_NON_LANDING_RUNS, NON_LANDING_RUNS_SPEC],
+    [JQ_LANDING_RUNS, LANDING_RUNS_SPEC],
+]);
 
 /** @param {IGhRunner} runGh @param {string} endpoint @param {string} jq */
 async function landingApi(runGh, endpoint, jq) {
@@ -1820,120 +1924,38 @@ function parseNextLink(linkHeader) {
     return null;
 }
 
-/** @param {Record<string, any>} job */
-function projectLandingJob(job) {
-    return {
-        id: job.id,
-        name: job.name,
-        conclusion: job.conclusion ?? null,
-        created_at: job.created_at ?? null,
-        started_at: job.started_at ?? null,
-        completed_at: job.completed_at ?? null,
-        steps: Array.isArray(job.steps) ? job.steps.map((step) => ({ name: step.name, conclusion: step.conclusion ?? null })) : [],
-    };
-}
-
-/**
- * Projects GitHub REST payloads in-process for the exact `--jq` shapes used by
- * landing telemetry so `ci-health --landing` never spawns 750+ `gh api`
- * subprocesses.
- *
- * @param {string} jq
- * @param {unknown[]} pages
- * @returns {string | null}
- */
+/** @param {string} jq @param {unknown[]} pages @returns {string | null} */
 function projectGithubApiPayload(jq, pages) {
-    if (jq === JQ_LANDING_PRS) {
-        const rows = pages.flatMap((page) => (Array.isArray(page) ? page : []));
-        return JSON.stringify(
-            rows.map((pr) => ({
-                number: pr.number,
-                created_at: pr.created_at,
-                closed_at: pr.closed_at ?? null,
-                updated_at: pr.updated_at,
-                merged_at: pr.merged_at ?? null,
-                merge_commit_sha: pr.merge_commit_sha ?? null,
-                base: pr.base?.ref ?? null,
-                head: pr.head?.sha ?? null,
-                headBranch: pr.head?.ref ?? null,
-                repositoryId: pr.head?.repo?.id ?? null,
-            })),
-        );
+    let spec = LANDING_PROJECTIONS_BY_JQ.get(jq);
+    /** @type {((row: Record<string, any>) => boolean) | null} */
+    let predicate = null;
+    if (!spec) {
+        const match = /^\.jobs\[\] \| select\(\.run_attempt == (\d+)\) \| (.+)$/u.exec(jq);
+        if (match && match[2] === JQ_JOB_FIELDS) {
+            const expectedAttempt = Number(match[1]);
+            spec = ATTEMPT_JOBS_SPEC;
+            predicate = (job) => job.run_attempt === expectedAttempt;
+        }
     }
-    if (jq === JQ_ATTEMPT_JOBS) {
-        return pages
-            .flatMap((page) => {
-                if (!page || typeof page !== 'object' || !Array.isArray(page.jobs)) {
-                    throw new Error('Unexpected GitHub API jobs response: missing jobs array.');
-                }
-                return page.jobs;
-            })
-            .map((job) => JSON.stringify(projectLandingJob(job)))
-            .join('\n');
+    if (!spec) {
+        return null;
     }
-    const selectAttemptMatch = /^\.jobs\[\] \| select\(\.run_attempt == (\d+)\) \| (.+)$/u.exec(jq);
-    if (selectAttemptMatch && selectAttemptMatch[2] === JQ_JOB_FIELDS) {
-        const expectedAttempt = Number(selectAttemptMatch[1]);
-        return pages
-            .flatMap((page) => {
-                if (!page || typeof page !== 'object' || !Array.isArray(page.jobs)) {
-                    throw new Error('Unexpected GitHub API jobs response: missing jobs array.');
-                }
-                return page.jobs;
-            })
-            .filter((job) => job.run_attempt === expectedAttempt)
-            .map((job) => JSON.stringify(projectLandingJob(job)))
-            .join('\n');
-    }
-    if (jq === JQ_NON_LANDING_RUNS) {
-        return pages
-            .flatMap((page) => {
-                if (!page || typeof page !== 'object' || !Array.isArray(page.workflow_runs)) {
-                    throw new Error('Unexpected GitHub API runs response: missing workflow_runs array.');
-                }
-                return page.workflow_runs;
-            })
-            .map((run) =>
-                JSON.stringify({
-                    id: run.id,
-                    run_attempt: run.run_attempt,
-                    status: run.status,
-                    conclusion: run.conclusion ?? null,
-                    created_at: run.created_at,
-                    run_started_at: run.run_started_at,
-                    updated_at: run.updated_at,
-                }),
-            )
-            .join('\n');
-    }
-    if (jq === JQ_LANDING_RUNS) {
-        return pages
-            .flatMap((page) => {
-                if (!page || typeof page !== 'object' || !Array.isArray(page.workflow_runs)) {
-                    throw new Error('Unexpected GitHub API runs response: missing workflow_runs array.');
-                }
-                return page.workflow_runs;
-            })
-            .map((run) =>
-                JSON.stringify({
-                    id: run.id,
-                    run_number: run.run_number,
-                    run_attempt: run.run_attempt,
-                    run_started_at: run.run_started_at,
-                    head_sha: run.head_sha,
-                    head_branch: run.head_branch,
-                    event: run.event,
-                    status: run.status,
-                    conclusion: run.conclusion ?? null,
-                    created_at: run.created_at,
-                    html_url: run.html_url,
-                    repositoryId: run.head_repository?.id ?? null,
-                    pullNumbers: Array.isArray(run.pull_requests) ? run.pull_requests.map((pr) => pr.number) : [],
-                }),
-            )
-            .join('\n');
-    }
-    return null;
+    const items = pages.flatMap((page) => {
+        if (spec.collection === null) {
+            return Array.isArray(page) ? page : [];
+        }
+        const collection = /** @type {Record<string, unknown> | null} */ (page)?.[spec.collection];
+        if (!page || typeof page !== 'object' || !Array.isArray(collection)) {
+            throw new Error(
+                `Unexpected GitHub API ${spec.collection === 'jobs' ? 'jobs' : 'runs'} response: missing ${spec.collection} array.`,
+            );
+        }
+        return collection;
+    });
+    const projected = (predicate ? items.filter(predicate) : items).map((row) =>
+        projectRow(/** @type {Record<string, any>} */ (row), spec.fields),
+    );
+    return spec.collection === null ? JSON.stringify(projected) : projected.map((row) => JSON.stringify(row)).join('\n');
 }
 
 /** @param {string[]} args */

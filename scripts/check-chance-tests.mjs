@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { findRustTestLineRanges, isRustTestFile } from './checkDesktopLocales.ts';
 
 // The test of this check quotes what it refuses.
 export const CHANCE_TEST_FILE_PATTERN =
@@ -21,7 +22,6 @@ export const RUST_SLEEP_ALLOWLIST_URL = new URL('./rust-test-sleep-allowlist.jso
 
 const REASON = /(?:\/\/|\/\*|#)\s*chance-ok:\s*\S/u;
 const WAITING_LOOP = /^\s*(?:let [^=]+=\s*)?(?:'\w+:\s*)?(?:while|loop|do)\b/u;
-const RUST_TEST_ATTR = /^\s*#\[(?:cfg\((?:test|all\(.*\btest\b.*\))\)|(?:[\w:]+::)?test\b)/u;
 const RUST_SKIPPED_DIRS = new Set(['vendor', 'target', 'node_modules', '.git']);
 const ASSERTION = /\b(?:expect|assert(?:_eq|_ne)?!?)\s*(?:\(|$)/u;
 // An upper limit fails on a busy machine and "now" is another moment by the time
@@ -50,56 +50,20 @@ const indentation = (line) => line.length - line.trimStart().length;
 const isComment = (line) => /^\s*(?:\/\/|\/?\*|#(?!\[))/u.test(line);
 
 /**
- * The lines of a Rust file that are only compiled for tests. rustfmt closes a
- * module at the indentation it was opened with.
+ * The lines of a Rust file that are only compiled for tests, resolved via the
+ * shared Rust tokenizer in `scripts/checkDesktopLocales.ts`.
  *
- * @param {string} file @param {string[]} lines
+ * @param {string} file @param {string} source
  */
-function rustTestLines(file, lines) {
-    if (/(?:^|\/)tests\/|(?:^|[/_])tests?\.rs$/u.test(file)) {
+function rustTestLines(file, source) {
+    if (isRustTestFile(file)) {
         return () => true;
     }
-    /** @type {Array<[number, number]>} */
-    const ranges = [];
-    for (let index = 0; index < lines.length; index += 1) {
-        if (!RUST_TEST_ATTR.test(lines[index] ?? '')) {
-            continue;
-        }
-        let open = index;
-        while (open < lines.length) {
-            const trimmed = (lines[open] ?? '').trim();
-            if (trimmed.startsWith('#[')) {
-                let depth = 0;
-                do {
-                    for (const ch of lines[open] ?? '') {
-                        if (ch === '[') {
-                            depth += 1;
-                        } else if (ch === ']') {
-                            depth -= 1;
-                        }
-                    }
-                    open += 1;
-                } while (depth > 0 && open < lines.length);
-                continue;
-            }
-            if (trimmed === '' || trimmed.startsWith('///')) {
-                open += 1;
-                continue;
-            }
-            break;
-        }
-        const header = lines[open] ?? '';
-        const isMod = /\bmod\s+\w+\s*\{$/u.test(header);
-        const isFn = /\bfn\s+\w+/u.test(header);
-        if (!isMod && !isFn) {
-            continue;
-        }
-        const closing = `${' '.repeat(indentation(header))}}`;
-        const end = lines.findIndex((line, at) => at > open && line === closing);
-        ranges.push([open, end < 0 ? lines.length : end]);
-        index = end < 0 ? lines.length : end;
-    }
-    return (/** @type {number} */ index) => ranges.some(([start, end]) => index >= start && index <= end);
+    const ranges = findRustTestLineRanges(source);
+    return (/** @type {number} */ index) => {
+        const lineNumber = index + 1;
+        return ranges.some(([start, end]) => lineNumber >= start && lineNumber <= end);
+    };
 }
 
 /**
@@ -187,7 +151,7 @@ function sharesTemporaryFolder(text) {
 export function findChanceTests(file, source) {
     const lines = source.split(/\r?\n/u);
     const isRust = file.endsWith('.rs');
-    const inTest = isRust ? rustTestLines(file, lines) : () => true;
+    const inTest = isRust ? rustTestLines(file, source) : () => true;
     const bareSleep = isRust && /\buse\s+(?:std::thread|tokio::time)::(?:sleep\b|\{[^}]*\bsleep\b)/u.test(source);
     /** @type {IChanceFinding[]} */
     const findings = [];

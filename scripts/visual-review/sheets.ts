@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { chunk } from 'es-toolkit/array';
-import type { TReviewRow } from './compare';
+import { classifyCapture, type TReviewRow } from './compare';
 
 /** Keep variants of a single screen together. A single environment gets overview sheets. */
 export function groupSheets(rows: readonly TReviewRow[]) {
@@ -45,11 +45,11 @@ async function drawSheet(out: string, tiles: TReviewRow[]) {
         ctx.font = 'bold 20px sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText(row.id, x + 14, y + 33, width - 140);
-        const badge = !row.image ? 'FAILED' : row.notes.length ? 'REVIEW' : row.comparison?.status.toUpperCase();
+        const { badge, badgeTone } = classifyCapture(row);
         if (badge) {
             ctx.textAlign = 'right';
             ctx.font = 'bold 14px sans-serif';
-            ctx.fillStyle = badge === 'IDENTICAL' ? '#c1dbed' : '#ffcf80';
+            ctx.fillStyle = badgeTone === 'muted' ? '#c1dbed' : '#ffcf80';
             ctx.fillText(badge, x + width - 14, y + 31, 104);
         }
         if (row.image) {

@@ -12,6 +12,7 @@ import {
     selectBrowserShardSpecs,
 } from './lib/browser-integration-shards.mjs';
 import { nuxtOutputDirectory, readBuildEnvironment } from './lib/build-environment.mjs';
+import { parseVitestMaxWorkersArg } from './lib/host-resource-budget.mjs';
 
 // One app server (prebuilt Nitro production server when
 // EVB_BROWSER_INTEGRATION_USE_PREBUILT=1, otherwise Nuxt dev for local runs)
@@ -375,19 +376,7 @@ export function resolvePrebuiltNitroEntryPath(env = process.env, cwd = process.c
  * @returns {number | null}
  */
 export function resolveRequestedMaxWorkers(cliArgs) {
-    for (let index = 0; index < cliArgs.length; index += 1) {
-        const arg = cliArgs[index] ?? '';
-        const equalsMatch = arg.match(/^--max-?[Ww]orkers=(.+)$/u);
-        const rawValue = equalsMatch ? equalsMatch[1] : arg === '--maxWorkers' || arg === '--max-workers' ? cliArgs[index + 1] : undefined;
-        if (rawValue === undefined) {
-            continue;
-        }
-        const parsed = Number.parseInt(rawValue, 10);
-        if (Number.isFinite(parsed) && parsed > 0) {
-            return parsed;
-        }
-    }
-    return null;
+    return parseVitestMaxWorkersArg(cliArgs);
 }
 
 /**

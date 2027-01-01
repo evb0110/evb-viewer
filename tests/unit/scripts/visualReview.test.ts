@@ -5,7 +5,7 @@ import { decodePng as decode, encodePng as encode } from '@scripts/lib/raster-io
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { LOCALE_CODES } from '@i18n-core';
 import { sha256 } from '@scripts/visual-review/capture';
-import { compareCapture, readBaseline, type TReviewRow } from '@scripts/visual-review/compare';
+import { classifyCapture, compareCapture, readBaseline, type TReviewRow } from '@scripts/visual-review/compare';
 import { planReview, PROFILES } from '@scripts/visual-review/plan';
 import { writeReview } from '@scripts/visual-review/report';
 import { groupSheets } from '@scripts/visual-review/sheets';
@@ -62,6 +62,26 @@ describe('visual review', () => {
         expect(() => planReview(['--states=print,typo'])).toThrow('Unknown --states');
         expect(() => planReview(['--locales=fr-FR'])).toThrow('Unknown --locales');
         expect(() => planReview(['--profiles='])).toThrow('Unknown --profiles');
+        expect(
+            classifyCapture({
+                image: 'images/settings.png',
+                error: null,
+                notes: ['Label clipped'],
+                comparison: {
+                    status: 'changed',
+                    image: 'before/settings.png',
+                    pixels: 1,
+                    maxDelta: 1,
+                    bounds: { left: 0, top: 0, right: 0, bottom: 0 },
+                },
+            }),
+        ).toMatchObject({
+            kind: 'changed',
+            badge: 'CHANGED*',
+            needsAttention: true,
+            subtle: false,
+            cliLabel: 'changed',
+        });
     });
 
     it('keeps comparisons adjacent and paginates without losing a capture', () => {

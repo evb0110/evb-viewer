@@ -1,10 +1,27 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveExternalPdfOracle } from './externalPdfOracle.mjs';
+import { WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+function readPinnedRustChannel(root) {
+    for (const candidate of [join(root, 'native', 'rust-toolchain.toml'), join(root, 'rust-toolchain.toml')]) {
+        if (!existsSync(candidate)) {
+            continue;
+        }
+        const match = /^\s*channel\s*=\s*"([^"]+)"/mu.exec(readFileSync(candidate, 'utf8'));
+        if (match?.[1]) {
+            return match[1];
+        }
+    }
+    return 'stable';
+}
+
+const REQUIRED_WASM_TARGETS = [...new Set(WASM_ARTIFACTS.map((artifact) => artifact.rustTarget))];
 
 const userHome = process.env.HOME ?? process.env.USERPROFILE ?? '';
 const cargoBin = process.env.CARGO_HOME ? join(process.env.CARGO_HOME, 'bin') : userHome ? join(userHome, '.cargo', 'bin') : '';
@@ -178,27 +195,30 @@ console.log(executablePath);
         status: playwrightResult.ok ? 'ok' : 'missing',
     });
 
+    const pinnedRustChannel = readPinnedRustChannel(projectRoot);
     const rustcResult = run('rustc', ['--version']);
     addCheck({
         detail: rustcResult.ok ? rustcResult.stdout : rustcResult.stderr || rustcResult.error,
         name: 'Rust compiler',
-        remedy: 'Install rustup, then run rustup toolchain install 1.92.0 --profile minimal.',
+        remedy: `Install rustup, then run rustup toolchain install ${pinnedRustChannel} --profile minimal.`,
         required: true,
         status: rustcResult.ok ? 'ok' : 'missing',
     });
 
     const wasmTargetResult = run('rustup', ['target', 'list', '--installed']);
     const installedTargets = wasmTargetResult.ok ? wasmTargetResult.stdout.split('\n') : [];
-    const hasWasmTarget = ['wasm32-unknown-unknown', 'wasm32-wasip1-threads'].every((target) => installedTargets.includes(target));
+    const hasWasmTarget = REQUIRED_WASM_TARGETS.every((target) => installedTargets.includes(target));
     addCheck({
         detail: wasmTargetResult.ok ? installedTargets.join(', ') : wasmTargetResult.stderr || wasmTargetResult.error,
         name: 'Rust wasm32 targets',
-        remedy: 'Run rustup target add wasm32-unknown-unknown wasm32-wasip1-threads.',
+        remedy: `Run rustup target add ${REQUIRED_WASM_TARGETS.join(' ')}.`,
         required: true,
         status: hasWasmTarget ? 'ok' : 'missing',
     });
 
-    const missingSystemPoppler = ['pdfinfo', 'pdftoppm', 'pdftotext'].filter((command) => !commandPath(command));
+    const missingSystemPoppler = ['pdfinfo', 'pdftoppm', 'pdftotext'].filter(
+        (tool) => !resolveExternalPdfOracle(tool, { required: false }),
+    );
     addCheck({
         detail:
             missingSystemPoppler.length === 0

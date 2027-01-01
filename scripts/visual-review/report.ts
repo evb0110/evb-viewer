@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { partition } from 'es-toolkit/array';
 import { escape } from 'es-toolkit/string';
-import type { TBaseline, TReviewRow, TRuntime } from './compare';
+import { classifyCapture, type TBaseline, type TReviewRow, type TRuntime } from './compare';
 import { writeSheets } from './sheets';
 
 interface IRun {
@@ -10,20 +10,6 @@ interface IRun {
     readonly runtime: TRuntime;
     readonly baseline: Pick<TBaseline, 'checkout' | 'runtime'> | null;
     readonly captures: readonly TReviewRow[];
-}
-
-function describe(row: TReviewRow) {
-    const diff = row.comparison;
-    if (row.error) {
-        return 'Capture failed';
-    }
-    if (diff?.status === 'changed') {
-        return `${diff.pixels.toLocaleString('en')} pixels changed · largest channel difference ${diff.maxDelta}/255`;
-    }
-    if (diff && 'reason' in diff) {
-        return `Comparison ${diff.status} · ${diff.reason}`;
-    }
-    return diff ? 'Identical pixels' : 'Captured';
 }
 
 function galleryCard(row: TReviewRow) {
@@ -40,7 +26,7 @@ function galleryCard(row: TReviewRow) {
         .join('');
     return `<article id="${id}" class="${before ? 'pair' : ''}">
         <h3><a href="#${id}">${id}</a></h3>
-        <small>${profile.width} × ${profile.height} · ${escape(describe(row))}</small>
+        <small>${profile.width} × ${profile.height} · ${escape(classifyCapture(row).description)}</small>
         <div class="images">${before}${current}</div>
         <p>${escape(row.review)}</p>
         ${notes}${diagnostic}${aria}
@@ -50,11 +36,8 @@ function galleryCard(row: TReviewRow) {
 
 function gallery(run: IRun, sheets: Awaited<ReturnType<typeof writeSheets>>, summary: string) {
     const { runtime, checkout, captures } = run;
-    const flagged = captures.filter((row) => row.error || row.notes.length || (row.comparison && row.comparison.status !== 'identical'));
-    const [subtle, priority] = partition(
-        flagged,
-        (row) => !row.notes.length && row.comparison?.status === 'changed' && row.comparison.maxDelta === 1,
-    );
+    const flagged = captures.filter((row) => classifyCapture(row).needsAttention);
+    const [subtle, priority] = partition(flagged, (row) => classifyCapture(row).subtle);
     const links = (rows: TReviewRow[]) => rows.map((row) => `<a href="#${row.id}">${row.id}</a>`).join(' ');
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EVB Viewer · Visual review</title>
@@ -81,10 +64,11 @@ ${subtle.length ? `<details><summary>Only 1/255 channel differences (${subtle.le
 export async function writeReview(out: string, run: IRun) {
     const { captures } = run;
     const sheets = await writeSheets(out, captures);
-    const failed = captures.filter((c) => !c.image).length;
+    const classified = captures.map((capture) => ({ capture, status: classifyCapture(capture) }));
+    const failed = classified.filter(({ status }) => status.kind === 'failed').length;
     const flagged = captures.filter((c) => c.notes.length).length;
-    const changed = captures.filter((c) => c.comparison?.status === 'changed').length;
-    const identical = captures.filter((c) => c.comparison?.status === 'identical').length;
+    const changed = classified.filter(({ status }) => status.kind === 'changed').length;
+    const identical = classified.filter(({ status }) => status.kind === 'identical').length;
     const count = captures.length;
     const unmatched = run.baseline ? count - changed - identical : 0;
     const summary =

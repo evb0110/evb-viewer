@@ -15,8 +15,8 @@ import {
 } from 'vitest/node';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
-import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
-import { resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
+import { UNIT_CORE_TEST_FILES, UNIT_TEST_SETUP_FILES, vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
+import { parsePositiveInteger, parseVitestMaxWorkersArg, resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
 import { STAGED_WASM_TESTS, WITHOUT_STAGED_WASM_ENV } from './scripts/ci/staged-wasm-tests.mjs';
 import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
 
@@ -256,8 +256,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
 
 const vitestResolveConfig = { alias: vitestResolveAlias };
 
-const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
-const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
+const unitTestSetupFiles = [...UNIT_TEST_SETUP_FILES];
 const appUnitTestSetupFiles = [...unitTestSetupFiles, 'tests/setupApp.ts'];
 export const unitSlowTestThresholdMs = 300;
 export const electronE2ETeardownTimeoutMs = 30_000;
@@ -430,18 +429,13 @@ function createUnitTestProject(
         env?: Record<string, string>;
     } = {},
 ) {
-    const cliMaxWorkersArg = process.argv.find((arg) => arg.startsWith('--maxWorkers=') || arg.startsWith('--max-workers='));
-    const cliMaxWorkersIndex = process.argv.findIndex((arg) => arg === '--maxWorkers' || arg === '--max-workers');
-    const explicitCliMaxWorkers = cliMaxWorkersArg
-        ? cliMaxWorkersArg.slice(cliMaxWorkersArg.indexOf('=') + 1)
-        : cliMaxWorkersIndex !== -1
-          ? process.argv[cliMaxWorkersIndex + 1]
-          : undefined;
+    const explicitCliMaxWorkers = parseVitestMaxWorkersArg(process.argv);
+    const envMaxWorkers = parsePositiveInteger(process.env.VITEST_MAX_WORKERS);
     const effectiveDefaultSingleWorker =
-        explicitCliMaxWorkers === undefined &&
-        (process.env.VITEST_MAX_WORKERS === '1' || (process.env.VITEST_MAX_WORKERS === undefined && defaultVitestMaxWorkers === 1));
+        explicitCliMaxWorkers === null &&
+        (envMaxWorkers === 1 || (process.env.VITEST_MAX_WORKERS === undefined && defaultVitestMaxWorkers === 1));
     const singleWorkerCliRequested =
-        explicitCliMaxWorkers === '1' || process.argv.includes('--no-file-parallelism') || effectiveDefaultSingleWorker;
+        explicitCliMaxWorkers === 1 || process.argv.includes('--no-file-parallelism') || effectiveDefaultSingleWorker;
     const useSelectiveIsolation =
         isolate &&
         pool === undefined &&
@@ -496,16 +490,7 @@ function createUnitTestProject(
 export const vitestProjects = [
     createUnitTestProject(
         vitestProjectNames.unitCore,
-        [
-            'tests/unit/contracts/**/*.test.ts',
-            'tests/unit/helpers/**/*.test.ts',
-            'tests/unit/i18n/**/*.test.ts',
-            'tests/unit/packages/**/*.test.ts',
-            'tests/unit/pdf/**/*.test.ts',
-            'tests/unit/pdf-core/**/*.test.ts',
-            'tests/unit/pdf-viewer/**/*.test.ts',
-            'tests/unit/server/**/*.test.ts',
-        ],
+        [...UNIT_CORE_TEST_FILES],
         // Most unit-core specs are pure and share workers via selective isolation,
         // while specs that mock modules or mutate globals run in isolated workers.
         { autoImport: true },

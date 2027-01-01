@@ -1,8 +1,8 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource } from './nativeResourceManifest.ts';
@@ -10,6 +10,7 @@ import {
     collectFiles,
     copyCargoArtifactVerified,
     collectCargoSourceInputs,
+    collectStaticCargoSourceInputs,
     computeCargoInputFingerprint,
     discardCargoBuildFromOtherWrapperFlags,
     getCargoArtifactPath,
@@ -30,10 +31,11 @@ import {
     getArtifactCliExitCode,
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
-    pruneLocalCacheDirectory,
     readLocalCacheFile,
+    readVerifiedLocalCacheEntry,
     resolveLocalArtifactCacheDir,
-    writeLocalCacheFileAtomic,
+    storeVerifiedLocalCacheEntry,
+    writeFileAtomic,
 } from './lib/local-artifact-cache.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -170,37 +172,20 @@ export async function computeNativeToolCacheKey({ cargoArgs, environment, native
  */
 export async function restoreCachedNativeTool({ cacheDir, cacheKey, plan, toolchain }) {
     const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
-    const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
-    const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
-    const bytes = readLocalCacheFile(binPath);
-    const expectedShaRaw = readLocalCacheFile(shaPath);
-    if (!bytes || !expectedShaRaw) {
+    const entry = readVerifiedLocalCacheEntry({
+        cacheDir: toolCacheDir,
+        cacheKey,
+        payloadExt: '.bin',
+    });
+    if (!entry) {
         return false;
     }
-    const expectedSha = expectedShaRaw.toString('utf8').trim();
-    const actualSha = createHash('sha256').update(bytes).digest('hex');
-    if (!expectedSha || actualSha !== expectedSha) {
-        rmSync(binPath, { force: true });
-        rmSync(shaPath, { force: true });
-        return false;
-    }
-    const stageDir = path.dirname(plan.destinationPath);
     try {
-        await mkdir(stageDir, { recursive: true });
-        const temporaryPath = `${plan.destinationPath}.${process.pid}.${randomUUID()}.tmp`;
-        try {
-            await writeFile(temporaryPath, bytes);
-            if (plan.platform !== 'win32') {
-                await chmod(temporaryPath, 0o755);
-            }
-            await rename(temporaryPath, plan.destinationPath);
-        } finally {
-            await rm(temporaryPath, { force: true });
-        }
+        await writeFileAtomic(plan.destinationPath, entry.bytes, plan.platform !== 'win32' ? { mode: 0o755 } : undefined);
         await writeCargoBuildReceipt({
             artifact: {
-                byteLength: bytes.byteLength,
-                sha256: actualSha,
+                byteLength: entry.bytes.byteLength,
+                sha256: entry.sha256,
             },
             binaryPath: plan.destinationPath,
             fileCount: plan.input.fileCount,
@@ -226,22 +211,18 @@ export async function restoreCachedNativeTool({ cacheDir, cacheKey, plan, toolch
  * }} options
  */
 export function storeCachedNativeTool({ cacheDir, cacheKey, plan, sha256Hex }) {
-    const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
-    const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
-    const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
     const bytes = readLocalCacheFile(plan.destinationPath);
     if (!bytes) {
         return;
     }
-    // Publish the digest before the payload so concurrent readers never observe
-    // a newly written `.bin` without its companion `.sha256` file.
-    if (writeLocalCacheFileAtomic(shaPath, `${sha256Hex}\n`) && writeLocalCacheFileAtomic(binPath, bytes)) {
-        pruneLocalCacheDirectory(toolCacheDir, {
-            keepCount: 8,
-            relatedExtensions: ['.sha256'],
-            suffix: '.bin',
-        });
-    }
+    storeVerifiedLocalCacheEntry({
+        bytes,
+        cacheDir: path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId),
+        cacheKey,
+        keepCount: 8,
+        payloadExt: '.bin',
+        sha256: sha256Hex,
+    });
 }
 
 async function writeNativeBuildManifest(plans, target) {
@@ -261,14 +242,7 @@ async function writeNativeBuildManifest(plans, target) {
             toolId: plan.tool.familyId,
         })),
     };
-    await mkdir(path.dirname(manifestPath), { recursive: true });
-    const temporaryPath = `${manifestPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        await writeFile(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`);
-        await rename(temporaryPath, manifestPath);
-    } finally {
-        await rm(temporaryPath, { force: true });
-    }
+    await writeFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 function readPinnedToolchainChannel(root) {
@@ -287,65 +261,6 @@ function readPinnedToolchainChannel(root) {
         return null;
     }
     return channels[0];
-}
-
-function collectStaticCargoSourceInputs(root, manifestRelativePath) {
-    const workspaceRoot = path.join(root, 'native');
-    const workspaceManifestPath = path.join(workspaceRoot, 'Cargo.toml');
-    const workspaceLockPath = path.join(workspaceRoot, 'Cargo.lock');
-    if (!existsSync(workspaceManifestPath) || !existsSync(workspaceLockPath)) {
-        return null;
-    }
-    const workspaceToml = readFileSync(workspaceManifestPath, 'utf8');
-    const workspacePathDeps = new Map();
-    for (const match of workspaceToml.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bpath\s*=\s*"([^"]+)"/gmu)) {
-        if (match[1] && match[2]) {
-            workspacePathDeps.set(match[1], path.resolve(workspaceRoot, match[2]));
-        }
-    }
-
-    const sourceInputs = [workspaceManifestPath, workspaceLockPath];
-    const workspaceToolchain = path.join(workspaceRoot, 'rust-toolchain.toml');
-    if (existsSync(workspaceToolchain)) {
-        sourceInputs.push(workspaceToolchain);
-    }
-    const pendingRoots = [path.resolve(root, path.dirname(manifestRelativePath))];
-    const visitedRoots = new Set();
-    while (pendingRoots.length > 0) {
-        const packageRoot = pendingRoots.pop();
-        if (!packageRoot || visitedRoots.has(packageRoot)) {
-            continue;
-        }
-        visitedRoots.add(packageRoot);
-        const manifestPath = path.join(packageRoot, 'Cargo.toml');
-        const srcDir = path.join(packageRoot, 'src');
-        if (!existsSync(manifestPath) || !existsSync(srcDir)) {
-            return null;
-        }
-        sourceInputs.push(manifestPath, srcDir);
-        const buildScript = path.join(packageRoot, 'build.rs');
-        if (existsSync(buildScript)) {
-            sourceInputs.push(buildScript);
-        }
-        const manifestText = readFileSync(manifestPath, 'utf8');
-        for (const match of manifestText.matchAll(/\bpath\s*=\s*"([^"]+)"/gu)) {
-            if (match[1]) {
-                pendingRoots.push(path.resolve(packageRoot, match[1]));
-            }
-        }
-        for (const match of manifestText.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bworkspace\s*=\s*true/gmu)) {
-            const depRoot = match[1] ? workspacePathDeps.get(match[1]) : undefined;
-            if (depRoot) {
-                pendingRoots.push(depRoot);
-            }
-        }
-    }
-    for (const configPath of [path.join(workspaceRoot, '.cargo', 'config'), path.join(workspaceRoot, '.cargo', 'config.toml')]) {
-        if (existsSync(configPath)) {
-            sourceInputs.push(configPath);
-        }
-    }
-    return [...new Set(sourceInputs)];
 }
 
 /**

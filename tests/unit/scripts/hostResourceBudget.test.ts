@@ -23,6 +23,8 @@ interface IHostResourceBudget {
 }
 
 interface IHostResourceBudgetModule {
+    parsePositiveInteger: (raw: string | undefined) => number | null;
+    parseVitestMaxWorkersArg: (cliArgs: readonly string[]) => number | null;
     readCgroupMemoryLimitBytes: (options?: {
         cgroupProcPath?: string;
         cgroupRoot?: string;
@@ -279,5 +281,10 @@ describe('host resource budget detection and tiering', () => {
                 NODE_OPTIONS: '--max-old-space-size=5120',
             }).NODE_OPTIONS,
         ).toBe('--max-old-space-size=5120');
+
+        expect(budgetModule.parseVitestMaxWorkersArg(['--maxWorkers=4'])).toBe(4);
+        expect(budgetModule.parseVitestMaxWorkersArg(['--max-workers', '2'])).toBe(2);
+        expect(budgetModule.parseVitestMaxWorkersArg(['--maxWorkers=1foo'])).toBeNull();
+        expect(budgetModule.parseVitestMaxWorkersArg(['--max-workers', '0'])).toBeNull();
     });
 });

@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { writeFileAtomic } from './lib/local-artifact-cache.mjs';
 
 /**
  * Single write path for every committed build artifact: rewrite only on a content
@@ -12,13 +11,6 @@ export async function writeGeneratedFileIfChanged(filePath: string, content: str
     if (existing === content) {
         return false;
     }
-    await mkdir(path.dirname(filePath), { recursive: true });
-    const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        await writeFile(temporaryPath, content, 'utf8');
-        await rename(temporaryPath, filePath);
-    } finally {
-        await rm(temporaryPath, { force: true });
-    }
+    await writeFileAtomic(filePath, content);
     return true;
 }
