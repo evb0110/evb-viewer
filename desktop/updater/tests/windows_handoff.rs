@@ -80,6 +80,7 @@ impl Fixture {
     }
 
     fn run(&self, platform: &FakePlatform, selector: &dyn Recheck) -> Outcome {
+        platform.proxy_time.set(Duration::MAX);
         let timeouts = Timeouts {
             app_exit: Duration::from_secs(1),
             residual: Duration::from_millis(30),
