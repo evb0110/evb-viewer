@@ -150,6 +150,12 @@ pub struct Store {
     owner: Option<Arc<Ownership>>,
 }
 
+/// First window placement and the rest of the inspection, which may ask a silent drive.
+pub(crate) type Start<T> = (
+    Option<crate::shell::placement::Placement>,
+    Box<dyn FnOnce() -> T + Send>,
+);
+
 struct Ownership {
     // Released before the profile, so the next start finds both free.
     store: Option<installed::lock::StoreLock>,
@@ -251,7 +257,7 @@ impl Store {
     pub fn for_session(
         owner: Option<crate::application::Instance>,
         chosen: Option<installed::Chosen>,
-    ) -> io::Result<Option<Self>> {
+    ) -> io::Result<Start<Option<Self>>> {
         let named = || {
             (!crate::version::is_packaged())
                 .then(|| std::env::var_os("EVB_NEXT_STORE_DIR"))
@@ -260,41 +266,49 @@ impl Store {
                 .filter(|dir| dir.is_absolute())
         };
         let Some(owner) = owner else {
-            return Self::diagnostic(named()).map(Some);
+            let store = Self::diagnostic(named())?;
+            return Ok((None, Box::new(move || Some(store))));
         };
-        let (mut store, activation, lock, unrecorded) =
+        let (placement, finish) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
-                let prepared = installed::prepare(profile, chosen)?;
-                let store = Self {
-                    root: prepared.root,
-                    refused: prepared.refused.into(),
-                    owner: None,
-                };
-                (
-                    store,
-                    prepared.activation,
-                    prepared.lock,
-                    prepared.unrecorded,
-                )
+                installed::prepare(profile, chosen)?
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
                 let root = match named() {
                     Some(root) => root,
                     None => crate::application::profile_root()?.join("document-store"),
                 };
-                let store = Self::open(&root).map_err(io::Error::other)?;
+                let mut store = Self::open(&root).map_err(io::Error::other)?;
                 Self::begin_name_locks()?;
-                (store, None, None, Default::default())
+                store.owner = Some(
+                    Ownership {
+                        store: None,
+                        instance: owner,
+                        activation: None,
+                        unrecorded: Default::default(),
+                    }
+                    .until_exit(),
+                );
+                return Ok((None, Box::new(move || Some(store))));
             } else {
-                return Ok(None);
+                return Ok((None, Box::new(|| None)));
             };
-        let owned = Ownership {
-            store: lock,
-            instance: owner,
-            activation,
-            unrecorded,
-        };
-        store.owner = Some(owned.until_exit());
-        Ok(Some(store))
+        Ok((
+            placement,
+            Box::new(move || {
+                let prepared = finish();
+                let owned = Ownership {
+                    store: prepared.lock,
+                    instance: owner,
+                    activation: prepared.activation,
+                    unrecorded: prepared.unrecorded,
+                };
+                Some(Self {
+                    root: prepared.root,
+                    refused: prepared.refused.into(),
+                    owner: Some(owned.until_exit()),
+                })
+            }),
+        ))
     }
 
     /// What this start left out and could not record on disk.

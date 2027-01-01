@@ -65,7 +65,10 @@ fn can_pass(error: &io::Error) -> bool {
 }
 
 pub(super) struct Checked {
-    pub documents: usize,
+    pub documents: BTreeSet<String>,
+    originals: Vec<String>,
+    shown: Vec<PathBuf>,
+    pub first: Option<(i64, Option<crate::shell::placement::Placement>)>,
     pub checkpoints: usize,
     pub write_budget: u64,
     /// Documents this session must not open, by id.
@@ -534,8 +537,16 @@ fn protected_original(dir: &Path) -> io::Result<PathBuf> {
 
 /// Only reads. Whatever cannot be read is named in the result and never stops the start.
 pub(super) fn inspect(root: &Path) -> Checked {
+    local(root).on_drives(root)
+}
+
+/// Classify the local records before a start can end or ask a user's drive anything.
+pub(super) fn local(root: &Path) -> Checked {
     let mut checked = Checked {
-        documents: 0,
+        documents: BTreeSet::new(),
+        originals: Vec::new(),
+        shown: Vec::new(),
+        first: None,
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused: BTreeSet::new(),
@@ -580,19 +591,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
-    let files: BTreeMap<_, _> = candidates
-        .iter()
-        .map(|id| (id.clone(), destinations(&documents.join(id))))
-        .collect();
-    // All of them at once, with those that the tabs only show: they share the time that the start waits
-    // for silent drives.
-    let shown = windows
-        .iter()
-        .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
-        .flat_map(|(stored, _)| stored.sources());
-    let read_bytes = candidates.iter().flat_map(|id| bytes_needed(root, id));
-    reach::silent_with_reads(files.values().flatten().cloned().chain(shown), read_bytes);
-    let mut ids = BTreeSet::new();
+    checked.originals = originals;
     for id in candidates {
         let dir = documents.join(&id);
         // Work lives in directories only.
@@ -600,36 +599,9 @@ pub(super) fn inspect(root: &Path) -> Checked {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
             continue;
         }
-        let found = {
-            let dir = dir.clone();
-            reach::without_silent(&files[&id], move || document(&dir))
-        };
-        match found {
-            Ok(true) => {}
-            Ok(false) => {
-                checked.changed.insert(id.clone());
-            }
-            Err(error) => {
-                stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
-                checked.refused.insert(id.clone());
-            }
-        }
-        let publishes = read(&dir.join(MANIFEST_NAME))
-            .map(|bytes| manifest::unplaced_publishes(&bytes))
-            .unwrap_or_default();
-        for (destination, temp) in publishes {
-            if publication::may_have_left(&destination, temp.as_deref()) {
-                let publish = left_out::publish(&destination, temp.as_deref());
-                checked
-                    .publishes
-                    .entry(id.clone())
-                    .or_default()
-                    .push(publish);
-            }
-        }
         // A directory that cannot be read can have a manifest.
         if manifest::is_in(&dir).unwrap_or(true) {
-            ids.insert(id);
+            checked.documents.insert(id);
         } else {
             // Its window can be closed already, so it is named whether or not a window names it.
             if is_unproved(&dir) {
@@ -639,39 +611,6 @@ pub(super) fn inspect(root: &Path) -> Checked {
             checked.unclaimed.insert(id);
         }
     }
-    checked.documents = ids.len();
-
-    if checked.unread_folders.contains(&root.join(signed::DIR)) {
-        // Any of them can stand for a signed original that Save must not replace.
-        checked.refused.extend(ids.iter().cloned());
-    }
-    for name in originals {
-        let id = name.strip_suffix(".json").unwrap_or(&name);
-        let path = root.join(signed::DIR).join(&name);
-        let bytes = checked.patience.read(|| {
-            drill::point("store-record-read")?;
-            read(&path)
-        });
-        let readable = bytes.is_ok()
-            && fsio::assert_no_symlink(&path).is_ok()
-            && signed::read(root, id)
-                .is_some_and(|protected| Path::new(&protected.raw_path).is_absolute());
-        // Without a document that opens, the record protects nothing.
-        if readable || !ids.contains(id) || checked.refused.contains(id) {
-            continue;
-        }
-        stderr_line!("evb-viewer-next: the signed original record of {id} cannot be read");
-        match protected_original(&documents.join(id)) {
-            Ok(original) => {
-                checked.unread_originals.insert(id.to_owned(), original);
-            }
-            Err(error) => {
-                stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
-                checked.refused.insert(id.to_owned());
-            }
-        }
-    }
-
     for name in windows {
         let path = root.join(WORKSPACES_DIR).join(&name);
         let read = checked.patience.read(|| {
@@ -686,10 +625,19 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 continue;
             }
         };
+        checked.shown.extend(stored.sources());
+        let at = stored.workspace.captured_at;
+        if checked.first.as_ref().is_none_or(|(first, _)| at < *first) {
+            checked.first = Some((at, stored.workspace.native_placement));
+        }
         checked.named.extend(stored.directories.values().cloned());
         // The old app removes a discarded document before it rewrites the window record, or only
         // its manifest while a reader holds the directory. Neither holds unsaved work for it.
-        for id in stored.directories.values().filter(|id| !ids.contains(*id)) {
+        for id in stored
+            .directories
+            .values()
+            .filter(|id| !checked.documents.contains(*id))
+        {
             if !checked.unclaimed.contains(id) {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
@@ -709,6 +657,90 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checked.settle_unclaimed();
     }
     checked
+}
+
+impl Checked {
+    /// One wait shared by the documents and the files their tabs only show.
+    pub(super) fn on_drives(mut self, root: &Path) -> Self {
+        let documents = root.join(DOCUMENTS_DIR);
+        let files: BTreeMap<_, _> = self
+            .documents
+            .iter()
+            .chain(&self.unclaimed)
+            .map(|id| (id.clone(), destinations(&documents.join(id))))
+            .collect();
+        let read_bytes = files.keys().flat_map(|id| bytes_needed(root, id));
+        reach::silent_with_reads(
+            files
+                .values()
+                .flatten()
+                .cloned()
+                .chain(self.shown.drain(..)),
+            read_bytes,
+        );
+        for (id, files) in files {
+            let dir = documents.join(&id);
+            let found = {
+                let dir = dir.clone();
+                reach::without_silent(&files, move || document(&dir))
+            };
+            match found {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.changed.insert(id.clone());
+                }
+                Err(error) => {
+                    stderr_line!(
+                        "evb-viewer-next: recovery leaves document {id} as it is: {error}"
+                    );
+                    self.refused.insert(id.clone());
+                }
+            }
+            let publishes = read(&dir.join(MANIFEST_NAME))
+                .map(|bytes| manifest::unplaced_publishes(&bytes))
+                .unwrap_or_default();
+            for (destination, temp) in publishes {
+                if publication::may_have_left(&destination, temp.as_deref()) {
+                    let publish = left_out::publish(&destination, temp.as_deref());
+                    self.publishes.entry(id.clone()).or_default().push(publish);
+                }
+            }
+        }
+        if self.unread_folders.contains(&root.join(signed::DIR)) {
+            // Any of them can stand for a signed original that Save must not replace.
+            self.refused.extend(self.documents.iter().cloned());
+        }
+        for name in self.originals.drain(..) {
+            let id = name.strip_suffix(".json").unwrap_or(&name);
+            let path = root.join(signed::DIR).join(&name);
+            let bytes = self.patience.read(|| {
+                drill::point("store-record-read")?;
+                read(&path)
+            });
+            let readable = bytes.is_ok()
+                && fsio::assert_no_symlink(&path).is_ok()
+                && signed::read(root, id)
+                    .is_some_and(|protected| Path::new(&protected.raw_path).is_absolute());
+            // Without a document that opens, the record protects nothing.
+            if readable || !self.documents.contains(id) || self.refused.contains(id) {
+                continue;
+            }
+            stderr_line!("evb-viewer-next: the signed original record of {id} cannot be read");
+            match protected_original(&documents.join(id)) {
+                Ok(original) => {
+                    self.unread_originals.insert(id.to_owned(), original);
+                }
+                Err(error) => {
+                    stderr_line!(
+                        "evb-viewer-next: recovery leaves document {id} as it is: {error}"
+                    );
+                    self.refused.insert(id.to_owned());
+                }
+            }
+        }
+
+        self
+    }
 }
 
 #[cfg(test)]

@@ -262,9 +262,8 @@ struct OpenTabMenu {
 pub struct WorkspaceHandle(WindowHandle<ui::Root>);
 
 impl WorkspaceHandle {
-    /// `window` when it is a workspace window. Only `open_window` below
-    /// gives a window the library root, so the root's type is enough, and
-    /// a window being updated (whose root cannot be read) still qualifies.
+    /// A workspace window, including one being updated whose root cannot be read.
+    /// Session enumeration excludes the temporary opening view first.
     pub fn of(window: AnyWindowHandle) -> Option<Self> {
         window.downcast::<ui::Root>().map(Self)
     }
@@ -343,6 +342,76 @@ pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// The first window while the locked store or the session claim still awaits a drive.
+/// This has no tabs, checkpoint, activation target or update health signal.
+struct Opening;
+
+impl Render for Opening {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(settings.dark);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .bg(theme.chrome)
+            .text_color(theme.muted)
+            .child(ui::motion::icon("ph:circle-notch", px(16.), theme.primary))
+            .child(settings.strings.text("combinePdf.opening").to_owned())
+    }
+}
+
+struct FirstWindow {
+    _show: gpui::Task<()>,
+    handle: Option<AnyWindowHandle>,
+}
+impl gpui::Global for FirstWindow {}
+
+pub(super) fn opening(cx: &App) -> Option<WindowId> {
+    cx.try_global::<FirstWindow>()?
+        .handle
+        .map(|handle| handle.window_id())
+}
+
+pub(crate) fn show_if_slow(
+    place: Option<Placement>,
+    size: Option<(f32, f32)>,
+    delay: Duration,
+    close: Rc<std::cell::Cell<bool>>,
+    cx: &mut App,
+) {
+    let show = cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        let task = cx.update(|cx| {
+            let place = place.or_else(|| cx.global::<Settings>().placement());
+            let (display, bounds) = Placement::opening(place, size, cx);
+            let options = window_options(Frame::chosen(cx), display, bounds, true);
+            let activate = !options.show && options.focus;
+            cx.open_window(options, move |window, cx| {
+                cx.global_mut::<FirstWindow>().handle = Some(window.window_handle());
+                if activate {
+                    window.activate_window();
+                }
+                window.on_window_should_close(cx, move |_, _| {
+                    close.set(true);
+                    false
+                });
+                let view = cx.new(|_| Opening);
+                cx.new(|cx| ui::root(view, window, cx))
+            })
+        });
+        if let Err(error) = task.await {
+            stderr_line!("evb-viewer-next: cannot show the opening window: {error}");
+        }
+    });
+    cx.set_global(FirstWindow {
+        _show: show,
+        handle: None,
+    });
+}
+
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
@@ -363,16 +432,29 @@ fn open_window(
     if let Err(error) = crate::store::drill::point("open-workspace-window") {
         return gpui::Task::ready(Err(error.into()));
     }
-    cx.open_window(options, move |window, cx| {
-        // A quit can also come while the system makes the window.
+    let make = move |window: &mut Window, cx: &mut App| {
         session::window_opens(cx);
+        cx.new(|cx| WorkspaceWindow {
+            frame,
+            ..build(initial, window, cx)
+        })
+    };
+    // The claim maps oldest first. Reuse that first window in place and let
+    // the remaining ones open above it, in normal order.
+    if cx.has_global::<FirstWindow>()
+        && let Some(handle) = cx.remove_global::<FirstWindow>().handle
+    {
+        return gpui::Task::ready(handle.update(cx, |_, window, cx| {
+            let workspace = make(window, cx);
+            window.replace_root(cx, |window, cx| ui::root(workspace, window, cx));
+            handle.downcast::<ui::Root>().unwrap()
+        }));
+    }
+    cx.open_window(options, move |window, cx| {
         if activate {
             window.activate_window();
         }
-        let workspace = cx.new(|cx| WorkspaceWindow {
-            frame,
-            ..build(initial, window, cx)
-        });
+        let workspace = make(window, cx);
         cx.new(|cx| ui::root(workspace, window, cx))
     })
 }
