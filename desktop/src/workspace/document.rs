@@ -854,11 +854,15 @@ impl SharedDocument {
         }
     }
 
-    // Save retires the old grant and installs the published version instead.
+    // Save retires the old grant and installs the published version instead. Recovered edits never had one:
+    // what they opened on tells, while that is still this document's version.
     pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
-        self.grant
-            .as_ref()
-            .map_or(!grant.is_djvu(), |old| !old.may_reuse(grant))
+        if let Some(old) = &self.grant {
+            return !old.may_reuse(grant);
+        }
+        let is_opened = crate::store::witness::same(self.version(), Some(&grant.fact()))
+            && (self.edits.as_ref()).is_some_and(|edits| edits.opened_as(grant.version()));
+        !grant.is_djvu() && !is_opened
     }
 
     pub(crate) fn matches_opening(

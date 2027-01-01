@@ -1463,18 +1463,10 @@ impl Viewer {
                             ),
                     )
                 });
-            let bleed = ui::focus_ring_bleed(scale);
-            let main = div()
-                .id("settings-about-page")
+            let main = ui::focus_ring_column("settings-about-page", scale)
                 .debug_selector(|| "settings-about-page".into())
-                .flex()
-                .flex_col()
                 .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .mx(-bleed)
-                .px(bleed)
-                .py(bleed)
+                .pt(ui::focus_ring_bleed(scale))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.leave_about(window, cx);
                     cx.stop_propagation();

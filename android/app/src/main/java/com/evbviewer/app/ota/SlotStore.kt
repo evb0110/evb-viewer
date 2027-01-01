@@ -1,9 +1,10 @@
 package com.evbviewer.app.ota
 
+import com.evbviewer.app.engine.publish
+import com.evbviewer.app.engine.syncDir
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.concurrent.atomic.AtomicBoolean
@@ -17,14 +18,6 @@ import org.json.JSONObject
 internal class PublicationGate {
     private val open = AtomicBoolean(true)
     fun claim() = open.compareAndSet(true, false)
-}
-
-internal fun File.syncDir() = FileChannel.open(toPath()).use { it.force(true) }
-internal fun File.atomicWrite(bytes: ByteArray) {
-    val temp = File(parentFile, name + ".tmp")
-    FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
-    Files.move(temp.toPath(), toPath(), ATOMIC_MOVE)
-    parentFile!!.syncDir()
 }
 
 internal fun InputStream.copyExact(output: FileOutputStream, size: Long, progress: (Long) -> Unit = {}) {
@@ -75,7 +68,7 @@ internal class SlotStore(
     fun state(): BootState = if (!stateFile.exists()) BootState() else BootState.parse(JSONObject(stateFile.readText()))
     fun persist(state: BootState) {
         root.mkdirs()
-        stateFile.atomicWrite(state.json().toString().toByteArray())
+        stateFile.publish(state.json().toString().toByteArray())
     }
     // Update the preference and clear an unused boot pointer in one durable
     // publication. Keeping the active slot, floors and schema writes is vital
@@ -210,8 +203,8 @@ internal class SlotStore(
             require(file.matchesDigest(asset.size, asset.hash))
         }
         staging.walkBottomUp().filter { it.isDirectory }.forEach { it.syncDir() }
-        File(staging, "manifest").atomicWrite(bundle.raw)
-        File(staging, "signature").atomicWrite(bundle.signature)
+        File(staging, "manifest").publish(bundle.raw)
+        File(staging, "signature").publish(bundle.signature)
         if (background != null) {
             if (!background.canTransfer()) return StageResult.DEFERRED
             if (!background.stillCurrent()) return StageResult.WITHDRAWN

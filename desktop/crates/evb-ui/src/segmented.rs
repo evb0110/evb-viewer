@@ -15,11 +15,10 @@ use crate::{
     },
 };
 use gpui::{
-    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative, rgba, svg,
+    App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px, relative, rgba, svg,
 };
-use std::rc::Rc;
 
 /// One option inside [`SegmentedControl`].
 #[derive(Clone, Debug, PartialEq, Eq)]

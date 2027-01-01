@@ -12,12 +12,10 @@ use crate::{
     state, tokens,
 };
 use gpui::{
-    App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Toggled, Window, div, font, prelude::FluentBuilder, px,
-    relative, rgba, svg,
+    App, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Toggled, Window, div, font, prelude::FluentBuilder, px, relative, rgba, svg,
 };
-use std::rc::Rc;
 
 /// Colour tone matching Stable's `AppBadge`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

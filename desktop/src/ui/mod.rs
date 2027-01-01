@@ -28,8 +28,8 @@ pub mod toast;
 pub mod tooltip;
 
 pub use evb_ui::{
-    Access, Pick, Press, RowDrag, Selection, drag, handle, motion, panel, press, radio, scrollbar,
-    state, stop_place, swatch, tokens,
+    Access, Pick, Press, RowDrag, RowMark, Selection, drag, handle, motion, panel, press, radio,
+    scrollbar, state, stop_place, swatch, tokens,
 };
 
 #[allow(unused_imports)]
@@ -142,21 +142,23 @@ pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
     px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
 }
 
-/// Column that preserves focus-ring clearance on its left, right,
-/// and bottom edges by bleeding outward into its parent's padding by
-/// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
-/// controls aligned with siblings outside the scroll region.
+/// A scrolling column of controls. It bleeds into its parent's padding, by [`focus_ring_bleed`] for
+/// the focus rings and on the right by the width of the scrollbar, and pads back by the same
+/// amount: the bar covers no control, shown or not, and controls stay aligned with siblings outside.
 pub fn focus_ring_column(id: impl Into<gpui::ElementId>, scale: f32) -> gpui::Stateful<gpui::Div> {
     use gpui::{InteractiveElement as _, Styled as _};
     let bleed = focus_ring_bleed(scale);
+    let bar = gpui::px(Scrollbar::width());
     gpui::div()
         .id(id)
         .flex()
         .flex_col()
         .min_w_0()
         .min_h_0()
-        .mx(-bleed)
-        .px(bleed)
+        .ml(-bleed)
+        .pl(bleed)
+        .mr(-bar)
+        .pr(bar)
         .pb(bleed)
         .overflow_hidden()
 }
