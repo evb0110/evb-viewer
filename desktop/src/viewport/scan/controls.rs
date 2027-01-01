@@ -2067,9 +2067,9 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn scan_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let ui = self.scan.controls_ui.as_ref()?;
-        menu_layer(&ui.apply_scope_menu, cx)
+        menu_layer(&ui.apply_scope_menu, window, cx)
     }
 
     /// Idempotent request to start/retry detection without stopping an active check

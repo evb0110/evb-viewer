@@ -13,8 +13,9 @@
 use super::{
     Button, ButtonLook, Heading as _, Press, state::focus_ring, tokens, tooltip::TooltipExt as _,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, ScrollHandle,
@@ -389,9 +390,9 @@ impl RenderOnce for Dialog {
         let focus = self.focus.clone();
         let dismiss = self.on_dismiss.clone();
         let on_bounds = self.on_bounds.clone();
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let scrim = Theme::new(active.dark).scrim;
+        let look = Look::of(cx);
+        let scale = look.scale(window);
+        let scrim = look.theme().scrim;
         // Keep the last presented top for this opening only. Measure and place
         // before hit testing, including when the host is just one split pane.
         let placement =
@@ -469,8 +470,8 @@ impl Dialog {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let (dark, scale) = (active.dark, active.scale());
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
 
@@ -547,7 +548,7 @@ impl Dialog {
                             .id("dialog-title")
                             .heading(2)
                             .aria_label(self.title.clone())
-                            .font_family(super::display_font(cx))
+                            .font_family(look.display)
                             .text_size(pad(if compact_header {
                                 tokens::COMPACT_TITLE_SIZE
                             } else {
@@ -818,6 +819,7 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Entity, Focusable as _, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 

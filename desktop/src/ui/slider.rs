@@ -4,7 +4,7 @@
 //! subscribes to [`SliderChanged`] for live updates and [`SliderReleased`]
 //! for the one undoable commit at the end of a gesture.
 
-use crate::shell::{settings::Settings, theme::Theme};
+use evb_ui::Look;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, SharedString, Styled as _,
     Subscription, Window,
@@ -89,10 +89,7 @@ pub fn slider(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = Theme::new(
-        cx.try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark),
-    );
+    let theme = Look::of(cx).theme();
     // Stable: the fill and the thumb in the text colour over a pale track.
     Base::new(&slider.read(cx).state)
         .accessibility_label(label)
