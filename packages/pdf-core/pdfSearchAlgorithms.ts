@@ -1,14 +1,7 @@
-import {
-    SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES,
-    SEARCH_QUERY_MAX_LENGTH,
-    SEARCH_REGEX_QUERY_MAX_LENGTH,
-    SEARCH_REGEX_MAX_EXECUTION_MS,
-} from '@contracts/search';
-import { getErrorMessage } from '@contracts/getErrorMessage';
+import { SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES } from '@contracts/search';
 import type {
     IAssembledSearchablePageText,
     IPdfSearchUtf16Range,
-    IResolvedSearchMatchOptions,
     ISearchMatchOptions,
     ISearchablePageTextItem,
     TPdfSearchUtf16Offset,
@@ -16,10 +9,17 @@ import type {
 import type { IOcrWord } from '@contracts/shared';
 import { buildOcrTextLayerItemText, isLastOcrWordInLine } from '@contracts/ocrText';
 
-const SEARCH_LINE_HYPHENATION = /\u00AD|-[\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*/gu;
+/**
+ * Stands where a hyphen ended a line. Whether that hyphen belongs to the word
+ * ("COVID-/19") or only broke it ("exam-/ple") cannot be seen, so the engine
+ * finds both readings. Mirrors BROKEN_LINE in native/pdf-search/src/lib.rs.
+ */
+const BROKEN_LINE = '\u00AD';
+// Either hyphen takes the line break after it along; the page's own soft hyphens are left out.
+const SEARCH_LINE_HYPHENATION = /[\u00AD-][\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*|\u00AD/gu;
 
 function joinSearchLineHyphenation(text: string) {
-    return text.replace(SEARCH_LINE_HYPHENATION, '');
+    return text.replace(SEARCH_LINE_HYPHENATION, (hyphen) => (hyphen.startsWith('-') ? BROKEN_LINE : ''));
 }
 
 /**
@@ -33,9 +33,9 @@ export function normalizeSearchablePageText(text: string) {
 
 const BIDI_FORMATTING_CONTROLS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
-/** A page's extracted text as search, the text catalog and export read it. */
+/** A page's extracted text as the text catalog and export read it, the halves of a broken word joined. */
 export function normalizeExtractedPageText(text: string) {
-    return normalizeSearchablePageText(text.replace(BIDI_FORMATTING_CONTROLS, '').trim());
+    return normalizeSearchablePageText(text.replace(BIDI_FORMATTING_CONTROLS, '').trim()).replaceAll(BROKEN_LINE, '');
 }
 
 export interface ISearchablePageTextSerializer {
@@ -141,7 +141,8 @@ function assembleSearchablePageSpans(items: readonly ISearchablePageTextItem[]) 
     // [start, end) pairs of the raw text that hyphenation joining removes.
     const removed: number[] = [];
     for (const match of rawText.matchAll(SEARCH_LINE_HYPHENATION)) {
-        removed.push(match.index, match.index + match[0].length);
+        // A hard hyphen stays as the marker of the broken line.
+        removed.push(match.index + (match[0].startsWith('-') ? 1 : 0), match.index + match[0].length);
     }
     // Item i owns [boundaries[i], boundaries[i + 1]) of the joined text.
     const boundaries = new Int32Array(items.length + 1);
@@ -304,335 +305,19 @@ function literalSearchPattern(query: string) {
         .join(String.raw`\p{White_Space}+`);
 }
 
-export class SearchRegexLimitError extends Error {
-    readonly code = 'SEARCH_REGEX_LIMIT';
+/** A pattern the engine could not read, or could not finish matching in time. */
+export class SearchRegexError extends Error {
+    readonly code: 'SEARCH_REGEX_INVALID' | 'SEARCH_REGEX_LIMIT';
 
-    constructor(message: string) {
+    constructor(code: SearchRegexError['code'], message: string) {
         super(message);
-        this.name = 'SearchRegexLimitError';
+        this.name = 'SearchRegexError';
+        this.code = code;
     }
 }
 
 const SEARCH_WORD_CHARACTER_CLASS = "\\p{L}\\p{N}\\p{M}_'’";
-// The regex dialect every shell searches with is the desktop matcher's
-// (Rust `regex`) default: Unicode \d, \w, \s and \b, and . for any
-// character but a line feed. JavaScript gives \d, \w and \b ASCII meanings
-// and keeps . from \r, \u2028 and \u2029, so a query is translated first.
-const UNICODE_REGEX_WORD = String.raw`\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}`;
-const UNICODE_REGEX_ESCAPES: Readonly<Record<string, string>> = {
-    d: String.raw`\p{Nd}`,
-    D: String.raw`\P{Nd}`,
-    s: String.raw`\p{White_Space}`,
-    S: String.raw`\P{White_Space}`,
-    w: `[${UNICODE_REGEX_WORD}]`,
-    W: `[^${UNICODE_REGEX_WORD}]`,
-    b: `(?:(?<=[${UNICODE_REGEX_WORD}])(?![${UNICODE_REGEX_WORD}])|(?<![${UNICODE_REGEX_WORD}])(?=[${UNICODE_REGEX_WORD}]))`,
-    B: `(?:(?<=[${UNICODE_REGEX_WORD}])(?=[${UNICODE_REGEX_WORD}])|(?<![${UNICODE_REGEX_WORD}])(?![${UNICODE_REGEX_WORD}]))`,
-};
-
-function toUnicodeSearchRegex(pattern: string) {
-    let output = '';
-    // A complemented member cannot be nested in a u-mode class. Keep the
-    // positive sets it excludes and intersect them when the class ends.
-    let classOpen = -1;
-    let classComplements: string[] = [];
-    for (let index = 0; index < pattern.length; index += 1) {
-        const char = pattern[index]!;
-        if (char === '\\' && index + 1 < pattern.length) {
-            index += 1;
-            const escape = pattern[index]!;
-            let unicode = UNICODE_REGEX_ESCAPES[escape] ?? char + escape;
-            if (escape === 'P' && pattern[index + 1] === '{') {
-                const end = pattern.indexOf('}', index + 2);
-                if (end >= 0) {
-                    unicode = pattern.slice(index - 1, end + 1);
-                    index = end;
-                }
-            }
-            const complement = unicode.startsWith('\\P{') ? `\\p${unicode.slice(2)}` : escape === 'W' ? UNICODE_REGEX_WORD : undefined;
-            if (complement !== undefined) {
-                if (classOpen < 0) {
-                    output += `[^${complement}]`;
-                } else {
-                    classComplements.push(complement);
-                }
-            } else if (classOpen < 0) {
-                output += unicode;
-            } else if (escape === 'b' || escape === 'B') {
-                throw new Error(`Invalid search regex: \\${escape} is not supported inside a character class`);
-            } else {
-                output += escape === 'w' ? UNICODE_REGEX_WORD : unicode;
-            }
-            continue;
-        }
-        if (classOpen < 0 && char === '[') {
-            classOpen = output.length;
-        } else if (classOpen >= 0 && char === ']') {
-            const negated = output[classOpen + 1] === '^';
-            const source = output.slice(classOpen + (negated ? 2 : 1));
-            const members = source ? `[${source}]` : '';
-            const open = classOpen;
-            classOpen = -1;
-            if (classComplements.length > 0) {
-                const excluded = `${members ? `(?!${members})` : ''}${classComplements.map((member) => `(?=[${member}])`).join('')}`;
-                const replacement = `(?:${negated ? excluded : `(?!${excluded})`}[\\s\\S])`;
-                classComplements = [];
-                output = output.slice(0, open) + replacement;
-                continue;
-            }
-        } else if (classOpen < 0 && char === '.') {
-            output += '[^\\n]';
-            continue;
-        }
-        output += classOpen >= 0 && char === '^' && pattern[index - 1] !== '[' ? '\\^' : char;
-    }
-    return output;
-}
 const SEARCH_CJK_SCRIPT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-
-function applyWholeWordBoundary(pattern: string) {
-    return `(?<![${SEARCH_WORD_CHARACTER_CLASS}])(?:${pattern})(?![${SEARCH_WORD_CHARACTER_CLASS}])`;
-}
-
-export function buildPdfSearchRegex(query: string, options: IResolvedSearchMatchOptions) {
-    if (options.useRegex) {
-        assertSafePdfSearchRegex(query, options);
-    }
-    const basePattern = options.useRegex ? toUnicodeSearchRegex(query) : literalSearchPattern(query);
-    const useBoundary = options.wholeWord && (options.useRegex || !SEARCH_CJK_SCRIPT_PATTERN.test(query));
-    return new RegExp(useBoundary ? applyWholeWordBoundary(basePattern) : basePattern, options.matchCase ? 'gu' : 'giu');
-}
-
-interface IRegexGroupSafety {
-    hasAlternation: boolean;
-    hasQuantifier: boolean;
-}
-
-interface IClosedRegexGroupSafety extends IRegexGroupSafety {
-    endIndex: number;
-}
-
-const MAX_REGEX_QUANTIFIERS = 3;
-
-function isRegexQuantifierAt(pattern: string, index: number) {
-    const char = pattern[index];
-    if (char === '*' || char === '+' || char === '?') {
-        return true;
-    }
-
-    if (char !== '{') {
-        return false;
-    }
-
-    const closeIndex = pattern.indexOf('}', index + 1);
-    if (closeIndex < 0) {
-        return false;
-    }
-
-    return /^\{\d*(?:,\d*)?\}$/u.test(pattern.slice(index, closeIndex + 1));
-}
-
-function getRegexQuantifierEnd(pattern: string, index: number) {
-    if (pattern[index] !== '{') {
-        return index;
-    }
-    return pattern.indexOf('}', index + 1);
-}
-
-function getRegexAtomBefore(pattern: string, quantifierIndex: number) {
-    const endIndex = quantifierIndex - 1;
-    if (endIndex < 0) {
-        return null;
-    }
-
-    const end = pattern[endIndex];
-    if (end === ')') {
-        let depth = 0;
-        for (let index = endIndex; index >= 0; index -= 1) {
-            const char = pattern[index];
-            if (char === ')' && pattern[index - 1] !== '\\') {
-                depth += 1;
-            } else if (char === '(' && pattern[index - 1] !== '\\') {
-                depth -= 1;
-                if (depth === 0) {
-                    return {
-                        startIndex: index,
-                        source: pattern.slice(index, quantifierIndex),
-                    };
-                }
-            }
-        }
-        return null;
-    }
-
-    if (end === ']') {
-        for (let index = endIndex - 1; index >= 0; index -= 1) {
-            if (pattern[index] === '[' && pattern[index - 1] !== '\\') {
-                return {
-                    startIndex: index,
-                    source: pattern.slice(index, quantifierIndex),
-                };
-            }
-        }
-        return null;
-    }
-
-    const startIndex = pattern[endIndex - 1] === '\\' ? endIndex - 1 : endIndex;
-    return {
-        startIndex,
-        source: pattern.slice(startIndex, quantifierIndex),
-    };
-}
-
-function isUnsafeSearchRegexPattern(pattern: string) {
-    if (/\\(?:[1-9]\d*|k<[^>]+>)/u.test(pattern)) {
-        return true;
-    }
-
-    if (/\(\?(?:[=!]|<[=!])/u.test(pattern)) {
-        return true;
-    }
-
-    const stack: IRegexGroupSafety[] = [];
-    let lastClosedGroup: IClosedRegexGroupSafety | null = null;
-    let escaped = false;
-    let inCharacterClass = false;
-    let quantifierCount = 0;
-    let previousQuantifiedAtom: {
-        startIndex: number;
-        source: string;
-    } | null = null;
-    let previousQuantifierEnd = -1;
-
-    for (let index = 0; index < pattern.length; index += 1) {
-        const char = pattern[index];
-
-        if (escaped) {
-            escaped = false;
-            lastClosedGroup = null;
-            continue;
-        }
-
-        if (char === '\\') {
-            escaped = true;
-            lastClosedGroup = null;
-            continue;
-        }
-
-        if (inCharacterClass) {
-            if (char === ']') {
-                inCharacterClass = false;
-            }
-            continue;
-        }
-
-        if (char === '[') {
-            inCharacterClass = true;
-            lastClosedGroup = null;
-            continue;
-        }
-        if (char === '(') {
-            stack.push({
-                hasAlternation: false,
-                hasQuantifier: false,
-            });
-            lastClosedGroup = null;
-            continue;
-        }
-        if (char === ')') {
-            const closedGroup = stack.pop();
-            if (closedGroup) {
-                const parentGroup = stack.at(-1);
-                if (parentGroup) {
-                    parentGroup.hasAlternation ||= closedGroup.hasAlternation;
-                    parentGroup.hasQuantifier ||= closedGroup.hasQuantifier;
-                }
-                lastClosedGroup = {
-                    ...closedGroup,
-                    endIndex: index,
-                };
-            }
-            continue;
-        }
-        if (char === '|') {
-            const currentGroup = stack.at(-1);
-            if (currentGroup) {
-                currentGroup.hasAlternation = true;
-            }
-            lastClosedGroup = null;
-            continue;
-        }
-
-        if (char === '?' && pattern[index - 1] === '(') {
-            lastClosedGroup = null;
-            continue;
-        }
-        if (isRegexQuantifierAt(pattern, index)) {
-            quantifierCount += 1;
-            if (quantifierCount > MAX_REGEX_QUANTIFIERS) {
-                return true;
-            }
-
-            const atom = getRegexAtomBefore(pattern, index);
-            if (atom && previousQuantifiedAtom && previousQuantifierEnd === atom.startIndex) {
-                return true;
-            }
-            previousQuantifiedAtom = atom;
-            previousQuantifierEnd = getRegexQuantifierEnd(pattern, index) + 1;
-
-            if (lastClosedGroup && lastClosedGroup.endIndex === index - 1) {
-                if (lastClosedGroup.hasAlternation || lastClosedGroup.hasQuantifier) {
-                    return true;
-                }
-            }
-            const currentGroup = stack.at(-1);
-            if (currentGroup) {
-                currentGroup.hasQuantifier = true;
-            }
-            lastClosedGroup = null;
-            continue;
-        }
-
-        lastClosedGroup = null;
-    }
-
-    return false;
-}
-
-export function assertSafePdfSearchRegex(query: string, options: Pick<IResolvedSearchMatchOptions, 'matchCase' | 'wholeWord'>) {
-    try {
-        // Validate class syntax before complements are moved into branches.
-        new RegExp(query, 'u');
-        const unicodeQuery = toUnicodeSearchRegex(query);
-        new RegExp(options.wholeWord ? applyWholeWordBoundary(unicodeQuery) : unicodeQuery, options.matchCase ? 'gu' : 'giu');
-    } catch (error) {
-        throw new Error(`Invalid search regex: ${error instanceof Error ? getErrorMessage(error) : 'pattern could not be compiled'}`, {
-            cause: error,
-        });
-    }
-
-    if (isUnsafeSearchRegexPattern(query)) {
-        throw new SearchRegexLimitError('Invalid search regex: pattern is too complex for document search');
-    }
-}
-
-function assertSearchQueryWithinLimit(query: string, useRegex: boolean) {
-    const maxLength = useRegex ? SEARCH_REGEX_QUERY_MAX_LENGTH : SEARCH_QUERY_MAX_LENGTH;
-    if (query.length > maxLength) {
-        throw new Error(`Invalid search query: maximum length is ${maxLength} characters`);
-    }
-}
-
-export function validateSearchQuery(query: string, options: ISearchMatchOptions) {
-    const useRegex = options.useRegex === true;
-    assertSearchQueryWithinLimit(query, useRegex);
-    if (useRegex && query.length > 0) {
-        assertSafePdfSearchRegex(query, {
-            matchCase: Boolean(options.matchCase),
-            wholeWord: Boolean(options.wholeWord),
-        });
-    }
-}
 
 const SEARCH_LIGATURE_FOLDS: Readonly<Record<string, string>> = {
     '\uFB00': 'ff',
@@ -645,7 +330,7 @@ const SEARCH_LIGATURE_FOLDS: Readonly<Record<string, string>> = {
     // Long s, as early printed books and their OCR spell it.
     '\u017F': 's',
     '\u2019': "'", // Typographic apostrophe; the left quote, ayin in transliteration, stays apart.
-    '\u00AD': '', // Soft hyphen / broken-line marker; mirrors BROKEN_LINE in native/pdf-search/src/lib.rs.
+    '\u00AD': '', // Soft hyphen, and the marker of a broken line.
 };
 
 interface INormalizedSearchText {
@@ -811,64 +496,28 @@ export function mapAssembledSearchablePageTextRange(
         : null;
 }
 
-export function findPdfSearchMatches(text: string, matcherOrQuery: RegExp | string, options?: ISearchMatchOptions) {
-    return [...iteratePdfSearchMatches(text, matcherOrQuery, options)];
-}
-
-export function* iteratePdfSearchMatches(
-    text: string,
-    matcherOrQuery: RegExp | string,
-    options?: ISearchMatchOptions,
-    onMatchingStarted?: () => void,
-) {
-    if (matcherOrQuery instanceof RegExp && options?.useRegex === true) {
-        assertSafePdfSearchRegex(matcherOrQuery.source, {
-            matchCase: Boolean(options.matchCase),
-            wholeWord: Boolean(options.wholeWord),
-        });
-    }
-    let normalizedText: INormalizedSearchText | null = null;
-    let sourceMatcher: RegExp;
-    if (typeof matcherOrQuery === 'string') {
-        // Accents are composed as in the page's text. Ligatures stay as typed in a pattern, where they are syntax.
-        const query = options?.useRegex === true ? matcherOrQuery.normalize('NFC') : normalizeSearchText(matcherOrQuery);
-        // A literal query folds the page's marks in the scripts it writes none in; a regex query matches as written.
-        normalizedText = normalizeSearchTextWithOffsets(text, options?.useRegex === true ? 0 : searchMarkFolds(query));
-        sourceMatcher = buildPdfSearchRegex(query, {
-            matchCase: Boolean(options?.matchCase),
-            wholeWord: Boolean(options?.wholeWord),
-            useRegex: Boolean(options?.useRegex),
-        });
-    } else {
-        sourceMatcher = matcherOrQuery;
-    }
-    const matcher = new RegExp(sourceMatcher.source, `${sourceMatcher.flags.replace('g', '')}g`);
-
-    const matchedText = normalizedText?.text ?? text;
-    onMatchingStarted?.();
-    const regexDeadline = options?.useRegex === true ? Date.now() + (options.regexBudgetMs ?? SEARCH_REGEX_MAX_EXECUTION_MS) : null;
-    for (;;) {
-        if (regexDeadline !== null && Date.now() >= regexDeadline) {
-            throw new SearchRegexLimitError(`Search regex exceeded the ${SEARCH_REGEX_MAX_EXECUTION_MS}ms page budget`);
-        }
-        const match = matcher.exec(matchedText);
-        if (match === null) {
-            break;
-        }
-        const value = match[0];
-        if (value.length === 0) {
-            // A `u` matcher reads whole code points, so a one-unit step from an
-            // astral character would resume inside its surrogate pair.
-            const astral = matcher.unicode && (matchedText.codePointAt(matcher.lastIndex) ?? 0) > 0xffff;
-            matcher.lastIndex += astral ? 2 : 1;
-            continue;
-        }
-        const normalizedEndOffset = match.index + value.length;
-        yield {
-            startOffset: normalizedText?.sourceStarts[match.index] ?? match.index,
-            endOffset: normalizedText?.sourceEnds[normalizedEndOffset - 1] ?? normalizedEndOffset,
-        } satisfies IPdfSearchUtf16Range;
-    }
+/**
+ * Literal matches in the rendered text layer, to find a result the engine
+ * reported. The document itself is searched, and every regular expression
+ * matched, by native/pdf-search.
+ */
+export function findPdfSearchMatches(text: string, query: string, options: ISearchMatchOptions = {}): IPdfSearchUtf16Range[] {
+    const literal = normalizeSearchText(query);
+    // The page's marks fold in the scripts the query writes none in.
+    const normalized = normalizeSearchTextWithOffsets(text, searchMarkFolds(literal));
+    const pattern = literalSearchPattern(literal);
+    const matcher = new RegExp(
+        options.wholeWord && !SEARCH_CJK_SCRIPT_PATTERN.test(literal)
+            ? `(?<![${SEARCH_WORD_CHARACTER_CLASS}])(?:${pattern})(?![${SEARCH_WORD_CHARACTER_CLASS}])`
+            : pattern,
+        options.matchCase ? 'gu' : 'giu',
+    );
+    return [...normalized.text.matchAll(matcher)]
+        .filter(([match]) => match.length > 0)
+        .map(({ 0: match, index }) => ({
+            startOffset: normalized.sourceStarts[index]!,
+            endOffset: normalized.sourceEnds[index + match.length - 1]!,
+        }));
 }
 
 export function buildPdfSearchExcerpt(

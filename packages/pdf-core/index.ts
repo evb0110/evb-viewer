@@ -26,15 +26,12 @@ export type {
     TPdfSearchUtf16Offset,
 } from '@pdf-core/pdfSearchCore';
 export {
-    assertSafePdfSearchRegex,
     buildPdfSearchExcerpt,
-    buildPdfSearchRegex,
     buildOcrTextLayerIndexText,
     assembleSearchablePageText,
     assembleSearchablePageTextItems,
     collapseRepeatedPdfSearchPageText,
     findPdfSearchMatches,
-    iteratePdfSearchMatches,
     mapAssembledSearchablePageTextRange,
     normalizeSearchablePageText,
     normalizeSearchText,
@@ -43,12 +40,11 @@ export {
     normalizePdfSearchRequestPayload,
     normalizePdfSearchWarmIndexPayload,
     PDF_SEARCH_PROGRESS_RESULT_BATCH_LIMIT,
-    SearchRegexLimitError,
+    SearchRegexError,
     SEARCH_DOCUMENT_REVISION_TOKEN_MAX_LENGTH,
     SEARCH_REGEX_MAX_EXECUTION_MS,
     SEARCH_PDF_PATH_MAX_LENGTH,
     SEARCH_REQUEST_ID_MAX_LENGTH,
-    validateSearchQuery,
 } from '@pdf-core/pdfSearchCore';
 export {
     buildPageMoveOrder,

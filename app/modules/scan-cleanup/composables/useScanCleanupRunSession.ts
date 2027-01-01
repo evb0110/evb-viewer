@@ -433,7 +433,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
                 t('scanCleanup.documentChangedBeforeRun'),
                 requestSourcePdfPath,
                 'internal',
-                requestDocumentRevision,
+                options.documentRevision.value,
             );
             return true;
         };

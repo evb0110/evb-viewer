@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePdfSearchPagesPayload } from '@contracts/searchIndexWire';
 import { runEngine } from '@scripts/lib/runEngine';
 import { extractPdfDocumentText } from '@tests/helpers/enginePdf';
-import { matchPdfSearchPageWindow } from '@pdf-core/matchPdfSearchPageWindow';
+import { findPdfSearchMatches } from '@pdf-core';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-reader.wasm');
@@ -155,7 +155,7 @@ describe('desktop evb-engine search semantic parity', () => {
         expect(replayed.report).toEqual(first.report);
     });
 
-    it('matches identical UTF-16 ranges between TS matchPdfSearchPageWindow and native evb-engine across all 43 Unicode literal vectors', async () => {
+    it('matches identical UTF-16 ranges between TS findPdfSearchMatches and native evb-engine across all 43 Unicode literal vectors', async () => {
         const spoolPath = join(workDir, 'literal-parity.pages');
         const payload = encodePdfSearchPagesPayload(
             LITERAL_PARITY_VECTORS.map(([, text], index) => ({
@@ -169,7 +169,7 @@ describe('desktop evb-engine search semantic parity', () => {
         for (const [index, [name, text, query]] of LITERAL_PARITY_VECTORS.entries()) {
             const pageNumber = index + 1;
             for (const options of LITERAL_PARITY_OPTIONS) {
-                const tsMatches = matchPdfSearchPageWindow(text, query, options, maxMatches, 0).matches.map((match) => [
+                const tsMatches = findPdfSearchMatches(text, query, options).map((match) => [
                     match.startOffset,
                     match.endOffset,
                 ]);

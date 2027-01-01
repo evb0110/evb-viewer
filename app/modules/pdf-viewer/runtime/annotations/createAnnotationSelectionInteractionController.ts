@@ -1,3 +1,4 @@
+import { caretFromPoint } from '@app/utils/caretFromPoint';
 import type { ComputedRef, Ref } from 'vue';
 import type { TAnnotationTool } from '@app/types/annotations';
 import { isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
@@ -33,17 +34,16 @@ interface ISelectionCaret {
 // positioned text span. Chromium can resolve a native drag's start at the
 // outer span boundary, so marked-text drags keep the pointer's caret explicitly.
 function selectionCaretFromPoint(event: PointerEvent): ISelectionCaret | null {
-    const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+    const position = caretFromPoint(event.clientX, event.clientY);
     if (!position) {
         return null;
     }
-    const element =
-        position.offsetNode.nodeType === Node.ELEMENT_NODE ? (position.offsetNode as Element) : position.offsetNode.parentElement;
+    const element = position.node.nodeType === Node.ELEMENT_NODE ? (position.node as Element) : position.node.parentElement;
     const layer = element?.closest<HTMLElement>('.text-layer') ?? null;
     return layer
         ? {
               layer,
-              node: position.offsetNode,
+              node: position.node,
               offset: position.offset,
           }
         : null;

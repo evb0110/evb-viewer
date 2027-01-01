@@ -61,10 +61,12 @@ describe('page preview text derivation', () => {
                 {
                     ...lineTextItem,
                     str: '  tail\t words  ',
+                    transform: [10, 0, 0, 10, 10, 69.5],
                 },
                 {
                     ...lineTextItem,
                     str: 'ABCDEFGH',
+                    transform: [10, 0, 0, 10, 10, 69],
                 },
             ],
             viewport,
@@ -100,6 +102,18 @@ describe('page preview text derivation', () => {
         expect(resolve('Text', [full])).toBeNull();
         expect(resolve('Highlight', [])).toBeNull();
     });
+    it('reads a long highlight back whole, without a space inside a word set in two fonts', () => {
+        const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = lineTextItem.transform;
+        const at = (str: string, x: number, width: number) => ({ ...lineTextItem, str, width, transform: [a, b, c, d, x, f] });
+        const half = lineTextItem.width / 2;
+        const resolve = createPdfAnnotationPreviewTextResolver(
+            [at('hyper', e, half), at(`text ${'long '.repeat(80)}end`, e + half, half)],
+            viewport,
+        );
+
+        expect(resolve('Highlight', [{ left: 0, top: 0, width: 1, height: 1 }])).toBe(`hypertext ${'long '.repeat(80)}end`);
+    });
+
     it('omits unusable items and viewport geometry without losing valid selected text', () => {
         const full = [
             {

@@ -144,29 +144,36 @@ function normalizedSelectionExtent(selected: ISelectedRun, pageRect: ReturnType<
     };
 }
 
-function selectedTextForRuns(selectedRuns: readonly ISelectedRun[]) {
-    const ordered = [...selectedRuns].sort((left, right) => left.run.itemIndex - right.run.itemIndex || left.textStart - right.textStart);
-    return ordered
-        .reduce((parts, selected, index) => {
-            const previous = ordered[index - 1];
-            if (previous) {
-                const sameLine = Math.abs(previous.run.baseline - selected.run.baseline) <= BASELINE_TOLERANCE;
-                const previousInlineStart = Math.min(previous.run.inlineStart, previous.run.inlineEnd);
-                const previousInlineEnd = Math.max(previous.run.inlineStart, previous.run.inlineEnd);
-                const selectedInlineStart = Math.min(selected.run.inlineStart, selected.run.inlineEnd);
-                const selectedInlineEnd = Math.max(selected.run.inlineStart, selected.run.inlineEnd);
-                const gap = Math.max(
-                    0,
-                    Math.max(previousInlineStart, selectedInlineStart) - Math.min(previousInlineEnd, selectedInlineEnd),
-                );
-                parts.push(sameLine && gap <= ADJACENT_RUN_GAP ? '' : ' ');
+/** A piece of selected text and where it stands on its page; spaces inside a line are in the text itself. */
+export interface ISelectedTextPiece extends Pick<ITextLineRun, 'baseline' | 'inlineStart' | 'inlineEnd'> {
+    readonly text: string;
+}
+
+/** The text of a highlight, drawn or read back: pieces of one line adjoin, and a new line starts a new word. */
+export function joinSelectedText(pieces: readonly ISelectedTextPiece[]) {
+    return pieces
+        .map((piece, index) => {
+            const previous = pieces[index - 1];
+            if (!previous) {
+                return piece.text;
             }
-            parts.push(selected.run.text.slice(selected.textStart, selected.textEnd));
-            return parts;
-        }, [] as string[])
+            const gap =
+                Math.max(Math.min(previous.inlineStart, previous.inlineEnd), Math.min(piece.inlineStart, piece.inlineEnd)) -
+                Math.min(Math.max(previous.inlineStart, previous.inlineEnd), Math.max(piece.inlineStart, piece.inlineEnd));
+            const adjoins = Math.abs(previous.baseline - piece.baseline) <= BASELINE_TOLERANCE && gap <= ADJACENT_RUN_GAP;
+            return adjoins ? piece.text : ` ${piece.text}`;
+        })
         .join('')
         .replace(/\s+/gu, ' ')
         .trim();
+}
+
+function selectedTextForRuns(selectedRuns: readonly ISelectedRun[]) {
+    return joinSelectedText(
+        [...selectedRuns]
+            .sort((left, right) => left.run.itemIndex - right.run.itemIndex || left.textStart - right.textStart)
+            .map(({ run, textStart, textEnd }) => ({ ...run, text: run.text.slice(textStart, textEnd) })),
+    );
 }
 
 function selectedRunsForLine(range: Range, line: ITextLineBox) {
