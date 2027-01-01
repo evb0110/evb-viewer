@@ -1945,12 +1945,11 @@ describe('changed-area classifier', () => {
                 'id-token': 'write',
                 'pull-requests': 'read',
             });
-            const attestSteps = Object.values(jobs).flatMap(({ steps }) =>
-                steps.filter(({ uses }) => uses?.startsWith('actions/attest-build-provenance@')),
-            );
-            expect(attestSteps).toHaveLength(1);
+            const attests = ({ uses }: { uses?: string }) => uses?.startsWith('actions/attest-build-provenance@');
+            expect(Object.keys(jobs).filter((id) => jobs[id]!.steps.some(attests))).toEqual(['gates_ok', 'gates_ok_push']);
+            expect(gate.steps.filter(attests)).toHaveLength(1);
+            expect(jobs.gates_ok_push?.permissions).toEqual(gate.permissions);
             const attestStep = gate.steps.find(({ name }) => name === 'Attest browser WASM transfer')!;
-            expect(attestSteps[0]).toBe(attestStep);
             expect(attestStep.if).toBe("${{ needs.build_wasm.result == 'success' }}");
             expect(attestStep.with).toEqual({
                 'subject-name': 'browser-wasm.tar',
