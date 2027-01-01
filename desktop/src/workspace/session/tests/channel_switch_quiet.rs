@@ -299,7 +299,7 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             Some(item.description.clone().unwrap_or_default())
         })
     };
-    let says = |key: &str, cx: &mut gpui::TestAppContext| {
+    let says = |key: &'static str, cx: &mut gpui::TestAppContext| {
         let text = cx.read(|cx| cx.global::<Settings>().active.strings.text(key).to_owned());
         assert_eq!(notice(cx).as_deref(), Some(text.as_str()), "{key}");
     };
