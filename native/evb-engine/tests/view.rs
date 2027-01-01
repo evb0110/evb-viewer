@@ -761,30 +761,59 @@ fn a_large_drawing_is_prepared_once_and_its_view_drawn_at_once() {
 }
 
 #[test]
-fn moving_to_another_page_releases_the_previous_view_picture() {
+fn interleaved_pages_keep_their_view_pictures_until_their_last_tile() {
     let scratch = Scratch::new("view-release");
     let pdf = scratch.0.join("two.pdf");
     fs::write(&pdf, scan_pdf(&[(64, 64), (64, 64)])).unwrap();
-    let tile = |generation, page| {
-        json!({
-            "render": {
-                "generation": generation, "page": page, "matrix": [4, 0, 0, -4, 0, 512],
-                "width": 512, "height": 256, "opaque": true,
-                "view": [0, 0, 512, 512], "slice": {"intent": "display"},
-            }
-        })
-        .to_string()
+    let tile = |generation, page, y: i32, view: Option<Value>| {
+        let mut req = json!({
+            "generation": generation, "page": page, "matrix": [4, 0, 0, -4, 0, 512 - y],
+            "width": 512, "height": 256, "opaque": true, "slice": {"intent": "display"},
+        });
+        if let Some(view) = view {
+            req["view"] = view;
+        }
+        json!({ "render": req }).to_string()
     };
+    let whole = Some(json!([0, 0, 512, 512]));
     let view_bytes = 512 * 512 * 4;
-    view(&[open(&pdf, "r"), tile(1, 1)]);
-    let one = evb_pdf_page_ops::prepared_tile_page_bytes();
-    assert!(one >= view_bytes, "active page retains its view ({one})");
-
-    view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
-    let two = evb_pdf_page_ops::prepared_tile_page_bytes();
+    view(&[
+        open(&pdf, "r"),
+        tile(1, 1, 0, whole.clone()),
+        tile(2, 2, 0, whole.clone()),
+    ]);
+    let both = evb_pdf_page_ops::prepared_tile_page_bytes();
     assert!(
-        (view_bytes..2 * view_bytes).contains(&two),
-        "turning to page 2 must drop page 1's view picture (got {two}, view={view_bytes})"
+        both >= 2 * view_bytes,
+        "interleaved visible pages must keep both view pictures ({both} < {})",
+        2 * view_bytes
+    );
+
+    let replies = view(&[
+        open(&pdf, "r"),
+        tile(1, 1, 0, whole.clone()),
+        tile(2, 2, 0, whole.clone()),
+        tile(3, 1, 256, None),
+    ]);
+    assert_eq!(replies[3].header["reused"], true);
+    let one = evb_pdf_page_ops::prepared_tile_page_bytes();
+    assert!(
+        (view_bytes..2 * view_bytes).contains(&one),
+        "finishing page 1 must drop only page 1's view picture (got {one}, view={view_bytes})"
+    );
+
+    let replies = view(&[
+        open(&pdf, "r"),
+        tile(1, 1, 0, whole.clone()),
+        tile(2, 2, 0, whole),
+        tile(3, 1, 256, None),
+        tile(4, 2, 256, None),
+    ]);
+    assert_eq!(replies[4].header["reused"], true);
+    let none = evb_pdf_page_ops::prepared_tile_page_bytes();
+    assert!(
+        none < view_bytes,
+        "finishing both pages must leave no stale view picture (got {none}, view={view_bytes})"
     );
 }
 
