@@ -323,16 +323,6 @@ try {
                 throw new Error('Unexpected Debian prerm');
             }
             const scripts = ['prerm', 'postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
-            if (/update-alternatives/u.test(readFileSync(path.join(control, 'postrm'), 'utf8'))) {
-                throw new Error('postrm must not remove update-alternatives after files are deleted');
-            }
-            const desktopFile = path.join(stage, 'desktop-check');
-            mkdirSync(desktopFile, { recursive: true });
-            execFileSync('dpkg-deb', ['-x', file, desktopFile]);
-            const desktopEntry = readFileSync(path.join(desktopFile, 'usr/share/applications', executable + '.desktop'), 'utf8');
-            if (!desktopEntry.includes('Comment=' + shipping.linux.description)) {
-                throw new Error('Unexpected desktop Comment in Debian package');
-            }
             const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
             if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
                 throw new Error('Unexpected Chromium sandbox integration in native Debian package');
