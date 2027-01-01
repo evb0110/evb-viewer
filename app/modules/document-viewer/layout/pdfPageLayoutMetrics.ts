@@ -1,5 +1,5 @@
 import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
-import type { TPageIndex } from '@contracts/pageNumbers';
+import { requirePageIndex, type TPageIndex } from '@contracts/pageNumbers';
 import { createLazyIndexedCollection, isLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
 import { resolveFitHeightRowScale } from '@app/modules/document-viewer/layout/resolveFitLayout';
@@ -214,6 +214,26 @@ export function getLayoutRowTop(layout: TLayoutScrollMetrics, rowIndex: number) 
 export function getLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
     const rowIndex = layout.base.pageRowIndices[pageIndex] ?? -1;
     return rowIndex < 0 ? null : getLayoutRowTop(layout, rowIndex);
+}
+
+export function getLayoutRowWidth(layout: IPdfPageLayoutMetrics, rowIndex: number) {
+    const startPage = layout.base.rowStartPages[rowIndex] ?? rowIndex + 1;
+    const endPage = layout.base.rowEndPages[rowIndex] ?? startPage;
+    let width = 0;
+    for (let page = startPage; page <= endPage; page += 1) {
+        width += getLayoutPageWidth(layout, requirePageIndex(page - 1, layout.base.totalPages));
+    }
+    return width + Math.max(0, endPage - startPage) * layout.gap;
+}
+
+export function getLayoutPageLeft(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex, contentWidth: number, minLeft = 0) {
+    const rowIndex = layout.base.pageRowIndices[pageIndex] ?? 0;
+    const rowStartPage = layout.base.rowStartPages[rowIndex] ?? pageIndex + 1;
+    let left = Math.max(minLeft, (contentWidth - getLayoutRowWidth(layout, rowIndex)) / 2);
+    for (let page = rowStartPage; page < pageIndex + 1; page += 1) {
+        left += getLayoutPageWidth(layout, requirePageIndex(page - 1, layout.base.totalPages)) + layout.gap;
+    }
+    return left;
 }
 
 export function getLayoutContentHeight(layout: TLayoutScrollMetrics) {

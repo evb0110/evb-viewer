@@ -19,6 +19,7 @@ import {
     describeSharePdfActivity,
     hasBlockingExportActivity,
     hasRunningDocumentActivity,
+    isTabSessionBusy,
     syncBlockingCloseToast,
     type IDocumentActivity,
 } from '@app/modules/workspace-shell/documentActivity';
@@ -746,5 +747,25 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
             testApp.unmount();
             mountHost.remove();
         }
+    });
+
+    it('treats mount-held tab views as busy alongside running document activity', () => {
+        const isMountHeld = ref(true);
+        const session = {
+            getView: (tabId: string) =>
+                tabId === 'tab-1'
+                    ? ({ isMountHeld } as unknown as ReturnType<ReturnType<typeof createWorkspaceDocumentController>['getView']>)
+                    : null,
+        };
+        expect(isTabSessionBusy(session, 'tab-1', [])).toBe(true);
+        expect(isTabSessionBusy(session, 'tab-2', [])).toBe(false);
+
+        isMountHeld.value = false;
+        expect(isTabSessionBusy(session, 'tab-1', [])).toBe(false);
+        expect(
+            isTabSessionBusy(session, 'tab-1', [
+                { id: 'save-1', kind: 'save', label: 'Saving', surface: 'chip' } satisfies IDocumentActivity,
+            ]),
+        ).toBe(true);
     });
 });

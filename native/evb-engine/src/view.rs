@@ -45,6 +45,9 @@ const MAX_READ_BYTES: usize = 256 << 20;
 /// A picture too large for the page's cache stays decoded between tiles that
 /// follow each other closely. Longer than any gap within one view's tiles.
 const PICTURE_HOLD: Duration = Duration::from_millis(250);
+/// Once no request has arrived for this long, release cached pages, decoded
+/// pictures, work buffers and freed allocator pages back to the OS.
+const IDLE_RELEASE: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 #[serde(
@@ -292,8 +295,8 @@ impl View {
     }
 
     /// Persistent PDF viewer session for the open revision, lazily opened on
-    /// first read and dropped on open/release/close so repeated text, structure,
-    /// annotation and slice reads reuse the xref index, page tree and font cache.
+    /// first read, kept across cache releases so the next page reuses the xref
+    /// index, page tree and bounded font cache, and dropped on open/close/panic.
     fn pdf_reader(&mut self) -> Result<&mut ViewerSourceSession<ViewFileSource>> {
         let document = current(self.document.as_ref())?;
         if self.pdf_reader.is_none() {
@@ -337,16 +340,26 @@ impl View {
         Ok((document, session))
     }
 
+    /// Drops decoded pictures and large work buffers and returns freed allocator
+    /// pages to the OS, keeping parsed document structure (`pdf_reader`, bounded
+    /// to 2 MiB range cache + 2 MiB text fonts + 8 MiB object streams, and the
+    /// DjVu directory index) and installed system fonts so the next page stays
+    /// fast.
+    fn release_caches(&mut self) {
+        release_prepared_tile_pages();
+        if let Some(session) = &mut self.djvu {
+            session.release();
+        }
+        evb_native_support::allocator::trim_allocator();
+    }
+
     /// Answers a request that panicked with the code `panic` and serves on. The reader thread
     /// still waits for input, so a panic that left [`serve`] would hang the process instead of
     /// ending it. What the request may have left half done is prepared again.
     fn respond_or_recover(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
         catch_unwind(AssertUnwindSafe(|| self.respond(request))).unwrap_or_else(|payload| {
-            release_prepared_tile_pages();
             self.pdf_reader = None;
-            if let Some(session) = &mut self.djvu {
-                session.release();
-            }
+            self.release_caches();
             let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_panic(payload);
             Err(NativeError::new(code, message).into())
         })
@@ -584,12 +597,8 @@ impl View {
                 Ok((Reply::Interned { digest }, Vec::new()))
             }
             Request::Release => {
-                release_prepared_tile_pages();
-                self.pdf_reader = None;
-                self.interned.clear();
-                if let Some(session) = &mut self.djvu {
-                    session.release();
-                }
+                self.interned = HashMap::new();
+                self.release_caches();
                 Ok((Reply::Released, Vec::new()))
             }
             Request::Cancel { .. } => Ok((Reply::Released, Vec::new())),
@@ -811,7 +820,7 @@ enum Incoming {
 
 /// Serves requests from `input` until `close` or end of input.
 pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> io::Result<()> {
-    serve_with_idle_hook(input, output, || {})
+    serve_with_idle_timeouts(input, output, PICTURE_HOLD, IDLE_RELEASE, || {}, || {})
 }
 
 fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
@@ -826,9 +835,12 @@ fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
 }
 
 #[doc(hidden)]
-pub fn serve_with_idle_hook(
+pub fn serve_with_idle_timeouts(
     input: impl BufRead + Send,
     output: impl Write + Send,
+    picture_hold: Duration,
+    idle_release: Duration,
+    mut on_picture_release: impl FnMut(),
     mut on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
     let mut view = View::default();
@@ -919,14 +931,26 @@ pub fn serve_with_idle_hook(
                     .map_err(|_| io::ErrorKind::BrokenPipe.into())
             }
         };
+        let mut idle_pending = false;
         loop {
-            let incoming = match rx.recv_timeout(PICTURE_HOLD) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    release_held_tile_pictures();
-                    on_idle_release();
-                    rx.recv().ok()
+            let incoming = if !idle_pending {
+                rx.recv().ok()
+            } else {
+                match rx.recv_timeout(picture_hold) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        release_held_tile_pictures();
+                        on_picture_release();
+                        match rx.recv_timeout(idle_release.saturating_sub(picture_hold)) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                view.release_caches();
+                                on_idle_release();
+                                rx.recv().ok()
+                            }
+                            incoming => incoming.ok(),
+                        }
+                    }
+                    incoming => incoming.ok(),
                 }
-                incoming => incoming.ok(),
             };
             let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
@@ -935,6 +959,7 @@ pub fn serve_with_idle_hook(
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
                     send(view.total_mb, Reply::FontsReady, Vec::new(), None)?;
+                    idle_pending = true;
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -951,6 +976,7 @@ pub fn serve_with_idle_hook(
                 _ => None,
             };
             let close = matches!(request, Ok(Request::Close));
+            let released = matches!(request, Ok(Request::Release));
             let cancelled =
                 || generation.is_some_and(|id| id < cancelled_before.load(Ordering::Acquire));
             let reply = (!cancelled()).then(|| {
@@ -986,6 +1012,7 @@ pub fn serve_with_idle_hook(
             if close {
                 break;
             }
+            idle_pending = !released;
         }
         drop(tx);
         writer.map_or(Ok(()), |writer| writer.join().unwrap())
@@ -1048,6 +1075,25 @@ fn view_read_reuses_persistent_pdf_reader_session() {
 
     let (rel, _) = view.respond(Request::Release).unwrap();
     assert!(matches!(rel, Reply::Released));
+    let after_release_ptr =
+        view.pdf_reader
+            .as_ref()
+            .expect("release keeps parsed PDF structure and text font cache") as *const _;
+    assert_eq!(
+        first_ptr, after_release_ptr,
+        "Request::Release must keep the persistent ViewerSourceSession for fast next-page reads"
+    );
+
+    let (reopened, _) = view
+        .respond(Request::Open {
+            path: pdf.to_string_lossy().into_owned(),
+            revision: "rev-2".into(),
+            memory_mb: Some(1024),
+            total_mb: None,
+            components: Vec::new(),
+        })
+        .unwrap();
+    assert!(matches!(reopened, Reply::Opened { .. }));
     assert!(view.pdf_reader.is_none());
 }
 

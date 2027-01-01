@@ -1608,7 +1608,6 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         },
         policy: UNENROLLED,
         channel: evb_updater::Channel::Nightly,
-        native_only: false,
     })
     .unwrap();
     let tag = format!("next-v{VERSION}");

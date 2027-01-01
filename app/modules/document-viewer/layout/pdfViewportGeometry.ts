@@ -7,6 +7,7 @@ import {
     getLayoutContentHeight,
     getLayoutContentWidth,
     getLayoutPageHeight,
+    getLayoutPageLeft,
     getLayoutPageTop,
     getLayoutPageWidth,
     getLayoutPhysicalScrollSegment,
@@ -55,21 +56,9 @@ export function createPdfViewportGeometryFromLayout(
     let cachedContentWidth: number | undefined;
     const getContentWidth = () => (cachedContentWidth ??= getLayoutContentWidth(metrics, viewport.width, paddingInline));
     const getPageRect = (index: number): IPdfViewportRect => {
-        const rowIndex = metrics.base.pageRowIndices[index] ?? 0;
-        const rowStartPage = metrics.base.rowStartPages[rowIndex] ?? index + 1;
-        const rowEndPage = metrics.base.rowEndPages[rowIndex] ?? index + 1;
-        let rowWidth = 0;
-        for (let page = rowStartPage; page <= rowEndPage; page += 1) {
-            rowWidth += getLayoutPageWidth(metrics, requirePageIndex(page - 1, metrics.base.totalPages));
-        }
-        rowWidth += Math.max(0, rowEndPage - rowStartPage) * metrics.gap;
-        let left = Math.max(paddingInline, (getContentWidth() - rowWidth) / 2);
-        for (let page = rowStartPage; page < index + 1; page += 1) {
-            left += getLayoutPageWidth(metrics, requirePageIndex(page - 1, metrics.base.totalPages)) + metrics.gap;
-        }
         const pageIndex = requirePageIndex(index, metrics.base.totalPages);
         return {
-            left,
+            left: getLayoutPageLeft(metrics, pageIndex, getContentWidth(), paddingInline),
             top: paddingBlockStart + (getLayoutPageTop(metrics, pageIndex) ?? 0),
             width: getLayoutPageWidth(metrics, pageIndex),
             height: getLayoutPageHeight(metrics, pageIndex),
