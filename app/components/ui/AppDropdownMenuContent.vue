@@ -326,5 +326,13 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
     .app-dropdown__item--error:is([data-highlighted], [data-state='open'])::before {
         background-color: color-mix(in oklab, var(--app-error) 10%, transparent);
     }
+
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-dropdown__item {
+            min-block-size: var(--app-compact-touch-target);
+            align-items: center;
+        }
+    }
 }
 </style>

@@ -1376,7 +1376,7 @@ impl Render for ToastHost {
                             window.prevent_default();
                         })
                         .on_click(cx.listener(move |host, event: &ClickEvent, window, cx| {
-                            if super::icon_button::first_click(event.click_count()) {
+                            if super::press::first_click(event.click_count()) {
                                 host.dismiss(&dismiss_id, window, cx);
                             }
                         }))

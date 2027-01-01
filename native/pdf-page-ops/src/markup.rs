@@ -536,7 +536,8 @@ fn create_markup_annotation(
     Ok(object_id)
 }
 
-fn default_markup_color(subtype: &str) -> RgbColor {
+/// The colour of a mark that names none, on screen and on paper.
+pub(crate) fn default_markup_color(subtype: &str) -> RgbColor {
     if subtype == "Highlight" {
         RgbColor {
             r: 255,

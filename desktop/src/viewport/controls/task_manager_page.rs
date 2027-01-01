@@ -1,4 +1,4 @@
-//! Task Manager tab-like page (`Help > Task Manager` and More tools search).
+//! Task Manager tab-like page (`Window > Task Manager` and More tools search).
 //!
 //! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
 //! a hidden tab or a window that draws no frames therefore samples nothing.
@@ -22,6 +22,7 @@ use crate::{
     ui::{self, Kept, ProgressBar, tokens},
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
     ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
@@ -455,7 +456,7 @@ fn collect_sampling_inputs(
             .unwrap_or("unknown")
             .to_owned(),
         screen_scale: 0.0,
-        ui_scale: settings.scale(),
+        ui_scale: 0.0,
         gpu_device: None,
         gpu_driver: None,
         open_document_count: open_doc_count,
@@ -677,6 +678,7 @@ impl Viewer {
         };
         let mut ctx = page.report_context.clone();
         ctx.screen_scale = window.scale_factor();
+        ctx.ui_scale = Look::of(cx).scale(window);
         (ctx.gpu_device, ctx.gpu_driver) = task_manager::gpu_info(window);
         let report = task_manager::format_report(snapshot, &ctx, |b| strings.format_bytes(b));
         cx.write_to_clipboard(ClipboardItem::new_string(report));
@@ -1037,7 +1039,7 @@ impl Viewer {
                         .press(Press::when(
                             enabled && !restarts,
                             cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count()) {
+                                if crate::ui::press::first_click(event.click_count()) {
                                     viewer.execute_end_action(end_action.clone(), cx);
                                 }
                             }),
@@ -1728,7 +1730,7 @@ mod tests {
             "{copied}"
         );
 
-        // The Help menu includes Task Manager, at any depth.
+        // The application menu includes Task Manager.
         fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
             entries.iter().any(|entry| match entry {
                 ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
@@ -1742,14 +1744,14 @@ mod tests {
                 _ => false,
             })
         }
-        let has_help_entry = cx.update(|window, cx| {
+        let has_menu_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
                 lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(
-            has_help_entry,
-            "Task Manager must appear in Help / More tools"
+            has_menu_entry,
+            "Task Manager must appear in the application menu"
         );
 
         cx.update(|window, cx| {

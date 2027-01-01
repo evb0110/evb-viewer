@@ -17,7 +17,8 @@ pub mod markdown;
 pub mod menu;
 pub mod number_field;
 pub mod popover;
-pub mod press;
+#[cfg(test)]
+mod press_tests;
 pub mod progress_bar;
 pub mod sash;
 pub mod search_field;
@@ -30,7 +31,10 @@ pub mod switch;
 pub mod toast;
 pub mod tooltip;
 
-pub use evb_ui::{handle, motion, panel, scrollbar, state, stop_place, swatch, tokens};
+pub use evb_ui::{
+    Access, Press, RowDrag, drag, handle, motion, panel, press, scrollbar, state, stop_place,
+    swatch, tokens,
+};
 
 #[allow(unused_imports)]
 pub use button::{Button, ButtonLook};
@@ -66,7 +70,6 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
-pub use press::{Access, Press};
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};

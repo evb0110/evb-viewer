@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
-use crate::internal_destinations::{deref_local, deref_local_with_id};
+use crate::internal_destinations::{deref_local, deref_local_with_id, NamedDestinations};
 use crate::split_pages::{
     annotation_array, is_instruction_number,
     transform_annotation_geometry_preserving_invalid_appearances, PdfMatrix,
@@ -602,7 +602,8 @@ pub(crate) fn equalize_page_sizes_to_source<S: ByteSource>(
         }
     }
 
-    DestRewriter::new(&mut incremental, &page_matrices).rewrite_all(&all_page_ids)?;
+    DestRewriter::new(&mut incremental, &page_matrices, &all_page_ids)
+        .rewrite_all(&all_page_ids)?;
     transform_struct_tree_bboxes(&mut incremental, &page_matrices);
     on_progress(modified_pages, modified_pages)?;
 
@@ -1336,6 +1337,7 @@ struct DestRewriter<'a> {
     base: &'a Document,
     target: &'a mut Document,
     page_matrices: &'a HashMap<ObjectId, [f64; 6]>,
+    pages: NamedDestinations<'a>,
     visited_actions: HashSet<ObjectId>,
     visited_dests: HashSet<ObjectId>,
 }
@@ -1344,11 +1346,13 @@ impl<'a> DestRewriter<'a> {
     fn new(
         incremental: &'a mut IncrementalDocument,
         page_matrices: &'a HashMap<ObjectId, [f64; 6]>,
+        pages: &[ObjectId],
     ) -> Self {
         Self {
             base: &incremental.previous_document,
             target: &mut incremental.new_document,
             page_matrices,
+            pages: NamedDestinations::with_pages(&incremental.previous_document, pages.to_vec()),
             visited_actions: HashSet::new(),
             visited_dests: HashSet::new(),
         }
@@ -1665,7 +1669,12 @@ impl<'a> DestRewriter<'a> {
         }
         match resolved {
             Object::Array(arr) => {
-                let next = transform_dest_array(self.base, arr, self.page_matrices)?;
+                let target = self.pages.resolve_explicit(arr)?;
+                let matrix = *self.page_matrices.get(&target.page_id)?;
+                if target.view.point() == (None, None) {
+                    return None;
+                }
+                let next = target.moved(matrix)?.to_pdf_array(target.page_id);
                 self.commit(entry_id, Object::Array(next))
             }
             Object::Dictionary(dict) => {
@@ -1676,60 +1685,6 @@ impl<'a> DestRewriter<'a> {
             }
             _ => None,
         }
-    }
-}
-
-fn transform_dest_array(
-    base: &Document,
-    array: &[Object],
-    page_matrices: &HashMap<ObjectId, [f64; 6]>,
-) -> Option<Vec<Object>> {
-    let page_id = array.first()?.as_reference().ok()?;
-    let &[s, _, _, _, tx, ty] = page_matrices.get(&page_id)?;
-    let mode = deref_local(base, array.get(1)?)?.as_name().ok()?;
-    let num_opt = |obj: &Object| -> Option<Option<f64>> {
-        let r = deref_local(base, obj)?;
-        if r.is_null() {
-            return Some(None);
-        }
-        let v = object_to_f64(r).ok()?;
-        v.is_finite().then_some(Some(v))
-    };
-
-    let mut out = vec![Object::Reference(page_id), Object::Name(mode.to_vec())];
-    match mode {
-        b"XYZ" if array.len() == 4 || array.len() == 5 => {
-            let (left, top) = (num_opt(&array[2])?, num_opt(&array[3])?);
-            if left.is_none() && top.is_none() {
-                return None;
-            }
-            out.push(left.map_or(Object::Null, |x| number_object(s * x + tx)));
-            out.push(top.map_or(Object::Null, |y| number_object(s * y + ty)));
-            if array.len() == 5 {
-                out.push(deref_local(base, &array[4])?.clone());
-            }
-            Some(out)
-        }
-        b"FitH" | b"FitBH" if array.len() == 3 => {
-            out.push(number_object(s * num_opt(&array[2])?? + ty));
-            Some(out)
-        }
-        b"FitV" | b"FitBV" if array.len() == 3 => {
-            out.push(number_object(s * num_opt(&array[2])?? + tx));
-            Some(out)
-        }
-        b"FitR" if array.len() == 6 => {
-            let rect = PdfRect {
-                x1: num_opt(&array[2])??,
-                y1: num_opt(&array[3])??,
-                x2: num_opt(&array[4])??,
-                y2: num_opt(&array[5])??,
-            };
-            let b = PdfMatrix::from_values([s, 0.0, 0.0, s, tx, ty]).bounds(rect);
-            out.extend([b.x1, b.y1, b.x2, b.y2].map(number_object));
-            Some(out)
-        }
-        _ => None,
     }
 }
 

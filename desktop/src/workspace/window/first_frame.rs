@@ -109,7 +109,7 @@ fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, V
         .map(|quad| (sides(quad.bounds), sides(quad.content_mask.bounds)))
         .collect();
     frame.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let ui = cx.global::<Settings>().active.scale();
+    let ui = evb_ui::Look::of(cx).scale(window);
     // Each side of an outline has its own clip, together they are what shows of the element.
     let mut shown: Vec<([f32; 4], [f32; 4])> = Vec::new();
     for (bounds, side) in &frame {
@@ -750,7 +750,8 @@ fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
     let size = |rig: &mut Rig, display: f32| {
         rig.view.simulate_scale_factor_change(display);
         rig.view.run_until_parked();
-        rig.view.read(|cx| cx.global::<Settings>().active.scale())
+        rig.view
+            .update(|window, cx| evb_ui::Look::of(cx).scale(window))
     };
     for (display, expected) in [
         (1., 1.),
@@ -765,7 +766,9 @@ fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
     }
     // Reading the settings again does not lose the display.
     rig.view.update(|_, cx| Settings::reload(cx));
-    let kept = rig.view.read(|cx| cx.global::<Settings>().active.scale());
+    let kept = rig
+        .view
+        .update(|window, cx| evb_ui::Look::of(cx).scale(window));
     assert!((kept - 0.92).abs() < 1e-4, "{kept}");
     // A size the user chose is that size on every display.
     rig.view
@@ -811,32 +814,6 @@ fn every_window_has_the_automatic_size_of_its_own_display(cx: &mut TestAppContex
         assert_eq!(toolbar(&mut rig.view), full);
         assert_eq!(toolbar(&mut other), small);
     }
-
-    // The second window was drawn last. Input in the first one still reads the first one's size.
-    let size = |view: &VisualTestContext| view.read(|cx| cx.global::<Settings>().active.scale());
-    let at = gpui::point(px(400.), px(400.));
-    let mut first_reads_its_own = |input: &str, act: &dyn Fn(&mut VisualTestContext)| {
-        toolbar(&mut other);
-        assert!(size(&rig.view) < 0.9, "{input}");
-        act(&mut rig.view);
-        assert_eq!(size(&rig.view), 1., "{input}");
-    };
-    first_reads_its_own("move", &|view| {
-        view.simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
-    });
-    first_reads_its_own("scroll", &|view| {
-        view.simulate_event(gpui::ScrollEvent {
-            position: at,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1.))),
-            ..Default::default()
-        });
-    });
-    first_reads_its_own("mouse up", &|view| {
-        view.simulate_event(gpui::MouseUpEvent {
-            position: at,
-            ..Default::default()
-        });
-    });
 }
 
 /// The toolbar fits the pages to the area it computes before the layout. That area is the measured

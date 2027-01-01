@@ -594,9 +594,9 @@ fn l56_transparent_shape_stroke_distinguishes_empty_c_from_missing_and_round_tri
     assert_eq!(by_name("circ-ind-trans")["color"], "transparent");
     assert_eq!(by_name("circ-ind-trans")["fillColor"], "#0000ff");
 
-    assert_eq!(by_name("sq-missing-c")["color"], "#ff0000");
-    assert_eq!(by_name("sq-null-c")["color"], "#ff0000");
-    assert_eq!(by_name("sq-bad-c")["color"], "#ff0000");
+    assert_eq!(by_name("sq-missing-c")["color"], "#000000");
+    assert_eq!(by_name("sq-null-c")["color"], "#000000");
+    assert_eq!(by_name("sq-bad-c")["color"], "#000000");
 
     assert_eq!(by_name("line-trans")["kind"], "shape");
     assert_eq!(by_name("line-trans")["color"], "transparent");
