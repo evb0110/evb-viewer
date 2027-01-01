@@ -389,6 +389,15 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     view.simulate_click(later.center(), Modifiers::default());
     assert!(quiet(0., cx).is_empty());
     assert!(notice(cx).is_none());
+    // A newer version says it again, at once.
+    cx.update(|cx| {
+        let state = StateSummary::Ready {
+            version: "0.2.7".into(),
+        };
+        test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+    });
+    cx.run_until_parked();
+    says("updates.waitsForPause", cx);
     shared.update(cx, |doc, _| doc.protected = false);
     assert_eq!(quiet(3., cx), [Command::Install]);
 

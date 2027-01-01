@@ -1120,7 +1120,7 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
     };
     let title = strings.text(title).replace("{version}", version);
     let action = strings.text(action).to_owned();
-    let remember = (owner.notice == Notice::Pending).then(|| version.clone());
+    let remember = (!offered || owner.notice == Notice::Pending).then(|| version.clone());
     let accept = ToastAction::new("update-accept", action, move |_, cx| {
         if restart {
             perform_shown(Command::Install, &shown, cx);
