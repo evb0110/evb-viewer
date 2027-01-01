@@ -1107,7 +1107,7 @@ impl Viewer {
                 .items_start()
                 .justify_center()
                 .size_full()
-                .child(shell.h_auto().flex_none())
+                .child(shell.h_auto().min_h_full().flex_none())
                 .map(crate::ui::scroll_y)
                 .into_any_element()
         } else {
@@ -3033,6 +3033,16 @@ mod tests {
                 assert!((moved - share).abs() < 0.06, "{area}: {moved} at {share}");
             }
             cx.simulate_mouse_up(at(0.4), gpui::MouseButton::Left, none);
+
+            // A release in another window must not turn a later drag into scrolling.
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_down(at(0.4), gpui::MouseButton::Left, none);
+            let stopped = scroll.offset();
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, none);
+            assert_eq!(scroll.offset(), stopped);
+            cx.simulate_mouse_up(at(0.8), gpui::MouseButton::Left, none);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
