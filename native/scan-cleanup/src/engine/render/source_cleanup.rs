@@ -18,7 +18,7 @@ use crate::edge_artifacts::vertical_tracks::{
     local_ink, measure_tracks, PaperColorModel, TrackSearch, VerticalOwnership,
 };
 use crate::split::cutter_safety::{
-    own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
+    scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
     LOCAL_REPAIR_REACH_FRACTION,
 };
 use crate::split::{LayoutDecisionBasis, SplitResult};
@@ -34,7 +34,6 @@ pub(super) struct Input<'a> {
     pub threshold: Option<u8>,
     /// The full-resolution upright source, for the raw fold-band measurement.
     pub raw_source: &'a GrayImage,
-    pub prepare_quality_raster: bool,
     pub effective_dpi: f64,
     pub calibration: PageCalibration,
     pub scale_x: f64,
@@ -69,19 +68,6 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
         ..
     } = input;
     let sealed = options.sealed_leaf_boundaries();
-    match sealed {
-        Some(boundaries) => split.seal_leaf_boundaries(
-            boundaries.left_end_x_normalized * full_width as f64,
-            boundaries.right_start_x_normalized * full_width as f64,
-            full_width,
-            full_height,
-        ),
-        None => {
-            if input.prepare_quality_raster && gutter_band_needs_raw_remeasurement(split) {
-                split.remeasure_gutter_band_from_source(raw_source, full_width, full_height);
-            }
-        }
-    }
     let (width, height) = (rotated.width(), rotated.height());
     let Some(threshold) = threshold.filter(|_| !options.ocr_mode && width > 0 && height > 0) else {
         return Output {
@@ -92,21 +78,15 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
     };
     let x_height = calibration.valid.then_some(calibration.x_height_px);
     let ink = std::cell::LazyCell::new(|| local_ink(rotated, effective_dpi));
-    let unseeded_keep_half_spread =
-        matches!(options.layout, LayoutMode::KeepLeft | LayoutMode::KeepRight)
+    let unseeded_keep_half_spread = matches!(options.layout, LayoutMode::KeepLeft | LayoutMode::KeepRight)
             && options.manual_split_x.is_none()
             && options.automatic_split.is_none()
-            && !matches!(
-                split.diagnostics.fold_band,
-                crate::split::FoldBand::Unmeasured {
-                    reason: crate::split::FoldBandUnmeasuredReason::NoFoldEvidence,
-                    ..
-                }
-            );
+            // The sheet was measured, not just halved.
+            && split.diagnostics.aspect_ratio > 0.0;
     let fold_print = options.manual_split_x.and_then(|_| {
         let fold = split.physical_fold?;
         let cut = split.cutter_x? * scale_x;
-        let axis = fold.cutter_x * scale_x;
+        let axis = fold * scale_x;
         // A word can displace the observed axis to either side of the fold.
         // Use the binding search corridor, but never let ink across the
         // divider corroborate a mark on the other leaf.
@@ -229,17 +209,6 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
                     }))
     };
     let proposal = trial.divider_x.filter(|x| verified && permitted(x));
-    let manual_physical_fold = split.physical_fold.filter(|fold| {
-        options.manual_split_x.is_some() && fold.fold_band.has_suppression(fold.cutter_x)
-    });
-    // An offset shadow can be measured all the way back to the divider.
-    // Only inset a manual leaf when the cut actually runs through the fold.
-    if let (Some(fold), Some(cut)) = (manual_physical_fold, split.cutter_x) {
-        let (left, right) = fold.fold_band.edges(fold.cutter_x, full_width);
-        if !(left..=right).contains(&cut) {
-            split.collapse_fold_band(full_width, full_height);
-        }
-    }
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
@@ -252,22 +221,6 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
     } else if proposal.is_some() || spread || automatic_offcut || unseeded_keep_half_spread {
         let binary = threshold_global(input.layout_plane, threshold);
         let mut cutter_owned = ownership.mask(width, height);
-        let inset = split
-            .cutter_x
-            .filter(|&x| split.diagnostics.fold_band.has_suppression(x));
-        let automatic = inset.map(|x| split.diagnostics.fold_band.edges(x, full_width));
-        let manual = manual_physical_fold.map(|f| f.fold_band.edges(f.cutter_x, full_width));
-        for (left, right) in automatic.into_iter().chain(manual) {
-            own_tonal_fold(
-                &mut cutter_owned,
-                rotated,
-                (
-                    cut_columns(left * scale_x),
-                    cut_columns((right * scale_x).ceil()).min(width),
-                ),
-                effective_dpi,
-            );
-        }
         let measure_support = |owned: &BinaryImage| {
             ProtectedSupport::measure(SupportInput {
                 binary: &binary,
@@ -279,12 +232,6 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
         };
         if let Some(keep) = manual_protected {
             cutter_owned = cutter_owned.subtract(keep);
-        }
-        if let (Some((l, r)), Some(keep)) = (automatic, manual_protected) {
-            let band = cut_columns(l * scale_x)..cut_columns((r * scale_x).ceil()).min(width);
-            if (0..height).any(|y| band.clone().any(|x| keep.get(x, y))) {
-                split.collapse_fold_band(full_width, full_height);
-            }
         }
         ownership.add_cut_support(&mut cutter_owned);
         let support = measure_support(&cutter_owned);
@@ -429,7 +376,7 @@ fn binding_hints(
     let diag = &split.diagnostics;
     [
         split.cutter_x.map(|cutter| cutter * scale_x),
-        split.physical_fold.map(|fold| fold.cutter_x * scale_x),
+        split.physical_fold.map(|fold| fold * scale_x),
         (diag.decision_x > 0.0).then_some(diag.decision_x),
         (diag.whitespace_x > 0.0).then_some(diag.whitespace_x),
         (diag.fold_score > 0.0).then_some(diag.fold_x),
@@ -441,9 +388,8 @@ fn binding_hints(
 }
 
 /// Certifies the page's cut before either leaf is measured. Operator cuts
-/// keep their position and only lose an unsafe automatic fold inset; every
-/// automatic cut is kept, collapsed, repaired inside its authorized corridor
-/// or withdrawn.
+/// keep their position; every automatic cut is kept, repaired inside its
+/// authorized corridor or withdrawn.
 fn certify_cut(
     split: &mut SplitResult,
     support: &ProtectedSupport,
@@ -458,13 +404,7 @@ fn certify_cut(
     let rounded = cutter
         .round()
         .clamp(1.0, full_width.saturating_sub(1) as f64);
-    let to_analysis = |x: f64| x * scale_x;
-    let (fold_left, fold_right) = split.diagnostics.fold_band.edges(rounded, full_width);
-    let fold = (
-        to_analysis(fold_left.round()),
-        to_analysis(fold_right.round()),
-    );
-    let cut = to_analysis(rounded);
+    let cut = rounded * scale_x;
     // Only a manual split (or OCR mode) owns its cut coordinate. Both Auto
     // and an explicit force-two-page request without a manual split rely on an
     // automatic cut position that must be certified against protected source
@@ -475,15 +415,7 @@ fn certify_cut(
         || options.ocr_mode
         || (!matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
             && !unseeded_keep_half_spread);
-    let collapse_unsafe_fold = |split: &mut SplitResult| {
-        if fold.1 - fold.0 > 0.5 && !support.clean(cut_columns(fold.0), cut_columns(fold.1) + 1) {
-            split.collapse_fold_band(full_width, full_height);
-        }
-    };
     if operator_cut {
-        // The operator owns the cut; the automatic fold inset may still not
-        // discard protected print.
-        collapse_unsafe_fold(split);
         return None;
     }
     let can_withdraw =
@@ -501,36 +433,26 @@ fn certify_cut(
         low.max(LOCAL_REPAIR_DOMAIN.0 * width),
         high.min(LOCAL_REPAIR_DOMAIN.1 * width),
     );
-    let certify = |support: &ProtectedSupport| support.certify(cut, fold, corridor, expected);
+    let certify = |support: &ProtectedSupport| support.certify(cut, corridor, expected);
     let Some(certified) = certify(support).or_else(|| scanner_support().as_ref().and_then(certify))
     else {
         if unseeded_keep_half_spread {
             split.fallback_keep_half_to_middle(full_width, full_height);
         } else if can_withdraw {
             split.withdraw_uncertified_cut(full_width, full_height, document_prior);
-        } else {
-            collapse_unsafe_fold(split);
         }
         return None;
     };
-    match certified.certification {
-        CutterCertification::Kept => {}
-        CutterCertification::FoldCollapsed => split.collapse_fold_band(full_width, full_height),
-        CutterCertification::Repaired => {
-            split.move_to_certified_cut(certified.x / scale_x, certified.x, full_width, full_height)
-        }
+    if certified.certification == CutterCertification::Repaired {
+        split.move_to_certified_cut(certified.x / scale_x, certified.x, full_width, full_height);
     }
     if unseeded_keep_half_spread {
-        split.diagnostics.fold_band = crate::split::FoldBand::unmeasured(
-            crate::split::FoldBandUnmeasuredReason::NotApplicable,
-        );
         return None;
     }
-    let cutter = split.cutter_x?;
-    let (left, right) = split.diagnostics.fold_band.edges(cutter, full_width);
+    let ratio = split.cutter_x? / full_width.max(1) as f64;
     Some(CertifiedLeafBoundaries {
-        left_end_x_normalized: left / full_width.max(1) as f64,
-        right_start_x_normalized: right / full_width.max(1) as f64,
+        left_end_x_normalized: ratio,
+        right_start_x_normalized: ratio,
         certification: certified.certification,
     })
 }

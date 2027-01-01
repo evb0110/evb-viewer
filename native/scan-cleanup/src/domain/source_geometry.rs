@@ -30,11 +30,8 @@ const BOUNDARY_EPSILON: f64 = 1e-6;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CutterCertification {
-    /// The proposed cut and its fold exclusion touch no protected support.
+    /// The proposed cut touches no protected support.
     Kept,
-    /// The cut was clean, but the fold exclusion beside it was not, so both
-    /// leaves now meet at the cut.
-    FoldCollapsed,
     /// The proposed cut crossed protected support and moved to the nearest
     /// certified column of its authorized corridor.
     Repaired,
@@ -470,7 +467,7 @@ mod tests {
         geometry.leaf_boundaries = Some(CertifiedLeafBoundaries {
             left_end_x_normalized: 0.123_456_789_012_345_67,
             right_start_x_normalized: 0.723_456_789_012_345_6,
-            certification: CutterCertification::FoldCollapsed,
+            certification: CutterCertification::Repaired,
         });
         geometry
             .validate(OrthogonalRotation::None, Some(0.5))

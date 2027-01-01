@@ -648,10 +648,7 @@ fn a_variable_width_binding_shadow_with_specks_keeps_the_certified_cut_on_the_fo
         .leaf_boundaries
         .expect("spread cut must carry leaf boundaries");
     assert!(
-        matches!(
-            boundaries.certification,
-            CutterCertification::Kept | CutterCertification::FoldCollapsed
-        ),
+        boundaries.certification == CutterCertification::Kept,
         "spine shadow speckles pushed the cut off the fold: cert={:?} cutter={:?}",
         boundaries.certification,
         result.cutter_x
@@ -1261,10 +1258,8 @@ fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical
     }
     // Wide gradual tonal fold shadow centered at x=700 (85 px wide, with a
     // > 10 mm shaded body exceeding MAX_BINDING_RUN_MM so vertical_tracks does
-    // not own it). own_tonal_fold certifies the smooth shading for the cutter,
-    // so ProtectedSupport::clean passes even with uncertain marks inside the
-    // fold band; blanket band ownership previously erased both marks and
-    // diverged on SourceCleanupGeometry replay.
+    // not own it). Blanket ownership of the fold previously erased both marks
+    // and diverged on SourceCleanupGeometry replay.
     let fold_center = 700usize;
     let half_w = 42usize;
     for y in 0..HEIGHT {
@@ -1409,7 +1404,6 @@ use scan_primitives::BinaryImage;
 use crate::engine::render::{
     analyze_page_with_document_prior, clean_page_with_color_and_document_prior, CleanupResult,
 };
-use crate::split::FoldBand;
 use LayoutClassification::{PageWithOffcut, SingleUncutPage, TwoPageSpread};
 use LayoutMode::{Auto, Single, TwoPage};
 
@@ -1466,7 +1460,6 @@ fn run(
             threshold: Some(160),
             raw_color: None,
             raw_source: image,
-            prepare_quality_raster: false,
             effective_dpi: 150.,
             calibration: super::PageCalibration::estimate(image, 150., Default::default()),
             scale_x: 1.,
@@ -1592,39 +1585,6 @@ fn divider_cut_and_contact_cases() {
                 assert_eq!(owns(&o, 600, y), name == "gap", "{name}");
             }
         }
-    }
-}
-
-#[test]
-fn divider_tonal_inset() {
-    for case in ["dot", "manual", "speck"] {
-        let mut keep = BinaryImage::new(1200, 800);
-        let mut image = sheet(1200, 800, |y, row| {
-            if case != "dot" {
-                for (x, value) in row.iter_mut().enumerate().take(620).skip(580) {
-                    *value = (100 + 7 * x.abs_diff(600)) as u8;
-                }
-            }
-            if (320..340).contains(&y) && case == "manual" {
-                keep.set(605, y, true);
-            }
-        });
-        if case == "dot" {
-            image.set(610, 100, 0);
-            keep.set(610, 100, true);
-        }
-        if case == "speck" {
-            image.set(611, 300, 0);
-        }
-        let mut s = observed_spread_at(1200, 800, 600., 0.9);
-        s.diagnostics.fold_band = FoldBand::measured(580., 620.);
-        let protect = (case != "speck").then_some(&keep);
-        let (s, _) = run(&image, s, Auto, None, protect, None);
-        assert_eq!(
-            s.diagnostics.fold_band.has_suppression(600.),
-            case == "speck",
-            "{case}"
-        );
     }
 }
 
@@ -1887,25 +1847,16 @@ fn divider_serifs() {
                 }
             }
         });
-        let mut split = observed_spread_at(w, h, 606., 0.9);
-        if manual {
-            split.diagnostics.fold_band = FoldBand::measured(600., 607.);
-        }
+        let split = observed_spread_at(w, h, 606., 0.9);
         let (split, output) = run(&sheet, split, Auto, None, None, manual.then_some(606.));
         let cut = split.cutter_x.unwrap();
         assert_eq!(cut, if manual { 606. } else { 589. });
-        let (left, right) = split.diagnostics.fold_band.edges(cut, w);
         let mut remaining = [false; 2];
         for y in 0..h {
             for x in (0..w).filter(|&x| sheet.get(x, y) == 0 && !owns(&output, x, y)) {
                 if (596..605).contains(&x) {
                     remaining[usize::from(x >= cut as usize)] = true;
                 }
-                assert_ne!(
-                    x < left.round() as usize,
-                    x >= right.round() as usize,
-                    "lost {x} {y}"
-                );
             }
             if y % period < 2 {
                 assert!((605..612).all(|x| !owns(&output, x, y)));
@@ -2187,7 +2138,6 @@ fn divider_source_stroke_vetoes_reduced_ribbon() {
                 threshold: Some(160),
                 raw_color: None,
                 raw_source: &source,
-                prepare_quality_raster: false,
                 effective_dpi: 150.,
                 calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
                 scale_x: 0.25,
@@ -2310,7 +2260,6 @@ fn divider_native_strip_selectivity() {
                         layout_plane: &image,
                         threshold: Some(160),
                         raw_source: &source,
-                        prepare_quality_raster: false,
                         effective_dpi: 150.,
                         calibration: super::PageCalibration::estimate(
                             &image,
@@ -2388,7 +2337,6 @@ fn divider_native_edge_stems_keep_their_rows() {
                 threshold: Some(160),
                 raw_color: None,
                 raw_source: &source,
-                prepare_quality_raster: false,
                 effective_dpi: 150.,
                 calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
                 scale_x: 1. / factor as f64,
@@ -2456,7 +2404,6 @@ fn divider_native_color_survives_subcell_reduction() {
                 layout_plane: &image,
                 threshold: Some(160),
                 raw_source: &source,
-                prepare_quality_raster: false,
                 effective_dpi: 150.,
                 calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
                 scale_x: 1. / factor as f64,

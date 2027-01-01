@@ -7,7 +7,7 @@ use crate::{
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
     threshold::{otsu_threshold, threshold_global},
-    Affine, BinaryImage, Component, ComponentMap, GrayImage, Point, Polygon,
+    Affine, BinaryImage, ComponentMap, GrayImage, Point, Polygon,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -38,12 +38,7 @@ const CURVED_SEAM_BAND_WIDTH_FRACTION: f64 = 0.015;
 /// folded sheet are proven separate by the fold itself, so the bilateral test
 /// must stop asking them to look equally printed.
 const FOLDED_SHEET_BILATERAL_FLOOR: f64 = 0.10;
-const MAX_GUTTER_BAND_FRACTION: f64 = 0.03;
-const MAX_OFFSET_GUTTER_BAND_FRACTION: f64 = 0.08;
-const MIN_GUTTER_BAND_DEPRESSION: f64 = 6.0;
 const GUTTER_BAND_PAPER_ROW_SHARE: f64 = 0.10;
-const GUTTER_BAND_INK_ROW_SHARE: f64 = 0.10;
-const GUTTER_BAND_MAX_COLUMN_CONTRAST: f64 = 60.0;
 // Keep the ordinary bilateral min() policy as the default. The recovery lane
 // below is deliberately much stricter and can only repair one contaminated
 // outer edge when the other local evidence is saturated.
@@ -56,17 +51,6 @@ const OUTER_MARGIN_RECOVERY_GUTTER: f64 = 0.55;
 const OUTER_MARGIN_RECOVERY_AGREEMENT: f64 = 0.90;
 const OUTER_MARGIN_RECOVERY_ASPECT: f64 = 0.35;
 const OUTER_MARGIN_RECOVERY_MIN_SIDE_FRACTION: f64 = 0.34;
-const FOLD_SUPPORT_MAX_COLUMN_FRACTION: f64 = 0.60;
-const FOLD_SUPPORT_MAX_COMPONENT_WIDTH_FRACTION: f64 = 0.03;
-const FOLD_SUPPORT_MAX_COMPONENT_HEIGHT_FRACTION: f64 = 0.12;
-const FOLD_SUPPORT_MAX_COMPONENT_AREA_FRACTION: f64 = 0.003;
-const FOLD_SUPPORT_AMBIGUOUS_FILL: f64 = 0.20;
-const FOLD_SUPPORT_MIN_REPEATED_ROWS: usize = 3;
-const FOLD_SUPPORT_PIXEL_CONTRAST: f64 = 24.0;
-// A broad connected run inside the fold corridor is scanner texture, even
-// when thresholding fragments it into many small components. Real glyph rows
-// stay short relative to the page height.
-const FOLD_SUPPORT_MAX_ROW_HEIGHT_FRACTION: f64 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -300,117 +284,9 @@ pub struct LayoutDecision {
     pub reconciliation: ReconciliationMetadata,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FoldBandUnmeasuredReason {
-    NotApplicable,
-    NoFoldEvidence,
-    FoldEvidenceUnquantified,
-    CutterInvalidated,
-    MeasurementUnavailable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "status",
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
-pub enum FoldBand {
-    Measured {
-        left_x_px: f64,
-        right_x_px: f64,
-    },
-    Unmeasured {
-        reason: FoldBandUnmeasuredReason,
-        nominal_half_width_px: f64,
-    },
-}
-
-impl Default for FoldBand {
-    fn default() -> Self {
-        Self::unmeasured(FoldBandUnmeasuredReason::NotApplicable)
-    }
-}
-
-impl FoldBand {
-    pub(crate) fn measured(left_x_px: f64, right_x_px: f64) -> Self {
-        Self::Measured {
-            left_x_px,
-            right_x_px,
-        }
-    }
-
-    pub(crate) fn unmeasured(reason: FoldBandUnmeasuredReason) -> Self {
-        Self::Unmeasured {
-            reason,
-            nominal_half_width_px: 0.0,
-        }
-    }
-
-    fn unquantified_evidence() -> Self {
-        Self::unmeasured(FoldBandUnmeasuredReason::FoldEvidenceUnquantified)
-    }
-
-    pub(crate) fn edges(self, cutter_x: f64, width: usize) -> (f64, f64) {
-        let maximum = width as f64;
-        let cutter_x = cutter_x.clamp(0.0, maximum);
-        match self {
-            Self::Measured {
-                left_x_px,
-                right_x_px,
-            } => (
-                left_x_px.clamp(0.0, cutter_x),
-                right_x_px.clamp(cutter_x, maximum),
-            ),
-            Self::Unmeasured { .. } => (cutter_x, cutter_x),
-        }
-    }
-
-    pub(crate) fn has_suppression(self, cutter_x: f64) -> bool {
-        match self {
-            Self::Measured {
-                left_x_px,
-                right_x_px,
-            } => left_x_px < cutter_x - 0.5 || right_x_px > cutter_x + 0.5,
-            Self::Unmeasured { .. } => false,
-        }
-    }
-
-    pub(crate) fn needs_raw_remeasurement(self, cutter_x: f64) -> bool {
-        match self {
-            Self::Measured {
-                left_x_px,
-                right_x_px,
-            } => left_x_px >= cutter_x - 0.5 || right_x_px <= cutter_x + 0.5,
-            Self::Unmeasured { .. } => true,
-        }
-    }
-
-    pub(crate) fn scale_x(&mut self, scale_x: f64, full_width: usize) {
-        match self {
-            Self::Measured {
-                left_x_px,
-                right_x_px,
-            } => {
-                *left_x_px = (*left_x_px / scale_x).clamp(0.0, full_width as f64);
-                *right_x_px = (*right_x_px / scale_x).clamp(0.0, full_width as f64);
-            }
-            Self::Unmeasured {
-                nominal_half_width_px,
-                ..
-            } => {
-                *nominal_half_width_px =
-                    (*nominal_half_width_px / scale_x).clamp(0.0, full_width as f64);
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitDiagnostics {
-    pub fold_band: FoldBand,
     pub analysis_dpi: f64,
     pub deskew_angle_degrees: f64,
     pub deskew_confidence: f64,
@@ -472,17 +348,6 @@ pub struct SplitDiagnostics {
     pub abstained: bool,
 }
 
-/// Physical fold observed on the sheet even when an operator places the
-/// divider elsewhere. Kept separate from `diagnostics.fold_band` (which
-/// belongs to `cutter_x` and shapes leaf edges) so moving the divider never
-/// truncates a leaf at the automatic fold while source cleanup still knows
-/// where the spine lies.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PhysicalFold {
-    pub cutter_x: f64,
-    pub fold_band: FoldBand,
-}
-
 #[derive(Clone, Debug)]
 pub struct SplitResult {
     pub classification: LayoutClassification,
@@ -499,52 +364,12 @@ pub struct SplitResult {
     /// On a whole-sheet fallback only: the one leaf that holds content when a
     /// clean cut was verified and the other leaf is empty paper.
     pub suggested_keep_half: Option<KeepHalfSuggestion>,
-    /// Physical fold observed behind an explicit divider override.
-    pub(crate) physical_fold: Option<PhysicalFold>,
+    /// Where the sheet folds, in the columns of `cutter_x`, when an operator
+    /// placed the divider.
+    pub(crate) physical_fold: Option<f64>,
 }
 
 impl SplitResult {
-    /// Re-measure a split against the full-resolution raw source. This keeps
-    /// the conservative shadow test at the same physical cap even when layout
-    /// illumination has flattened the fold ramp at analysis resolution.
-    pub(crate) fn remeasure_gutter_band_from_source(
-        &mut self,
-        gray: &GrayImage,
-        output_width: usize,
-        output_height: usize,
-    ) {
-        let band = self
-            .cutter_x
-            .filter(|&cutter| {
-                self.classification == LayoutClassification::TwoPageSpread
-                    && self.decision_basis != LayoutDecisionBasis::CohortReconciled
-                    && self.diagnostics.fold_band.needs_raw_remeasurement(cutter)
-            })
-            .and_then(|cutter| gutter_shadow_band(gray, cutter));
-        if let Some((left, right)) = band {
-            self.diagnostics.fold_band = FoldBand::measured(left, right);
-            self.pages = match self.cutter_x {
-                Some(cutter) => leaf_polygons(
-                    output_width,
-                    output_height,
-                    cutter,
-                    self.diagnostics.fold_band,
-                ),
-                None => vec![page_polygon(0.0, output_width as f64, output_height)],
-            };
-        }
-        if let Some(physical) = &mut self.physical_fold {
-            if physical
-                .fold_band
-                .needs_raw_remeasurement(physical.cutter_x)
-            {
-                if let Some((left, right)) = gutter_shadow_band(gray, physical.cutter_x) {
-                    physical.fold_band = FoldBand::measured(left, right);
-                }
-            }
-        }
-    }
-
     pub(crate) fn apply_document_prior(
         &mut self,
         width: usize,
@@ -565,7 +390,6 @@ impl SplitResult {
             prior,
             MANIFEST_RECONCILIATION_POLICY.minimum_confidence,
         );
-        let previous_cutter = self.cutter_x;
         self.classification = decision.classification;
         self.confidence = decision.confidence;
         self.cutter_x = decision.cutter_x;
@@ -579,16 +403,8 @@ impl SplitResult {
             self.reconciliation.reconciled = true;
         }
         self.diagnostics.evidence_product = decision.confidence;
-        // A shadow measured for one cutter says nothing about a different one,
-        // and a prior-forced split never observed a fold shadow at all. Carry
-        // both sides as one evidence decision so a prior cannot leave an
-        // asymmetric band behind.
-        if decision.cutter_x != previous_cutter {
-            self.diagnostics.fold_band =
-                FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated);
-        }
         self.pages = match decision.cutter_x {
-            Some(cutter) => leaf_polygons(width, height, cutter, self.diagnostics.fold_band),
+            Some(cutter) => leaf_polygons(width, height, cutter),
             None => vec![page_polygon(0.0, width as f64, height)],
         };
         if decision.classification != LayoutClassification::TwoPageSpread {
@@ -596,39 +412,9 @@ impl SplitResult {
         }
     }
 
-    /// Replays a pinned certified split's sealed leaf boundaries instead of
-    /// remeasuring the raw band.
-    pub(crate) fn seal_leaf_boundaries(
-        &mut self,
-        left_end: f64,
-        right_start: f64,
-        width: usize,
-        height: usize,
-    ) {
-        let Some(cutter) = self.cutter_x else {
-            return;
-        };
-        self.diagnostics.fold_band = if left_end < cutter - 0.5 || right_start > cutter + 0.5 {
-            FoldBand::measured(left_end.min(cutter), right_start.max(cutter))
-        } else {
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
-        };
-        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
-    }
-
-    /// Both leaves meet at the cut: the fold strip beside it is not clean.
-    pub(crate) fn collapse_fold_band(&mut self, width: usize, height: usize) {
-        let Some(cutter) = self.cutter_x else {
-            return;
-        };
-        self.diagnostics.fold_band =
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated);
-        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
-    }
-
-    /// Moves an unsafe automatic cut to its certified column. The band and
-    /// the curved seam were measured about the old column, so neither
-    /// survives; the decision line moves with the cut.
+    /// Moves an unsafe automatic cut to its certified column. The curved seam
+    /// was measured about the old column and does not survive; the decision
+    /// line moves with the cut.
     pub(crate) fn move_to_certified_cut(
         &mut self,
         cutter: f64,
@@ -638,10 +424,8 @@ impl SplitResult {
     ) {
         self.cutter_x = Some(cutter);
         self.diagnostics.decision_x = analysis_cutter;
-        self.diagnostics.fold_band =
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated);
         self.split_seam = None;
-        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
+        self.pages = leaf_polygons(width, height, cutter);
     }
 
     /// No cut certifies for a kept half: the middle of the sheet, as before any measuring.
@@ -650,7 +434,6 @@ impl SplitResult {
             width,
             height,
             width as f64 * 0.5,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
             LayoutClassification::PageWithOffcut,
             1.0,
             SplitDiagnostics::default(),
@@ -674,7 +457,6 @@ impl SplitResult {
         self.split_seam = None;
         self.diagnostics.abstained = true;
         self.diagnostics.evidence_product = confidence;
-        self.diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
         self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
         self.decision_basis = LayoutDecisionBasis::AbstentionFallback;
         self.suggested_keep_half = None;
@@ -727,7 +509,6 @@ impl SplitResult {
         self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
         self.decision_basis = LayoutDecisionBasis::AbstentionFallback;
         self.cutter_x = None;
-        self.diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
         let width = self
             .pages
             .iter()
@@ -764,16 +545,6 @@ struct FoldCandidate {
     left_deskew_confidence: f64,
     right_deskew_confidence: f64,
     joint_deskew_score: f64,
-}
-
-/// Column statistics the gutter band reads: `bright` and `dark` are the
-/// luminance quantiles that separate a uniformly shadowed column from one that
-/// carries ink over visible paper.
-#[derive(Clone, Copy, Debug, Default)]
-struct ColumnProfile {
-    mean: f64,
-    bright: f64,
-    dark: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -932,23 +703,9 @@ fn detect_split_impl(
             mode_classification(mode)
         };
         let cutter = cutter.clamp(1.0, gray.width().saturating_sub(1) as f64);
-        // The shadow does not travel with the cutter, so re-measure it here on
-        // the pixels this pass actually has. The cutter is taken as given, so
-        // nothing anchored to either leaf shifts under it.
-        let gutter_band = matches!(classification, LayoutClassification::TwoPageSpread)
-            .then(|| gutter_shadow_band(gray, cutter))
-            .flatten();
-        let fold_band = if matches!(classification, LayoutClassification::TwoPageSpread) {
-            gutter_band.map_or_else(
-                || FoldBand::unmeasured(FoldBandUnmeasuredReason::MeasurementUnavailable),
-                |(left, right)| FoldBand::measured(left, right),
-            )
-        } else {
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable)
-        };
         // Observe the sheet's physical fold separately from the operator's cut.
-        // Leaf edges still follow `cutter` and its cut-local `fold_band`, while
-        // `diagnostics` and `physical_fold` keep the spine facts for cleanup.
+        // Leaf edges still follow `cutter`, while `diagnostics` and
+        // `physical_fold` keep the spine facts for cleanup.
         let (diagnostics, physical_fold) = if observe_physical_fold
             && matches!(
                 mode,
@@ -970,11 +727,7 @@ fn detect_split_impl(
                 false,
             );
             if observed.classification == LayoutClassification::TwoPageSpread {
-                let physical_fold = observed.cutter_x.map(|observed_cutter| PhysicalFold {
-                    cutter_x: observed_cutter,
-                    fold_band: observed.diagnostics.fold_band,
-                });
-                (observed.diagnostics, physical_fold)
+                (observed.diagnostics, observed.cutter_x)
             } else {
                 (SplitDiagnostics::default(), None)
             }
@@ -985,7 +738,6 @@ fn detect_split_impl(
             gray.width(),
             gray.height(),
             cutter,
-            fold_band,
             classification,
             1.0,
             diagnostics,
@@ -1012,7 +764,6 @@ fn detect_split_impl(
                 gray.width(),
                 gray.height(),
                 gray.width() as f64 * 0.5,
-                FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
                 mode_classification(mode),
                 1.0,
                 SplitDiagnostics::default(),
@@ -1022,27 +773,25 @@ fn detect_split_impl(
         return result;
     }
 
-    let keep_half_result =
-        |cutter: f64, fold_band: FoldBand, diagnostics: SplitDiagnostics| -> SplitResult {
-            let mut result = split_at(
-                gray.width(),
-                gray.height(),
-                cutter,
-                fold_band,
-                LayoutClassification::PageWithOffcut,
-                1.0,
-                diagnostics,
-            );
-            result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
-            result
-        };
+    let keep_half_result = |cutter: f64, diagnostics: SplitDiagnostics| -> SplitResult {
+        let mut result = split_at(
+            gray.width(),
+            gray.height(),
+            cutter,
+            LayoutClassification::PageWithOffcut,
+            1.0,
+            diagnostics,
+        );
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        result
+    };
 
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
     if facing_pair {
         if let Some(mut result) = facing_pair_decision(gray, &analysis) {
             if keep_half {
                 let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
-                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
+                return keep_half_result(cutter, result.diagnostics);
             }
             if forced_two_page {
                 result.confidence = 1.0;
@@ -1109,7 +858,7 @@ fn detect_split_impl(
         ) {
             if keep_half {
                 let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
-                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
+                return keep_half_result(cutter, result.diagnostics);
             }
             if forced_two_page {
                 result.confidence = 1.0;
@@ -1119,11 +868,7 @@ fn detect_split_impl(
         }
     }
     if keep_half {
-        return keep_half_result(
-            gray.width() as f64 * 0.5,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
-            SplitDiagnostics::default(),
-        );
+        return keep_half_result(gray.width() as f64 * 0.5, SplitDiagnostics::default());
     }
     if forced_two_page {
         return forced_two_page::forced_two_page_fallback(
@@ -1599,21 +1344,10 @@ fn spread_at(
     diagnostics: &SplitDiagnostics,
 ) -> SplitResult {
     let cutter = scale_x(decision_x, analysis.gray.width(), original.width());
-    let gutter_band = gutter_shadow_band(&analysis.gray, decision_x).map(|(left, right)| {
-        (
-            scale_x(left, analysis.gray.width(), original.width()),
-            scale_x(right, analysis.gray.width(), original.width()),
-        )
-    });
-    let fold_band = gutter_band.map_or_else(
-        || fold_band_without_measurement(diagnostics),
-        |(left, right)| FoldBand::measured(left, right),
-    );
     split_at(
         original.width(),
         original.height(),
         cutter,
-        fold_band,
         LayoutClassification::TwoPageSpread,
         confidence,
         *diagnostics,
@@ -1654,14 +1388,6 @@ fn facing_pair_decision(original: &GrayImage, analysis: &AnalysisImage<'_>) -> O
         ..SplitDiagnostics::default()
     };
     Some(spread_at(original, analysis, middle, 1.0, &diagnostics))
-}
-
-fn fold_band_without_measurement(diagnostics: &SplitDiagnostics) -> FoldBand {
-    if diagnostics.independent_gutter_gate_passed {
-        FoldBand::unquantified_evidence()
-    } else {
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence)
-    }
 }
 
 fn offcut_decision(
@@ -1725,8 +1451,7 @@ fn offcut_decision(
     let no_text_rows_score = 1.0 - aligned_text_rows_score(&analysis.binary, fold.x);
     let evidence_product = boundary_score * discardable_score * width_score * no_text_rows_score;
 
-    let gutter_band = gutter_shadow_band(&analysis.gray, fold.x);
-    let decision_x = gutter_band.map_or(fold.x, |(left, right)| (left + right) * 0.5);
+    let decision_x = fold.x;
 
     diagnostics.offcut_boundary_score = boundary_score;
     diagnostics.offcut_empty_score = empty_score;
@@ -1791,7 +1516,6 @@ fn offcut_decision(
         original.width(),
         original.height(),
         cutter,
-        FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
         LayoutClassification::PageWithOffcut,
         evidence_product,
         *diagnostics,
@@ -2026,25 +1750,6 @@ fn resolve_against_spread_prior(
                 diagnostics.evidence_product = COHORT_CUT_CONFIDENCE;
                 let mut result =
                     spread_at(original, analysis, x, COHORT_CUT_CONFIDENCE, &diagnostics);
-                // The shadow band was read on the deskewed plane. Whatever
-                // it drops must be paper on the source raster as well, or
-                // the leaves meet at the verified column alone.
-                let (left_edge, right_edge) = result
-                    .diagnostics
-                    .fold_band
-                    .edges(result.cutter_x.unwrap_or_default(), original.width());
-                let to_gutter = |edge| scale_x(edge, original.width(), gutter.width());
-                if !gutter.clean(to_gutter(left_edge), to_gutter(right_edge)) {
-                    result = split_at(
-                        original.width(),
-                        original.height(),
-                        scale_x(x, gutter.width(), original.width()),
-                        fold_band_without_measurement(&diagnostics),
-                        LayoutClassification::TwoPageSpread,
-                        COHORT_CUT_CONFIDENCE,
-                        diagnostics,
-                    );
-                }
                 result.decision_basis = LayoutDecisionBasis::CohortReconciled;
                 return result;
             }
@@ -4016,34 +3721,14 @@ fn dimension_matches(actual: usize, expected: f64) -> bool {
     (actual as f64 - expected).abs() / expected.max(1.0) <= 0.02
 }
 
-struct GutterProfileWindow {
-    start: usize,
-    profiles: Vec<ColumnProfile>,
-}
-
-impl GutterProfileWindow {
-    fn compute(gray: &GrayImage, range: std::ops::Range<usize>) -> Self {
-        Self {
-            start: range.start,
-            profiles: gutter_column_profiles(gray, range),
-        }
-    }
-
-    fn slice(&self, range: std::ops::Range<usize>) -> &[ColumnProfile] {
-        debug_assert!(range.start >= self.start);
-        debug_assert!(range.end <= self.start + self.profiles.len());
-        &self.profiles[range.start - self.start..range.end - self.start]
-    }
-}
-
-fn gutter_column_profiles(gray: &GrayImage, range: std::ops::Range<usize>) -> Vec<ColumnProfile> {
+/// The paper tone of each column: the brightest tenth of its rows.
+fn column_paper_tones(gray: &GrayImage, range: std::ops::Range<usize>) -> Vec<f64> {
     const TILE_COLS: usize = 32;
     let top = gray.height() / 20;
     let bottom = gray.height() - top;
     let rows = (bottom - top).max(1);
     let share = |fraction: f64| (rows as f64 * fraction).ceil() as u32;
     let bright_target = share(GUTTER_BAND_PAPER_ROW_SHARE);
-    let dark_target = share(GUTTER_BAND_INK_ROW_SHARE);
     let total_cols = range.end.saturating_sub(range.start);
     let mut profiles = Vec::with_capacity(total_cols);
     let mut tile_x = range.start;
@@ -4051,549 +3736,20 @@ fn gutter_column_profiles(gray: &GrayImage, range: std::ops::Range<usize>) -> Ve
         let tile_end = (tile_x + TILE_COLS).min(range.end);
         let tile_len = tile_end - tile_x;
         let mut histograms = [[0u32; 256]; TILE_COLS];
-        let mut sums = [0u64; TILE_COLS];
         for y in top..bottom {
             let row = &gray.row(y)[tile_x..tile_end];
             for (dx, &value) in row.iter().enumerate() {
                 histograms[dx][usize::from(value)] += 1;
-                sums[dx] += u64::from(value);
             }
         }
-        for dx in 0..tile_len {
-            profiles.push(ColumnProfile {
-                mean: sums[dx] as f64 / rows as f64,
-                bright: brightest_quantile(&histograms[dx], bright_target),
-                dark: darkest_quantile(&histograms[dx], dark_target),
-            });
-        }
+        profiles.extend(
+            histograms[..tile_len]
+                .iter()
+                .map(|histogram| brightest_quantile(histogram, bright_target)),
+        );
         tile_x = tile_end;
     }
     profiles
-}
-
-/// Measures the run of fold shadow the cutter stands in, so both leaves can
-/// end at their near edge instead of carrying the fold into a page of their
-/// own. The caller keeps the cutter where it was and uses the two returned
-/// edges only as leaf geometry.
-///
-/// Each side is measured against paper from that same source leaf. The search
-/// may reach [`MAX_OFFSET_GUTTER_BAND_FRACTION`] beyond the cutter, but it can
-/// claim only a vertically continuous depressed run with no ink-like column.
-/// The returned exclusion joins the cutter to the far edge of each proven
-/// run, so an offset shadow cannot survive in the retained leaf as a pale
-/// content block. A page whose fold leaves no measurable shadow yields `None`,
-/// which cuts at a single column exactly as before. The band may be
-/// asymmetric, since a sheet lit from one side casts its shadow mostly onto
-/// one leaf.
-fn gutter_shadow_band(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f64)> {
-    let width = gray.width();
-    let legacy_cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
-    let search_cap = (width as f64 * MAX_OFFSET_GUTTER_BAND_FRACTION).floor() as usize;
-    let center = clamp_cutter(width, cutter_x);
-    let lower = center.saturating_sub(search_cap).max(1);
-    let upper = (center + search_cap).min(width.saturating_sub(1));
-    if legacy_cap == 0
-        || search_cap == 0
-        || gray.height() < 16
-        || lower >= center
-        || upper <= center
-    {
-        return None;
-    }
-    let profile_start = lower.saturating_sub(legacy_cap);
-    let profile_end = (upper + legacy_cap + 1).min(width);
-    let profiles = GutterProfileWindow::compute(gray, profile_start..profile_end);
-    let band = gutter_shadow_band_unprotected(gray, cutter_x, &profiles)?;
-    Some(protect_fold_band_endpoints(gray, cutter_x, band, &profiles))
-}
-
-fn gutter_shadow_band_unprotected(
-    gray: &GrayImage,
-    cutter_x: f64,
-    profiles: &GutterProfileWindow,
-) -> Option<(f64, f64)> {
-    let width = gray.width();
-    let legacy_cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
-    let search_cap = (width as f64 * MAX_OFFSET_GUTTER_BAND_FRACTION).floor() as usize;
-    let legacy_band = legacy_gutter_shadow_band(gray, cutter_x, profiles);
-    let center = clamp_cutter(width, cutter_x);
-    let lower = center.saturating_sub(search_cap).max(1);
-    let upper = (center + search_cap).min(width.saturating_sub(1));
-    if legacy_cap == 0
-        || search_cap == 0
-        || gray.height() < 16
-        || lower >= center
-        || upper <= center
-    {
-        return None;
-    }
-    // Each leaf supplies its own paper reference. A dark photograph on the
-    // facing leaf must not lower the retained leaf's paper floor, which was
-    // the reason the pale 125R shadow straddled every old gate. The upper
-    // quartile of shoulder columns tolerates ordinary text without allowing
-    // one near-white outlier to define the whole leaf.
-    let shoulder_reference = |from: usize, to: usize| {
-        (from < to).then(|| {
-            let mut slice = profiles.slice(from..to).to_vec();
-            slice.sort_by(|left, right| left.mean.total_cmp(&right.mean));
-            slice[(slice.len() - 1) * 3 / 4]
-        })
-    };
-    let left_reference = shoulder_reference(lower.saturating_sub(legacy_cap), lower)
-        .or_else(|| shoulder_reference(0, lower.min(legacy_cap.max(1))))?;
-    let right_reference =
-        shoulder_reference((upper + 1).min(width), (upper + legacy_cap + 1).min(width))
-            .or_else(|| shoulder_reference(width.saturating_sub(legacy_cap.max(1)), width))?;
-    let columns = profiles.slice(lower..upper + 1);
-    // A shadowed column is dark over nearly its whole height and has no ink in
-    // it: paper still shows through wherever glyphs are, and ink is far darker
-    // than the fold it sits in. Both tests are per column, so the band can only
-    // grow through columns that are shadow and nothing else.
-    let shadowed = |offset: usize, reference: ColumnProfile| {
-        let profile = columns[offset];
-        profile.bright <= reference.bright - MIN_GUTTER_BAND_DEPRESSION
-            && profile.mean - profile.dark <= GUTTER_BAND_MAX_COLUMN_CONTRAST
-    };
-    let center_offset = center - lower;
-    let valid_run = |left_offset: usize, right_offset: usize, reference: ColumnProfile| {
-        let deepest = (left_offset..=right_offset)
-            .map(|offset| reference.bright - columns[offset].bright)
-            .fold(f64::MIN, f64::max);
-        (deepest >= MIN_GUTTER_BAND_DEPRESSION).then_some((left_offset, right_offset))
-    };
-    let continuous_run = |range: Box<dyn Iterator<Item = usize>>, reference: ColumnProfile| {
-        let run_is_long_enough = |first: usize, last: usize| {
-            let run_length = first.abs_diff(last) + 1;
-            let claimed_distance = first
-                .abs_diff(center_offset)
-                .max(last.abs_diff(center_offset));
-            let minimum_columns = search_cap
-                .div_ceil(80)
-                .max(2)
-                .max(claimed_distance.div_ceil(4));
-            run_length >= minimum_columns
-        };
-        let mut current: Option<(usize, usize)> = None;
-        let mut runs = Vec::new();
-        for offset in range {
-            if columns[offset].mean - columns[offset].dark > GUTTER_BAND_MAX_COLUMN_CONTRAST + 24.0
-            {
-                if let Some(run) = current.take() {
-                    if run_is_long_enough(run.0, run.1) {
-                        runs.push(run);
-                    }
-                }
-                break;
-            }
-            if shadowed(offset, reference) {
-                current = Some(current.map_or((offset, offset), |(first, _)| (first, offset)));
-            } else if let Some(run) = current.take() {
-                if run_is_long_enough(run.0, run.1) {
-                    runs.push(run);
-                }
-            }
-        }
-        if let Some(run) = current {
-            if run_is_long_enough(run.0, run.1) {
-                runs.push(run);
-            }
-        }
-        runs.into_iter()
-            .filter_map(|(first, last)| valid_run(first.min(last), first.max(last), reference))
-            .max_by(|left, right| {
-                let left_depth = (left.0..=left.1)
-                    .map(|offset| reference.bright - columns[offset].bright)
-                    .fold(f64::MIN, f64::max);
-                let right_depth = (right.0..=right.1)
-                    .map(|offset| reference.bright - columns[offset].bright)
-                    .fold(f64::MIN, f64::max);
-                left_depth.total_cmp(&right_depth)
-            })
-    };
-    let left_run = continuous_run(Box::new((0..=center_offset).rev()), left_reference);
-    let right_run = continuous_run(Box::new(center_offset..columns.len()), right_reference);
-    let mut left_edge = left_run.map_or(center, |(first, last)| lower + first.min(last));
-    let mut right_edge = right_run
-        .map_or(center, |(first, last)| lower + first.max(last) + 1)
-        .min(width);
-    // A few extra columns beyond the legacy band are too small to establish
-    // an offset fold, but large enough to move the leaf origin and perturb
-    // downstream component grouping. Keep the legacy boundary in that
-    // ambiguous transition; only a materially offset run may extend it. The
-    // compatibility detector and clamp may be removed only after the shared
-    // corpus and native integration pins prove the wider detector never
-    // contracts a pre-offset band on previously covered inputs.
-    let minimum_offset_extension = legacy_cap.div_ceil(8).max(4);
-    if let Some((legacy_left_edge, legacy_right_edge)) = legacy_band {
-        let legacy_left_edge = legacy_left_edge as usize;
-        let legacy_right_edge = legacy_right_edge as usize;
-        if left_edge >= legacy_left_edge || legacy_left_edge - left_edge < minimum_offset_extension
-        {
-            left_edge = legacy_left_edge;
-        }
-        if right_edge <= legacy_right_edge
-            || right_edge - legacy_right_edge < minimum_offset_extension
-        {
-            right_edge = legacy_right_edge;
-        }
-    }
-    (left_edge < right_edge).then_some((left_edge as f64, right_edge as f64))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FoldSupportKind {
-    None,
-    Confident,
-    Ambiguous,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct FoldEndpointSupport {
-    kind: Option<FoldSupportKind>,
-    min_x: usize,
-    max_x: usize,
-}
-
-/// Keep a measured fold exclusion from swallowing source-supported material.
-/// The fold detector intentionally works on grayscale columns because a
-/// shadow is not ink. This second pass looks only inside the already measured
-/// corridor and asks whether any dark support behaves like glyphs or repeated
-/// text rows. A continuous rail or fold shadow has no such shape and leaves
-/// the measured band byte-for-byte unchanged.
-fn protect_fold_band_endpoints(
-    gray: &GrayImage,
-    cutter_x: f64,
-    (left_edge, right_edge): (f64, f64),
-    profiles: &GutterProfileWindow,
-) -> (f64, f64) {
-    let cutter = clamp_cutter(gray.width(), cutter_x) as f64;
-    let left_edge = left_edge.clamp(0.0, cutter);
-    let right_edge = right_edge.clamp(cutter, gray.width() as f64);
-    if gray.width() < 8 || gray.height() < 8 || left_edge >= right_edge {
-        return (left_edge, right_edge);
-    }
-
-    let left_support = fold_endpoint_support(
-        gray,
-        left_edge.round().clamp(0.0, cutter) as usize,
-        cutter as usize,
-        profiles,
-    );
-    let right_support = fold_endpoint_support(
-        gray,
-        cutter as usize,
-        right_edge.round().clamp(cutter, gray.width() as f64) as usize,
-        profiles,
-    );
-
-    let left_edge = match left_support.kind {
-        Some(FoldSupportKind::Confident) => (left_edge.round() as usize
-            + left_support.max_x.saturating_add(1))
-        .min(cutter as usize) as f64,
-        Some(FoldSupportKind::Ambiguous) => cutter,
-        Some(FoldSupportKind::None) | None => left_edge,
-    };
-    let right_edge = match right_support.kind {
-        Some(FoldSupportKind::Confident) => {
-            (right_edge.round() as usize).min(cutter as usize + right_support.min_x) as f64
-        }
-        Some(FoldSupportKind::Ambiguous) => cutter,
-        Some(FoldSupportKind::None) | None => right_edge,
-    };
-    (left_edge, right_edge)
-}
-
-fn fold_endpoint_support(
-    gray: &GrayImage,
-    left: usize,
-    right: usize,
-    profile_window: &GutterProfileWindow,
-) -> FoldEndpointSupport {
-    if left >= right || right > gray.width() || gray.height() == 0 {
-        return FoldEndpointSupport::default();
-    }
-    let width = right - left;
-    let height = gray.height();
-    let max_dark_pixels_per_column =
-        (height as f64 * FOLD_SUPPORT_MAX_COLUMN_FRACTION).ceil() as usize;
-    let profiles = profile_window.slice(left..right);
-    let thresholds: Vec<f64> = profiles
-        .iter()
-        .map(|profile| profile.mean - FOLD_SUPPORT_PIXEL_CONTRAST)
-        .collect();
-    let mut support_mask = BinaryImage::new(width, height);
-    let mut column_dark = vec![0usize; width];
-    let mut dark_pixels = 0usize;
-    let mut min_x = width;
-    let mut max_x = 0;
-    let mut row_has_support = vec![false; height];
-    // A fold shadow can lower the whole corridor enough that its aggregate
-    // quantile contrast looks flat even when a glyph is present. Use the
-    // per-pixel threshold as the first test. The occupancy cap below still
-    // rejects a continuous rail or shadow before it can become support.
-    // Scan row-major for sequential cache access while keeping exact per-column counts.
-    for y in 0..height {
-        let row = &gray.row(y)[left..right];
-        for (offset, (&pixel, &threshold)) in row.iter().zip(&thresholds).enumerate() {
-            if threshold > 0.0 && f64::from(pixel) < threshold {
-                column_dark[offset] += 1;
-            }
-        }
-    }
-    let active_cols: Vec<usize> = (0..width)
-        .filter(|&offset| {
-            column_dark[offset] > 0 && column_dark[offset] <= max_dark_pixels_per_column
-        })
-        .collect();
-    if active_cols.is_empty() {
-        return FoldEndpointSupport::default();
-    }
-    for (y, row_support) in row_has_support.iter_mut().enumerate() {
-        let row = &gray.row(y)[left..right];
-        for &offset in &active_cols {
-            if f64::from(row[offset]) < thresholds[offset] {
-                dark_pixels += 1;
-                min_x = min_x.min(offset);
-                max_x = max_x.max(offset);
-                *row_support = true;
-                support_mask.set(offset, y, true);
-            }
-        }
-    }
-    if dark_pixels == 0 {
-        return FoldEndpointSupport::default();
-    }
-
-    let mut row_bands = Vec::new();
-    let mut row_start = None;
-    for (y, &has_support) in row_has_support.iter().enumerate() {
-        match (row_start, has_support) {
-            (None, true) => row_start = Some(y),
-            (Some(start), false) => {
-                row_bands.push((start, y));
-                row_start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(start) = row_start {
-        row_bands.push((start, height));
-    }
-
-    let components = ComponentMap::from_binary(&support_mask);
-    let max_component_width = (gray.width() as f64 * FOLD_SUPPORT_MAX_COMPONENT_WIDTH_FRACTION)
-        .ceil()
-        .max(3.0) as usize;
-    let max_component_height = (height as f64 * FOLD_SUPPORT_MAX_COMPONENT_HEIGHT_FRACTION)
-        .ceil()
-        .max(3.0) as usize;
-    let max_component_area =
-        (gray.width() as f64 * height as f64 * FOLD_SUPPORT_MAX_COMPONENT_AREA_FRACTION)
-            .ceil()
-            .max(8.0) as usize;
-    let eligible_glyphs: Vec<&Component> = components
-        .components()
-        .iter()
-        .filter(|component| {
-            component.right < width
-                && component.left < width
-                && component.right - component.left < max_component_width
-                && component.bottom - component.top < max_component_height
-                && component.area <= max_component_area
-        })
-        .collect();
-    let glyph_like_components = eligible_glyphs.len();
-    let substantial_glyphs: Vec<&Component> = eligible_glyphs
-        .iter()
-        .copied()
-        .filter(|component| component.area >= 4)
-        .collect();
-    let substantial_glyph_area: usize = substantial_glyphs.iter().map(|c| c.area).sum();
-    let max_row_height = (height as f64 * FOLD_SUPPORT_MAX_ROW_HEIGHT_FRACTION)
-        .ceil()
-        .max(3.0) as usize;
-    let short_support_rows = row_bands
-        .iter()
-        .all(|&(top, bottom)| bottom.saturating_sub(top) <= max_row_height);
-    // A wide shadow corridor can contain both real printed glyphs and a long
-    // shadow streak whose union merges `row_has_support` past `max_row_height`.
-    // Measure glyph-only row bands and a multi-glyph cluster independently so
-    // a merged shadow streak never disables text protection.
-    let mut glyph_row_has_support = vec![false; height];
-    for component in &eligible_glyphs {
-        for flag in &mut glyph_row_has_support[component.top..=component.bottom] {
-            *flag = true;
-        }
-    }
-    let mut glyph_row_bands = Vec::new();
-    let mut g_start = None;
-    for (y, &has_support) in glyph_row_has_support.iter().enumerate() {
-        match (g_start, has_support) {
-            (None, true) => g_start = Some(y),
-            (Some(start), false) => {
-                glyph_row_bands.push((start, y));
-                g_start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(start) = g_start {
-        glyph_row_bands.push((start, height));
-    }
-    let short_glyph_rows = !glyph_row_bands.is_empty()
-        && glyph_row_bands
-            .iter()
-            .all(|&(top, bottom)| bottom.saturating_sub(top) <= max_row_height);
-    // Require separated, glyph-sized rows or a substantial cluster of real
-    // glyph-sized components for confident support. This keeps a textured
-    // scanner shadow from shrinking the measured fold band while never letting
-    // shadow streaks or curved/vertical text disable protection.
-    let repeated_rows = row_bands.len() >= FOLD_SUPPORT_MIN_REPEATED_ROWS
-        && row_bands.len() as f64 / height as f64 <= 0.55
-        && short_support_rows;
-    let glyph_like = glyph_like_components >= 2 && (short_support_rows || short_glyph_rows);
-    let glyph_cluster = substantial_glyphs.len() >= 4 && substantial_glyph_area >= 32;
-    let confident = repeated_rows || glyph_like || glyph_cluster;
-    let fill = dark_pixels as f64 / (width * height) as f64;
-    let ambiguous = !confident
-        && fill <= FOLD_SUPPORT_AMBIGUOUS_FILL
-        && glyph_like_components <= 2
-        && (short_support_rows || short_glyph_rows)
-        && !eligible_glyphs.is_empty();
-    let (out_min_x, out_max_x) = if !short_support_rows && !eligible_glyphs.is_empty() {
-        let mut g_min = width;
-        let mut g_max = 0;
-        let source_glyphs = if !substantial_glyphs.is_empty() {
-            &substantial_glyphs
-        } else {
-            &eligible_glyphs
-        };
-        for component in source_glyphs {
-            g_min = g_min.min(component.left);
-            g_max = g_max.max(component.right);
-        }
-        (g_min, g_max)
-    } else {
-        (min_x, max_x)
-    };
-    FoldEndpointSupport {
-        kind: Some(if confident {
-            FoldSupportKind::Confident
-        } else if ambiguous {
-            FoldSupportKind::Ambiguous
-        } else {
-            FoldSupportKind::None
-        }),
-        min_x: out_min_x,
-        max_x: out_max_x,
-    }
-}
-
-/// Replays the pre-offset measurement as a stability reference. The wider
-/// detector may supersede it only when the newly claimed distance is large
-/// enough to establish an offset fold rather than a reference-sensitive edge.
-fn legacy_gutter_shadow_band(
-    gray: &GrayImage,
-    cutter_x: f64,
-    profiles: &GutterProfileWindow,
-) -> Option<(f64, f64)> {
-    let width = gray.width();
-    let cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
-    let center = clamp_cutter(width, cutter_x);
-    let lower = center.saturating_sub(cap).max(1);
-    let upper = (center + cap).min(width.saturating_sub(1));
-    if cap == 0 || gray.height() < 16 || lower >= center || upper <= center {
-        return None;
-    }
-    let shoulder_reference = |from: usize, to: usize| {
-        (from < to).then(|| {
-            let count = (to - from) as f64;
-            profiles
-                .slice(from..to)
-                .iter()
-                .fold(ColumnProfile::default(), |sums, profile| ColumnProfile {
-                    mean: sums.mean + profile.mean / count,
-                    bright: sums.bright + profile.bright / count,
-                    dark: sums.dark + profile.dark / count,
-                })
-        })
-    };
-    let left_reference = shoulder_reference(lower.saturating_sub(cap), lower)?;
-    let right_reference = shoulder_reference((upper + 1).min(width), (upper + cap + 1).min(width))?;
-    let reference = left_reference.mean.min(right_reference.mean);
-    let paper_limit =
-        left_reference.bright.min(right_reference.bright) - MIN_GUTTER_BAND_DEPRESSION;
-    let columns = profiles.slice(lower..upper + 1);
-    let shadowed = |offset: usize| {
-        let profile = columns[offset];
-        profile.bright <= paper_limit
-            && profile.mean - profile.dark <= GUTTER_BAND_MAX_COLUMN_CONTRAST
-    };
-    let center_offset = center - lower;
-    let valid_run = |left_offset: usize, right_offset: usize| {
-        let deepest = (left_offset..=right_offset)
-            .map(|offset| reference - columns[offset].mean)
-            .fold(f64::MIN, f64::max);
-        (deepest >= MIN_GUTTER_BAND_DEPRESSION).then_some((left_offset, right_offset, deepest))
-    };
-    let anchored_run = |direction: isize| {
-        let mut offset = center_offset as isize + direction;
-        let mut first_shadow: Option<usize> = None;
-        let mut last_shadow: Option<usize> = None;
-        let mut consecutive_shadow = 0usize;
-        let mut longest_shadow = 0usize;
-        while offset >= 0 && (offset as usize) < columns.len() {
-            let current = offset as usize;
-            if current.abs_diff(center_offset) > cap {
-                break;
-            }
-            let profile = columns[current];
-            if profile.mean - profile.dark > GUTTER_BAND_MAX_COLUMN_CONTRAST + 24.0 {
-                break;
-            }
-            if shadowed(current) {
-                first_shadow = Some(first_shadow.map_or(current, |first| first.min(current)));
-                last_shadow = Some(last_shadow.map_or(current, |last| last.max(current)));
-                consecutive_shadow += 1;
-                longest_shadow = longest_shadow.max(consecutive_shadow);
-            } else {
-                consecutive_shadow = 0;
-            }
-            offset += direction;
-        }
-        (longest_shadow >= 2).then(|| {
-            valid_run(
-                first_shadow.expect("a shadow run has a first column"),
-                last_shadow.expect("a shadow run has a last column"),
-            )
-        })?
-    };
-
-    let run = if shadowed(center_offset) {
-        let mut left_offset = center_offset;
-        while left_offset > 0 && shadowed(left_offset - 1) {
-            left_offset -= 1;
-        }
-        let mut right_offset = center_offset;
-        while right_offset + 1 < columns.len() && shadowed(right_offset + 1) {
-            right_offset += 1;
-        }
-        valid_run(left_offset, right_offset)
-    } else {
-        let left = anchored_run(-1);
-        let right = anchored_run(1);
-        match (left, right) {
-            (Some(left), Some(right)) => Some((left.0, right.1, left.2.max(right.2))),
-            (Some(left), None) => Some((left.0, center_offset, left.2)),
-            (None, Some(right)) => Some((center_offset, right.1, right.2)),
-            (None, None) => None,
-        }
-    }?;
-    let left_edge = lower + run.0;
-    let right_edge = (lower + run.1 + 1)
-        .min(center.saturating_add(cap))
-        .min(width);
-    (left_edge < right_edge).then_some((left_edge as f64, right_edge as f64))
 }
 
 /// The luminance at or above which `target` rows of the column sit.
@@ -4606,18 +3762,6 @@ fn brightest_quantile(histogram: &[u32; 256], target: u32) -> f64 {
         }
     }
     0.0
-}
-
-/// The luminance at or below which `target` rows of the column sit.
-fn darkest_quantile(histogram: &[u32; 256], target: u32) -> f64 {
-    let mut seen = 0u32;
-    for (value, count) in histogram.iter().enumerate() {
-        seen += count;
-        if seen >= target {
-            return value as f64;
-        }
-    }
-    255.0
 }
 
 fn clamp_cutter(width: usize, cutter_x: f64) -> usize {
@@ -4643,17 +3787,15 @@ pub(crate) fn observed_spread_at(
     x: f64,
     confidence: f64,
 ) -> SplitResult {
-    let mut diagnostics = SplitDiagnostics {
+    let diagnostics = SplitDiagnostics {
         decision_x: x,
         whitespace_x: x,
         ..SplitDiagnostics::default()
     };
-    diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
     split_at(
         width,
         height,
         x,
-        diagnostics.fold_band,
         LayoutClassification::TwoPageSpread,
         confidence.clamp(0.55, 0.96),
         diagnostics,
@@ -4664,9 +3806,8 @@ fn single(
     width: usize,
     height: usize,
     confidence: f64,
-    mut diagnostics: SplitDiagnostics,
+    diagnostics: SplitDiagnostics,
 ) -> SplitResult {
-    diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
     let reconciliation = ReconciliationMetadata {
         tier1_verdict: LayoutClassification::SingleUncutPage,
         reconciled: false,
@@ -4691,12 +3832,10 @@ fn split_at(
     width: usize,
     height: usize,
     x: f64,
-    fold_band: FoldBand,
     classification: LayoutClassification,
     confidence: f64,
-    mut diagnostics: SplitDiagnostics,
+    diagnostics: SplitDiagnostics,
 ) -> SplitResult {
-    diagnostics.fold_band = fold_band;
     let reconciliation = ReconciliationMetadata {
         tier1_verdict: classification,
         reconciled: false,
@@ -4706,7 +3845,7 @@ fn split_at(
         classification,
         confidence,
         cutter_x: Some(x),
-        pages: leaf_polygons(width, height, x, fold_band),
+        pages: leaf_polygons(width, height, x),
         split_seam: None,
         diagnostics,
         reconciliation,
@@ -4717,11 +3856,11 @@ fn split_at(
     }
 }
 
-fn leaf_polygons(width: usize, height: usize, x: f64, fold_band: FoldBand) -> Vec<Polygon> {
-    let (left_edge, right_edge) = fold_band.edges(x, width);
+fn leaf_polygons(width: usize, height: usize, x: f64) -> Vec<Polygon> {
+    let x = x.clamp(0.0, width as f64);
     vec![
-        page_polygon(0.0, left_edge, height),
-        page_polygon(right_edge, width as f64, height),
+        page_polygon(0.0, x, height),
+        page_polygon(x, width as f64, height),
     ]
 }
 

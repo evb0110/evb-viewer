@@ -24,7 +24,7 @@ export const SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS = 14_400;
 /** Native caps every reported landmark row count at this. */
 export const SCAN_CLEANUP_PRINT_LANDMARK_MAX_ROWS = 4096;
 
-const CUTTER_CERTIFICATIONS = ['kept', 'fold-collapsed', 'repaired'] as const satisfies readonly NonNullable<
+const CUTTER_CERTIFICATIONS = ['kept', 'repaired'] as const satisfies readonly NonNullable<
     IScanCleanupSourceCleanupGeometry['leafBoundaries']
 >['certification'][];
 /** Native's tolerance on certified leaf boundaries. */
