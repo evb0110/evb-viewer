@@ -839,10 +839,7 @@ export interface IDocumentsPickerCapability extends Pick<
     | 'createCombinedPdfWorkingCopyFromFiles'
 > {}
 
-export interface IDocumentsOpenCapability extends Pick<
-    IDocumentsFileCapability,
-    'openDocumentDirect' | 'openDocumentDirectBatch'
-> {
+export interface IDocumentsOpenCapability extends Pick<IDocumentsFileCapability, 'openDocumentDirect' | 'openDocumentDirectBatch'> {
     onOpenDocumentDirectBatchProgress: (callback: (progress: TOpenDocumentDirectBatchProgress) => void) => TMenuEventUnsubscribe;
 }
 
