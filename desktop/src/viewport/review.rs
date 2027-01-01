@@ -3524,36 +3524,32 @@ pub(super) mod tests {
                 .unwrap();
             viewer.commit_edits(edits, cx);
         });
-        let grey = |cx: &mut gpui::VisualTestContext| {
+        let clickable = |cx: &mut gpui::VisualTestContext| {
             Viewer::assert_save_label(cx, "status.saveChanges");
             cx.update(|window, cx| {
-                let label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("status.saveChanges")
-                    .to_owned();
-                crate::ui::a11y_nodes(window)
-                    .values()
-                    .any(|node| node["aria"]["label"] == label && node["disabled"] == true)
+                let strings = &cx.global::<Settings>().active.strings;
+                crate::ui::a11y_nodes(window).values().any(|node| {
+                    node["aria"]["label"] == strings.text("status.saveChanges")
+                        && node["aria"]["on_action"]
+                            .as_array()
+                            .is_some_and(|actions| actions.iter().any(|a| a == "Click"))
+                })
             })
         };
-        assert!(!grey(cx), "a changed PDF can be saved");
         let page = seeded_paragraphs_page(&["A word"]);
         let field = view.update(cx, |viewer, cx| {
             viewer.first_review_field_for_test(page, cx)
         });
+        assert!(clickable(cx), "a changed PDF can be saved");
         cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
         cx.simulate_input("x");
+        assert!(field.read_with(cx, |field, _| field.text().contains('x')));
         assert!(
-            grey(cx),
-            "Save is refused while the caret is in a correction"
+            !clickable(cx),
+            "Save is refused while a correction is typed"
         );
         cx.update(|window, cx| window.blur(cx));
-        assert!(
-            !grey(cx),
-            "Save is back once the caret leaves the correction"
-        );
+        assert!(clickable(cx), "Save is back once the caret leaves it");
         let _ = std::fs::remove_dir_all(root);
     }
 
