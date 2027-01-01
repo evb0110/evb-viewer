@@ -3320,9 +3320,7 @@ fn unrelated_same_folder_file_and_mismatched_source_content_are_refused() {
 /// and Save, and when the visible copy is already present alongside a new hidden file of the same name.
 #[test]
 fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidden_name() {
-    use crate::store::directory::{
-        Change, Init, Mutation, MutationResult, Name, SaveOptions, SaveResult,
-    };
+    use crate::store::directory::{Change, Mutation, MutationResult, SaveOptions, SaveResult};
     use crate::store::kept_notices::{self, KeptCause};
     use crate::store::{publication, witness};
     use std::time::{Duration, SystemTime};
@@ -4184,7 +4182,7 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
 /// when either the hidden source or the visible copy is missing) settles as before.
 #[test]
 fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles() {
-    use crate::store::directory::{Change, Init, Mutation, Name};
+    use crate::store::directory::{Change, Mutation};
     use crate::store::kept_notices::{self, KeptCause};
     use crate::store::manifest::PendingPublish;
     use crate::store::publication;

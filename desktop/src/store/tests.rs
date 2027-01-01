@@ -303,7 +303,7 @@ fn publication_flush_of_cleanup_or_on_an_unsupported_folder_does_not_fail_save()
 #[test]
 fn publication_flush_failure_allows_save_as_elsewhere() {
     let fixture = Fixture::new("another-drive");
-    let (book, mut doc) = fixture.edited_book();
+    let (_, mut doc) = fixture.edited_book();
     hooks::on("parent-dir-sync", || {
         Err(io::Error::from_raw_os_error(libc::EIO))
     });
@@ -379,7 +379,7 @@ fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
 #[test]
 fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
     let fixture = Fixture::new("manifest-lost");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     // The first edit also takes in the original, a commit of its own.
     append(&mut doc, EDIT_B);
     let expected = doc.state().current.map(|current| current.id);
@@ -492,7 +492,7 @@ fn an_edit_saves_exactly_once_and_reopens_clean() {
 #[test]
 fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let fixture = Fixture::new("undo");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let first = append(&mut doc, EDIT_A);
     doc.retain(&[1]).unwrap();
     let second = append(&mut doc, EDIT_B);
@@ -525,7 +525,7 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
 #[test]
 fn drafts_belong_to_their_revision() {
     let fixture = Fixture::new("drafts");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let drafts = json!({"annotations": [{"id": "a1", "page": 1}]});
     assert_eq!(
         doc.set_drafts(None, Some(drafts.clone()), DraftGuard::default())
@@ -2590,7 +2590,7 @@ fn save_fails(doc: &mut DocumentDirectory) -> bool {
 #[test]
 fn a_revision_file_stays_while_a_reader_leases_it() {
     let fixture = Fixture::new("lease");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     doc.mutate(None, rewrite_mutation(Source::Bytes(EXTERNAL)))
         .unwrap();
     let lease = doc.lease_current().unwrap();
@@ -3643,7 +3643,7 @@ fn the_copy_of_a_locked_file_can_be_removed() {
 #[test]
 fn cr2_drafts_roundtrip_sixty_four_levels() {
     let fixture = Fixture::new("cr2-depth-drafts");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let mut items = Vec::new();
     for level in (0..64).rev() {
         items = vec![json!({"title":format!("Level {level}"),"pageIndex":0,"items":items})];
@@ -6545,7 +6545,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     use std::io::Write;
 
     let fixture = Fixture::new("revision-exclusive");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let first = append(&mut doc, EDIT_A);
     let expected = Some(first.id);
     let next = doc.snapshot().next;
@@ -6586,7 +6586,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
 #[test]
 fn adopt_copy_keeps_an_existing_revision_and_source_on_collision() {
     let fixture = Fixture::new("adopt-copy-exclusive");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
 
     // Existing regular file at r1.pdf survives a failed Source::Move.
@@ -6610,7 +6610,7 @@ fn adopt_copy_keeps_an_existing_revision_and_source_on_collision() {
 #[test]
 fn move_into_store_keeps_the_source_copy_when_flush_fails() {
     let fixture = Fixture::new("move-into-store-flush");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
     let copy = doc.copy_path();
     fs::write(&copy, ORIGINAL).unwrap();
@@ -6626,7 +6626,7 @@ fn move_into_store_keeps_the_source_copy_when_flush_fails() {
 #[test]
 fn move_into_store_cleans_target_when_reopen_fails() {
     let fixture = Fixture::new("move-into-store-reopen");
-    let (book, mut doc) = fixture.book();
+    let (_, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
     let copy = doc.copy_path();
     fs::write(&copy, ORIGINAL).unwrap();
