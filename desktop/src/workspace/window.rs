@@ -463,6 +463,7 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
+    retry_work: Option<String>,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
     exports: Vec<crate::output::ExportReceipt>,
@@ -746,6 +747,8 @@ fn window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(target_os = "macos")]
+            focus: !_restoring || !gpui_platform_macos::restore_in_background(),
             #[cfg(windows)]
             focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
@@ -975,6 +978,7 @@ impl WorkspaceWindow {
                     workspace.focus_active(window, cx);
                 }
                 workspace.record_placement(window, cx);
+                crate::shell::settings::Settings::follow_text_size(cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
@@ -1138,7 +1142,13 @@ impl WorkspaceWindow {
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(notice) = &seed.notice {
-                workspace.add_persistent_notices(vec![notice.clone()], cx);
+                let retry = seed
+                    .tab
+                    .lost_work
+                    .as_ref()
+                    .filter(|_| has_document)
+                    .map(|w| w.directory.clone());
+                workspace.push_notices([(notice.clone(), None)], true, retry, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -1251,7 +1261,7 @@ impl WorkspaceWindow {
             && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
             self.opening
                 .push_back(Opening::new(id, Some(source), closed, cx));
             self.schedule_checkpoint(cx);
@@ -1531,7 +1541,7 @@ impl WorkspaceWindow {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
         if !self.tabs.get(tab).is_some_and(asks) {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
@@ -1944,7 +1954,9 @@ impl WorkspaceWindow {
         };
         let m = stroke.modifiers;
         let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
-        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+        // Coming back with Alt+Tab ends in a lone "alt" too, before the window counts as active.
+        let tapped_alt = stroke.key == "alt" && window.is_window_active();
+        if plain && (stroke.key == "f10" || tapped_alt) {
             viewer.update(cx, |viewer, cx| {
                 viewer.toggle_app_menu_from(anchor, window, cx);
             });
@@ -2278,7 +2290,8 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), false, cx);
+        let plain = notices.into_iter().map(|text| (text, None));
+        self.push_notices(plain, false, None, cx);
     }
 
     pub(super) fn add_error_notice(
@@ -2345,18 +2358,20 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), true, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), true, None, cx);
     }
 
     pub(super) fn push_notices(
         &mut self,
         notices: impl IntoIterator<Item = (String, Option<crate::output::ExportReceipt>)>,
         persistent: bool,
+        retry_work: Option<String>,
         cx: &mut Context<Self>,
     ) {
         for (text, export) in notices {
             if !self.notices.iter().any(|shown| {
                 shown.text == text
+                    && (retry_work.is_none() || shown.retry_work == retry_work)
                     && match &export {
                         Some(receipt) => shown.exports.iter().any(|r| r.same_receipts(receipt)),
                         None => shown.exports.is_empty(),
@@ -2368,6 +2383,7 @@ impl WorkspaceWindow {
                     id,
                     text,
                     persistent,
+                    retry_work: retry_work.clone(),
                     exports: export.into_iter().collect(),
                     ..Default::default()
                 };
@@ -2562,6 +2578,21 @@ impl WorkspaceWindow {
                 cx.notify();
             });
         });
+        if let Some(directory) = notice.retry_work.clone() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let label = strings.text("common.retry").to_owned();
+            item = item.action(ui::ToastAction::new("retry-work", label, move |_, cx| {
+                let directory = directory.clone();
+                cx.defer(move |cx| {
+                    if let Some((_, viewer)) = session::tabs_waiting_for(&directory, cx)
+                        .into_iter()
+                        .find(|(_, v)| v.read(cx).retry_file(cx).is_some())
+                    {
+                        session::ask_drive_again(&viewer, cx);
+                    }
+                });
+            }));
+        }
         if let Some(folder) = &notice.unproved {
             let strings = &cx.global::<Settings>().active.strings;
             let show = strings.text("status.showInFolder").to_owned();
@@ -3064,7 +3095,16 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn recovered_notice(&mut self, directory: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .notices
+            .iter()
+            .position(|n| n.retry_work.as_deref() == Some(directory))
+        {
+            self.dismiss_notice(index, cx);
+        }
+    }
+
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
             self.toasts.update(cx, |host, cx| {
@@ -3347,7 +3387,7 @@ impl WorkspaceWindow {
             .iter()
             .any(|o| o.pending.strong_count() > 0 && shows(&o.id))
         {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         } else {
             return false;
         }
@@ -5232,7 +5272,12 @@ impl WorkspaceWindow {
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
         let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut message = strings.text("tabs.transferErrors.rolledBack").to_owned();
+            if let Some((key, _)) = viewer.read(cx).view_jobs().next() {
+                message = format!("{} · {message}", strings.text(key));
+            }
+            self.add_notices(vec![message], cx);
             return;
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
@@ -5241,7 +5286,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
-        session::call_off_close(window, cx);
+        session::call_off_close(Some(window), cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
@@ -5668,6 +5713,11 @@ impl WorkspaceWindow {
                     continue;
                 };
                 let mut state = viewer.read(cx).checkpoint_tab(tab, &pane.id, cx);
+                if session::restarting_for_update(cx) {
+                    let owner =
+                        crate::assistant::chat::DocumentTab::of(tab.clone(), viewer.read(cx), cx);
+                    state.chats = crate::assistant::runtime::kept_chats(&owner, cx).or(state.chats);
+                }
                 if let Some(shared) = viewer.read(cx).owner() {
                     let shared = shared.read(cx);
                     if let Some(directory) = shared.directory() {
@@ -5755,9 +5805,13 @@ impl WorkspaceWindow {
         }
         self.last_written = Some(bytes);
         if session::logging(cx) {
+            key.workspace.captured_at = stored.workspace.captured_at;
+            for tab in &mut key.workspace.tabs {
+                tab.chats = None;
+            }
             session::log(
                 json!({"event": "checkpoint", "window": self.id, "tag": tag,
-                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}),
+                "checkpoint": serde_json::from_slice::<serde_json::Value>(&key.encode()).unwrap_or_default()}),
                 cx,
             );
         }

@@ -19,7 +19,15 @@ impl PilotEdit {
         output: &crate::jobs::Output,
         id: String,
     ) -> Result<PilotEdit, Error> {
-        let store = self.document.store()?;
+        Self::adopt_result(self.document.store()?, name, output, id)
+    }
+
+    pub fn adopt_result(
+        store: &crate::store::Store,
+        name: PathBuf,
+        output: &crate::jobs::Output,
+        id: String,
+    ) -> Result<PilotEdit, Error> {
         let Some(dir) = output.result_dir() else {
             return Self::generated_as(store, name, &output.path, None);
         };

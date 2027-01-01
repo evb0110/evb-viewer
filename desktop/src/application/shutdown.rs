@@ -810,6 +810,17 @@ pub fn relaunch(cx: &mut App) {
     }
 }
 
+/// Before installation a startup request can still go straight on the queue.
+/// Log-off is known only on the main thread, where the final answer is made.
+pub(super) fn leaving() -> Option<bool> {
+    if LOG_OFF.get() {
+        return Some(true);
+    }
+    OWNER
+        .get()
+        .map(|owner| owner.coordinator.exiting() || system_exiting())
+}
+
 /// A cancellable Windows query has not committed to exit.
 pub(super) fn system_exiting() -> bool {
     OWNER

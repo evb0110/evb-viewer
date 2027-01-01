@@ -1583,12 +1583,14 @@ mod draft_receipts {
         });
         cx.run_until_parked();
         assert_eq!(flush.try_recv().unwrap(), Some(false));
+        assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
         let mut complete = shared.update(cx, |doc, cx| {
             doc.set_picture(&lease, None, cx);
             doc.flush_drafts(cx)
         });
         cx.run_until_parked();
         assert_eq!(complete.try_recv().unwrap(), Some(true));
+        assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_none()));
     }
 
     #[gpui::test]
@@ -2392,6 +2394,7 @@ mod extraction_limit {
         let written = Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             path: "pages.pdf".into(),
             content: "content-v2:9:".into(),
         };

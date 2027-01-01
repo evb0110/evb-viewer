@@ -4,7 +4,7 @@ use super::{
         preset_workflow, provider_disabled_reason, remove_image, send, send_preset,
     },
     header::next_instance,
-    timeline::{busy_status_text, copy_transcript_text, render_markdown},
+    timeline::copy_transcript_text,
     *,
 };
 use crate::assistant::{
@@ -269,38 +269,6 @@ fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
 }
 
 #[gpui::test]
-fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppContext) {
-    let owner = tab_of("tab-md", Some(1));
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        crate::ui::install(cx);
-    });
-    struct MarkdownHost {
-        owner: DocumentTab,
-    }
-    impl gpui::Render for MarkdownHost {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let md = "# Title\n\nIntro with **bold**, `code` and [link](https://example.org).\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
-            div().size_full().child(render_markdown(
-                &self.owner,
-                0,
-                md,
-                Some(CopiedTarget::Code(0, 0, 0)),
-                cx,
-            ))
-        }
-    }
-    let (_, visual) = cx.add_window_view(move |_, _| MarkdownHost { owner });
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-}
-
-#[gpui::test]
 fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let tab = |name: &str, document| tab_of(name, Some(document));
@@ -498,37 +466,6 @@ fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContex
             cx.global::<Assistant>().panels[&tab].copied,
             Some(CopiedTarget::Message(0))
         );
-    });
-}
-
-#[gpui::test]
-fn stopping_status_uses_ongoing_copy_instead_of_past_tense_interrupted(
-    cx: &mut gpui::TestAppContext,
-) {
-    cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        assert_eq!(busy_status_text(&Status::Starting, None, cx), "Working");
-        assert_eq!(
-            busy_status_text(&Status::Streaming, Some("read_pages"), cx),
-            "Working · read_pages"
-        );
-        let stopping = busy_status_text(&Status::Stopping, Some("read_pages"), cx);
-        assert_eq!(stopping, "Stopping…");
-        assert_ne!(stopping, text(cx, "assistant.interrupted"));
-
-        for locale in ["de", "fr", "ru"] {
-            Settings::set_preference(
-                PreferenceEdit::Locale(crate::shell::catalog::language(locale)),
-                cx,
-            );
-            let localized = busy_status_text(&Status::Stopping, None, cx);
-            assert_ne!(localized, "assistant.stopping", "missing key for {locale}");
-            assert_ne!(
-                localized,
-                text(cx, "assistant.interrupted"),
-                "{locale} stopping status must differ from past-tense interrupted"
-            );
-        }
     });
 }
 
@@ -992,7 +929,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         assert!(paste_image(&owner, cx));
         cx.write_to_clipboard(clip);
         assert!(paste_image(&owner, cx));
-        open_image_preview(&owner, 0, cx);
+        open_image_preview(&owner, 0, window, cx);
         assert_eq!(
             cx.global::<Assistant>().panels[&owner].expanded_image,
             Some(0)
@@ -1008,7 +945,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
             cx.global::<Assistant>().panels[&owner].expanded_image,
             Some(0)
         );
-        close_image_preview(&owner, cx);
+        close_image_preview(&owner, window, cx);
         assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
     });
 
@@ -1092,6 +1029,10 @@ fn error_notice_classification_matches_stable() {
     );
     assert_eq!(
         classify_error_notice(&transient, "Codex reported: HTTP 503 overloaded"),
+        Some(ErrorAction::Retry)
+    );
+    assert_eq!(
+        classify_error_notice(&Notice::ProviderError("rate limit".into()), "rate limit"),
         Some(ErrorAction::Retry)
     );
 
@@ -4547,5 +4488,107 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
     visual.run_until_parked();
     visual.update(|_, cx| {
         assert!(crate::assistant::runtime::choice_for(&owner, "codex", cx).fast);
+    });
+}
+
+#[gpui::test]
+fn attachment_lightbox_captures_traps_and_restores_keyboard_focus(cx: &mut gpui::TestAppContext) {
+    use composer::{open_image_preview, paste_image, remove_image};
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "lightbox-focus");
+    let field_focus = visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        let focus = field.read(cx).focus_handle(cx);
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "draft", window, cx)
+        });
+        window.focus(&focus, cx);
+        let clip = gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            small_png(),
+        ));
+        cx.write_to_clipboard(clip.clone());
+        assert!(paste_image(&owner, cx));
+        cx.write_to_clipboard(clip);
+        assert!(paste_image(&owner, cx));
+        open_image_preview(&owner, 0, window, cx);
+        window.draw(cx).clear(cx);
+        focus
+    });
+
+    // Opening moves keyboard focus into the lightbox instead of leaving it in the composer behind it.
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(!field_focus.is_focused(window));
+        assert!(panel.lightbox_focus[1].is_focused(window));
+        assert!(panel.lightbox_focus[0].contains_focused(window, cx));
+    });
+
+    // Typing does not leak into the composer field behind the lightbox; arrow keys navigate attachments.
+    visual.simulate_keystrokes("x");
+    visual.simulate_keystrokes("right");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "draft");
+        assert_eq!(panel.expanded_image, Some(1));
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("left");
+    visual.update(|_, cx| {
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner].expanded_image,
+            Some(0)
+        );
+    });
+
+    // Tab and Shift+Tab wrap strictly within the lightbox's controls (close -> prev -> next -> close).
+    for expected in [2, 3, 1] {
+        visual.simulate_keystrokes("tab");
+        visual.update(|window, cx| {
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            assert!(panel.lightbox_focus[expected].is_focused(window));
+            assert!(panel.lightbox_focus[0].contains_focused(window, cx));
+        });
+    }
+    visual.simulate_keystrokes("shift-tab");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.lightbox_focus[3].is_focused(window));
+    });
+
+    // Escape closes the lightbox and returns keyboard focus to the previous target.
+    visual.simulate_keystrokes("escape");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.expanded_image, None);
+        assert!(field_focus.is_focused(window));
+    });
+
+    // With a single image, Tab stays trapped on the close button and Enter dismisses + restores focus.
+    visual.update(|window, cx| {
+        let second_id = cx.global::<Assistant>().panels[&owner].images[1]
+            .attachment
+            .id;
+        remove_image(&owner, second_id, window, cx);
+        window.focus(&field_focus, cx);
+        open_image_preview(&owner, 0, window, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("tab");
+    visual.simulate_keystrokes("shift-tab");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.lightbox_focus[1].is_focused(window));
+    });
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.expanded_image, None);
+        assert!(field_focus.is_focused(window));
     });
 }

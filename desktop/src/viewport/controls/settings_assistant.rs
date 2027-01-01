@@ -14,7 +14,7 @@ use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::ui::{
     Access, Button, ButtonLook, Press, RadioCard, RadioCardGroup, RadioCardVariant, RadioIndicator,
-    radio::GroupFocus,
+    StateColors, radio::GroupFocus,
 };
 use crate::{
     assistant::{
@@ -1452,36 +1452,28 @@ fn render_status_section(
     let color = instance.accent_color.as_deref();
     let accent_label = strings.text("assistant.accentColor").to_owned();
     let popover = read.accent_popover.clone();
-    let trigger = div()
-        .id("settings-provider-accent")
-        .debug_selector(|| "settings-provider-accent".into())
-        .role(Role::Button)
-        .aria_label(accent_label.clone())
-        .aria_expanded(popover.read(cx).is_open())
-        .keyboard_control(theme)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
+    let button = match color.and_then(provider_icon::accent_colors) {
+        Some((fill, _)) => {
+            IconButton::custom("settings-provider-accent", accent_label.clone(), div())
+                .bg(fill)
+                .states(StateColors::solid(fill))
+        }
+        None => IconButton::new("settings-provider-accent", "ph:plus", accent_label.clone())
+            .icon_size(px(tokens::ICON_SIZE_SM * scale))
+            .icon_color(theme.muted)
+            .hover_fg(theme.muted)
+            .states(theme.raised),
+    };
+    let trigger = button
         .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .rounded(px(tokens::RADIUS_MD))
-        .border_1()
+        .radius(px(tokens::RADIUS_MD))
         .border_color(theme.border)
-        .map(|d| match color.and_then(provider_icon::accent_colors) {
-            Some((fill, _)) => d.bg(fill),
-            None => d.control_states(theme.raised, false).child(
-                svg()
-                    .path("ph:plus")
-                    .size(px(tokens::ICON_SIZE_SM * scale))
-                    .text_color(theme.muted),
-            ),
-        })
-        .when(layout.editable, |d| {
+        .expanded(popover.read(cx).is_open())
+        .when(layout.editable, |button| {
             let popover = popover.clone();
-            d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| {
-                    popover.update(cx, |popover, cx| popover.toggle(window, cx));
-                })
+            button.on_click(move |_, window, cx| {
+                popover.update(cx, |popover, cx| popover.toggle(window, cx));
+            })
         });
     let pick_state = state.clone();
     let colors = swatches(
@@ -3704,10 +3696,10 @@ mod tests {
         assert_eq!(rig.record("claude")["enabled"], true);
         click("settings-provider-row-codex", cx);
 
-        click("settings-provider-accent", cx);
+        click("icon-button:settings-provider-accent", cx);
         click("settings-accent-swatch-5", cx);
         assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
-        click("settings-provider-accent", cx);
+        click("icon-button:settings-provider-accent", cx);
         click("settings-provider-accent-clear", cx);
         assert!(rig.record("codex")["accentColor"].is_null());
     }

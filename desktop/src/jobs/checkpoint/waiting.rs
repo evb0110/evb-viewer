@@ -85,6 +85,9 @@ impl Slot {
     pub(crate) fn waiting(dir: &Path) -> bool {
         dir.join(WAITING).try_exists().unwrap_or(true)
             || (dir.join(PREPARED).try_exists().unwrap_or(true)
+                // Combine writes straight to output. Only a successful engine exit
+                // promotes its receipt. A cut conversion can still contain pages.
+                && !identity(dir).is_ok_and(|r| r["kind"] == "combine")
                 && !matches!(find_payload(dir), Ok(None)))
     }
 
@@ -243,7 +246,9 @@ impl Output {
                     return Ok(None);
                 }
                 if exists? {
-                    if receipt["kind"] == "scan-convert" && unfinished(&doc)? {
+                    if matches!(receipt["kind"].as_str(), Some("scan-convert" | "combine"))
+                        && unfinished(&doc)?
+                    {
                         receipt["verify"] = true.into();
                         return with_file(&entry, receipt).map(Some);
                     }
@@ -305,7 +310,7 @@ pub fn consume(dir: &Path, store: &Store, id: &str) -> io::Result<()> {
     })
 }
 
-fn retire(dir: &Path) -> io::Result<()> {
+pub(crate) fn retire(dir: &Path) -> io::Result<()> {
     for file in [RECORD_FILE, PREPARED, WAITING] {
         fsio::remove_on_drive(&dir.join(file))?;
         fsio::sync_dir(dir)?;

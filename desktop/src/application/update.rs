@@ -3130,7 +3130,7 @@ mod tests {
                 "updates.waitsForWork",
                 "updates.waitsForDialog",
                 "updates.waitsForDraft",
-                "updates.waitsForChat",
+                "updates.waitsForFullscreen",
                 "updates.waitsForCombine",
                 "updates.waitsForPause",
                 "updates.restartHeldDescription",

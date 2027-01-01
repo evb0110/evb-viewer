@@ -2,8 +2,8 @@ name: Dependency Audit
 
 # Advisory publication time is not a property of any commit, so neither the
 # JavaScript nor the Rust advisory audit sits on the merge-blocking or release
-# path. Both run daily and on demand, and report through one open issue
-# labelled dependency-audit.
+# path. Both run daily and on demand, report through one open issue labelled
+# dependency-audit, and close it when both audits pass again.
 
 concurrency:
   group: dependency-audit-${{ github.workflow }}
@@ -84,19 +84,7 @@ jobs:
           if [ "$FULL_OUTCOME" = 'success' ] && [ "$RUST_OUTCOME" = 'success' ]; then
             echo "Both audits are clean for $AUDITED_SHA."
             if [ -n "$issue_number" ]; then
-              # Every comment is mailed under the issue title, which says
-              # advisories were found. Report the recovery once, not daily.
-              clean_prefix='Both dependency audits passed'
-              last_report="$(gh issue view "$issue_number" --json comments \
-                --jq '[.comments[] | select(.author.login == "github-actions")] | last | .body // ""')"
-              case "$last_report" in
-                "$clean_prefix"*)
-                  echo "Issue #$issue_number already records a clean audit."
-                  ;;
-                *)
-                  gh issue comment "$issue_number" --body "$(printf '%s for %s.\n\nRun: %s' "$clean_prefix" "$AUDITED_SHA" "$RUN_URL")"
-                  ;;
-              esac
+              gh issue close "$issue_number" --comment "$(printf 'Both dependency audits passed for %s.\n\nRun: %s' "$AUDITED_SHA" "$RUN_URL")"
             fi
             exit 0
           fi
@@ -119,7 +107,7 @@ jobs:
             "and note in the commit when a fix version is younger than the seven-day \`minimumReleaseAge\` hold in \`pnpm-workspace.yaml\`." \
             "Advisories without a patched release are listed in the run log and do not fail the audit until a patched release appears." \
             "" \
-            "This issue is maintained by \`dependency-audit.yml\`. The first clean run after a failing one comments here instead of closing it.")"
+            "This issue is maintained by \`dependency-audit.yml\`. The first clean run closes it.")"
 
           if [ -n "$issue_number" ]; then
             gh issue comment "$issue_number" --body "$body"

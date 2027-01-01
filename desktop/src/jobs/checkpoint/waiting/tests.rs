@@ -199,3 +199,17 @@ fn a_refresh_only_offers_the_scan_after_its_owner_gives_it_up() {
     act::<()>(&store, &dir, entry.unwrap(), true, |_| panic!()).unwrap();
     assert!(Output::recover(root, &store).is_empty());
 }
+
+#[test]
+fn a_cut_combine_is_never_offered_as_a_whole_pdf() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let slots = DirCheckpoints::new(&root.path().join(RESULTS));
+    let dir = slots.root.join("d".repeat(64));
+    fs::create_dir_all(dir.join("result")).unwrap();
+    let action = br#"{"kind":"combine","id":"finished-cut"}"#;
+    fs::write(dir.join(PREPARED), action).unwrap();
+    let page = crate::whiteboard::build_blank_pdf(1);
+    fs::write(dir.join("result/output"), page).unwrap();
+    assert!(Output::recover(root.path(), &store).is_empty());
+}

@@ -16,6 +16,7 @@ import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunn
 import { reviewEmbeddedAssets } from './notices.mjs';
 import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { preinst } from './deb/preinst.mjs';
+import { prerm } from './deb/prerm.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { assembleMacParts, macPartDigest } from './mac-release-parts.mjs';
@@ -1281,16 +1282,21 @@ test('setup reads every result of a Windows call', () => {
     }
 });
 
-test('Next uses the Stable Finder layout with its own artwork at both display scales', async () => {
-    const artwork = fileURLToPath(new URL('../assets/next/', import.meta.url));
-    const dmg = macDmgOptions(shipping, artwork);
-    assert.deepEqual(dmg.contents, shipping.dmg.contents);
-    assert.equal(dmg.iconSize, shipping.dmg.iconSize);
-    assert.equal(dmg.writeUpdateInfo, false);
-    assert.equal(dmg.background, path.join(artwork, 'dmg-background.png'));
-    for (const scale of [1, 2]) {
-        const image = await loadImage(scale === 1 ? dmg.background : dmg.background.replace(/\.png$/u, '@2x.png'));
-        assert.deepEqual([image.width, image.height], [600 * scale, 450 * scale]);
+test('Stable and Next DMG layouts keep a 600x450 window over full-bleed artwork at both display scales', async () => {
+    for (const artwork of [
+        fileURLToPath(new URL('../../resources/', import.meta.url)),
+        fileURLToPath(new URL('../assets/next/', import.meta.url)),
+    ]) {
+        const dmg = macDmgOptions(shipping, artwork);
+        assert.deepEqual(dmg.contents, shipping.dmg.contents);
+        assert.equal(dmg.iconSize, shipping.dmg.iconSize);
+        assert.deepEqual(dmg.window, { width: 600, height: 450 });
+        assert.equal(dmg.writeUpdateInfo, false);
+        assert.equal(dmg.background, path.join(artwork, 'dmg-background.png'));
+        for (const scale of [1, 2]) {
+            const image = await loadImage(scale === 1 ? dmg.background : dmg.background.replace(/\.png$/u, '@2x.png'));
+            assert.deepEqual([image.width, image.height], [1800 * scale, 1200 * scale]);
+        }
     }
 });
 
@@ -1580,6 +1586,26 @@ test(
         assert.deepEqual(run('upgrade', '0.1.638'), [0, ''], 'native over native');
     },
 );
+
+test('the deb removes its alternative in prerm before files vanish, and not in postrm', { skip: process.platform === 'win32' }, (t) => {
+    const dir = scratch(t);
+    const bin = path.join(dir, 'bin');
+    const log = path.join(dir, 'calls.log');
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, 'update-alternatives'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+    const plan = packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'x64', version: '0.1.638', env: {} });
+    const script = prerm(plan);
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` };
+    for (const phase of ['upgrade', 'remove', 'deconfigure']) {
+        const { status, stderr } = spawnSync('/bin/sh', ['-c', script, 'prerm', phase], { encoding: 'utf8', env });
+        assert.equal(status, 0, stderr);
+    }
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+        '--remove evb-viewer /opt/EVB Viewer/evb-viewer',
+        '--remove evb-viewer /opt/EVB Viewer/evb-viewer',
+    ]);
+    assert.doesNotMatch(readFileSync(new URL('./deb/postrm.tpl', import.meta.url), 'utf8'), /update-alternatives/u);
+});
 
 test('each native Nightly feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
