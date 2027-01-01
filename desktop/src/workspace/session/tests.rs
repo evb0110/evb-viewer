@@ -71,9 +71,7 @@ fn session_in(root: &std::path::Path, store: Option<Store>, cx: &mut App) -> Opt
 /// The app started with that session.
 fn start_in(root: &std::path::Path, store: Store, cx: &mut gpui::TestAppContext) {
     let options = cx.update(|cx| session_in(root, Some(store), cx));
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 }
 
 /// The revision of `path` and an edit plan for it with nothing in it.
@@ -189,8 +187,7 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut visual) = first_window(cx);
     visual.simulate_resize(gpui::size(gpui::px(480.), gpui::px(320.)));
     handle
         .update(&mut visual, |workspace, window, cx| {
@@ -309,8 +306,7 @@ fn assistant_with_attachment(
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut visual) = first_window(cx);
     handle
         .update(&mut visual, |workspace, window, cx| {
             let tab = workspace.agent_tabs().0.unwrap().clone();
@@ -550,10 +546,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     let (sender, writes) = mpsc::channel();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -588,10 +581,7 @@ fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppCon
     let (sender, writes) = mpsc::channel();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         for _ in 0..2 {
             window::open(options.clone(), vec![Seed::blank()], None, cx);
         }
@@ -605,10 +595,7 @@ fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppCon
     let (sender, _writes) = mpsc::channel();
     let options = restarted.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         options
     });
     let mut opened = false;
@@ -646,10 +633,7 @@ fn start_without_its_file(
     let (sender, writes) = mpsc::channel();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let readers = &cx.global::<Session>().readers;
         let opened = readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
@@ -826,9 +810,7 @@ fn settings_load_failure_toast_has_a_title_and_says_what_to_do(cx: &mut gpui::Te
         cx.set_global(Settings::load(Some(profile.path())));
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 
     cx.read(|cx| {
         let handle = workspaces(cx)[0];
@@ -1065,9 +1047,7 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
 #[gpui::test]
 fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui::TestAppContext) {
     let options = cx.update(test_session);
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
     submit_oversized_batch(cx);
 }
@@ -1645,11 +1625,7 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
         })
         .unwrap();
 
-    let save_as = if cfg!(target_os = "macos") {
-        "cmd-shift-s"
-    } else {
-        "ctrl-shift-s"
-    };
+    let save_as = platform_key("cmd-shift-s", "ctrl-shift-s");
     cx.simulate_keystrokes(handle.window(), save_as);
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
@@ -1755,6 +1731,76 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
         save(cx).contains("This log may contain document names, file paths and account names.")
     );
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn start_session(options: Options, cx: &gpui::TestAppContext) {
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+}
+
+fn install_writer(sender: mpsc::Sender<Job>, checkpoints: &Checkpoints, cx: &mut App) {
+    cx.global_mut::<Session>().writer = Some(Writer {
+        sender,
+        ledger: Ledger::new(checkpoints.clone()),
+    });
+}
+
+fn drain_writes(
+    rounds: usize,
+    writes: &mpsc::Receiver<Job>,
+    checkpoints: &Checkpoints,
+    cx: &mut gpui::TestAppContext,
+) {
+    for _ in 0..rounds {
+        cx.run_until_parked();
+        write_queued(writes, checkpoints);
+    }
+}
+
+fn fail_writes(writes: &mpsc::Receiver<Job>, cx: &mut gpui::TestAppContext) {
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write { written, .. } => {
+                    if let Some(done) = written {
+                        let _ = done.send(false);
+                    }
+                }
+                Job::Remove { .. } => {}
+                Job::Barrier(done) => {
+                    let _ = done.send(false);
+                }
+            }
+        }
+    }
+}
+
+fn open_shared(
+    options: Options,
+    opened: crate::viewport::Opened,
+    shared: gpui::Entity<SharedDocument>,
+    cx: &mut App,
+) -> gpui::Entity<SharedDocument> {
+    let seed = shared_seed(opened, shared.clone());
+    window::open(options, vec![seed], None, cx);
+    shared
+}
+
+fn platform_key(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+fn refresh_and_draw(view: &mut gpui::VisualTestContext) {
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
 }
 
 /// Plays the checkpoint writer on the test thread: the test scheduler admits no other thread.
@@ -1960,10 +2006,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     cx.update(|cx| {
         let options = test_session(cx);
         cx.set_global(Settings::load(Some(&root)));
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let (revision, edits) = no_edits(&path, Some(store.clone()));
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
@@ -1997,10 +2040,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         cx.spawn(async move |_| result.set(Some(preserved.await)))
             .detach();
     });
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(
         result.get(),
         Some(true),
@@ -2050,9 +2090,7 @@ fn startup_reports_a_previous_panic_once_even_without_a_checkpoint(cx: &mut gpui
         cx.global_mut::<Session>().profile = Some(profile.clone());
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     cx.read(|cx| {
         let expected = cx
             .global::<Settings>()
@@ -2121,9 +2159,7 @@ fn work_the_start_could_not_keep_from_electron_is_kept_during_the_session(
     hooks::on("left-out-mark", || {
         Err(std::io::ErrorKind::StorageFull.into())
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     let warning = cx.read(|cx| {
         let strings = &cx.global::<Settings>().active.strings;
         left_out::unproved_notice(strings, &work)
@@ -2188,9 +2224,7 @@ fn an_unreadable_recovery_copy_is_named_at_start_and_verified_later(cx: &mut gpu
         cx.global_mut::<Session>().store = Some(Store::open(&store_dir).unwrap());
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 
     let (unchecked_kept, checked_kept, unchecked_open, checked_open) = cx.read(|cx| {
         let strings = &cx.global::<Settings>().active.strings;
@@ -2470,9 +2504,7 @@ fn told_at_start(cx: &gpui::TestAppContext, profile: &Path, store: &Store) -> Ve
         );
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, &cx);
     let told = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     cx.quit();
     told
@@ -3021,10 +3053,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
     let (sender, writes) = mpsc::channel();
     let (handle, tabs) = three_tabs(&root, cx);
     cx.update(|cx| {
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
     });
     // New Tab, Close Tab, Close Others, Close Tabs to the Right.
     handle
@@ -3114,11 +3143,7 @@ fn clean_pdf_save_as_opens_new_path_prompt(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let save_as = if cfg!(target_os = "macos") {
-        "cmd-shift-s"
-    } else {
-        "ctrl-shift-s"
-    };
+    let save_as = platform_key("cmd-shift-s", "ctrl-shift-s");
     cx.simulate_keystrokes(handle.window(), save_as);
     assert!(
         cx.did_prompt_for_new_path(),
@@ -3142,19 +3167,13 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
         add_note(&mut edits, PAGE, [30., 150.], "Saved doc note");
         assert!(edits.can_undo(), "document has one undoable edit");
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
 
     // Open the page-navigation text field and type into it so it holds focus and its own undo history.
-    let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-alt-g"
-    } else {
-        "ctrl-g"
-    };
+    let go_to_page = platform_key("cmd-alt-g", "ctrl-g");
     cx.simulate_keystrokes(handle.window(), go_to_page);
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "9");
@@ -3368,10 +3387,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
             .global::<Session>()
@@ -3412,10 +3428,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(ready.get(), Some(true), "clean tab update restart proceeds");
 
     let found = checkpoints.read_all().unwrap();
@@ -3603,10 +3616,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
             .global::<Session>()
@@ -3634,10 +3644,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let viewer = first_viewer(handle, cx);
     crate::store::drill::testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
     let settle = |cx: &mut gpui::TestAppContext| {
-        for _ in 0..10 {
-            cx.run_until_parked();
-            write_queued(&writes, &checkpoints);
-        }
+        drain_writes(10, &writes, &checkpoints, cx);
     };
 
     // 1. Update restart prompts with ConfirmClose; Cancel keeps the edits and aborts restart.
@@ -3759,9 +3766,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         add_note(&mut edits, PAGE, [30., 150.], "Dirty edit");
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         register(&shared, cx);
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -3808,11 +3813,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(can_restart));
 
     // 4. Open non-Updates modal dialog (Print) refuses.
-    let print = if cfg!(target_os = "macos") {
-        "cmd-p"
-    } else {
-        "ctrl-p"
-    };
+    let print = platform_key("cmd-p", "ctrl-p");
     cx.simulate_keystrokes(handle.window(), print);
     cx.run_until_parked();
     assert_refused("open dialog", cx);
@@ -3843,10 +3844,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
 }
 
 fn click_split(view: &mut gpui::VisualTestContext) {
-    view.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    refresh_and_draw(view);
     let button = view.debug_bounds("split-view").unwrap();
     view.simulate_click(button.center(), gpui::Modifiers::none());
     view.run_until_parked();
@@ -4859,24 +4857,14 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
         let (revision, mut edits) = no_edits(&pdf, None);
         add_note(&mut edits, PAGE, [30., 150.], "Saved doc note");
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
 
     // Open and focus the sidebar Search field, type text, and select all of it.
-    let find_key = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    let select_all_key = if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    };
+    let find_key = platform_key("cmd-f", "ctrl-f");
+    let select_all_key = platform_key("cmd-a", "ctrl-a");
     cx.simulate_keystrokes(handle.window(), find_key);
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "old");
@@ -5022,9 +5010,7 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let (revision, edits) = no_edits(&path, None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -7000,9 +6986,7 @@ fn open_unsaved_board(
         add_note(&mut edits, page, [100., 200.], "Whiteboard quit note");
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -7061,11 +7045,7 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     read_text(Status::Idle, &mut view);
 
     // Merely opening and cancelling a picker is not a failed copy.
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-shift-s"
-    } else {
-        "ctrl-shift-s"
-    });
+    view.simulate_keystrokes(platform_key("cmd-shift-s", "ctrl-shift-s"));
     view.run_until_parked();
     assert!(view.did_prompt_for_new_path());
     view.simulate_new_path_selection(|_| None);
@@ -7790,11 +7770,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
         })
         .unwrap();
 
-    let shortcut = if cfg!(target_os = "macos") {
-        "cmd-shift-p"
-    } else {
-        "ctrl-shift-p"
-    };
+    let shortcut = platform_key("cmd-shift-p", "ctrl-shift-p");
 
     // 1. Shortcut opens command search on a PDF tab, focuses search, and runs a filtered command.
     activate(handle, &doc_tab, &mut view);
@@ -7928,11 +7904,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
     });
     view.run_until_parked();
 
-    let shortcut = if cfg!(target_os = "macos") {
-        "cmd-shift-p"
-    } else {
-        "ctrl-shift-p"
-    };
+    let shortcut = platform_key("cmd-shift-p", "ctrl-shift-p");
 
     // Enter fullscreen: toolbar hides completely.
     view.update(|window, _| window.toggle_fullscreen());
@@ -8131,16 +8103,8 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
     let (handle, mut view) = first_window(cx);
     settle_and_draw(&mut view);
 
-    let settings_key = if cfg!(target_os = "macos") {
-        "cmd-,"
-    } else {
-        "ctrl-,"
-    };
-    let select_all_key = if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    };
+    let settings_key = platform_key("cmd-,", "ctrl-,");
+    let select_all_key = platform_key("cmd-a", "ctrl-a");
 
     let run_sequence = |view: &mut gpui::VisualTestContext| {
         view.simulate_keystrokes(settings_key);
@@ -8972,9 +8936,7 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
         register(&shared, cx);
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -9492,9 +9454,7 @@ fn saved_as(
         edits.import(vec![], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(a, revision.clone(), Some(edits), cx));
         register(&shared, cx);
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     cx.update(|cx| {
@@ -9801,10 +9761,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     let (sender, writes) = mpsc::channel();
     let (shared, gate) = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
@@ -9820,10 +9777,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
 
     // Choose "Save changes": save succeeds, bumps document generation, and starts reopen().
@@ -9851,10 +9805,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
 
     // Release the reopen gate -> reopen finishes -> preservation flushes -> restart proceeds.
     gate.send(Ok(())).unwrap();
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -9876,10 +9827,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let (sender, writes) = mpsc::channel();
     let (shared1, shared2, gate1, gate2) = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
         let (shared2, seed2) = seed_dirty_for_restart(&root, "w2.pdf", true, cx);
@@ -9901,10 +9849,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(
         cx.read(|cx| viewer1.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -9924,10 +9869,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
 
     // Finish Window 1 reopen -> Window 2 ConfirmClose opens.
     gate1.send(Ok(())).unwrap();
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(ready.get(), None);
     assert_eq!(
         cx.read(|cx| viewer2.read(cx).dialog_kind()),
@@ -9942,10 +9884,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     assert_eq!(ready.get(), None);
 
     gate2.send(Ok(())).unwrap();
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(10, &writes, &checkpoints, cx);
     assert_eq!(
         ready.get(),
         Some(true),
@@ -10293,11 +10232,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         cx.run_until_parked();
         viewer
     };
-    let undo_key = if cfg!(target_os = "macos") {
-        "cmd-z"
-    } else {
-        "ctrl-z"
-    };
+    let undo_key = platform_key("cmd-z", "ctrl-z");
 
     let options = cx.update(|cx| {
         let options = test_session(cx);
@@ -10503,11 +10438,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     );
 
     // 5. Emptying an existing note counts as unsaved on Close, Quit, and Update Restart.
-    let select_all = if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    };
+    let select_all = platform_key("cmd-a", "ctrl-a");
     cx.simulate_keystrokes(handle.window(), &format!("{select_all} backspace"));
     cx.run_until_parked();
     assert_eq!(
@@ -10546,9 +10477,7 @@ fn start_with_old_folder(cx: &mut gpui::TestAppContext, path: PathBuf) -> onesho
         let read = set_next_import(crate::store::installed::next::Notice::Moved(vec![path]), cx);
         (options, read.unwrap())
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     read
 }
 
@@ -10683,9 +10612,7 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
     let record = dir.path().join("native-migration/next-1.told");
     std::fs::create_dir(record.parent().unwrap()).unwrap();
     let options = cx.update(test_session);
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     cx.update(|cx| {
@@ -10804,9 +10731,7 @@ fn next_removal_advice_adds_default_hint_and_settings_action_when_not_default(
         crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     cx.update(|cx| {
@@ -10923,9 +10848,7 @@ fn assert_next_advice_omits_default_hint(
         crate::default_app::install_for_test(true, status, cx);
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
     cx.update(|cx| {
@@ -10965,9 +10888,7 @@ fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext
         set_next_exports(exports, cx);
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("could not finish checking the files"));
@@ -11111,9 +11032,7 @@ fn stable_import_empty_summary_shows_no_toast(cx: &mut gpui::TestAppContext) {
         set_stable_import(crate::stable_import::SyncOutcome::default(), cx);
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     cx.read(|cx| {
         let handle = workspaces(cx)[0];
         let toasts = handle.read(cx).unwrap().toasts();
@@ -11149,9 +11068,7 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
 
@@ -11286,9 +11203,7 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
         cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
 
@@ -11365,9 +11280,7 @@ fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
         std::fs::write(picture, b"picture").unwrap();
     }
     let options = cx.update(test_session);
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     for picture in &pictures {
         cx.update(|cx| combine(vec![picture.clone()], cx));
         cx.run_until_parked();
@@ -13296,9 +13209,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &rev).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     let (handle, mut view) = first_window(cx);
@@ -13867,10 +13778,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
@@ -13882,22 +13790,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
 
     // 1. Ordinary quit when checkpoint write fails: stays open and shows the held toast.
     cx.update(quit);
-    for _ in 0..8 {
-        cx.run_until_parked();
-        for job in writes.try_iter() {
-            match job {
-                Job::Write { written, .. } => {
-                    if let Some(done) = written {
-                        let _ = done.send(false);
-                    }
-                }
-                Job::Remove { .. } => {}
-                Job::Barrier(done) => {
-                    let _ = done.send(false);
-                }
-            }
-        }
-    }
+    fail_writes(&writes, cx);
     assert_eq!(
         cx.read(workspaces).len(),
         1,
@@ -13924,22 +13817,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
 
     // 2. Explicit choice (`quit_anyway`) when writes still fail: closes window and keeps recovery.
     cx.update(quit_anyway);
-    for _ in 0..8 {
-        cx.run_until_parked();
-        for job in writes.try_iter() {
-            match job {
-                Job::Write { written, .. } => {
-                    if let Some(done) = written {
-                        let _ = done.send(false);
-                    }
-                }
-                Job::Remove { .. } => {}
-                Job::Barrier(done) => {
-                    let _ = done.send(false);
-                }
-            }
-        }
-    }
+    fail_writes(&writes, cx);
     assert!(
         cx.read(workspaces).is_empty(),
         "explicit quit choice must not stay stuck when disk writes fail"
@@ -14458,10 +14336,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let (revision, edits) = no_edits(&path, Some(store.clone()));
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
@@ -14487,10 +14362,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
     });
 
     // Preservation finishes cleanly: quit must re-check and prompt instead of dropping the edit.
-    for _ in 0..8 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    drain_writes(8, &writes, &checkpoints, cx);
     assert_eq!(
         cx.read(workspaces).len(),
         1,
@@ -14564,10 +14436,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
 
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let shared =
             document::recovered(refused_path.clone(), refused_edits, Default::default(), cx);
         let opened = cx
@@ -14582,30 +14451,11 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
     write_queued(&writes, &checkpoints);
     let handle = cx.read(|cx| workspaces(cx)[0]);
 
-    let fail_writes = |cx: &mut gpui::TestAppContext| {
-        for _ in 0..8 {
-            cx.run_until_parked();
-            for job in writes.try_iter() {
-                match job {
-                    Job::Write { written, .. } => {
-                        if let Some(done) = written {
-                            let _ = done.send(false);
-                        }
-                    }
-                    Job::Remove { .. } => {}
-                    Job::Barrier(done) => {
-                        let _ = done.send(false);
-                    }
-                }
-            }
-        }
-    };
-
     // 1. Quit -> Don't Save -> checkpoint fails -> held toast appears.
     cx.update(quit);
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down down enter");
-    fail_writes(cx);
+    fail_writes(&writes, cx);
     assert_eq!(cx.read(workspaces).len(), 1);
 
     // 2. Explicit Quit from toast -> Don't Save again -> checkpoint still fails -> exits,
@@ -14613,7 +14463,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
     cx.update(quit_anyway);
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down down enter");
-    fail_writes(cx);
+    fail_writes(&writes, cx);
     assert!(cx.read(workspaces).is_empty());
 
     assert!(
@@ -14656,10 +14506,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
     let (edits, _) = PilotEdit::recover(path.clone(), &store, reopened, "tab", |_| None).unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let seed = shared_seed(opened, shared);
@@ -14827,9 +14674,7 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
         let revision = crate::engine::file_revision(&path).unwrap();
         let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
     assert_eq!(cx.read(workspaces).len(), 1);
@@ -14901,9 +14746,7 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15024,9 +14867,7 @@ fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
         let shared = cx.new(|cx| {
             SharedDocument::new(local_pdf.clone(), local_rev.clone(), Some(local_edits), cx)
         });
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15115,9 +14956,7 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
             doc.review.put(&review_page, draft);
             doc
         });
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15211,9 +15050,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
         edits.import(vec![], &revision).unwrap();
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15281,9 +15118,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             .inert_pdf(path2.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path2.clone(), rev2.clone(), Some(edits2), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15360,9 +15195,7 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let seed = shared_seed(opened, shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        open_shared(options, opened, shared, cx)
     });
     cx.run_until_parked();
 
@@ -15678,11 +15511,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
 
     // Typing new text in Window 2 still undoes locally first, then a second
     // Undo (empty field stack) falls through to document Undo immediately.
-    let undo_key = if cfg!(target_os = "macos") {
-        "cmd-z"
-    } else {
-        "ctrl-z"
-    };
+    let undo_key = platform_key("cmd-z", "ctrl-z");
     {
         let mut visual = gpui::VisualTestContext::from_window(win2.window(), cx);
         visual.refresh().unwrap();
@@ -15749,14 +15578,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         "Unsaved moved draft"
     );
     assert!(!cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
-    cx.simulate_keystrokes(
-        win1.window(),
-        if cfg!(target_os = "macos") {
-            "cmd-enter"
-        } else {
-            "ctrl-enter"
-        },
-    );
+    cx.simulate_keystrokes(win1.window(), platform_key("cmd-enter", "ctrl-enter"));
     cx.run_until_parked();
     assert!(cx.read(|cx| viewer_b.read(cx).note_draft(cx).is_none()));
     assert_eq!(
@@ -15794,11 +15616,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         })
         .unwrap();
     assert!(focused, "Find puts the keyboard into the search box");
-    let redo_key = if cfg!(target_os = "macos") {
-        "cmd-shift-z"
-    } else {
-        "ctrl-shift-z"
-    };
+    let redo_key = platform_key("cmd-shift-z", "ctrl-shift-z");
     cx.simulate_keystrokes(win1.window(), redo_key);
     cx.run_until_parked();
     assert_eq!(
@@ -17575,11 +17393,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
             cx.read(|cx| viewer.read(cx).has_editor_feedback_for_test()),
             "the tab stays and says why"
         );
-        let save_as = if cfg!(target_os = "macos") {
-            "cmd-shift-s"
-        } else {
-            "ctrl-shift-s"
-        };
+        let save_as = platform_key("cmd-shift-s", "ctrl-shift-s");
         cx.simulate_keystrokes(handle.window(), save_as);
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(path.clone()));
@@ -17656,11 +17470,7 @@ fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
     let viewer = first_viewer(handle, cx);
-    let save = if cfg!(target_os = "macos") {
-        "cmd-s"
-    } else {
-        "ctrl-s"
-    };
+    let save = platform_key("cmd-s", "ctrl-s");
     let refuse = |cx: &mut gpui::TestAppContext, case: &str| {
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path(), "signed {signed}: {case}");
@@ -17793,10 +17603,7 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
     let (sender, writes) = mpsc::channel();
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().writer = Some(Writer {
-            sender,
-            ledger: Ledger::new(checkpoints.clone()),
-        });
+        install_writer(sender, &checkpoints, cx);
         for (name, landed) in [("Landed.pdf", true), ("Refused.pdf", false)] {
             let path = root.join(name);
             let (edits, revision, access) = unconfirmed(&store, &path, landed);
@@ -17831,10 +17638,7 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
         }
         End::Quit => {
             cx.update(quit);
-            for _ in 0..10 {
-                cx.run_until_parked();
-                write_queued(&writes, &checkpoints);
-            }
+            drain_writes(10, &writes, &checkpoints, cx);
             assert!(
                 cx.read(workspaces).is_empty(),
                 "a quit asks nothing the reader could answer wrongly"
@@ -18180,10 +17984,7 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
         crate::assistant::runtime::install_with(Some(root.clone()), true, vec![], cx);
     });
     view.run_until_parked();
-    view.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    refresh_and_draw(&mut view);
 
     let pane = handle
         .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
@@ -18365,10 +18166,7 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
     let initial = panes(handle, &mut view);
     let last_inactive = initial[0][38].clone();
     click_split(&mut view);
-    view.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    refresh_and_draw(&mut view);
 
     let labels = handle
         .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
@@ -18439,10 +18237,7 @@ fn design5_narrow_window_puts_split_view_in_more_tools_menu(cx: &mut gpui::TestA
     // and into the More tools (`…`) overflow menu.
     view.simulate_resize(gpui::size(gpui::px(520.), gpui::px(760.)));
     view.run_until_parked();
-    view.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    refresh_and_draw(&mut view);
     assert!(
         view.debug_bounds("split-view").is_none(),
         "narrow window must fold Split view off the toolbar"
@@ -18458,10 +18253,7 @@ fn design5_narrow_window_puts_split_view_in_more_tools_menu(cx: &mut gpui::TestA
     view.run_until_parked();
     view.simulate_keystrokes("down enter");
     view.run_until_parked();
-    view.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    refresh_and_draw(&mut view);
     assert!(
         handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
@@ -18497,8 +18289,7 @@ fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut visual) = first_window(cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(700.)));
     handle
         .update(&mut visual, |workspace, window, cx| {
@@ -18661,8 +18452,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
         );
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut visual) = first_window(cx);
     visual.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
 
     let is_panel_open = |handle: WorkspaceHandle, visual: &mut gpui::VisualTestContext| {
@@ -19870,9 +19660,7 @@ fn committed_scans_have_one_owner_before_save_or_discard(cx: &mut gpui::TestAppC
         );
         options
     });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_session(options, cx);
     let docs = cx.read(|cx| {
         documents(cx)
             .filter(|doc| {
