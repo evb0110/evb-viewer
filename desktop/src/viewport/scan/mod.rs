@@ -788,21 +788,6 @@ impl Viewer {
         true
     }
 
-    /// Single owner for the exact `(input_scans, output_pages)` count.
-    /// Returns `None` whenever any included page's layout is not yet known or
-    /// `skip_blank_pages` is on, so Scan Cleanup never displays a guessed number.
-    #[cfg(test)]
-    pub(super) fn scan_exact_output_counts(&self, cx: &App) -> Option<(u32, u32)> {
-        let shared = self.shared()?;
-        let document = shared.read(cx);
-        let records = document.scan.current(document.generation);
-        foot::exact_output_counts_for(
-            self.scan_page_count(),
-            &document.scan.options,
-            records.map(Arc::as_ref),
-        )
-    }
-
     /// Whether the workspace has room for one column beside the page list only.
     fn scan_narrow(&self) -> bool {
         self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)

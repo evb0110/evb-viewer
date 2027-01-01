@@ -2,6 +2,7 @@
 //! `cargo run -p evb-ui --example gallery`, from `desktop/`.
 use evb_ui::{
     ControlStates as _, Held, KeyboardControl as _, Look, Press, StateColors, Theme,
+    button::{Button, ButtonLook},
     checkbox::{Checkbox, CheckboxState},
     choice::{Badge, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup, RadioGroup},
     contrast,
@@ -115,6 +116,19 @@ fn badges() -> Div {
                 tones.map(|tone| Badge::new("Badge").tone(tone).variant(variant))
             }),
     )
+}
+
+fn buttons(theme: Theme) -> Div {
+    use ButtonLook::{Danger, Outline, Primary, Quiet, QuietDanger};
+    let looks = [Primary, Outline, Quiet, Danger, QuietDanger];
+    line("buttons").children(looks.into_iter().enumerate().flat_map(|(at, look)| {
+        let button = |kind| Button::new(look, (kind, at), "Button", theme, 1.);
+        [
+            button("button").on_click(|_, _, _| ()),
+            button("small").small().on_click(|_, _, _| ()),
+            button("refused").icon("ph:check"),
+        ]
+    }))
 }
 
 fn progress() -> Div {
@@ -335,6 +349,7 @@ impl Render for Gallery {
             .child(handles(theme))
             .child(self.motion(theme, cx))
             .child(progress())
+            .child(buttons(theme))
             .child(badges())
             .child(self.choices(cx))
             .child(form(theme))

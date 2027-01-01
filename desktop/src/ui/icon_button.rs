@@ -55,6 +55,7 @@ pub struct IconButton {
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
     active: bool,
+    in_list_row: bool,
     hover_group: Option<SharedString>,
     press: Option<Press>,
 }
@@ -121,6 +122,7 @@ impl IconButton {
             border_color: None,
             focus: None,
             active: false,
+            in_list_row: false,
             hover_group: None,
             press: None,
         }
@@ -246,6 +248,15 @@ impl IconButton {
         self
     }
 
+    /// For a button inside a focusable list row whose row owns the Tab stop.
+    /// Keeps the button out of the Tab order so inactive rows do not add hidden
+    /// stops, while keeping its pointer click, accessible name, and tooltip.
+    #[allow(dead_code)] // Adopted by list-row callers in follow-up work.
+    pub fn in_list_row(mut self) -> Self {
+        self.in_list_row = true;
+        self
+    }
+
     /// What it does for the pointer, the keys and a screen reader, or that it refuses now: then it
     /// is grey and the tooltip says the reason. Without a press it only shows its tooltip.
     pub fn press(mut self, press: Press) -> Self {
@@ -354,7 +365,14 @@ impl RenderOnce for IconButton {
                     })
                 },
             )
-            .when_some(self.focus.as_ref(), |el, handle| el.track_focus(handle))
+            .when_some(self.focus.as_ref(), |el, handle| {
+                let handle = if self.in_list_row {
+                    handle.clone().tab_stop(false)
+                } else {
+                    handle.clone()
+                };
+                el.track_focus(&handle)
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -392,16 +410,19 @@ impl RenderOnce for IconButton {
         };
 
         let states = self.states.unwrap_or(theme.bar);
+        let focusable = !self.in_list_row || self.focus.is_some();
         if disabled {
             // A focused button that turns grey keeps the focus; Tab skips it from then on.
             button = refuse(button)
-                .keyboard_control(theme)
-                .tab_stop(false)
+                .when(focusable, |el| el.keyboard_control(theme).tab_stop(false))
                 .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY);
         } else {
             button = button
-                .keyboard_control(theme)
+                .when(focusable, |el| {
+                    el.keyboard_control(theme)
+                        .when(self.in_list_row, |el| el.tab_stop(false))
+                })
                 .control_states_in_group(states.lifting(hover_fg), held, self.hover_group)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
@@ -564,5 +585,97 @@ mod tests {
         assert!(icons::svg(concat!("ph:", "scroll-fill")).is_none());
         assert!(icons::svg("ph:star-fill").is_some());
         assert!(icons::svg("ph:eye-slash").is_some());
+    }
+
+    #[gpui::test]
+    fn in_list_row_keeps_icon_button_out_of_tab_order_while_still_clickable(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct RowHost {
+            before: FocusHandle,
+            row_btn: FocusHandle,
+            after: FocusHandle,
+            in_row: bool,
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for RowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let action = IconButton::new("row-action", "ph:trash", "Remove")
+                    .when(self.in_row, IconButton::in_list_row)
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+                let with_handle = IconButton::new("row-menu", "ph:dots-three", "Actions")
+                    .focus_handle(self.row_btn.clone())
+                    .when(self.in_row, IconButton::in_list_row);
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().id("before").track_focus(&self.before).size(px(20.)))
+                    .child(action)
+                    .child(with_handle)
+                    .child(div().id("after").track_focus(&self.after).size(px(20.)))
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+            RowHost {
+                before: cx.focus_handle().tab_stop(true),
+                row_btn: cx.focus_handle().tab_stop(true),
+                after: cx.focus_handle().tab_stop(true),
+                in_row: true,
+                clicks: clicks.clone(),
+            }
+        });
+        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
+        let (before, after) = cx.read(|cx| {
+            let h = host.read(cx);
+            (h.before.clone(), h.after.clone())
+        });
+
+        cx.update(|window, cx| {
+            window.focus(&before, cx);
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(
+                after.is_focused(window),
+                "Tab must skip IconButtons marked in_list_row()"
+            );
+            window.focus_prev(cx);
+            assert!(
+                before.is_focused(window),
+                "Shift+Tab must skip IconButtons marked in_list_row()"
+            );
+        });
+
+        let bounds = cx
+            .debug_bounds("icon-button:row-action")
+            .expect("row-action bounds");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "in_list_row() button must still handle pointer clicks"
+        );
+
+        // Without in_list_row(), Tab stops on the button before reaching `after`.
+        cx.update(|window, cx| {
+            host.update(cx, |h, cx| {
+                h.in_row = false;
+                cx.notify();
+            });
+            window.focus(&before, cx);
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(
+                !after.is_focused(window),
+                "ordinary IconButton must remain a Tab stop"
+            );
+        });
     }
 }

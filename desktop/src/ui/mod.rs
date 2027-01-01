@@ -4,7 +4,6 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
-pub mod button;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
@@ -31,13 +30,13 @@ pub use evb_ui::{
     swatch, tokens, tooltip,
 };
 
-#[allow(unused_imports)]
-pub use button::{Button, ButtonLook};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
+#[allow(unused_imports)]
+pub use evb_ui::button::{Button, ButtonLook};
 #[allow(unused_imports)]
 pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState, tick};
 #[allow(unused_imports)]
@@ -47,6 +46,7 @@ pub use evb_ui::choice::{
 };
 #[allow(unused_imports)]
 pub use evb_ui::disclosure::{CaretSide, Disclosure};
+pub(crate) use evb_ui::press::navigation_cursor;
 #[cfg(test)]
 pub use evb_ui::sash;
 #[allow(unused_imports)]
@@ -125,11 +125,6 @@ pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
 /// The scale of [`font_px`], for a part that takes one.
 pub(crate) fn text_scale(cx: &App) -> f32 {
     evb_ui::Look::of(cx).text_scale()
-}
-
-/// Give a control the hand cursor when it navigates to a destination.
-pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
-    element.cursor_pointer()
 }
 
 /// Outward clearance needed inside a clipping or scrolling container so a focused
