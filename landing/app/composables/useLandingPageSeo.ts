@@ -21,7 +21,6 @@ export function useLandingPageSeo(options: IUseLandingPageSeoOptions) {
         description: () => description.value,
         ogTitle: () => ogTitle.value,
         ogDescription: () => description.value,
-        ogUrl: () => canonicalUrl.value,
         ogImage: () => ogImage.value,
         twitterTitle: () => ogTitle.value,
         twitterDescription: () => description.value,
