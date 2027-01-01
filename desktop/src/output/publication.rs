@@ -953,7 +953,15 @@ fn finish(
     if !committed {
         result?;
     }
-    Ok(files.iter().map(|entry| entry.target.clone()).collect())
+    Ok(files
+        .iter()
+        .map(|entry| {
+            if let Some(staged) = &entry.staged {
+                publication::report_replacement(&entry.target, entry.before.as_deref(), staged);
+            }
+            entry.target.clone()
+        })
+        .collect())
 }
 
 /// Kept names survive retirement of the rollback plan until the reader is told.
