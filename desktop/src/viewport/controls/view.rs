@@ -375,6 +375,8 @@ pub(super) enum TaskTriggers {
 pub(super) struct ToolbarState {
     pub(super) layout: ToolbarLayout,
     pub(super) tasks: Option<TaskTriggers>,
+    /// The Pages menu button, shown only when it fits beside everything else.
+    pub(super) pages: bool,
     pub(super) has_document: bool,
     pub(super) assistant_enabled: bool,
 }
@@ -553,7 +555,8 @@ struct TaskTrigger {
     label_key: &'static str,
     icon: Option<&'static str>,
     show_label: bool,
-    actions: &'static [Action],
+    /// `None` opens the application menu's section named `label_key`.
+    actions: Option<&'static [Action]>,
 }
 
 impl Viewer {
@@ -1033,9 +1036,9 @@ impl Viewer {
         // A cold neighbour already belongs to a book while its reader reopens.
         let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
         let tasks = if !has_document || !layout.tasks {
-            None
+            (None, false)
         } else if !layout.task_labels {
-            Some(TaskTriggers::Icons)
+            (Some(TaskTriggers::Icons), false)
         } else {
             let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
             let (_, _, _, page_preferred, _) = self.page_control_widths(layout, scale, window);
@@ -1103,17 +1106,18 @@ impl Viewer {
                         font_weight: gpui::FontWeight::MEDIUM,
                         ..Default::default()
                     };
-                    let measured = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
-                        let label = text(cx, key);
-                        let run = style.to_run(label.len());
-                        f32::from(
-                            window
-                                .text_system()
-                                .shape_line(label.into(), px(13. * scale), &[run], None)
-                                .width
-                                .ceil(),
-                        )
-                    });
+                    let measured =
+                        ["mobile.annotate", "toolbar.scanAndOcr", "sidebar.pages"].map(|key| {
+                            let label = text(cx, key);
+                            let run = style.to_run(label.len());
+                            f32::from(
+                                window
+                                    .text_system()
+                                    .shape_line(label.into(), px(13. * scale), &[run], None)
+                                    .width
+                                    .ceil(),
+                            )
+                        });
                     self.controls
                         .task_label_widths
                         .set(Some(super::TaskLabelWidths {
@@ -1125,15 +1129,21 @@ impl Viewer {
                     measured
                 }
             };
-            if widths.iter().sum::<f32>() <= available {
-                Some(TaskTriggers::Labels)
+            let [annotate, scan, pages] = widths;
+            // Pages goes first: it shows only while everything else is on the bar.
+            let pages_chrome = (21. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale + group_gap;
+            if annotate + scan > available {
+                (Some(TaskTriggers::Icons), false)
             } else {
-                Some(TaskTriggers::Icons)
+                let fits = annotate + scan + pages + pages_chrome <= available;
+                (Some(TaskTriggers::Labels), layout.nav_history && fits)
             }
         };
+        let (tasks, pages) = tasks;
         ToolbarState {
             layout,
             tasks,
+            pages,
             has_document,
             assistant_enabled: focus.assistant_enabled,
         }
@@ -2016,7 +2026,7 @@ impl Viewer {
         let press = Press::when(
             enabled,
             cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.open_command_menu(actions, id, key, window, cx);
+                viewer.open_task_menu(actions, id, key, window, cx);
             }),
         );
         if enabled {
@@ -2037,9 +2047,23 @@ impl Viewer {
             return btn.into_any_element();
         }
         menu_trigger(btn, id, cx, move |viewer, window, cx| {
-            viewer.open_command_menu(actions, id, key, window, cx);
+            viewer.open_task_menu(actions, id, key, window, cx);
         })
         .into_any_element()
+    }
+
+    fn open_task_menu(
+        &mut self,
+        actions: Option<&'static [Action]>,
+        id: &'static str,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match actions {
+            Some(actions) => self.open_command_menu(actions, id, key, window, cx),
+            None => self.open_app_menu_section(key, id, window, cx),
+        }
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -2267,6 +2291,22 @@ impl Viewer {
 
             if let Some(tasks) = toolbar.tasks {
                 let show_label = tasks == TaskTriggers::Labels;
+                // The Pages menu of the application menu, first to fold into `…`.
+                let pages = toolbar.pages.then(|| {
+                    self.task_menu_trigger(
+                        TaskTrigger {
+                            id: "toolbar-pages",
+                            label_key: "sidebar.pages",
+                            icon: None,
+                            show_label: true,
+                            actions: None,
+                        },
+                        false,
+                        focus.document.is_some() && !focus.modal,
+                        window,
+                        cx,
+                    )
+                });
                 right = right
                     .child(
                         div()
@@ -2274,6 +2314,7 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .children(pages)
                             .children(note.take())
                             .child(self.task_menu_trigger(
                                 TaskTrigger {
@@ -2281,7 +2322,7 @@ impl Viewer {
                                     label_key: "mobile.annotate",
                                     icon: (!show_label || layout.fit).then_some("ph:pen-nib"),
                                     show_label,
-                                    actions: super::ANNOTATE_MENU,
+                                    actions: Some(super::ANNOTATE_MENU),
                                 },
                                 focus.tool.is_some_and(|tool| {
                                     tool != Reader(QuickNote) || !layout.interaction
@@ -2296,7 +2337,7 @@ impl Viewer {
                                     label_key: "toolbar.scanAndOcr",
                                     icon: (!show_label).then_some(icons::SCAN_TEXT),
                                     show_label,
-                                    actions: super::SCAN_OCR_MENU,
+                                    actions: Some(super::SCAN_OCR_MENU),
                                 },
                                 focus.scan || focus.review,
                                 focus.document.is_some() && !focus.modal,
@@ -3114,6 +3155,7 @@ impl Viewer {
                 *key,
                 "errors.file.onlineOnly"
                     | "errors.save.originalChanged"
+                    | "errors.save.originalUnreadable"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
@@ -6873,11 +6915,7 @@ mod tests {
         cx.read(|cx| {
             assert!(view.read(cx).controls.dialog_kind().is_none());
             assert!(view.read(cx).controls.submitted_print_queue.is_none());
-            let toast = view
-                .read(cx)
-                .export_toast("tab-1", &view, cx)
-                .expect("cancelled print toast");
-            assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
+            assert!(view.read(cx).export_toast("tab-1", &view, cx).is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

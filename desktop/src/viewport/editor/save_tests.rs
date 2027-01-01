@@ -90,6 +90,12 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
                 .unwrap()
         })
     });
+    use crate::workspace::session::Session;
+    let readers = cx.read(|cx| cx.global::<Session>().readers.clone());
+    let gate = readers.push_open_gate();
+    let path = dir.join("pages.pdf");
+    fs::write(&path, b"%PDF-1.4\n% saved\n").unwrap();
+    let saved = readers.inert_pdf_pages(path, vec![PAGE; 4]);
     cx.update(|_, cx| {
         for view in [&a, &b] {
             view.update(cx, |viewer, cx| {
@@ -107,6 +113,23 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
             assert!(edits.step(Direction::Undo, false).unwrap());
             assert_eq!(edits.live().count(), 0);
         });
+    });
+    gate.send(Err(crate::engine::Error::new("io", "offline")))
+        .unwrap();
+    cx.run_until_parked();
+    for view in [&a, &b] {
+        view.update(cx, |v, cx| {
+            assert!(v.missed_reopen(cx));
+            assert!(v.editor.detail.as_ref().unwrap().contains("offline"));
+            v.retry_reopen(cx);
+        });
+    }
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let left = a.read(cx).document.as_ref().unwrap();
+        let right = b.read(cx).document.as_ref().unwrap();
+        assert_eq!(&*left.revision, saved.revision);
+        assert!(std::sync::Arc::ptr_eq(&left.reader, &right.reader));
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -405,6 +428,7 @@ fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| view.update(cx, leave_open_edit));
     for (code, suffix) in [
         ("conflict", "originalChanged"),
+        ("original-missing", "originalUnreadable"),
         ("file-busy", "fileBusy"),
         ("file-read-only", "fileReadOnly"),
         ("permission-denied", "permissionDenied"),
@@ -1112,7 +1136,9 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
     let (view, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     shared.update(cx, |doc, cx| {
         let edits = doc.edits.as_mut().unwrap();
-        edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
+        edits.fake_publish_as_for_test(|| Saved::LostRights {
+            unacknowledged: true,
+        });
         cx.notify();
     });
     cx.run_until_parked();
@@ -1132,10 +1158,15 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         // It stays until the reader closes it.
         assert!(viewer.editor.feedback_persistent_warning());
         let toasts = viewer.collect_toasts("tab-1", &view, cx);
-        let shown = toasts
+        let mut shown = toasts
             .iter()
             .filter(|t| t.id.as_ref() == "viewer-editor-tab-1");
-        assert_eq!(shown.count(), 1);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        assert_eq!(
+            shown.next().unwrap().details.as_deref(),
+            Some(strings.text("errors.save.savedUnacknowledged"))
+        );
+        assert!(shown.next().is_none());
     });
     let texts: std::collections::HashSet<_> = (0..LANGUAGES.len())
         .map(|index| Strings::new(index).text(key).to_owned())
@@ -1164,7 +1195,9 @@ fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
     close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
-        Saved::LostRights
+        Saved::LostRights {
+            unacknowledged: false,
+        }
     });
 }
 
@@ -1229,7 +1262,8 @@ fn close_after_a_save_that_left_bookmarks(
     cx.read(|cx| {
         let viewer = a.read(cx);
         let told = viewer.editor.feedback_state().map(|n| n.key());
-        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        let other =
+            matches!(outcome(), Saved::LostRights { .. }).then_some("errors.save.savedLostRights");
         assert_eq!(told, other);
         let toasts = viewer.collect_toasts("tab-1", &a, cx);
         let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
@@ -5191,7 +5225,7 @@ fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::Tes
             let mut stale = v.editor.note_draft(cx).unwrap();
             let field = v.editor.active().unwrap().id();
             stale.text.clear();
-            v.editor.restore_note(stale, cx);
+            v.editor.restore_note(stale, None, cx);
             assert_eq!(v.editor.cards.len(), 1);
             assert_eq!(v.editor.active().unwrap().id(), field);
             assert_eq!(v.editor.note_draft(cx).unwrap().text, "Erste");
@@ -5425,10 +5459,10 @@ fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
+fn move_keeps_composed_text_and_undo_at_new_scale(cx: &mut gpui::TestAppContext) {
     use gpui::{EntityInputHandler as _, Focusable as _};
-    let (dir, view, cx) = editable_tab("transfer-marked", cx);
-    cx.update(|window, cx| {
+    let (dir, view, source) = editable_tab("transfer-marked", cx);
+    let seed = source.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.edit_draft(sticky("first"), window, cx);
             v.edit_draft(sticky("second"), window, cx);
@@ -5448,8 +5482,27 @@ fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
             assert_eq!(seed.notes[0].text, "first");
             assert!(seed.notes[1].text.contains("日本"));
             assert!(!seed.notes[1].text.contains("に"));
+            seed
         })
     });
+    use crate::viewport::tab::tests::test_options;
+    let (moved, other) =
+        cx.add_window_view(|window, cx| Viewer::tab(test_options(), seed, window, cx));
+    other.simulate_scale_factor_change(1.5);
+    view.update(other, |old, cx| old.release(cx));
+    other.refresh().unwrap();
+    other.update(|window, cx| {
+        assert!(!view.read(cx).editor.composing());
+        let tab = moved.read(cx);
+        assert!(tab.note_draft(cx).unwrap().text.contains("日本"));
+        window.focus(&tab.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(crate::field::Undo), cx);
+    });
+    other.run_until_parked();
+    assert_eq!(
+        other.read(|cx| moved.read(cx).note_draft(cx).unwrap().text),
+        "second"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

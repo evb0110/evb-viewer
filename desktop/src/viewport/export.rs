@@ -30,7 +30,7 @@ use gpui::{
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 pub(super) mod annotations;
@@ -55,6 +55,15 @@ pub struct ExportOutcome {
 }
 
 impl ExportOutcome {
+    fn warn_about_rights(&mut self, lost: bool, strings: &Strings) {
+        if lost {
+            self.warn = true;
+            self.line.push_str(" · ");
+            self.line
+                .push_str(strings.text("errors.save.savedLostRights"));
+        }
+    }
+
     fn plain(line: String, warn: bool) -> Self {
         Self {
             seq: next_export_outcome_seq(),
@@ -74,6 +83,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
+    asked: Option<Instant>,
     estimate: Option<eta::Countdown>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
@@ -102,9 +112,24 @@ enum Running {
     Engine(Stop, output::Format),
     PreparingPrint(Stop, files::Cancel),
     SystemPrint(Option<Stop>),
+    /// The printer driver is closing the job and Cancel can no longer stop it.
+    FinishingPrint,
 }
 
 impl Running {
+    fn label(&self) -> &'static str {
+        match self {
+            Running::Docx(_) => "toolbar.exportDocx",
+            Running::Annotations(_) => "sidebar.annotations",
+            Running::Attachments(_) => "sidebar.savingAttachments",
+            Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => format.status(),
+            Running::Choosing(_, None, _) => "pageOps.operationInProgress",
+            Running::PreparingPrint(..) => "print.preparing",
+            Running::SystemPrint(_) => "print.waitingForSystem",
+            Running::FinishingPrint => "pageOps.finishing",
+        }
+    }
+
     /// The pages of the present step, and its name when the export has several.
     fn counts(&self, done: u32, total: u32) -> (u32, u32, Option<&'static str>) {
         if !matches!(self, Self::Engine(_, output::Format::MultipageTiff)) {
@@ -132,6 +157,7 @@ impl Running {
             | Self::Engine(stop, _)
             | Self::PreparingPrint(stop, _) => Some(stop),
             Self::SystemPrint(stop) => stop.as_ref(),
+            Self::FinishingPrint => None,
         }
     }
 
@@ -207,12 +233,18 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    pub(super) fn export_label(&self) -> Option<&'static str> {
+        Some(self.export.running.as_ref()?.0.label())
+    }
+
     /// The export or print that ends with this view. A print the system has taken over does not.
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
         let stop = running.handle()?;
         let kind = match running {
-            Running::PreparingPrint(..) | Running::SystemPrint(_) => JobKind::Print,
+            Running::PreparingPrint(..) | Running::SystemPrint(_) | Running::FinishingPrint => {
+                JobKind::Print
+            }
             _ => JobKind::Export,
         };
         // The counts of a print or of one step among several are not pages of the result.
@@ -265,43 +297,30 @@ impl Viewer {
     /// success toast (Success tone + Show in folder) rather than the editor error toast.
     pub(super) fn extracted_pages_saved(
         &mut self,
-        path: PathBuf,
-        signature_warning: bool,
+        file: &output::pdf_copy::Written,
         cx: &mut Context<Self>,
     ) {
-        let name = path
+        let name = file
+            .path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let title = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("pageOps.extractPages")
-            .to_owned();
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("pageOps.extractPages").to_owned();
         let line = if name.is_empty() {
             title
         } else {
             format!("{title} · {name}")
         };
         self.editor.feedback_key("");
-        let seq = next_export_outcome_seq();
-        self.export.extracted = Some(seq);
-        self.export.outcome = Some(ExportOutcome {
-            seq,
-            description: signature_warning.then(|| {
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("pageOps.rewrittenSignatures")
-                    .to_owned()
-            }),
-            detail: None,
-            line,
-            warn: false,
-            retry: None,
-            reveal: Some(path),
-        });
+        let mut notice = ExportOutcome::plain(line, false);
+        notice.description = file
+            .signature_warning
+            .then(|| strings.text("pageOps.rewrittenSignatures").to_owned());
+        notice.reveal = Some(file.path.clone());
+        notice.warn_about_rights(file.lost_rights, strings);
+        self.export.extracted = Some(notice.seq);
+        self.export.outcome = Some(notice);
         self.record(serde_json::json!({"event": "pages-extracted"}));
     }
 
@@ -480,6 +499,7 @@ impl Viewer {
                 }
                 viewer.export.running =
                     Some((Running::Docx(approved.0.clone()), 0, selected_count));
+                viewer.export.asked = Some(Instant::now());
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some(approved)
@@ -489,21 +509,31 @@ impl Viewer {
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tell, rx) = progress_for(stop.run(), false);
+            let queue = stop.clone();
             let work = files::run(path, cx.background_executor(), move || {
                 request.run(chosen?, &stop, &strings, &tell)
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
-            let (result, ()) = futures::join!(work, progress);
+            let (result, ()) = futures::join!(queue.file(work), progress);
+            let result = result.unwrap_or(Ok(Outcome::Cancelled));
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
                 }
                 let strings = &cx.global::<Settings>().active.strings;
-                let reveal = match &result {
-                    Ok(Outcome::Saved { path, .. }) => Some(path.clone()),
-                    _ => None,
+                let (reveal, lost) = match &result {
+                    Ok(Outcome::Saved {
+                        path, lost_rights, ..
+                    }) => (Some(path.clone()), *lost_rights),
+                    _ => (None, false),
                 };
                 let name = reveal
                     .as_deref()
@@ -565,18 +595,7 @@ impl Viewer {
                         "no-text",
                         Some((strings.text("errors.ocr.noText").to_owned(), true, None)),
                     ),
-                    Ok(Outcome::Cancelled) => (
-                        "cancelled",
-                        Some((
-                            format!(
-                                "{} · {}",
-                                strings.text("toolbar.exportDocx"),
-                                strings.text("annotations.replyStatus.cancelled")
-                            ),
-                            false,
-                            None,
-                        )),
-                    ),
+                    Ok(Outcome::Cancelled) => ("cancelled", None),
                     Err(message) => {
                         crate::app_log::error(&format!(
                             "DOCX export failed: {}",
@@ -603,6 +622,15 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if let Some(notice) = &mut viewer.export.outcome {
+                    notice.warn_about_rights(lost, strings);
+                }
+                if !stopped
+                    && !matches!(event, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
+                }
                 cx.notify();
             });
         }));
@@ -619,7 +647,7 @@ impl Viewer {
                 Running::PreparingPrint(..) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
                 }
-                Running::SystemPrint(None) => return,
+                Running::SystemPrint(None) | Running::FinishingPrint => return,
             };
             self.record(serde_json::json!({"event": event}));
             cx.notify();
@@ -671,22 +699,15 @@ impl Viewer {
         }
         if let Some((active, done, total)) = &self.export.running {
             let (done, total, phase) = active.counts(*done, *total);
-            let label = strings.text(phase.unwrap_or(match active {
-                Running::Docx(_) => "toolbar.exportDocx",
-                Running::Annotations(_) => "sidebar.annotations",
-                Running::Attachments(_) => "sidebar.savingAttachments",
-                Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => {
-                    format.status()
-                }
-                Running::Choosing(_, None, _) => "pageOps.operationInProgress",
-                Running::PreparingPrint(..) => "print.preparing",
-                Running::SystemPrint(_) => "print.waitingForSystem",
-            }));
+            let label = strings.text(phase.unwrap_or_else(|| active.label()));
+            let finishing = matches!(active, Running::FinishingPrint);
             let stopping = active.handle().is_some_and(Stop::stopped);
             let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
             let line = if stopping {
                 strings.text("pageOps.canceling").to_owned()
-            } else if matches!(active, Running::SystemPrint(_)) || total == 0 {
+            } else if matches!(active, Running::SystemPrint(_) | Running::FinishingPrint)
+                || total == 0
+            {
                 label.to_owned()
             } else {
                 eta::with_time(format!("{label} · {done}/{total}"), left, strings)
@@ -696,7 +717,7 @@ impl Viewer {
                 .dismissible(false);
             item.countdown = !stopping
                 && total > 0
-                && !matches!(active, Running::SystemPrint(_))
+                && !matches!(active, Running::SystemPrint(_) | Running::FinishingPrint)
                 && left.is_some();
             if !stopping && !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
@@ -711,7 +732,8 @@ impl Viewer {
                     ToastAction::new("docx-status-action", cancel_label, move |_, cx| {
                         let _ = cancel_viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
                     })
-                    .stops(),
+                    .stops()
+                    .enabled(!finishing),
                 );
             }
             return Some(item);
@@ -1407,6 +1429,7 @@ impl Viewer {
                     && viewer.targets_current(generation, cx) {
                     let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
                     viewer.export.running = Some((Running::Engine(approved.0.clone(), format), 0, total));
+                    viewer.export.asked = Some(Instant::now());
                     viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
                     return Some(approved);
                 }
@@ -1448,7 +1471,13 @@ impl Viewer {
             let (answer, ()) = futures::join!(queue.file(work), progress);
             let (result, opened) = answer.unwrap_or((output::Outcome::Cancelled, None));
             let _ = viewer.update_in(cx, |viewer, window, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 viewer.finish_pdf(
                     attempt,
                     !matches!(&result, output::Outcome::Saved { .. }),
@@ -1481,6 +1510,7 @@ impl Viewer {
                     output::Format::MultipageTiff => Action::ExportTiff,
                     _ => Action::ExportImages,
                 };
+                let mut lost = false;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         losses,
@@ -1488,7 +1518,9 @@ impl Viewer {
                         paths,
                         text_lost,
                         dpi_clamped,
+                        lost_rights,
                     } => {
+                        lost = lost_rights;
                         let first = paths.first().cloned();
                         let title = strings.text(match format {
                             output::Format::MultipageTiff => "export.successTiff",
@@ -1541,14 +1573,7 @@ impl Viewer {
                         detail = message.detail;
                         ("failed", Some((message.line, true, Some(action))), None)
                     }
-                    output::Outcome::Cancelled => {
-                        let line = format!(
-                            "{} · {}",
-                            strings.text(action.descriptor().1),
-                            strings.text("annotations.replyStatus.cancelled")
-                        );
-                        ("cancelled", Some((line, false, None)), None)
-                    }
+                    output::Outcome::Cancelled => ("cancelled", None, None),
                 };
                 viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
                     seq: next_export_outcome_seq(),
@@ -1560,7 +1585,16 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if let Some(notice) = &mut viewer.export.outcome {
+                    notice.warn_about_rights(lost, strings);
+                }
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
+                if !stopped
+                    && !matches!(outcome, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
+                }
                 cx.notify();
             });
         }));
@@ -1715,9 +1749,32 @@ impl Viewer {
         let attempt = prepared.attempt;
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
-            let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
-            }).await;
+            let (finishing_tx, finishing_rx) = futures::channel::oneshot::channel();
+            let work = cx.background_executor().spawn(async move {
+                prepared.deliver(
+                    printer,
+                    #[cfg(any(target_os = "linux", windows))]
+                    stop,
+                    #[cfg(any(target_os = "linux", windows))]
+                    parent,
+                    finishing_tx,
+                )
+            });
+            let mut finishing_cx = cx.clone();
+            let finishing_viewer = viewer.clone();
+            let watch = async move {
+                if finishing_rx.await.is_ok() {
+                    let _ = finishing_viewer.update(&mut finishing_cx, |viewer, cx| {
+                        if let Some((active @ Running::SystemPrint(_), ..)) =
+                            &mut viewer.export.running
+                        {
+                            *active = Running::FinishingPrint;
+                            cx.notify();
+                        }
+                    });
+                }
+            };
+            let (result, ()) = futures::join!(work, watch);
             let _ = viewer.update_in(cx, |viewer,window, cx| {
                 viewer.export.running = None;
                 viewer.finish_pdf(attempt,result.is_err(),window,cx);
@@ -1754,13 +1811,7 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        let line = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("print.cancelled")
-            .to_owned();
-        self.export.outcome = Some(ExportOutcome::plain(line, false));
+        self.export.outcome = None;
         cx.notify();
     }
 
@@ -2155,11 +2206,28 @@ mod tests {
                 "completed export toast offers Show in Folder"
             );
 
-            // Print is later cancelled without dismissing the earlier export toast.
+            // Print is later cancelled without dismissing the earlier export toast:
+            // no "Cancelled" notice appears, and the older reveal action is cleared.
             viewer.print_cancelled(cx);
+            assert!(
+                viewer.export_toast("tab-1", &cx.entity(), cx).is_none(),
+                "cancelling print clears any earlier export toast without showing a Cancelled notice"
+            );
+
+            // A later print failure also replaces an older export without keeping its file actions.
+            viewer.export.outcome = Some(ExportOutcome {
+                seq: next_export_outcome_seq(),
+                description: None,
+                detail: None,
+                line: "Exported".into(),
+                warn: false,
+                retry: None,
+                reveal: Some(exported),
+            });
+            viewer.print_failure(Error::new("printer", "jam"), cx);
             let second = viewer
                 .export_toast("tab-1", &cx.entity(), cx)
-                .expect("cancelled print toast");
+                .expect("failed print toast");
             assert!(
                 !second
                     .actions
@@ -2169,6 +2237,130 @@ mod tests {
                 "later print result must not offer file actions for an older exported file"
             );
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_finishing_shows_finishing_and_disables_cancel_in_place(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("print-finishing", cx);
+        view.update(cx, |viewer, cx| {
+            viewer.export.running = Some((Running::FinishingPrint, 0, 1));
+            assert!(viewer.exporting());
+            assert!(viewer.export_job().is_none());
+            let toast = viewer
+                .export_toast("tab-1", &cx.entity(), cx)
+                .expect("finishing print toast");
+            let strings = cx.global::<Settings>().active.strings.clone();
+            assert_eq!(toast.title.as_ref(), strings.text("pageOps.finishing"));
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(
+                toast.actions[0].label.as_ref(),
+                strings.text("common.cancel")
+            );
+            assert!(
+                !toast.actions[0].enabled,
+                "Cancel must stay grey in its place"
+            );
+
+            // Clicking Cancel during Finishing leaves the finishing state untouched.
+            viewer.cancel_export(cx);
+            let still = viewer.export_toast("tab-1", &cx.entity(), cx).unwrap();
+            assert_eq!(still.title.as_ref(), strings.text("pageOps.finishing"));
+            assert!(!still.actions[0].enabled);
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cancelled_export_and_print_notices_do_not_appear(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing as drill;
+        let (dir, view, cx) = editable_tab("no-cancelled-notices", cx);
+        let dir = dir.canonicalize().unwrap();
+        let strings = cx.read(|cx| cx.global::<Settings>().active.strings.clone());
+
+        // 1-3. Print, annotations, and attachments cancelled show no notice; failures still do.
+        view.update(cx, |viewer, cx| {
+            viewer.print_cancelled(cx);
+            assert!(viewer.export_toast("tab-1", &cx.entity(), cx).is_none());
+
+            viewer.annotations_taken_out(Ok(None), None, cx);
+            assert!(viewer.export_toast("tab-1", &cx.entity(), cx).is_none());
+            let err = output::OutputNotice {
+                line: "Save failed".into(),
+                detail: None,
+            };
+            viewer.annotations_taken_out(Err(err.clone()), None, cx);
+            assert!(viewer.export_toast("tab-1", &cx.entity(), cx).is_some());
+
+            viewer.attachments_saved(Ok(None), &strings);
+            assert!(viewer.export_toast("tab-1", &cx.entity(), cx).is_none());
+            viewer.attachments_saved(Err(err), &strings);
+            assert!(viewer.export_toast("tab-1", &cx.entity(), cx).is_some());
+        });
+
+        // 4-5. Word (DOCX) and Engine (PNG) exports cancelled after choosing leave no toast.
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+        });
+        for (name, format) in [
+            ("cancelled.docx", None),
+            ("cancelled.png", Some(output::Format::Png)),
+        ] {
+            let path = dir.join(name);
+            let hold_path = if format.is_none() {
+                path.clone()
+            } else {
+                cx.read(|cx| {
+                    view.read(cx)
+                        .shared()
+                        .unwrap()
+                        .read(cx)
+                        .destination()
+                        .to_path_buf()
+                })
+            };
+            let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let slot = held.clone();
+            drill::on("export:chosen", move || {
+                let mut g = files::testing::Guard::new(2, Duration::from_secs(3600));
+                g.hold(hold_path.clone());
+                *slot.lock().unwrap() = Some(g);
+                Ok(())
+            });
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.page_targets().generation;
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let req = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(req, generation, window, cx);
+                        }
+                    }
+                });
+            });
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            drill::clear();
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.exporting(), "{name} should be running");
+                viewer.cancel_export(cx);
+            });
+            cx.run_until_parked();
+            drop(held.lock().unwrap().take());
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting(), "{name}");
+                assert!(viewer.export.outcome.is_none(), "{name}");
+                assert!(viewer.export_toast("tab-1", &view, cx).is_none(), "{name}");
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2575,13 +2767,8 @@ mod tests {
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert!(!viewer.exporting());
-            assert_eq!(
-                viewer.export.outcome.as_ref().unwrap().line,
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("print.cancelled")
-            );
+            assert!(viewer.export.outcome.is_none());
+            assert!(viewer.export_toast("tab-1", &view, cx).is_none());
         });
         drive.answer();
         late.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -3925,4 +4112,55 @@ fn lost_text_is_named_by_page_in_every_language() {
             "{locale}: {message}"
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_export_gives_one_sign_unless_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::store::{Store, drill::testing as drill};
+    use crate::workspace::{attention::Event, attention::testing as att, session};
+    use std::time::Duration;
+    let (root, h, mut view) = session::tests::window_of("exp-sign", &["book.pdf"], cx);
+    let v = h
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        cx.global_mut::<session::Session>().store = Some(Store::open(&root.join("s")).unwrap());
+        att::record(cx);
+        att::set_long_job(Duration::ZERO, cx);
+    });
+    view.deactivate_window();
+    let sign = vec![Event::RequestAttention(Some(h.window_id()))];
+    for (cancel, want) in [(false, sign), (true, vec![])] {
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        if cancel {
+            let (slot, target) = (held.clone(), root.join("book.pdf"));
+            drill::on("export:chosen", move || {
+                let mut g = files::testing::Guard::new(2, Duration::from_secs(3600));
+                g.hold(target.clone());
+                *slot.lock().unwrap() = Some(g);
+                Ok(())
+            });
+        }
+        let req = output::Export {
+            format: output::Format::Png,
+            pages: vec![1],
+            conversion: Default::default(),
+            bookmarks: false,
+        };
+        v.update_in(&mut view, |v, w, cx| {
+            v.choose_output(req, v.shown_generation(), w, cx)
+        });
+        let dest = root.join(format!("out-{cancel}.png"));
+        view.simulate_new_path_selection(move |_| Some(dest.clone()));
+        view.run_until_parked();
+        drill::clear();
+        if cancel {
+            v.update(&mut view, |v, cx| v.cancel_export(cx));
+            view.run_until_parked();
+            drop(held.lock().unwrap().take());
+        }
+        assert_eq!(view.update(|_, cx| att::take_events(cx)), want);
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

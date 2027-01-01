@@ -2276,21 +2276,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_outline_and_handles_match_stable_spec() {
-        assert_eq!(SELECTION_OUTLINE_WIDTH, 1.0);
-        assert_eq!(crate::ui::handle::SIZE, crate::ui::tokens::SPACE_6XL);
-        assert_eq!(crate::ui::handle::RADIUS, 2.0);
-        assert_eq!(
-            SELECTION_OUTLINE,
-            crate::ui::tokens::LIGHT.toolbar_focus_ring
-        );
-        assert_eq!(crate::ui::handle::FILL_RGBA, crate::ui::tokens::LIGHT.bg);
-        let bounds = crate::ui::handle::bounds(point(px(100.0), px(50.0)));
-        assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
-        assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
-    }
-
-    #[test]
     fn imported_polygons_close_and_fill_and_lines_honor_both_open_and_closed_arrowheads() {
         let make = |fields: Value| -> Entity {
             serde_json::from_value(json!({

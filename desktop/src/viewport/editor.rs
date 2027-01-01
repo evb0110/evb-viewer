@@ -599,8 +599,10 @@ impl Editor {
             .chain(self.active())
     }
 
-    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
-        self.restore_order().map(|d| d.snapshot(cx)).collect()
+    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> (Vec<NoteDraft>, Vec<Entity<Field>>) {
+        self.restore_order()
+            .map(|d| (d.snapshot(cx), d.field.clone()))
+            .unzip()
     }
 
     fn foreground(&mut self, draft: Draft) {
@@ -638,9 +640,14 @@ impl Editor {
         self.active().map(|draft| draft.field.focus_handle(cx))
     }
 
-    pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
+    pub(super) fn restore_note(
+        &mut self,
+        note: NoteDraft,
+        moved: Option<Entity<Field>>,
+        cx: &mut Context<Viewer>,
+    ) {
         let Some(card) = self.cards.iter().find(|d| d.note.id() == note.id()) else {
-            return self.foreground(Draft::new(note, cx));
+            return self.foreground(Draft::new(note, moved, cx));
         };
         self.active = Some(card.id());
         if note.worth_recovering() {
@@ -659,18 +666,23 @@ impl Draft {
         note.text = self.field.read(cx).text().to_owned();
         note
     }
-    fn new(mut note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
-        let key = if note.sticky_note() {
-            "annotations.popUpNoteLabel"
-        } else {
-            "annotations.text"
-        };
-        let label = cx.global::<Settings>().active.strings.text(key).to_owned();
-        let field = cx.new(|cx| {
-            let mut field = Field::note(&note.text, label, cx);
-            field.local_history = note.sticky_note();
+    fn new(mut note: NoteDraft, moved: Option<Entity<Field>>, cx: &mut Context<Viewer>) -> Self {
+        let field = if let Some(field) = moved {
+            field.update(cx, |f, _| f.end_undo_step());
             field
-        });
+        } else {
+            let key = if note.sticky_note() {
+                "annotations.popUpNoteLabel"
+            } else {
+                "annotations.text"
+            };
+            let label = cx.global::<Settings>().active.strings.text(key).to_owned();
+            cx.new(|cx| {
+                let mut field = Field::note(&note.text, label, cx);
+                field.local_history = note.sticky_note();
+                field
+            })
+        };
         note.text = String::new();
         let changes = cx.observe(&field, |viewer, _, cx| {
             viewer.sync_note(cx);
@@ -1286,7 +1298,7 @@ impl Viewer {
         let exists = self
             .edit_snapshot()
             .is_some_and(|(_, edits)| edits.get(&note_id).is_some());
-        let mut draft = Draft::new(note, cx);
+        let mut draft = Draft::new(note, None, cx);
         draft.in_history = exists;
         if draft.note.sticky_note()
             && let Some(&(anchor, size)) = self.editor.note_placements.get(&note_id)
@@ -2329,6 +2341,7 @@ impl Viewer {
             "drive-silent" => "errors.save.driveSilent",
             "choice-timed-out" => "errors.save.choiceTimedOut",
             "conflict" => "errors.save.originalChanged",
+            "original-missing" => "errors.save.originalUnreadable",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",
             "validation" | "corrupt-xref" | "invalid-request" => "errors.save.validation",
@@ -3038,12 +3051,19 @@ impl Viewer {
                             && matches!(saved, Saved::Done)
                             && !partial
                             && !later;
+                        let adopted = saved != Saved::Unadopted;
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
-                            Saved::LostRights => viewer.editor.feedback_notice(
+                            Saved::LostRights { unacknowledged } => viewer.editor.feedback_notice(
                                 NoticeText::Key("errors.save.savedLostRights"),
-                                None,
+                                unacknowledged.then(|| {
+                                    cx.global::<Settings>()
+                                        .active
+                                        .strings
+                                        .text("errors.save.savedUnacknowledged")
+                                        .to_owned()
+                                }),
                                 true,
                             ),
                             Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
@@ -3076,7 +3096,7 @@ impl Viewer {
                                 crate::workspace::session::add_lasting_notice(notice, cx)
                             });
                         }
-                        viewer.settle_close(true, cx);
+                        viewer.settle_close(adopted, cx);
                     }
                     Err(error) => {
                         if repick {
