@@ -1299,7 +1299,7 @@ impl Viewer {
         self.sync_note(cx);
         self.sync_note_lock(cx);
         self.editor.select(Some(note_id.clone()));
-        self.suppress_note_tooltip(&note_id, cx);
+        self.suppress_note_tooltip(&note_id, window, cx);
         self.hide_edited_label();
         self.editor.carry = None;
         self.editor.feedback_key("");
@@ -1423,7 +1423,7 @@ impl Viewer {
             let id = card.note.id().to_owned();
             let focus = card.field.focus_handle(cx);
             let movable = crate::pilot_edit::kinds::movable(card.note.annotation());
-            self.suppress_note_tooltip(&id, cx);
+            self.suppress_note_tooltip(&id, window, cx);
             self.editor.raise_card(&id);
             self.editor.select(Some(id.clone()));
             window.focus(&focus, cx);
@@ -1440,7 +1440,7 @@ impl Viewer {
                 .and_then(|doc| doc.note_entity_at(position))
                 .map(|entity| entity.identity.id.clone());
             if let Some(hit_id) = hit_note {
-                self.suppress_note_tooltip(&hit_id, cx);
+                self.suppress_note_tooltip(&hit_id, window, cx);
                 self.after_note(window, cx, move |viewer, window, cx| {
                     viewer.editor.select(Some(hit_id));
                     if !shift {

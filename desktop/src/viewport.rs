@@ -3756,7 +3756,7 @@ impl Viewer {
         }
     }
 
-    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
@@ -3768,7 +3768,10 @@ impl Viewer {
         if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
-        self.dismiss_note_tooltip(cx);
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        if let Some(window) = window {
+            crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+        }
         self.cancel_reveal();
         self.input(
             "wheel",
@@ -3818,7 +3821,7 @@ impl Viewer {
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
-    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+    fn on_pinch(&mut self, event: &PinchEvent, window: Option<&Window>, cx: &mut Context<Self>) {
         let factor = wheel::pinch_factor(event.delta);
         self.input(
             "pinch",
@@ -3833,7 +3836,10 @@ impl Viewer {
             if self.zoom_refused(continuing, factor) {
                 return;
             }
-            self.dismiss_note_tooltip(cx);
+            self.editor.note_tooltip.dismiss_on_viewport_change();
+            if let Some(window) = window {
+                crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+            }
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
@@ -3873,7 +3879,6 @@ impl Viewer {
             geometry.scale_for_page(anchor.page, fallback)
         });
         let next = layout::clamp_manual_zoom(base_scale * factor);
-        crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             if self.page_turn_hold.is_some() && self.zoom_hold_before().is_none() {
                 self.clear_page_turn_hold();
@@ -4113,10 +4118,10 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_focus(cx);
+                    self.release_annotation_focus(window, cx);
                     cx.stop_propagation();
                     cx.notify();
-                } else if self.step_note_marker(modifiers.shift, bounds, cx) {
+                } else if self.step_note_marker(modifiers.shift, bounds, window, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -6639,7 +6644,7 @@ impl Viewer {
                 self.editor.feedback_key("common.selectionUnavailable");
             }
             doc.text.leave_link();
-            self.release_annotation_focus(cx);
+            self.release_annotation_focus(window, cx);
             window.focus(&self.focus, cx);
             if accepted {
                 // SetTextSelection submits a range atomically. A caret has no markup.
@@ -6823,7 +6828,7 @@ impl Render for Viewer {
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, window, cx| {
                 // AppKit uses Touch for trackpad momentum.
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
@@ -6833,7 +6838,7 @@ impl Render for Viewer {
                     && viewer.editor.eraser.is_none()
                     && !palm
                 {
-                    viewer.on_wheel(event, cx);
+                    viewer.on_wheel(event, Some(window), cx);
                 }
             }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
@@ -6848,7 +6853,7 @@ impl Render for Viewer {
                         .as_ref()
                         .is_some_and(|page| page.is_hovered_at(event.position, window))
                 {
-                    viewer.on_pinch(event, cx);
+                    viewer.on_pinch(event, Some(window), cx);
                 }
             }))
             .child(
@@ -6914,10 +6919,12 @@ impl Render for Viewer {
                     move |_area, (frame, notices, strip), window, cx| {
                         // A note card that passes under the pointer does not take the scroll.
                         let pages = entity.clone();
-                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             let here = phase.capture() && _area.contains(&event.position);
                             if here && pages.read(cx).wheel.holds() {
-                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                pages.update(cx, |viewer, cx| {
+                                    viewer.on_wheel(event, Some(window), cx)
+                                });
                                 cx.stop_propagation();
                             }
                         });
@@ -11416,6 +11423,7 @@ mod tests {
                     modifiers: Default::default(),
                     phase: gpui::TouchPhase::Moved,
                 },
+                None,
                 cx,
             );
         });

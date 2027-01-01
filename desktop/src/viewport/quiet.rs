@@ -595,7 +595,7 @@ mod tests {
                 delta: 0.1,
                 ..Default::default()
             };
-            viewer.on_pinch(&pinch, cx);
+            viewer.on_pinch(&pinch, None, cx);
             next(viewer, cx);
             assert!(viewer.zoom_settling(), "the fingers may go on");
         });

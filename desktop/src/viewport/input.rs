@@ -364,7 +364,7 @@ impl Viewer {
                 } else if !placing
                     && viewer.area.is_none()
                     && (event.modifiers.shift || modifier)
-                    && viewer.toggle_annotation(event.position, cx)
+                    && viewer.toggle_annotation(event.position, window, cx)
                 {
                     viewer.input("annotation-toggle", json!({}));
                 } else if viewer.area.is_some() || modifier {
@@ -378,7 +378,7 @@ impl Viewer {
                     viewer.input("annotation-carry", json!({}));
                 } else if viewer.hand {
                     viewer.form_press = form_press;
-                    viewer.dismiss_note_tooltip(cx);
+                    viewer.dismiss_note_tooltip(window, cx);
                     viewer.input("pan-start", json!({}));
                     viewer.drag =
                         Some(Drag::Pan(event.position, MouseButton::Left, event.position));
@@ -698,7 +698,7 @@ impl Viewer {
         }
         let bounds = area.bounds;
         let viewer = entity.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.capture() {
                 return;
             }
@@ -723,8 +723,8 @@ impl Viewer {
                         cx.notify();
                     }
                 } else {
-                    viewer.note_tooltip_hover(event.position, cx);
-                    viewer.link_tip_hover(event.position, event.dragging(), cx);
+                    viewer.note_tooltip_hover(event.position, window, cx);
+                    viewer.link_tip_hover(event.position, event.dragging(), window, cx);
                 }
                 let dragging_text = viewer
                     .document

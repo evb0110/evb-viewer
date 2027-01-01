@@ -6830,7 +6830,7 @@ fn scroll_keeper() -> impl IntoElement {
 pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     let m = event.keystroke.modifiers;
     if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
-        crate::ui::arm_tooltips(cx);
+        crate::ui::WindowOverlays::arm_tooltips(window, cx);
         if m.shift {
             window.focus_prev(cx);
         } else {

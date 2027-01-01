@@ -122,7 +122,6 @@ impl Drop for OverlayHandle {
 pub struct WindowOverlays {
     entries: Rc<RefCell<Vec<Rc<OverlayEntry>>>>,
     dismissed_windows: Vec<WindowId>,
-    dismissed_all: bool,
 }
 
 impl Global for WindowOverlays {}
@@ -195,17 +194,6 @@ impl WindowOverlays {
         })
     }
 
-    /// Whether a menu or select is open in any window (for callers without `&Window`).
-    pub fn any_menu_open(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|state| {
-            state
-                .entries
-                .borrow()
-                .iter()
-                .any(|entry| entry.kind.hides_tooltips())
-        })
-    }
-
     /// Whether any popup is open in `window`.
     pub fn has_popup(window: &Window, cx: &App) -> bool {
         let here = window.window_handle().window_id();
@@ -237,28 +225,12 @@ impl WindowOverlays {
         state
             .dismissed_windows
             .retain(|id| *id != here && live.contains(id));
-        state.dismissed_all = false;
     }
 
     pub fn tooltips_dismissed(window: &Window, cx: &App) -> bool {
         let here = window.window_handle().window_id();
         cx.try_global::<Self>()
-            .is_some_and(|state| state.dismissed_all || state.dismissed_windows.contains(&here))
-    }
-
-    pub fn dismiss_all_tooltips(cx: &mut App) {
-        cx.default_global::<Self>().dismissed_all = true;
-    }
-
-    pub fn arm_all_tooltips(cx: &mut App) {
-        let state = cx.default_global::<Self>();
-        state.dismissed_all = false;
-        state.dismissed_windows.clear();
-    }
-
-    pub fn any_tooltips_dismissed(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|state| state.dismissed_all || !state.dismissed_windows.is_empty())
+            .is_some_and(|state| state.dismissed_windows.contains(&here))
     }
 }
 
@@ -437,14 +409,17 @@ mod tests {
             )),
         });
         let mut second = open_window(cx);
-        assert!(cx.read(WindowOverlays::any_menu_open));
+        assert_eq!(
+            cx.read(|cx| cx.global::<WindowOverlays>().entries.borrow().len()),
+            1
+        );
 
         first_handle
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
         assert!(
-            !cx.read(WindowOverlays::any_menu_open),
+            cx.read(|cx| cx.global::<WindowOverlays>().entries.borrow().is_empty()),
             "closing the window must drop its view and unregister its overlay"
         );
         second.update(|window, cx| {

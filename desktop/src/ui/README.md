@@ -45,7 +45,7 @@
 
 ## 5. Strings
 - `ui/` holds no user-facing English literals and never calls `rust-i18n` directly.
-- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `TooltipExt::app_tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
+- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `TooltipExt::app_tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/crates/evb-ui/src/tooltip.rs`).
 
 ## 6. Icons
 - Every icon uses a `ph:<name>` identifier backed by byte-exact Phosphor SVGs in `desktop/src/shell/icons.rs`, served through `ui::Assets` (`gpui::AssetSource`).
@@ -59,7 +59,7 @@
 - `ui::install(cx)` strips window-wide (`Root` or unscoped) key bindings installed by `gpui_component::init(cx)` so workspace shortcuts stay owned by Next (`desktop/src/ui/mod.rs::window_wide`). Component-scoped bindings remain active inside their component.
 - Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
 - `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
-- Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
+- Tooltips suppress themselves while a menu is open in the same window (`WindowOverlays::menu_open(window, cx)` in `desktop/crates/evb-ui/src/tooltip.rs`).
 - **Spoken messages** use `.message(Voice::Status, text)` or `Voice::Alert` (`desktop/src/shell/status.rs`) on the element that only draws the text, never on a box with buttons in it: children inherit the live setting. Counters and progress are `Voice::Quiet`. F8 moves the focus to the toasts, and their countdown waits while it is there.
 
 ## 9. Tests

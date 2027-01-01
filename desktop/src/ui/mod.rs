@@ -25,12 +25,11 @@ pub mod slider;
 mod state_tests;
 pub mod switch;
 pub mod toast;
-pub mod tooltip;
 
 pub use evb_ui::{
     Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
     WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
-    swatch, tokens,
+    swatch, tokens, tooltip,
 };
 
 #[allow(unused_imports)]
@@ -91,10 +90,7 @@ pub use toast::{
     toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};
 
 /// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
 pub trait Heading: StatefulInteractiveElement {

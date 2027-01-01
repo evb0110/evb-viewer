@@ -3414,7 +3414,7 @@ impl Viewer {
         {
             doc.text.clear();
         } else if self.editor.note_tooltip.keyboard_focused_id().is_some() {
-            self.dismiss_note_tooltip(cx);
+            self.dismiss_note_tooltip(window, cx);
         } else if self.exporting() {
             self.cancel_export(cx);
         } else {
