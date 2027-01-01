@@ -90,7 +90,7 @@ impl Viewer {
             .text("documentSourceSidebar.goToPage")
             .replace("{page}", &digits);
         // Keep a stable slot for ordinary digits while allowing wider printed labels.
-        let digits = format!("{digits:\u{2007}>width$}", width = count.len());
+        let padding = "0".repeat(count.len().saturating_sub(digits.chars().count()));
         let tabular = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
         Some(
             div()
@@ -116,6 +116,7 @@ impl Viewer {
                         .text_color(theme.text)
                         .font_features(tabular)
                         .whitespace_nowrap()
+                        .child(div().opacity(0.0).child(padding))
                         .child(div().truncate().child(digits))
                         .child(div().text_color(theme.muted).child(format!(" / {count}"))),
                 )
