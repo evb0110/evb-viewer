@@ -548,6 +548,13 @@ fn feel(
     }
 }
 
+/// Comes back once the drive of an open document says anything about a piece of `file`.
+pub(crate) fn ask(file: &Path, turn: u64) {
+    #[cfg(target_os = "macos")]
+    leave_in_the_cloud();
+    delivers(file, turn);
+}
+
 /// Reads a piece of `file`, each turn at another place, because what was read before can be in memory.
 fn delivers(file: &Path, turn: u64) -> bool {
     #[cfg(test)]
@@ -834,6 +841,14 @@ fn unix_mount(path: &Path) -> Option<Drive> {
         root.push(part);
     }
     Some(Drive::Mount(root))
+}
+
+/// Whether one drive has both files, as far as their names tell, else whether one folder has them.
+pub(crate) fn same_drive(file: &Path, other: &Path) -> bool {
+    match (drive_of(file), drive_of(other)) {
+        (Some(drive), Some(other)) => drive == other,
+        _ => file.parent() == other.parent(),
+    }
 }
 
 fn same_drive_is_silent(file: &Path, silent: &BTreeMap<PathBuf, Left>) -> bool {

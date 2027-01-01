@@ -11,15 +11,11 @@ use crate::{
     shell::{
         catalog::Strings,
         status::{Message as _, Voice},
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
-    ui::{mono_font, tokens},
+    ui::{CaretSide, Disclosure, Press, mono_font, tokens},
 };
-use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, MouseButton, Role, SharedString, Window, div,
-    prelude::*, px, svg,
-};
-use std::rc::Rc;
+use gpui::{AnyElement, App, FontWeight, SharedString, Window, div, prelude::*, px};
 
 /// Phosphor stop-circle icon registered in `icons.rs` (matches `AssistantWorkGroup.vue`).
 pub(super) const INTERRUPTED_WORK_ICON: &str = "ph:stop-circle";
@@ -337,8 +333,6 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
     present(kind, state, None)
 }
 
-type WorkToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
 #[derive(IntoElement)]
 struct WorkGroupTrigger {
     group_id: u64,
@@ -353,50 +347,20 @@ struct WorkGroupTrigger {
     summary_status_color: gpui::Hsla,
     open: bool,
     theme: Theme,
-    on_toggle: WorkToggleHandler,
+    on_toggle: Press<bool>,
 }
 
 impl RenderOnce for WorkGroupTrigger {
-    #[expect(clippy::disallowed_methods, reason = "to move: state")]
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let group_id = self.group_id;
-        let open = self.open;
         let theme = self.theme;
-        let focus_handle: FocusHandle = window
-            .use_keyed_state(("assistant-work-focus", group_id), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
-        let click_focus = focus_handle.clone();
-        let click_toggle = self.on_toggle.clone();
-        let hover_fg = theme.text;
-
-        div()
-            .id(SharedString::from(format!(
-                "assistant-work-disclosure-{group_id}-trigger"
-            )))
-            .debug_selector(move || format!("assistant-work-disclosure-{group_id}-trigger"))
-            .role(Role::Button)
-            .aria_label(self.spoken)
-            .aria_expanded(open)
-            .track_focus(&focus_handle)
-            .keyboard_control(theme)
+        let row = div()
             .flex()
             .items_center()
-            .w_full()
             .min_w_0()
-            .min_h(px(tokens::SPACE_16XL))
             .gap(px(tokens::SPACE_LG))
-            .rounded(px(tokens::RADIUS_MD))
             .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
-            .text_color(theme.muted)
-            .hover(move |s| s.text_color(hover_fg))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_: &ClickEvent, window, cx| {
-                window.focus(&click_focus, cx);
-                click_toggle(!open, window, cx);
-            })
+            .font_weight(FontWeight::NORMAL)
             .child(
                 div()
                     .debug_selector(move || format!("assistant-work-icon-{group_id}"))
@@ -445,21 +409,11 @@ impl RenderOnce for WorkGroupTrigger {
                         .text_color(theme.dimmed)
                         .child(steps),
                 )
-            })
-            .child(
-                div()
-                    .debug_selector(move || format!("assistant-work-caret-{group_id}"))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .child(crate::ui::motion::caret(
-                        svg()
-                            .size(px(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(theme.dimmed),
-                        open,
-                    )),
-            )
+            });
+        let id = SharedString::from(format!("assistant-work-disclosure-{group_id}"));
+        Disclosure::with(id, self.spoken, self.open, self.on_toggle)
+            .caret_side(CaretSide::Trailing)
+            .row(row)
     }
 }
 
@@ -541,7 +495,7 @@ pub(super) fn render_work_group(
         summary_status_color,
         open,
         theme,
-        on_toggle: Rc::new(on_toggle),
+        on_toggle: Press::run(move |&open, window, cx| on_toggle(open, window, cx)),
     };
 
     let mut group = div()
@@ -647,7 +601,7 @@ pub(super) fn render_active_turn_work(
         summary_status_color: theme.dimmed,
         open,
         theme,
-        on_toggle: Rc::new(on_toggle),
+        on_toggle: Press::run(move |&open, window, cx| on_toggle(open, window, cx)),
     };
     let mut group = div()
         .id("assistant-status")
@@ -1395,7 +1349,9 @@ mod tests {
         let icon_before = cx.debug_bounds("assistant-work-icon-1").unwrap();
         let label_before = cx.debug_bounds("assistant-work-label-1").unwrap();
         let steps_before = cx.debug_bounds("assistant-work-steps-1").unwrap();
-        let caret_before = cx.debug_bounds("assistant-work-caret-1").unwrap();
+        let caret_before = cx
+            .debug_bounds("assistant-work-disclosure-1-caret")
+            .unwrap();
         // Stable inline layout: "✓ Searching the document  2 steps  >" with count and caret right after text.
         assert!(
             f32::from(steps_before.left()) >= f32::from(label_before.right()) - 0.5

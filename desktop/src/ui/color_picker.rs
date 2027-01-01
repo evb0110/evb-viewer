@@ -753,6 +753,7 @@ pub fn color_picker(
                     .role(Role::RadioButton)
                     .aria_label(color_name.clone())
                     .aria_selected(chosen)
+                    .aria_toggled(gpui::Toggled::from(chosen))
                     .app_tooltip(color_name, "")
                     .when(highlighted, |swatch| {
                         swatch
@@ -804,6 +805,7 @@ pub fn color_picker(
                     .role(Role::RadioButton)
                     .aria_label(color_label.clone())
                     .aria_selected(chosen)
+                    .aria_toggled(gpui::Toggled::from(chosen))
                     .app_tooltip(color_label, "")
                     .when(highlighted, |swatch| {
                         swatch

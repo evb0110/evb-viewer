@@ -4519,11 +4519,10 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
     visual.simulate_click(picker_idle.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
-    let speed = visual
-        .debug_bounds("assistant-picker-speed")
+    let fast = visual
+        .debug_bounds("assistant-picker-speed-1")
         .expect("Standard/Fast control must stay in place when Fast is unavailable");
-    let fast_half = gpui::point(speed.right() - gpui::px(8.), speed.center().y);
-    visual.simulate_click(fast_half, gpui::Modifiers::none());
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     visual.update(|_, cx| {
         let choice = crate::assistant::runtime::choice_for(&owner, "codex", cx);
@@ -4531,5 +4530,22 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
             !choice.fast,
             "clicking disabled Fast must not enable fast mode"
         );
+    });
+
+    // The same model with Fast: the control sits where it was, and now it answers.
+    visual.update(|window, cx| {
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        let Some(Catalog::Ready(models)) = catalogs.get_mut("codex") else {
+            panic!("the models are ready");
+        };
+        models[0].tiers = vec!["priority".into()];
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(visual.debug_bounds("assistant-picker-speed-1"), Some(fast));
+    visual.simulate_click(fast.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(crate::assistant::runtime::choice_for(&owner, "codex", cx).fast);
     });
 }
