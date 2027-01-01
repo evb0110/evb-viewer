@@ -985,8 +985,30 @@ impl Viewer {
         (Some(title), details)
     }
 
+    /// Runs the highlighted (or first enabled) list row directly from search,
+    /// matching the wide searchable `…` menu.
+    fn more_tools_commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let Some(dialog) = &self.controls.dialog else {
+                return;
+            };
+            let Panel::MoreTools(sheet) = &dialog.panel else {
+                return;
+            };
+            let rows = sheet.rows();
+            let enabled = MoreToolsDialog::enabled_indices(&rows);
+            enabled
+                .contains(&dialog.selected)
+                .then_some(dialog.selected)
+                .or_else(|| enabled.first().copied())
+        };
+        if let Some(target) = target {
+            self.more_tools_activate_row(target, window, cx);
+        }
+    }
+
     /// Moves focus from the search input into the first or last enabled list
-    /// row without executing any command (`CompactTaskMenu.vue::handleSearchKeydown`).
+    /// row without executing any command.
     fn more_tools_focus_list(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let dialog_focus = {
             let Some(dialog) = &mut self.controls.dialog else {
@@ -1160,8 +1182,12 @@ impl Viewer {
                 self.more_tools_cancel_search(window, cx);
                 return true;
             }
-            if matches!(key, "down" | "enter" | "end") && plain && !event.is_held {
+            if matches!(key, "down" | "end") && plain && !event.is_held {
                 self.more_tools_focus_list(key == "end", window, cx);
+                return true;
+            }
+            if key == "enter" && plain && !event.is_held {
+                self.more_tools_commit_search(window, cx);
                 return true;
             }
             if key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -1373,7 +1399,7 @@ impl Viewer {
                     }))
                     .on_action(cx.listener(|viewer, _: &CommitSearch, window, cx| {
                         cx.stop_propagation();
-                        viewer.more_tools_focus_list(false, window, cx);
+                        viewer.more_tools_commit_search(window, cx);
                     }))
                     .on_action(cx.listener(|viewer, _: &CancelSearch, window, cx| {
                         cx.stop_propagation();
@@ -2307,22 +2333,8 @@ mod tests {
             });
         });
 
-        // Pressing Enter in the search input dispatches CommitSearch, which moves
-        // focus to the first list row without executing the command.
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.read_with(cx, |viewer, _| {
-                assert_eq!(
-                    viewer.controls.dialog_kind(),
-                    Some("more-tools"),
-                    "Enter in search input must move to results, never run a command directly"
-                );
-                assert_eq!(viewer.continuous, before_continuous);
-            });
-        });
-
-        // Second Enter (now focused on the list) runs Continuous Scroll and closes the sheet.
+        // Pressing Enter in the search input runs the top match immediately,
+        // matching the wide searchable `…` menu.
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -2330,8 +2342,29 @@ mod tests {
                 assert_eq!(viewer.controls.dialog_kind(), None);
                 assert_ne!(
                     viewer.continuous, before_continuous,
-                    "activating the More tools row must execute the exact same command as the menu"
+                    "Enter in narrow More tools search must run the top match directly"
                 );
+            });
+        });
+
+        // Reopen, filter again, and verify Down still moves focus to the list without executing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let after_first = cx.read(|cx| view.read(cx).continuous);
+        cx.simulate_input("Continuous Scroll");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.read_with(cx, |viewer, _| {
+                assert_eq!(viewer.controls.dialog_kind(), Some("more-tools"));
+                assert_eq!(viewer.continuous, after_first);
             });
         });
 
