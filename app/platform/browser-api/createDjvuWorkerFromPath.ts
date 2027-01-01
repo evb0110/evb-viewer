@@ -43,7 +43,6 @@ import {
     assembleSearchablePageTextItems,
     buildPdfSearchExcerpt,
     PDF_SEARCH_PROGRESS_RESULT_BATCH_LIMIT,
-    validateSearchQuery,
     type IResolvedSearchMatchOptions,
 } from '@pdf-core/pdfSearchCore';
 import { matchBrowserSearchPageWindow } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
@@ -365,7 +364,6 @@ function getSearchMatchWords(
 }
 
 export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: IDjvuWorkerTextSearchOptions): Promise<IPdfSearchResponse> {
-    validateSearchQuery(options.query, options.matchOptions);
     const pageSizes = await getDjvuWorkerPageSizes(worker);
     const pageCount = Math.min(options.pageCount, pageSizes.length);
     const results: Array<IPdfSearchResponse['results'][number]> = [];

@@ -7,6 +7,7 @@ import { isReactive, ref, type Ref } from 'vue';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { SearchRegexError } from '@pdf-core';
 import { usePdfSearch } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
 
 interface IPdfSearchTestExcerpt {
@@ -94,11 +95,12 @@ describe('usePdfSearch', () => {
     });
 
     it('presents invalid regex as a correctable query error', async () => {
+        mockSearch.run.mockRejectedValueOnce(new SearchRegexError('SEARCH_REGEX_INVALID', 'Invalid search regex'));
         const search = await createPdfSearch();
         const operation = search.search('[', '/tmp/work.pdf', 1, { useRegex: true });
         await vi.advanceTimersByTimeAsync(0);
         expect(await operation).toBe(false);
-        expect(search.searchError.value).toBe('searchResults.invalidRegex:{"count":512}');
+        expect(search.searchError.value).toBe('searchResults.invalidRegex');
         expect(search.results.value).toEqual([]);
     });
 
