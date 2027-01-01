@@ -2466,6 +2466,12 @@ impl<I> Tiles<I> {
         self.all_ready(&self.plan[..self.viewport_plan_len])
     }
 
+    /// Whether nothing more can come for the view: each of its tiles is ready or refused.
+    pub fn viewport_answered(&self) -> bool {
+        let plan = self.viewport_plan();
+        !plan.is_empty() && (plan.iter()).all(|key| self.image(key).is_some() || self.refused(key))
+    }
+
     /// Whether `key` is currently tracked as a sidebar/rail thumbnail entry.
     pub fn is_thumbnail(&self, key: &TileKey) -> bool {
         self.entries.get(key).map_or_else(

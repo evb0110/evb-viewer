@@ -1247,9 +1247,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((source, viewer)) = self.pane_viewer(seed.pane.as_deref())
-            && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
-        {
+        if let Some((source, _)) = self.pane_viewer(seed.pane.as_deref()) {
             let id = self.create_tab(seed.tab, window, cx);
             session::call_off_close(window, cx);
             self.opening
@@ -1545,9 +1543,7 @@ impl WorkspaceWindow {
             .model
             .pane_of(tab)
             .and_then(|p| p.active.as_deref())
-            .is_some_and(|active| {
-                active != tab && self.tabs[active].read(cx).has_last_complete_frame()
-            })
+            .is_some_and(|active| active != tab)
             && self.tabs.get(tab).is_some_and(|v| !v.read(cx).tab_ready())
         {
             self.opening
