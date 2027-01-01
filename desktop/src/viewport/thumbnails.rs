@@ -8,8 +8,7 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
-    stretched::StretchedPictures,
+    Placed, Source, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -471,7 +470,7 @@ pub(super) struct Rail {
     wanted_overscan: Vec<TileKey>,
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
-    pub(super) selection: Selection,
+    pub(super) selection: ui::Selection<usize>,
     /// Uniform single-column row geometry (R07.5): one sampled aspect ratio sets the
     /// card size for every page in O(1).
     layout_key: Option<RailLayoutKey>,
@@ -595,7 +594,7 @@ impl Rail {
 
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
     fn settle_footer(&mut self, height: f32, full_height: f64, previous: Option<f32>) {
-        let bar = !self.selection.pages.is_empty();
+        let bar = !self.selection.is_empty();
         let ticked = self.ticked.take();
         if bar == self.bar_shown {
             if previous.is_some_and(|previous| previous != height) {
@@ -1300,7 +1299,7 @@ impl Viewer {
         }
         // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
         if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
-            self.rail.selection.select_all(count);
+            pages::select(&mut self.rail.selection, 1..=count);
             self.rail.ticked = Some(self.page);
             self.rested = false;
             cx.notify();
@@ -1309,7 +1308,7 @@ impl Viewer {
         }
         if key == "escape"
             && !m.modified()
-            && (self.rail.drag.row().is_some() || !self.rail.selection.pages.is_empty())
+            && (self.rail.drag.row().is_some() || !self.rail.selection.is_empty())
         {
             if self.rail.finish_reorder().is_none() {
                 self.rail.selection.clear();
@@ -1343,7 +1342,7 @@ impl Viewer {
             Some(First) => 1,
             Some(Last) => count,
             Some(Extend(forward)) => {
-                let end = self.rail.selection.extend(page, forward, count);
+                let end = pages::extend(&mut self.rail.selection, page, forward, count);
                 self.rail.ticked = Some(end);
                 self.rested = false;
                 self.sidebar_jump(end, cx);
@@ -1360,7 +1359,7 @@ impl Viewer {
             }
             None => return,
         };
-        self.rail.selection.move_cursor(target);
+        self.rail.selection.move_to(Some(target));
         self.sidebar_jump(target, cx);
         cx.stop_propagation();
     }
@@ -1403,7 +1402,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected_count = self.rail.selection.pages.len();
+        let selected_count = self.rail.selection.len();
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let selected_label = strings.count("pageOps.pagesSelected", selected_count);
@@ -1657,7 +1656,7 @@ impl Viewer {
             .rail
             .drag
             .row()
-            .map(|page| (*page, self.rail.selection.pages.contains(page)));
+            .map(|page| (*page, self.rail.selection.contains(page)));
         let dragged = move |page, selected| {
             drag.is_some_and(|(source, group)| source == page || (group && selected))
         };
@@ -1671,7 +1670,7 @@ impl Viewer {
                 return Vec::new();
             };
             let layout = viewer.rail.layout;
-            let any_selected = !viewer.rail.selection.pages.is_empty();
+            let any_selected = !viewer.rail.selection.is_empty();
             let rail_focused = row_focus.is_focused(window);
             viewer
                 .rail
@@ -1679,7 +1678,7 @@ impl Viewer {
                 .iter()
                 .map(|item| {
                     let page = item.page;
-                    let is_selected = viewer.rail.selection.pages.contains(&page);
+                    let is_selected = viewer.rail.selection.contains(&page);
                     let is_current = page == viewer.page;
                     let is_opening = opening_page == Some(page);
                     let printed_label = document
@@ -1793,7 +1792,7 @@ impl Viewer {
                                 return;
                             }
                             let modifiers = event.modifiers();
-                            viewer.rail.selection.click(page, modifiers);
+                            pages::click(&mut viewer.rail.selection, page, viewer.page, modifiers);
                             viewer.rail.ticked = Some(page);
                             // The selection shows: the next settled frame is a new rest.
                             viewer.rested = false;
@@ -2221,7 +2220,7 @@ impl Viewer {
                                 continue;
                             }
                             let is_current = item.page == viewer.page;
-                            let is_selected = viewer.rail.selection.pages.contains(&item.page);
+                            let is_selected = viewer.rail.selection.contains(&item.page);
                             let hovered =
                                 viewer.rail.hovered == Some(item.page) && dropping.is_none();
                             // Current page carries the soft "on" fill; selected pages carry a
@@ -2593,7 +2592,7 @@ mod tests {
             let count = viewer.pages().len();
             assert!(count > 0);
             viewer.platform(Action::SelectAll, window, cx);
-            assert_eq!(viewer.rail.selection.pages.len(), count);
+            assert_eq!(viewer.rail.selection.len(), count);
         });
     }
 
@@ -2616,7 +2615,6 @@ mod tests {
                     viewer
                         .rail
                         .selection
-                        .pages
                         .iter()
                         .copied()
                         .eq(pages.iter().copied())
@@ -2693,7 +2691,7 @@ mod tests {
             cx.simulate_keystrokes(key);
             settle(cx);
             let shown: Vec<usize> =
-                cx.update(|_, cx| view.read(cx).rail.selection.pages.iter().copied().collect());
+                cx.update(|_, cx| view.read(cx).rail.selection.iter().copied().collect());
             assert_eq!(shown, pages, "{key}");
         }
         assert_eq!(
@@ -3762,7 +3760,7 @@ mod tests {
             cx.simulate_click(check_after.center(), gpui::Modifiers::none());
             settle(cx);
             let (unticked, whole) = last(cx);
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.is_empty()));
             assert_eq!(whole.size.height, list.size.height, "{scale}");
             assert_eq!(
                 unticked.origin, ticked.origin,
@@ -3797,7 +3795,7 @@ mod tests {
                 selected.bottom() <= shorter.bottom() + px(1.),
                 "{scale}: keyboard"
             );
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 10));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.len() == 10));
             assert!(selected.origin.y < row.origin.y, "{scale}: keyboard");
             cx.simulate_keystrokes("escape");
             settle(cx);
@@ -4357,13 +4355,7 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, page, "{key}");
                 assert_eq!(
-                    viewer
-                        .rail
-                        .selection
-                        .pages
-                        .iter()
-                        .copied()
-                        .collect::<Vec<_>>(),
+                    viewer.rail.selection.iter().copied().collect::<Vec<_>>(),
                     selected,
                     "{key}"
                 );
@@ -4493,7 +4485,7 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, 1);
-                assert!(viewer.rail.selection.pages.contains(&2));
+                assert!(viewer.rail.selection.contains(&2));
                 assert!(
                     viewer
                         .tab
@@ -4904,7 +4896,7 @@ mod tests {
             settle(cx);
             let narrow_selected_h = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 rail.shown.unwrap().size.height
             });
             let narrow_footer_h = narrow_open_h - narrow_selected_h;
@@ -4914,7 +4906,7 @@ mod tests {
             settle(cx);
             let (wide_selected_h, wide_selected_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,
@@ -4926,7 +4918,7 @@ mod tests {
             settle(cx);
             let (wide_cleared_h, wide_cleared_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.is_empty());
+                assert!(rail.selection.is_empty());
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,

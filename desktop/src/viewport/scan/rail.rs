@@ -1,13 +1,13 @@
 //! Virtualized scan thumbnails and page selection.
 
-use super::super::{StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
+use super::super::{StretchedImages, Viewer, pages, stretched::StretchedPictures, thumbnails};
 use crate::{
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
     tiles::TileKey,
-    ui::{self, scrollbar::Press, tokens},
+    ui::{self, Pick, scrollbar::Press, tokens},
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
@@ -383,15 +383,13 @@ impl Viewer {
         if self.scan.selected.len() == 1
             && self.scan.rail.checked_revision != Some(self.scan.selected.revision())
         {
-            self.scan.selected.clear();
+            self.scan.selected.set([]);
         }
         if let Toggle = key {
-            if !self.scan.selected.remove(&page) {
-                self.scan.selected.insert(page);
-            }
+            self.scan.selected.toggle(page);
             self.scan.rail.checked_revision = Some(self.scan.selected.revision());
         }
-        self.scan.anchor = Some(next);
+        self.scan.selected.move_to(Some(next));
         self.scan_finish_selection(next, cx);
     }
 
@@ -405,34 +403,31 @@ impl Viewer {
         let total = self.scan_page_count();
         let mut page = page.clamp(1, total);
         self.scan.rail.checked_revision = None;
-        let toggle = modifiers.control || modifiers.platform;
-        if modifiers.shift {
-            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
-            if !toggle {
-                self.scan.selected.clear();
+        let here = self.scan.page.clamp(1, total);
+        let selected = &mut self.scan.selected;
+        match Pick::of(modifiers) {
+            Pick::Range { add } => selected.extend(here, page, add, pages::span),
+            Pick::Toggle => {
+                if selected.is_empty() {
+                    selected.set([here]);
+                }
+                // The last selected page stays.
+                if selected.len() > 1 || !selected.contains(&page) {
+                    selected.toggle(page);
+                }
+                if !selected.contains(&page) {
+                    page = if selected.contains(&here) {
+                        here
+                    } else {
+                        *selected.first().expect("a selected page remains")
+                    };
+                    selected.move_to(Some(page));
+                }
             }
-            for p in anchor.min(page)..=anchor.max(page) {
-                self.scan.selected.insert(p);
+            Pick::Plain => {
+                selected.set([page]);
+                selected.move_to(Some(page));
             }
-            self.scan.anchor = Some(anchor);
-        } else if toggle {
-            if self.scan.selected.is_empty() {
-                self.scan.selected.insert(self.scan.page.clamp(1, total));
-            }
-            if self.scan.selected.len() > 1 && self.scan.selected.remove(&page) {
-                page = if self.scan.selected.contains(&self.scan.page) {
-                    self.scan.page
-                } else {
-                    *self.scan.selected.first().expect("a selected page remains")
-                };
-            } else {
-                self.scan.selected.insert(page);
-            }
-            self.scan.anchor = Some(page);
-        } else {
-            self.scan.selected.clear();
-            self.scan.selected.insert(page);
-            self.scan.anchor = Some(page);
         }
         self.scan_finish_selection(page, cx);
     }

@@ -6098,7 +6098,7 @@ impl Viewer {
             "prepareMs": (self.last_prepare_ms * 1000.0).round() / 1000.0,
             "notice": self.editor.notice_json(),
             // M18: the page list's selection and the open dialog.
-            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageSelection": self.rail.selection.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
             // M18: the document's metadata as this view shows it.
             "metadata": document.edits.as_ref().map(|edits| {

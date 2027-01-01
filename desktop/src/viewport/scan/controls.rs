@@ -4800,7 +4800,7 @@ mod tests {
                     cx,
                 );
                 v.scan.page = 2;
-                v.scan.anchor = Some(2);
+                v.scan.selected.anchor = Some(2);
                 let generation = v.shared().unwrap().read(cx).generation;
                 v.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
@@ -4848,7 +4848,7 @@ mod tests {
                     v.scan.selected.iter().copied().collect::<Vec<_>>(),
                     vec![3, 4]
                 );
-                assert_eq!(v.scan.anchor, Some(3));
+                assert_eq!(v.scan.selected.anchor, Some(3));
                 assert!(v.scan.drag.is_none());
 
                 // Deleting the leader (page 3) moves leader to nearest surviving page (new page 3 = old 4).

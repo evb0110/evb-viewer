@@ -1154,7 +1154,7 @@ impl Viewer {
             can_maximize_pane: self.tab.context.can_maximize_pane,
             pane_maximized: self.tab.context.pane_maximized,
             moving: self.tab.context.moving,
-            target_pages: self.rail.selection.pages.len(),
+            target_pages: self.rail.selection.len(),
             ..focus
         }
     }
@@ -1821,9 +1821,12 @@ impl Viewer {
                 }
                 let count = self.pages().len();
                 if choice == Choice::SelectAllPages {
-                    self.rail.selection.select_all(count);
+                    crate::viewport::pages::select(&mut self.rail.selection, 1..=count);
                 } else {
-                    self.rail.selection.invert(count);
+                    let chosen = &mut self.rail.selection;
+                    let others: Vec<_> =
+                        (1..=count).filter(|page| !chosen.contains(page)).collect();
+                    crate::viewport::pages::select(chosen, others);
                 }
                 self.rested = false;
                 cx.notify();
@@ -2876,7 +2879,7 @@ impl Viewer {
                 {
                     let count = self.pages().len();
                     if count > 0 {
-                        self.rail.selection.select_all(count);
+                        crate::viewport::pages::select(&mut self.rail.selection, 1..=count);
                         self.rested = false;
                         self.input("select-all", json!({}));
                     }
