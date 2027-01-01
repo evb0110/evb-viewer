@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, rgba, size,
+    Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, size,
     transparent_black,
 };
 use std::time::Duration;
@@ -319,6 +319,7 @@ impl Viewer {
         let mark = gpui::canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                #[expect(clippy::disallowed_methods, reason = "document: paint")]
                 window.paint_quad(
                     fill(area, theme.primary.opacity(0.16))
                         .border_widths(px(2.))
@@ -337,19 +338,20 @@ impl Viewer {
             return;
         };
         let area = area.intersect(&pane);
-        let palette = crate::ui::contrast::palette(dark);
-        let dim = rgba(palette.bg).opacity(if dark { 0.55 } else { 0.62 });
+        let dim = theme.bg.opacity(if dark { 0.55 } else { 0.62 });
         for (left, top, right, bottom) in [
             (pane.left(), pane.top(), pane.right(), area.top()),
             (pane.left(), area.bottom(), pane.right(), pane.bottom()),
             (pane.left(), area.top(), area.left(), area.bottom()),
             (area.right(), area.top(), pane.right(), area.bottom()),
         ] {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(fill(
                 Bounds::from_corners(point(left, top), point(right, bottom)),
                 dim,
             ));
         }
+        #[expect(clippy::disallowed_methods, reason = "document: paint")]
         window.paint_quad(
             fill(area, transparent_black())
                 .border_widths(px(1.5))

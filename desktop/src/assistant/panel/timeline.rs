@@ -20,8 +20,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, MouseButton, Role as A11y,
-    ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px, relative, rgba,
-    svg,
+    ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px, relative, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -101,6 +100,7 @@ struct MessageCopyButton {
 }
 
 impl RenderOnce for MessageCopyButton {
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let index = self.index;
         let owner = self.owner;
@@ -839,16 +839,12 @@ fn render_timeline_contents(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let dark = cx
-        .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
-    let palette = crate::ui::contrast::palette(dark);
     let button_height = crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS);
     let body_size = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY);
     let small = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM);
     let kicker = crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER);
     let scale = crate::ui::text_scale(cx);
-    let user_bg: Hsla = rgba(palette.bg_muted).into();
+    let user_bg: Hsla = theme.bg_muted;
     let waiting_on_check = cx
         .global::<Assistant>()
         .panels
@@ -2176,7 +2172,7 @@ mod tests {
                 max_y > px(0.),
                 "timeline must overflow vertically for scrollbar test, got max_y={max_y:?}"
             );
-            let thumb: Hsla = rgba(tokens::LIGHT.scrollbar_thumb).into();
+            let thumb: Hsla = gpui::rgba(tokens::LIGHT.scrollbar_thumb).into();
             let has_thumb = window
                 .painted_quads()
                 .iter()

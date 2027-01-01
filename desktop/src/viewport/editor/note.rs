@@ -792,6 +792,7 @@ impl Viewer {
                 ),
             ));
 
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let header = div()
             .id("note-title")
             .flex_none()
@@ -858,6 +859,7 @@ impl Viewer {
                     ),
             );
 
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let field_slot = div()
             .relative()
             .flex_1()
@@ -994,6 +996,7 @@ impl Viewer {
                             let end = marker_center + delta * ((pin_radius + 3.) / distance);
                             paint_dashed_connector(window, edge, end, color);
                         }
+                        #[expect(clippy::disallowed_methods, reason = "document: paint")]
                         window.paint_quad(
                             gpui::outline(ring, color, gpui::BorderStyle::Solid).corner_radii(r),
                         );
@@ -1040,6 +1043,7 @@ impl Viewer {
                         canvas(
                             |_, _, _| {},
                             move |_, _, window, _| {
+                                #[expect(clippy::disallowed_methods, reason = "document: cursor")]
                                 window.set_window_cursor_style(if resizing {
                                     ui::handle::resize_cursor(1.0, 1.0)
                                 } else {

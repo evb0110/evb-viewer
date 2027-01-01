@@ -67,6 +67,7 @@ pub(super) fn limit_note_colors(dark: bool, high_contrast: bool) -> (Hsla, Hsla,
     if high_contrast {
         (theme.overlay, theme.border, theme.text, theme.text)
     } else {
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let amber: Hsla = rgba(palette.warning).into();
         (amber.opacity(0.10), amber.opacity(0.35), amber, theme.text)
     }

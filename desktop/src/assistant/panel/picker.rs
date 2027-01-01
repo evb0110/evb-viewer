@@ -29,7 +29,7 @@ use accesskit::Toggled;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, Keystroke,
     MouseButton, MouseMoveEvent, Role as A11y, ScrollHandle, SharedString, Window, div, prelude::*,
-    px, rgba, svg,
+    px, svg,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -717,8 +717,6 @@ pub(super) fn render_picker_control(
     ensure_focus_handles(owner, &snapshot, cx);
 
     let is_open = popover_entity.read(cx).is_open();
-    let dark = cx.global::<Settings>().active.dark;
-    let palette = crate::ui::contrast::palette(dark);
     let all_instances = cx
         .global::<Assistant>()
         .instances
@@ -873,7 +871,7 @@ pub(super) fn render_picker_control(
     };
 
     let content_el = if is_open {
-        render_picker_content(owner, &snapshot, &all_instances, palette, theme, window, cx)
+        render_picker_content(owner, &snapshot, &all_instances, theme, window, cx)
     } else {
         div().into_any_element()
     };
@@ -931,7 +929,6 @@ fn render_picker_content(
     owner: &DocumentTab,
     snapshot: &PickerSnapshot,
     all_instances: &[Instance],
-    palette: tokens::Palette,
     theme: Theme,
     window: &Window,
     cx: &App,
@@ -954,10 +951,10 @@ fn render_picker_content(
     let total_height =
         (desired_body_h + f32::from(ui::font_px(cx, FOOTER_HEIGHT))).min(max_total_h);
 
-    let bg_rail = Hsla::from(rgba(palette.bg_muted)).opacity(0.30);
-    let bg_column = Hsla::from(rgba(palette.bg_muted)).opacity(0.40);
-    let bg_speed_track = Hsla::from(rgba(palette.bg_accented)).opacity(0.40);
-    let warning_color: Hsla = rgba(palette.warning_ink).into();
+    let bg_rail = theme.bg_muted.opacity(0.30);
+    let bg_column = theme.bg_muted.opacity(0.40);
+    let bg_speed_track = theme.bg_accented.opacity(0.40);
+    let warning_color: Hsla = theme.warning;
 
     let panel = &cx.global::<Assistant>().panels[owner];
     let search_field = panel.picker_search.clone();
@@ -1336,113 +1333,112 @@ fn render_picker_content(
                 if search_focused && is_highlighted {
                     announcement = Some(label.clone());
                 }
-                list_box = list_box.child(
-                    div()
-                        .id(("assistant-picker-row", index))
-                        .role(A11y::ListBoxOption)
-                        .aria_label(SharedString::from(label))
-                        .aria_selected(is_active)
-                        .flex_none()
-                        .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
-                        .px(px(tokens::SPACE_3XL))
-                        .rounded(px(tokens::RADIUS_XS))
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_3XL))
-                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
-                        .text_color(theme.text)
-                        .when(is_highlighted, |el| el.bg(theme.raised.hover))
-                        .control_states(theme.raised, false)
-                        .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
-                            if let Some(p) =
-                                cx.global_mut::<Assistant>().panels.get_mut(&hover_owner)
-                                && p.picker_state.highlighted.as_deref() != Some(row_key.as_str())
-                            {
-                                p.picker_state.highlighted = Some(row_key.clone());
-                                cx.refresh_windows();
-                            }
-                        })
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            pick_model(&pick_owner, &pick_inst, &pick_mod, true, window, cx);
-                        })
-                        .child(render_provider_icon(
-                            item.instance.driver,
-                            &item.badge,
-                            item.instance.accent_color.as_deref(),
-                            14.0,
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_3XL))
-                                .child(div().min_w_0().truncate().child(item.model.label.clone()))
-                                .when(is_active, |el| {
-                                    el.child(
-                                        svg()
-                                            .path("ph:check")
-                                            .size(px(tokens::ICON_SIZE_XS))
-                                            .flex_none()
-                                            .text_color(theme.text),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_LG))
-                                .child(
-                                    div()
-                                        .id(("assistant-picker-star", index))
-                                        .debug_selector(move || {
-                                            format!("assistant-picker-star-{index}")
-                                        })
-                                        .role(A11y::Button)
-                                        .aria_label(SharedString::from(fav_label.clone()))
-                                        .keyboard_control(theme)
-                                        .p(px(tokens::SPACE_3XS))
-                                        .rounded(px(tokens::RADIUS_XS))
-                                        .when(!show_star, |el| el.opacity(0.0))
-                                        .focus_visible(move |s| s.opacity(1.0).bg(theme.row.on))
-                                        .hover(move |s| s.opacity(1.0).bg(theme.row.hover))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(move |_: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            runtime::toggle_favorite(&fav_inst, &fav_mod, cx);
-                                        })
-                                        .child(
-                                            svg()
-                                                .path(fav_icon)
-                                                .size(px(tokens::ICON_SIZE_XS))
-                                                .text_color(if item.is_favorite {
-                                                    warning_color
-                                                } else {
-                                                    theme.muted
-                                                }),
-                                        )
-                                        .app_tooltip(SharedString::from(fav_label), ""),
+                #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                let row = div()
+                    .id(("assistant-picker-row", index))
+                    .role(A11y::ListBoxOption)
+                    .aria_label(SharedString::from(label))
+                    .aria_selected(is_active)
+                    .flex_none()
+                    .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
+                    .px(px(tokens::SPACE_3XL))
+                    .rounded(px(tokens::RADIUS_XS))
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_3XL))
+                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
+                    .text_color(theme.text)
+                    .when(is_highlighted, |el| el.bg(theme.raised.hover))
+                    .control_states(theme.raised, false)
+                    .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
+                        if let Some(p) = cx.global_mut::<Assistant>().panels.get_mut(&hover_owner)
+                            && p.picker_state.highlighted.as_deref() != Some(row_key.as_str())
+                        {
+                            p.picker_state.highlighted = Some(row_key.clone());
+                            cx.refresh_windows();
+                        }
+                    })
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        pick_model(&pick_owner, &pick_inst, &pick_mod, true, window, cx);
+                    })
+                    .child(render_provider_icon(
+                        item.instance.driver,
+                        &item.badge,
+                        item.instance.accent_color.as_deref(),
+                        14.0,
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_3XL))
+                            .child(div().min_w_0().truncate().child(item.model.label.clone()))
+                            .when(is_active, |el| {
+                                el.child(
+                                    svg()
+                                        .path("ph:check")
+                                        .size(px(tokens::ICON_SIZE_XS))
+                                        .flex_none()
+                                        .text_color(theme.text),
                                 )
-                                .when_some(jump, |el, shortcut| {
-                                    el.child(
-                                        div()
-                                            .px(px(tokens::SPACE_SM))
-                                            .py(px(tokens::SPACE_3XS))
-                                            .rounded(px(tokens::RADIUS_XS))
-                                            .bg(rgba(palette.bg_accented))
-                                            .text_color(theme.muted)
-                                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
-                                            .child(shortcut),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_LG))
+                            .child(
+                                div()
+                                    .id(("assistant-picker-star", index))
+                                    .debug_selector(move || {
+                                        format!("assistant-picker-star-{index}")
+                                    })
+                                    .role(A11y::Button)
+                                    .aria_label(SharedString::from(fav_label.clone()))
+                                    .keyboard_control(theme)
+                                    .p(px(tokens::SPACE_3XS))
+                                    .rounded(px(tokens::RADIUS_XS))
+                                    .when(!show_star, |el| el.opacity(0.0))
+                                    .focus_visible(move |s| s.opacity(1.0).bg(theme.row.on))
+                                    .hover(move |s| s.opacity(1.0).bg(theme.row.hover))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        runtime::toggle_favorite(&fav_inst, &fav_mod, cx);
+                                    })
+                                    .child(
+                                        svg()
+                                            .path(fav_icon)
+                                            .size(px(tokens::ICON_SIZE_XS))
+                                            .text_color(if item.is_favorite {
+                                                warning_color
+                                            } else {
+                                                theme.muted
+                                            }),
                                     )
-                                }),
-                        ),
-                );
+                                    .app_tooltip(SharedString::from(fav_label), ""),
+                            )
+                            .when_some(jump, |el, shortcut| {
+                                el.child(
+                                    div()
+                                        .px(px(tokens::SPACE_SM))
+                                        .py(px(tokens::SPACE_3XS))
+                                        .rounded(px(tokens::RADIUS_XS))
+                                        .bg(theme.bg_accented)
+                                        .text_color(theme.muted)
+                                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
+                                        .child(shortcut),
+                                )
+                            }),
+                    );
+                list_box = list_box.child(row);
             }
             PickerRow::More {
                 key,

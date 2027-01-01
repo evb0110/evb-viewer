@@ -29,7 +29,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent, SharedString, canvas, div, font,
-    point, prelude::*, px, relative, rgba, size,
+    point, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -1014,11 +1014,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = crate::ui::contrast::palette(dark);
-        let field_border: Hsla = rgba(palette.field_border).into();
+        let field_border: Hsla = theme.field_border;
         let entity = cx.entity();
         let control_h = (tokens::CONTROL_HEIGHT_SM * scale).round();
         let inner_h = (control_h - 4.0).max(20.0);
@@ -1229,8 +1227,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = crate::ui::contrast::palette(active.dark);
-        let amber: Hsla = rgba(palette.warning_ink).into();
+        let amber: Hsla = theme.warning;
         let page = self.scan.page;
         let shown = self.scan_current_preview(cx);
         let options = self.scan_options(cx);
@@ -1290,6 +1287,7 @@ impl Viewer {
                 None
             };
 
+            #[expect(clippy::disallowed_methods, reason = "to move: cursor, state")]
             let main_canvas: AnyElement = if let Some(msg) = empty_message {
                 div()
                     .id("scan-cleaned-empty")

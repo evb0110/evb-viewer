@@ -215,6 +215,7 @@ pub struct Assistant {
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     pub(crate) checking_delay: crate::ui::motion::DelayedLoading,
     shell: Arc<ShellEnvironment>,
 }
@@ -627,7 +628,7 @@ fn install_inner(
         pending: None,
         guides: Default::default(),
         guide: Guide::default(),
-        checking_delay: crate::ui::motion::DelayedLoading::default(),
+        checking_delay: Default::default(),
         shell: Arc::new(ShellEnvironment::new(env)),
     });
     apply(cx);

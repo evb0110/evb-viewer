@@ -852,8 +852,7 @@ impl Viewer {
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
-        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
-        let muted: Hsla = rgba(palette.bg_muted).into();
+        let muted: Hsla = theme.bg_muted;
         let open = !found.folded.contains(&page);
         let cursor = found.header == Some(page);
         let list_focus = self
@@ -935,6 +934,7 @@ impl Viewer {
         let cursor = current && found.header.is_none();
         let dark = cx.global::<Settings>().active.dark;
         let palette = crate::ui::contrast::palette(dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let highlight: Hsla = rgba(if current {
             palette.search_highlight_current_bg
         } else {
