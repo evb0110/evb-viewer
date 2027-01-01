@@ -205,7 +205,9 @@ pub(crate) fn open_document(
 ) -> io::Result<OpenedCache> {
     let hash = hash_file(&grant.path)?;
     // The name may now point at a different book than the one supplying the pixels.
-    grant.recheck().map_err(io::Error::other)?;
+    grant
+        .recheck()
+        .map_err(|error| io::Error::other(error.to_string()))?;
     open_document_with_hash(root, &hash, page_count, now)
 }
 
