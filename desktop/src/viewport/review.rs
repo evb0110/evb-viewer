@@ -431,7 +431,7 @@ impl Viewer {
             .iter()
             .map(|w| window.pixel_snap(px(*w)))
             .sum();
-        f32::from(self.pane.width - beside)
+        f32::from(self.pane.width - beside - self.sidebar_to_come(window, cx))
     }
 
     pub(crate) fn review_effective_width(&self, cx: &App) -> f32 {

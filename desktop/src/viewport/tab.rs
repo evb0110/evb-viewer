@@ -2996,6 +2996,15 @@ impl Viewer {
         }
     }
 
+    /// What the sidebar will take from a document that opens behind the Start page: its first
+    /// picture is made for the place it gets.
+    pub(super) fn sidebar_to_come(&self, window: &Window, cx: &gpui::App) -> Pixels {
+        if !self.side.is_open() || self.sidebar_shown(cx) || !self.keeping_start_while_opening(cx) {
+            return px(0.0);
+        }
+        self.sidebar_place(self.pane, 1, window, cx).taken(window)
+    }
+
     /// The sidebar no longer shows this view: nothing of it asks for pictures or takes a click.
     pub(super) fn leave_sidebar(&mut self) {
         self.rail.hide();
