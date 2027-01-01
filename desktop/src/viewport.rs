@@ -7603,6 +7603,11 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    /// Whether this view has something whole that can stay while another tab loads.
+    pub(crate) fn shows_something_whole(&self) -> bool {
+        self.last_complete_frame.is_some() || self.tab_ready()
+    }
+
     #[cfg(test)]
     pub(crate) fn has_last_complete_frame(&self) -> bool {
         self.last_complete_frame.is_some()
