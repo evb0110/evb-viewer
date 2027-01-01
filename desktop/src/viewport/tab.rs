@@ -3019,7 +3019,7 @@ impl Viewer {
                         .py_1()
                         .rounded_md()
                         .when_else(
-                            self.editable(),
+                            self.can_edit_after_paging(cx),
                             |d| {
                                 d.keyboard_control(theme)
                                     .control_states(theme.bar, false)

@@ -1377,8 +1377,24 @@ mod tests {
                 );
             });
         });
+        let paging = |on, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().unwrap().clone();
+                shared.update(cx, |doc, cx| {
+                    doc.edits.as_mut().unwrap().set_paging(on);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        };
+        paging(true, cx);
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_some());
+        let toggle = cx.debug_bounds("sidebar-number-pages-toggle").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
+        paging(false, cx);
         view.update_in(cx, |viewer, _, cx| {
-            viewer.toggle_sidebar_numbering(cx);
             viewer.become_djvu_for_test(cx);
             viewer.document.as_mut().unwrap().edits = None;
         });
