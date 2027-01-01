@@ -631,6 +631,7 @@ impl Viewer {
 
     /// Page elements only get moves inside their bounds. Watch the window
     /// for text drags, note-marker hover tooltips, cursor changes and pen hover crossing the edge.
+    #[expect(clippy::disallowed_methods, reason = "document: cursor")]
     pub(super) fn text_pointer(
         &self,
         window: &mut Window,

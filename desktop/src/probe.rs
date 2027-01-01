@@ -224,6 +224,7 @@ impl Probe {
         cx.notify();
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn button(id: &'static str, label: String) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
@@ -242,6 +243,7 @@ impl Probe {
 }
 
 impl Render for Probe {
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         if !self.logged_gpu {

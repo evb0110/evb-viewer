@@ -307,6 +307,7 @@ impl Viewer {
     }
 
     /// Shows where the copied region was.
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     pub(super) fn capture_flash(&self, theme: Theme) -> Option<impl gpui::IntoElement> {
         let Capture::Result {
             failure: None,
@@ -332,6 +333,7 @@ impl Viewer {
         ))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
     pub(super) fn paint_capture(&self, pane: Rect, theme: Theme, dark: bool, window: &mut Window) {
         let Some(area) = self.capture.area() else {
             return;

@@ -1009,6 +1009,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     pub(super) fn scan_toolbar(
         &mut self,
         width: Pixels,

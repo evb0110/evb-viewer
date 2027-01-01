@@ -301,6 +301,7 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 /// Paints a crisp 1 px dashed border around `bounds` for the existing `cropBox` preview.
+#[expect(clippy::disallowed_methods, reason = "document: paint")]
 fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels, color: Hsla) {
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
@@ -917,6 +918,7 @@ impl Viewer {
         true
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     pub(super) fn crop_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shared = self.shared().cloned();
         let Some((_, crop)) = self.crop_dialog() else {

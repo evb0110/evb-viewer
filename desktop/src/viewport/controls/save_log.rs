@@ -61,6 +61,7 @@ fn format_timestamp(ts: jiff::Timestamp, language: usize) -> String {
 
 /// Colours for the 20 MB limit warning note: amber accent in standard themes
 /// (never red `theme.error`) and solid 1.0-opacity surfaces/borders in High Contrast.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn limit_note_colors(dark: bool, high_contrast: bool) -> (Hsla, Hsla, Hsla, Hsla) {
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);

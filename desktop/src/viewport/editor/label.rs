@@ -235,6 +235,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: colour, cursor")]
     pub(super) fn inline_label(
         &mut self,
         window: &mut Window,

@@ -195,6 +195,7 @@ impl ThumbnailReveal {
 
 /// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
 /// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
     rgba(crate::ui::contrast::palette(dark).bg_accented).into()
 }
@@ -1689,6 +1690,7 @@ impl Viewer {
     }
 
     /// The thumbnails of the open document, as the sidebar's page list.
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, paint")]
     pub(super) fn rail_element(
         &mut self,
         column: crate::ui::panel::Column,

@@ -1007,6 +1007,7 @@ impl Viewer {
 
     /// Compact floating zoom and zone-editing controls anchored at the lower middle of the stage.
     /// The stage reserves bottom padding so Fit zoom never places page pixels behind this group.
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn scan_stage_controls(
         &self,
         theme: &Theme,
@@ -1219,6 +1220,7 @@ impl Viewer {
             .into_any_element()
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, cursor, state")]
     pub(super) fn scan_preview(
         &self,
         theme: &Theme,

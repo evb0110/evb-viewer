@@ -199,6 +199,7 @@ impl FileTypeKind {
 /// Renders Stable's coloured document file-type icon (`32x36` aspect ratio,
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
     let palette = crate::ui::contrast::palette(dark);
     let (fill, stroke, fold, badge) = match kind {

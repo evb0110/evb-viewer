@@ -832,6 +832,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn page_row(
         &self,
         found: &Found,
@@ -920,6 +921,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn hit_row(
         &self,
         found: &Found,

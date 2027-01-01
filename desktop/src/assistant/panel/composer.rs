@@ -1054,6 +1054,7 @@ fn render_stashed_strip(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "to move: state")]
 fn composer_round_button(
     id: impl Into<gpui::ElementId>,
     selector: &'static str,
@@ -1181,6 +1182,7 @@ pub(super) fn provider_disabled_reason(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
@@ -1582,6 +1584,7 @@ pub(super) fn render_composer(
 }
 
 /// Full-window image attachment lightbox matching Stable's `AgentAssistantPanel.vue`.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn render_lightbox(
     owner: &DocumentTab,
     pasted: &[(u64, String, std::sync::Arc<gpui::Image>)],

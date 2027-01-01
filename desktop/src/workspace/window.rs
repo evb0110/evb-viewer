@@ -5831,6 +5831,7 @@ impl WorkspaceWindow {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: scroll, state")]
     fn pane_strip(
         &self,
         pane: &Pane,

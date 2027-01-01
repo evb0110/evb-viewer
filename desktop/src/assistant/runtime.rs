@@ -139,6 +139,7 @@ impl Catalog {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 pub struct Assistant {
     pub profile: Option<PathBuf>,
     automation: bool,
@@ -512,6 +513,7 @@ fn install_with_reserved_listener(
     install_inner(profile, automation, env, Some(reserved), cx);
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 fn install_inner(
     profile: Option<PathBuf>,
     automation: bool,

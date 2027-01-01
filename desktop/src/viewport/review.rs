@@ -1730,6 +1730,7 @@ impl Viewer {
         )
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, scroll")]
     pub(super) fn review_element(
         &mut self,
         window: &Window,
@@ -2370,6 +2371,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn review_paragraph_element(
         &self,
         id: usize,

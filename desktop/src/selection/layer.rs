@@ -1622,6 +1622,7 @@ impl Layer {
             .any(|band| band.intersects(&rect))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
             if let Some(quads) = self.mark_quads(mark)
@@ -1693,6 +1694,7 @@ impl Layer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: colour")]
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
         if let Some(page) = self.pages.get(&number) {
             paint_at_color_clipped(
@@ -1990,6 +1992,7 @@ pub(crate) fn paint_mark(
 }
 
 /// Fills page-space quads on a placed page, clipped to the page.
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
     paint_at_color(window, placement, quads, rgba(color).into());
 }

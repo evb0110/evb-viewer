@@ -179,6 +179,7 @@ pub(super) fn start_layout_with_rail(
 }
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn start_bg(dark: bool) -> Hsla {
     let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
@@ -550,6 +551,7 @@ fn text(cx: &App, key: &'static str) -> String {
 /// Builds the shortcuts body (`SettingsShortcutsPanel.vue`) with hairline row
 /// dividers and monospace `AppKbd`-styled keycaps. Kept self-contained so
 /// Track H's `ui::Disclosure` can wrap the heading and this content directly.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn shortcuts_content(
     keys_desc: String,
     matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
@@ -1240,6 +1242,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, state")]
     pub(super) fn settings_page_element(
         &self,
         page: &SettingsPage,

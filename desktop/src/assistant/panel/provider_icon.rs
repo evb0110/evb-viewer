@@ -19,6 +19,7 @@ pub(super) fn icon_path(driver: Driver) -> &'static str {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn icon_color(driver: Driver, theme: Theme) -> Hsla {
     match driver {
         Driver::Claude => rgba(CLAUDE_MARK_RGBA).into(),
@@ -101,6 +102,7 @@ pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> Str
 
 /// An accent colour and the black or white that reads better on it
 /// (`assistantAccentForegroundColor`).
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(crate) fn accent_colors(accent: &str) -> Option<(Hsla, Hsla)> {
     let value = crate::shell::settings::parse_hex_rgb(accent)?;
     let linear = |shift: u32| {

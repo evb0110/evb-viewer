@@ -191,6 +191,7 @@ impl Viewer {
         Some((label, top))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     pub(super) fn scrollbar_page_bubble(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
         let (label, top) = self.scrollbar_bubble(cx)?;
         let active = &cx.global::<Settings>().active;

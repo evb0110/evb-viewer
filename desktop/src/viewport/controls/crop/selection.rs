@@ -457,6 +457,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: colour, cursor, paint")]
     pub(super) fn crop_selection(
         &self,
         dialog: &Dialog,

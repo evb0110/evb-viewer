@@ -894,6 +894,7 @@ impl Viewer {
 
     /// Floating view-only pill banner anchored near top-center of the DjVu document viewport
     /// matching Stable's `DjvuBanner.vue` (B5 / Track K).
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     pub(super) fn djvu_banner(
         &self,
         window: &Window,

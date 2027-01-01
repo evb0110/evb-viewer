@@ -693,6 +693,7 @@ impl Viewer {
         cx.notify();
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     pub(super) fn task_manager_page_element(
         &mut self,
         theme: Theme,

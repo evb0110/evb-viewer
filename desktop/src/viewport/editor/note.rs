@@ -548,6 +548,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: cursor, paint")]
     fn floating_note(
         &mut self,
         index: usize,

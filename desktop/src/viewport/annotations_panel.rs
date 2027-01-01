@@ -635,6 +635,7 @@ impl Viewer {
     }
 
     #[expect(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn annotations_inspector_controls(
         &mut self,
         controls: Controls,

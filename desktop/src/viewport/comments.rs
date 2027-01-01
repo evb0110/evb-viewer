@@ -117,6 +117,7 @@ impl Row {
         selection == Some(self.id.as_str())
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn decorate_preview(&self, style: &mut TextStyleRefinement, text_color: gpui::Hsla) {
         let color = self
             .color
@@ -1020,6 +1021,7 @@ impl Viewer {
     }
 
     /// The Annotations tab's body: its filter and the rows.
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, state")]
     pub(super) fn notes_element(
         &mut self,
         column: ui::panel::Column,

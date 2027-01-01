@@ -2487,6 +2487,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn scan_document_tab(
         &self,
         options: &Options,
@@ -3286,6 +3287,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn scan_page_tab(
         &self,
         options: &Options,

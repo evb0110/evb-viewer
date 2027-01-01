@@ -2530,6 +2530,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn render_ready_section(
         &self,
         dialog: &OptimizeDialog,
@@ -2828,6 +2829,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, scroll")]
     fn render_preview_compare(
         &self,
         dialog: &OptimizeDialog,
@@ -3424,6 +3426,7 @@ struct AlertAction {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn render_alert(
     id: &'static str,
     tone: AlertTone,

@@ -334,6 +334,7 @@ pub(super) fn filter_models(items: &[SettingsModelItem], query: &str) -> Vec<Set
         .collect()
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn tone_dot_color(tone: ProviderTone, theme: Theme, dark: bool) -> Hsla {
     let palette = crate::ui::contrast::palette(dark);
     match tone {
@@ -402,6 +403,7 @@ struct McpPresentation {
     codex_location: String,
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPresentation {
     let strings = &cx.global::<Settings>().active.strings;
     let palette = crate::ui::contrast::palette(dark);
@@ -2192,6 +2194,7 @@ fn render_models_section(
     .into_any_element()
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn render_model_row(
     state: &Entity<AssistantSettingsState>,
     instance: &Instance,
@@ -2450,6 +2453,7 @@ pub(super) fn render_modal(
     )
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: state")]
 fn render_add_form(
     state: &Entity<AssistantSettingsState>,
     form: &AddForm,

@@ -3637,6 +3637,7 @@ impl Viewer {
     }
 
     /// The Bookmarks tab's body.
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, state")]
     pub(super) fn bookmarks_element(
         &mut self,
         column: crate::ui::panel::Column,

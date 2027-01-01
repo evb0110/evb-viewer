@@ -467,6 +467,7 @@ enum Source {
     Djvu(Djvu),
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
 thread_local! {
@@ -827,6 +828,7 @@ fn visible_shell_rect(page: Bounds<Pixels>, area: Bounds<Pixels>) -> Option<Boun
         .then(|| Bounds::new(point(left, top), size(width, height)))
 }
 
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 fn paint_shell_page_label(
     page: Bounds<Pixels>,
     area: Bounds<Pixels>,
@@ -953,6 +955,7 @@ impl From<Anchor> for NavigationTarget {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 pub struct Viewer {
     controls: controls::Controls,
     editor: editor::Editor,
@@ -1284,6 +1287,7 @@ pub(super) fn idle_preview_bytes(page_box: PageBox) -> Option<u64> {
 }
 
 impl Viewer {
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
             .global::<crate::workspace::session::Session>()
@@ -6424,6 +6428,7 @@ fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
 
 /// The white paper of a page on the canvas, with the shadow of the Electron reader: its offset
 /// and blur scale with the page (#2516). The reader and Scan Cleanup both draw their sheets here.
+#[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
 fn paint_paper(window: &mut Window, page: Bounds<Pixels>, zoom: f32) {
     let shadow = [BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.18),
@@ -6543,6 +6548,7 @@ impl Viewer {
 }
 
 impl Render for Viewer {
+    #[expect(clippy::disallowed_methods, reason = "document: colour, cursor, paint")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::motion::note_window_renderer(window);
         #[cfg(test)]

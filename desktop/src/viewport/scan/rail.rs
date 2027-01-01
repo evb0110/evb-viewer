@@ -454,6 +454,7 @@ impl Viewer {
         cx.notify();
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, paint, state")]
     pub(super) fn scan_page_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;

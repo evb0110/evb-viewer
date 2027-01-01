@@ -1108,6 +1108,7 @@ impl Viewer {
     /// Renders Stable's `OcrSettingRow`: top hairline border, bold label left,
     /// `ui::Select` right, optional muted help text below, inset focus ring (zero shift).
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn ocr_setting_row(
         &self,
         ocr: &OcrDialog,
@@ -1312,6 +1313,7 @@ impl Viewer {
             .into_any_element()
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     pub(super) fn ocr_overlay(
         &self,
         dialog: &Dialog,

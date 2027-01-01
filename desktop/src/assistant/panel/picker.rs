@@ -935,6 +935,7 @@ fn provider_rail_tooltip(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour, state")]
 fn render_picker_content(
     owner: &DocumentTab,
     snapshot: &PickerSnapshot,

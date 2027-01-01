@@ -1136,6 +1136,7 @@ impl Viewer {
         self.check_combine_files(cx);
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: colour, paint")]
     pub(super) fn combine_page_element(
         &self,
         page: &CombinePage,

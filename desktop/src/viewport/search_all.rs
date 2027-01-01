@@ -2714,6 +2714,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn all_doc_row(
         &self,
         all_entity: &Entity<AllSearch>,
@@ -2824,6 +2825,7 @@ impl Viewer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
     fn all_hit_row(
         &self,
         all_entity: &Entity<AllSearch>,

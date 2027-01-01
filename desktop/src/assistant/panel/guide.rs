@@ -100,6 +100,7 @@ fn guide_status(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let assistant = cx.try_global::<Assistant>()?;
     let open = assistant.guides.get(&window_id)?;

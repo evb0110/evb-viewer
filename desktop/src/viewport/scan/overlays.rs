@@ -158,6 +158,7 @@ pub(super) fn zone_drag_area(drag: &ZoneDrag) -> Area {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "document: paint")]
 fn paint_rect_outline(window: &mut Window, bounds: Bounds<Pixels>, thickness: f32, color: Hsla) {
     let t = px(thickness);
     if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
@@ -179,6 +180,7 @@ fn paint_rect_outline(window: &mut Window, bounds: Bounds<Pixels>, thickness: f3
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "document: paint")]
 fn paint_dashed_rect_outline(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -231,6 +233,7 @@ fn paint_dashed_rect_outline(
 /// content box handles (lossless mode or active box drag), Stable's solid vertical spread cutter
 /// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "document: colour, cursor, paint")]
 pub(super) fn paint_original_overlays(
     window: &mut Window,
     cx: &App,
@@ -504,6 +507,7 @@ fn grip_fits(sheet: Bounds<Pixels>, center: Point<Pixels>) -> bool {
 
 /// The outline always shows what is kept. Only the grips wait for the pointer. `sheet` is the
 /// half of the page the box belongs to. `active` keeps the grips shown.
+#[expect(clippy::disallowed_methods, reason = "document: cursor")]
 fn paint_crop_outline(
     window: &mut Window,
     over: &Stage,
@@ -547,6 +551,7 @@ fn paint_crop_outline(
 /// Paints the vertical spread cutter line and centered 6-dot grab pill for `line`, using the same
 /// rest/active colours as `ui::Sash`, clamped strictly within `stage` (`CutterOverlay.vue`).
 /// A quiet divider is a hairline until the pointer, a drag or the keyboard is on it.
+#[expect(clippy::disallowed_methods, reason = "document: cursor, paint")]
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
     cx: &App,
@@ -656,6 +661,7 @@ pub(super) fn margin_guide((w, h): (f32, f32), m: Margins) -> (Area, Area) {
     (inner, Area::PAGE)
 }
 
+#[expect(clippy::disallowed_methods, reason = "document: paint")]
 pub(super) fn paint_cleaned_overlays(
     window: &mut Window,
     fitted: Bounds<Pixels>,

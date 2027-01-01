@@ -101,6 +101,7 @@ struct MessageCopyButton {
 }
 
 impl RenderOnce for MessageCopyButton {
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let index = self.index;
         let owner = self.owner;
@@ -824,6 +825,7 @@ pub(super) fn render_timeline(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 fn render_timeline_contents(
     owner: &DocumentTab,
     target: Option<Rc<Target>>,

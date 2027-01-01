@@ -539,6 +539,7 @@ impl Viewer {
 
     /// The handles as elements over the painted preview. `sheets` gives the painted sheets for the
     /// stage's bounds, from the same arithmetic that paints them.
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     pub(super) fn scan_handle_layer(
         &self,
         theme: Theme,

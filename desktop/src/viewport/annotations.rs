@@ -1245,6 +1245,7 @@ impl Viewer {
 
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
         #[cfg(test)]
         PLACEMENTS.set(0);
@@ -1422,10 +1423,12 @@ impl Viewer {
 const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
 const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
 
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 fn selection_color() -> Hsla {
     gpui::rgba(SELECTION_OUTLINE).into()
 }
 
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     let [r, g, b] = kinds::rgb(value)?;
     let mut color: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
@@ -1745,6 +1748,7 @@ fn paint_bands(
 }
 
 /// One pending annotation in the style its writer will give it, clipped to its painted page areas.
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 fn paint_entity(
     window: &mut Window,
     doc: &Document,
