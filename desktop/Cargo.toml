@@ -94,6 +94,8 @@ gpui_platform_macos = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux = { version = "=0.3.0", default-features = false }
+# Held for zbus and the keyring: 1.7.0 keeps idle pool threads for good, each waking twice a second.
+blocking = "=1.6.2"
 # The versions GPUI's Linux platform already links, for the print portal and the keyring.
 raw-window-handle = "0.6"
 async-io = "2"
