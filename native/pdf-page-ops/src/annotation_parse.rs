@@ -1582,12 +1582,8 @@ fn parse_highlight_entry(
     }
     let quad_points = parse_highlight_quad_points(document, dict, page_view, page_rotation)?;
     let color = read_annotation_color(document, dict).unwrap_or_else(|| {
-        if subtype == "Highlight" {
-            "#ffff00"
-        } else {
-            "#ff0000"
-        }
-        .to_string()
+        let RgbColor { r, g, b } = default_markup_color(subtype);
+        format!("#{r:02x}{g:02x}{b:02x}")
     });
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
@@ -3655,7 +3651,7 @@ mod tests {
         assert_eq!(underline.quad_points, highlight.quad_points);
 
         // A markup annotation without QuadPoints falls back to its rect, and
-        // one without a color falls back to the renderer's default paint.
+        // one without a color is black, as it is printed.
         let mut bare = highlight_dict("Squiggly", &[]);
         bare.remove(b"QuadPoints");
         bare.remove(b"C");
@@ -3669,7 +3665,7 @@ mod tests {
         assert_eq!(squiggly.subtype, "Squiggly");
         assert_eq!(squiggly.quad_points.len(), 1);
         assert_marker_rect_approx(&squiggly.quad_points[0], 0.1, 0.65, 0.5, 0.15);
-        assert_eq!(squiggly.color, "#ff0000");
+        assert_eq!(squiggly.color, "#000000");
         assert_eq!(squiggly.opacity, 1.0);
 
         // Malformed quad points are foreign, never a lossy highlight.

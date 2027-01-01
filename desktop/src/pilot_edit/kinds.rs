@@ -479,10 +479,10 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     })
 }
 
-/// `#rrggbb` as the text box writer's RGB triple.
+/// A colour as the text box writer's RGB triple.
 pub(crate) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let [_, r, g, b] =
-        crate::shell::settings::parse_hex_rrggbb_exact(value?.as_str()?)?.to_be_bytes();
+    let hex = crate::history::semantic::normalize_color_str(value?.as_str()?);
+    let [_, r, g, b] = crate::shell::settings::parse_hex_rrggbb_exact(&hex)?.to_be_bytes();
     Some([r, g, b])
 }
 
@@ -1393,6 +1393,13 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_text_box_saves_every_spelling_of_its_colour() {
+        for spelling in ["#ff0000", "#F00", "red"] {
+            assert_eq!(rgb(Some(&json!(spelling))), Some([255, 0, 0]), "{spelling}");
+        }
     }
 
     #[test]
