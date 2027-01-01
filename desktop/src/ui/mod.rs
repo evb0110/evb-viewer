@@ -4,6 +4,7 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
+pub mod button;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;

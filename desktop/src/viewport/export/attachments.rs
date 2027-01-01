@@ -3,7 +3,7 @@
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
 use crate::ui::Button;
-use gpui::uniform_list;
+use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
 const ROW_HEIGHT: f32 = 48.0;
@@ -87,7 +87,7 @@ impl Viewer {
                 .child(
                     Button::outline(
                         "attachments-save-all",
-                        strings.text("sidebar.saveAttachments"),
+                        strings.text("sidebar.saveAttachments").to_owned(),
                         theme,
                         scale,
                     )
@@ -95,7 +95,6 @@ impl Viewer {
                     .disabled(self.exporting())
                     .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
                 )
-                .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)))
         });
         let rows = uniform_list(
             "attachments-list",

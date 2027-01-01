@@ -135,7 +135,7 @@ pub(super) fn secret_row(
         Secret::NotConfigured => text(cx, "assistant.stateMissing"),
     };
     let (paste_name, remove_name) = (name.to_owned(), name.to_owned());
-    let (paste_owner, remove_owner) = (owner.clone(), owner.clone());
+    let (paste_instance, remove_instance) = (instance.to_owned(), instance.to_owned());
     let scale = crate::ui::text_scale(cx);
     let (paste_owner, remove_owner) = (owner.clone(), owner.clone());
     fn report_secret_save(saved: runtime::Saved, owner: DocumentTab, cx: &mut App) {
@@ -199,6 +199,7 @@ pub(super) fn secret_row(
                     cx.refresh_windows();
                 }),
         )
+        .into_any_element()
 }
 
 /// Stable's single-row panel header: leading `ph:chat-circle-dots`, truncated

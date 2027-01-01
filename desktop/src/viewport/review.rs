@@ -1806,6 +1806,7 @@ impl Viewer {
             tokens::TEXT_SIZE_TITLE_LG
         };
         let xs_btn = px(tokens::CONTROL_HEIGHT_XS * scale);
+        let icon_sm = px(tokens::CONTROL_ICON_SM);
         let highlight_tool = |el: gpui::Div, tool: Tool| {
             el.when(selected_tool == Some(tool), |el| {
                 el.rounded(px(tokens::CONTROL_RADIUS))

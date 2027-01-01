@@ -3302,6 +3302,11 @@ impl Viewer {
 
         let action_buttons = |row: gpui::Div| {
             row.when(any_gone, |row| {
+                let tooltip = if icon_only_actions {
+                    remove_gone.clone()
+                } else {
+                    remove_gone_hint
+                };
                 row.child(
                     Button::quiet("recent-remove-unavailable", remove_gone, theme, scale)
                         .icon("ph:x-circle")

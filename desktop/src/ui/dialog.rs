@@ -1348,7 +1348,7 @@ mod tests {
 
             // Visible scrollbar thumb is painted when the body overflows.
             cx.update(|window, cx| {
-                let thumb: Hsla = rgba(if cx.global::<Settings>().active.dark {
+                let thumb: gpui::Hsla = rgba(if cx.global::<Settings>().active.dark {
                     tokens::DARK.scrollbar_thumb
                 } else {
                     tokens::LIGHT.scrollbar_thumb

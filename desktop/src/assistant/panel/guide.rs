@@ -1,5 +1,5 @@
 //! External MCP setup guide and pending confirmation dialog.
-use super::{button, text};
+use super::text;
 use crate::ui::Button;
 use crate::{
     assistant::{
