@@ -1263,26 +1263,7 @@ fn summary_text(
         let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
             continue;
         };
-        let listed = omission
-            .pages
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pages = if omission.count as usize > omission.pages.len() {
-            fill(
-                strings.text("scanCleanup.sourceTextOmittedMorePages"),
-                &[
-                    ("pages", listed),
-                    (
-                        "remaining",
-                        (omission.count as usize - omission.pages.len()).to_string(),
-                    ),
-                ],
-            )
-        } else {
-            listed
-        };
+        let pages = crate::page_range::listed_of(&omission.pages, omission.count as usize, strings);
         lines.push(fill(
             strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
@@ -1389,7 +1370,9 @@ mod tests {
             };
             let line = summary_text(&summary, false, &strings);
             assert!(
-                line.contains(&format!("Затронутые исходные страницы ({count}): 2")),
+                line.contains(&format!(
+                    "Затронутые исходные страницы ({count}): \u{2068}2"
+                )),
                 "{line}"
             );
         }

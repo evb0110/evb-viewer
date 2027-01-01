@@ -542,13 +542,8 @@ impl Viewer {
                         )
                     }
                     Ok(Outcome::Saved { unavailable, .. }) => {
-                        let pages: Vec<String> =
-                            unavailable.iter().take(5).map(u32::to_string).collect();
-                        let more = unavailable.len() > 5;
-                        let mut listed = pages.join(", ");
-                        if more {
-                            listed.push('…');
-                        }
+                        let listed =
+                            crate::page_range::listed_of(&unavailable, unavailable.len(), strings);
                         (
                             "partial",
                             Some((
@@ -909,13 +904,11 @@ pub(super) fn print_warning_copy(prepared: &output::Prepared, cx: &gpui::App) ->
     let title = strings.text("print.omittedAnnotationsTitle").to_owned();
     let mut description = strings.count("print.omittedAnnotationsDescription", count);
     if !prepared.warnings.is_empty() {
-        let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
-        pages.sort_unstable();
-        pages.dedup();
-        let list: Vec<String> = pages.iter().map(u32::to_string).collect();
+        let pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
+        let list = crate::page_range::listed(&pages, usize::MAX, strings).0;
         let page_label = strings
             .text("print.fileNamePages")
-            .replace("{pages}", &list.join(", "));
+            .replace("{pages}", &list);
         description.push_str(" (");
         description.push_str(&page_label);
         description.push(')');
@@ -1161,7 +1154,6 @@ impl Viewer {
         let (done, total) = self.pdf_progress()?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
         let title = if self
             .document
             .as_ref()
@@ -1178,6 +1170,7 @@ impl Viewer {
         let cancel = active.strings.text("common.cancel").to_owned();
         let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
         let count = eta::with_time(format!("{done}/{total}"), left, &active.strings);
+        let label = title.clone();
         let fill = ((done as f32) / (total.max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
@@ -1187,21 +1180,7 @@ impl Viewer {
                 .button(DialogButton::secondary(cancel, move |_, cx| {
                     let _ = viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
                 }))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6. * scale))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme.border)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(fill))
-                                .rounded_full()
-                                .bg(theme.primary),
-                        ),
-                )
+                .child(ui::ProgressBar::new("conversion-progress", label).value(Some(fill)))
                 .child(
                     div()
                         .text_color(theme.muted)
@@ -2412,6 +2391,12 @@ mod tests {
                         node["aria"]["role"] == "Dialog" && node["aria"]["label"] == name
                     }),
                     "missing progress dialog {name}"
+                );
+                assert!(
+                    ui::a11y_nodes(window).values().any(|node| {
+                        node["aria"]["role"] == "ProgressIndicator" && node["aria"]["label"] == name
+                    }),
+                    "the progress is not told"
                 );
             });
         }
@@ -3834,11 +3819,11 @@ fn lost_text_is_named_by_page_in_every_language() {
     let english = Strings::new(language("en"));
     assert_eq!(
         text_lost_message(&[12, 40, 41], &english),
-        "Text was not kept on 3 pages: 12, 40, 41."
+        "Text was not kept on 3 pages: \u{2068}12, 40–41\u{2069}."
     );
     assert_eq!(
         text_lost_message(&[7], &english),
-        "Text was not kept on 1 page: 7."
+        "Text was not kept on 1 page: \u{2068}7\u{2069}."
     );
     let file = |name: &str, pages: &[u32]| FileLoss {
         file: name.into(),
@@ -3846,15 +3831,18 @@ fn lost_text_is_named_by_page_in_every_language() {
     };
     assert_eq!(
         losses_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
-        "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
+        "a.djvu: Text was not kept on 1 page: \u{2068}7\u{2069}.\nb.djvu: Text was not kept on 2 pages: \u{2068}1–2\u{2069}."
     );
     let files: Vec<_> = (1..=9).map(|i| file(&format!("{i}.djvu"), &[7])).collect();
-    assert!(losses_in_files(&files, &english).contains("9.djvu: Text was not kept on 1 page: 7."));
-    let many: Vec<u32> = (1..=25).collect();
-    assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
+    assert!(
+        losses_in_files(&files, &english)
+            .contains("9.djvu: Text was not kept on 1 page: \u{2068}7\u{2069}.")
+    );
+    let many: Vec<u32> = (1..=25).map(|n| 2 * n).collect();
+    assert!(text_lost_message(&many, &english).ends_with("38, 40\u{2069} and 5 more."));
     for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
         let message = text_lost_message(&[12, 40, 41], &Strings::new(language(locale)));
-        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(message.contains("12, 40–41"), "{locale}: {message}");
         assert!(!message.contains(['{', '}']), "{locale}: {message}");
         assert!(!message.starts_with("Text was"), "{locale}: {message}");
         let damaged = FileLoss {

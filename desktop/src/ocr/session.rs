@@ -444,19 +444,6 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
 
 const MAX_NO_TEXT_PAGE_RUNS: usize = 6;
 
-fn format_page_ranges(pages: &[u32], limit: usize, strings: &Strings) -> (String, usize) {
-    let runs = crate::page_range::runs(pages.iter().copied());
-    let shown_runs = &runs[..runs.len().min(limit)];
-    let formatted = crate::page_range::format_runs(shown_runs.iter().copied(), "–", ", ", |n| {
-        strings.format_uint(u64::from(n))
-    });
-    let shown: usize = shown_runs
-        .iter()
-        .map(|&(start, end)| (end - start) as usize + 1)
-        .sum();
-    (format!("\u{2068}{formatted}\u{2069}"), shown)
-}
-
 fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String> {
     if total == 0 {
         return None;
@@ -475,7 +462,7 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
             &[("count", strings.format_uint(total as u64))],
         ));
     }
-    let (listed, shown) = format_page_ranges(pages, MAX_NO_TEXT_PAGE_RUNS, strings);
+    let (listed, shown) = crate::page_range::listed(pages, MAX_NO_TEXT_PAGE_RUNS, strings);
     let more = total.saturating_sub(shown);
     if more == 0 {
         Some(fill(
@@ -503,7 +490,10 @@ impl Outcome {
         (!pages.is_empty()).then(|| {
             fill(
                 strings.text("ocr.emptyPages"),
-                &[("pages", format_page_ranges(&pages, usize::MAX, strings).0)],
+                &[(
+                    "pages",
+                    crate::page_range::listed(&pages, usize::MAX, strings).0,
+                )],
             )
         })
     }
@@ -570,7 +560,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                     strings.text("ocr.changedPages"),
                     &[(
                         "pages",
-                        format_page_ranges(&outline.changed, usize::MAX, strings).0,
+                        crate::page_range::listed(&outline.changed, usize::MAX, strings).0,
                     )],
                 ));
             }
