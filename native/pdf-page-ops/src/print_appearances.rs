@@ -528,41 +528,33 @@ fn sibling_has_usable_normal_state(
         .is_some_and(|stream| is_valid_appearance_stream(document, stream))
 }
 
-/// For a widget whose `AP/N` is a state dictionary and whose `/AS` is missing
-/// or unusable, attempts to select a local normal state stream from inherited
-/// `/V` (respecting `/Opt` + `/Kids` object identity and radio disambiguation),
-/// falling back to `/Off`.
-fn resolve_widget_state_from_ap_dict(
+/// Pick a stored state if possible, otherwise carry the same selection to
+/// the frame painter. An ambiguous group gets a warning and empty frames.
+fn resolve_widget_state(
     document: &Document,
     annotation: &Dictionary,
     field: &InheritedWidgetField,
-) -> std::result::Result<Option<Vec<u8>>, PrintAnnotationOmissionReason> {
-    let Some(ap) = annotation
-        .get(b"AP")
-        .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
-    else {
-        return Ok(None);
-    };
-    let Some(normal) = ap
-        .get(b"N")
-        .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
-    else {
-        return Ok(None);
-    };
-    if field.ft.as_deref() != Some(b"Btn") || (field.ff & FIELD_FLAG_PUSHBUTTON) != 0 {
-        return Ok(None);
+) -> std::result::Result<(Option<Vec<u8>>, bool), PrintAnnotationOmissionReason> {
+    if field.ft.as_deref() != Some(b"Btn") || field.ff & FIELD_FLAG_PUSHBUTTON != 0 {
+        return Ok((None, false));
     }
-
-    let usable_state = |state: &[u8]| -> bool {
+    let normal = annotation
+        .get_deref(b"AP", document)
+        .and_then(Object::as_dict)
+        .and_then(|ap| ap.get_deref(b"N", document))
+        .and_then(Object::as_dict)
+        .ok();
+    let usable_state = |state: &[u8]| {
         normal
-            .get(state)
-            .ok()
-            .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
+            .and_then(|dict| dict.get_deref(state, document).ok())
+            .and_then(|v| v.as_stream().ok())
             .is_some_and(|stream| is_valid_appearance_stream(document, stream))
     };
-
+    if normal.is_none() {
+        if let Ok(Object::Name(state)) = annotation.get_deref(b"AS", document) {
+            return Ok((None, state != b"Off"));
+        }
+    }
     let selected = resolve_button_checked_state(document, field, usable_state)?;
     if selected == Some(true) {
         if let Some(name) = field
@@ -571,22 +563,29 @@ fn resolve_widget_state_from_ap_dict(
             .and_then(value_as_state_name)
             .filter(|n| usable_state(n))
         {
-            return Ok(Some(name));
+            return Ok((Some(name), true));
         }
         if let Some(index) = field.kid_index {
             let name = index.to_string().into_bytes();
             if usable_state(&name) {
-                return Ok(Some(name));
+                return Ok((Some(name), true));
             }
         }
         let mut on = normal
-            .iter()
+            .into_iter()
+            .flat_map(Dictionary::iter)
             .map(|(key, _)| key)
             .filter(|key| key.as_slice() != b"Off" && usable_state(key));
         let name = on.next();
-        return Ok(name.filter(|_| on.next().is_none()).cloned());
+        return Ok((name.filter(|_| on.next().is_none()).cloned(), true));
     }
-    Ok(usable_state(b"Off").then(|| b"Off".to_vec()))
+    if usable_state(b"Off") {
+        return Ok((Some(b"Off".to_vec()), false));
+    }
+    if selected.is_none() && field.ff & FIELD_FLAG_RADIO != 0 && field.sibling_ids.len() > 1 {
+        return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+    }
+    Ok((None, selected.unwrap_or(true)))
 }
 
 /// Stored and synthesized buttons share the same group decision. None means
@@ -774,6 +773,7 @@ fn synthesize_widget_appearance(
     annotation: &Dictionary,
     field: &InheritedWidgetField,
     fonts: &mut PrintFonts,
+    selection: Option<bool>,
 ) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
     let Some(rect) = read_annotation_rect(document, annotation) else {
         return Err(PrintAnnotationOmissionReason::InvalidGeometry);
@@ -792,20 +792,16 @@ fn synthesize_widget_appearance(
                 return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
             }
             let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-            let checked = match annotation.get_deref(b"AS", document) {
-                Ok(Object::Name(state)) => state != b"Off",
-                _ => match resolve_button_checked_state(document, field, |_| false)? {
-                    Some(checked) => checked,
-                    None if is_radio && field.sibling_ids.len() > 1 => {
-                        return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState)
-                    }
-                    None => true,
-                },
-            };
-            // An unchecked button without a picture shows nothing of its own:
-            // official forms print the box as part of the page.
-            let (mut content, border_width) =
-                synthesize_widget_frame(document, annotation, rect, is_radio, checked);
+            // A missing selection denotes an ambiguous radio group. Give
+            // those buttons a visible frame even without a declared border.
+            let checked = selection == Some(true);
+            let (mut content, border_width) = synthesize_widget_frame(
+                document,
+                annotation,
+                rect,
+                is_radio,
+                selection != Some(false),
+            );
             if checked {
                 let mut temp = annotation.clone();
                 temp.set("Rect", rect_object(rect));
@@ -1102,17 +1098,27 @@ pub(crate) fn materialize_print_appearances_for_layout(
         if !has_usable_ap {
             let subtype_slice = subtype.as_deref();
             if let Some(field) = field {
-                match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
-                    Ok(Some(state_name)) => {
+                match resolve_widget_state(document, &annotation, &field) {
+                    Ok((Some(state_name), _)) => {
                         annotation.set("AS", Object::Name(state_name));
                         modified = true;
                     }
-                    Err(reason) => {
-                        omitted_in_pass1.insert((page_number, annotation_index));
-                        report.record_omission(page_number, annotation_index, reason);
-                    }
-                    Ok(None) => {
-                        match synthesize_widget_appearance(document, &annotation, &field, fonts) {
+                    state => {
+                        let selection = match state {
+                            Ok((_, checked)) => Some(checked),
+                            Err(reason) => {
+                                report.record_warning(page_number, annotation_index, reason);
+                                annotation.set("AS", "Off");
+                                None
+                            }
+                        };
+                        match synthesize_widget_appearance(
+                            document,
+                            &annotation,
+                            &field,
+                            fonts,
+                            selection,
+                        ) {
                             Ok(appearance) => {
                                 wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                                 annotation.remove(b"CA");
@@ -1582,13 +1588,13 @@ mod tests {
                     let ann = document.get_dictionary(kid0_id).unwrap();
                     let field =
                         collect_inherited_widget_field(&document, ann, Some(kid0_id), page_id);
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state(&document, ann, &field).map(|(name, _)| name)
                 };
                 let res1 = {
                     let ann = document.get_dictionary(kid1_id).unwrap();
                     let field =
                         collect_inherited_widget_field(&document, ann, Some(kid1_id), page_id);
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state(&document, ann, &field).map(|(name, _)| name)
                 };
                 (res0, res1)
             };

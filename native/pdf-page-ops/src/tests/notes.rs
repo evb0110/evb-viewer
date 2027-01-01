@@ -4070,8 +4070,9 @@ fn a_foreign_label_moved_and_edited_in_one_save_keeps_its_frame_rule() {
         dictionary! {"Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 140.into(), 50.into()]},
         b"BT /Helv 12 Tf 2 2 Td (label) Tj ET".to_vec(),
     ));
+    let subtype = document.add_object(Object::Name(b"FreeText".to_vec()));
     let label = document.add_object(dictionary! {
-        "Type" => "Annot", "Subtype" => "FreeText", "P" => first,
+        "Type" => "Annot", "Subtype" => subtype, "P" => first,
         "Rect" => vec![20.into(), 30.into(), 160.into(), 80.into()],
         "NM" => Object::string_literal("moved-label"),
         "Contents" => Object::string_literal("label"),

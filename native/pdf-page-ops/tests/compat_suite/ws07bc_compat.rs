@@ -920,8 +920,8 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
     let res = run_print_layout(&inp, &out, "single", "landscape");
     assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
-    // 2 ambiguous radio kids + 35 unsupported Choice widgets = 37 total, sample capped at 32.
-    assert_eq!(report["omittedAnnotationCount"], 37);
+    // The two ambiguous buttons keep their frames. Only unsupported choices are omitted.
+    assert_eq!(report["omittedAnnotationCount"], 35);
     let warnings = report["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 32);
     assert_eq!(warnings[0]["reason"], "ambiguous-widget-state");
@@ -959,12 +959,30 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
             Object::string_literal("OptionB"),
         ],
     );
+    // The other group has ambiguous stored states. Neither group can be marked.
+    let dot = doc.add_object(Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()] },
+        b"0 0 20 20 re f".to_vec(),
+    ));
+    for id in [amb_kid1, amb_kid2] {
+        doc.get_dictionary_mut(id).unwrap().set(
+            "AP",
+            dictionary! { "N" => dictionary! { "Yes" => dot, "Off" => dot } },
+        );
+    }
     doc.save(&inp).unwrap();
     let duplicate = temp_path("l38-duplicates", "pdf");
     let res = run_print_layout(&inp, &duplicate, "single", "landscape");
     let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
-    assert_eq!(report["omittedAnnotationCount"], 39);
+    assert_eq!(report["omittedAnnotationCount"], 35);
     assert_eq!(report["warnings"][0]["reason"], "ambiguous-widget-state");
+    assert_eq!(report["warnings"][3]["reason"], "ambiguous-widget-state");
+    let image = render_pdftoppm(&duplicate, "72");
+    let shade = |x| image.pixels[(image.height / 6 * image.width + x) * 3];
+    for center in [30, 60, 100, 130] {
+        assert!(shade(center * image.width / 240) > 220);
+        assert!(shade((center - 10) * image.width / 240 + 2) < 32);
+    }
     let _ = remove_file(duplicate);
     let _ = remove_file(inp);
     let _ = remove_file(out);

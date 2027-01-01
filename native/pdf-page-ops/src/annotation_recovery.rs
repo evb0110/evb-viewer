@@ -235,7 +235,8 @@ pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSourc
         };
         let root =
             parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
-        if annotation_subtype(base.dictionary(root)?) != "freetext" {
+        if !annotation_subtype_name(&base, base.dictionary(root)?).eq_ignore_ascii_case("FreeText")
+        {
             return Err("Original appearance source is not FreeText".into());
         }
         let extra = editor
@@ -352,12 +353,12 @@ pub(crate) fn place_text_box(
     editor: &TextBoxMutation,
     modified_at: &str,
 ) -> Result<()> {
-    let previous =
-        crate::annotation_parse::read_annotation_rect(document, document.dictionary(root)?)?;
-    let dict = document.dictionary_mut(root)?;
-    if annotation_subtype(dict) != "freetext" {
+    let dict = document.dictionary(root)?;
+    if !annotation_subtype_name(document, dict).eq_ignore_ascii_case("FreeText") {
         return Err("Original appearance root is not FreeText".into());
     }
+    let previous = crate::annotation_parse::read_annotation_rect(document, dict)?;
+    let dict = document.dictionary_mut(root)?;
     // The form, its matrix and its resources are local to the annotation.
     // Only its placement moves. Use the same validated visible bounds as a
     // fresh appearance, keeping any private layout rectangle in step.
