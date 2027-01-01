@@ -222,9 +222,18 @@ impl Viewer {
             };
             let directory = crate::output::folder(&source.destination);
             let name = file_name(&source.destination, form, &strings);
-            let choice = cx.prompt_for_new_path(&directory, Some(&name));
-            self.controls.set_picker(true);
-            target = Some((source, form, choice));
+            target = Some(self.choose_destination(
+                &directory,
+                &name,
+                None,
+                pages,
+                move |path, closed, words| {
+                    let target = Target::choose(source, form, &path, words)?;
+                    output::in_time(&path, closed, words)?;
+                    Ok((target, path))
+                },
+                cx,
+            ));
         }
         self.export.outcome = None;
         cx.notify();
@@ -246,53 +255,29 @@ impl Viewer {
             return;
         }
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
-            let target = match target {
-                None => None,
-                Some((source, form, choice)) => {
+            let (stop, target) = match target {
+                None => (Stop::default(), None),
+                Some(choice) => {
                     let choice = choice.await;
-                    let closed = SystemTime::now();
-                    let target = match choice {
-                        Ok(Ok(Some(path))) => {
-                            let (place, words) = (path.clone(), strings.clone());
-                            // The drive can take its time to tell what is there.
-                            let work = move || {
-                                let target = Target::choose(source, form, &path, &words)?;
-                                crate::output::in_time(&path, closed, &words)?;
-                                Ok((target, path))
-                            };
-                            Ok(Some(
-                                files::run(place, cx.background_executor(), work).await,
-                            ))
-                        }
-                        Ok(Ok(None)) => Ok(None),
-                        _ => Err(()),
-                    };
-                    let target = viewer.update(cx, |viewer, cx| {
-                        viewer.controls.set_picker(false);
-                        cx.notify();
-                        match target {
-                            Ok(Some(Ok(target))) => return Some(target),
-                            Ok(None) => {}
-                            Ok(Some(Err(notice))) => {
-                                if viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
-                                    viewer.annotations_taken_out(Err(notice), None, cx);
-                                }
-                            }
-                            Err(()) => {
-                                viewer.open_error("errors.export.writeFailed", None, cx);
-                            }
-                        }
-                        None
-                    });
-                    let Ok(Some(target)) = target else {
+                    let Ok(Some((stop, target))) =
+                        viewer.update(cx, |viewer, cx| viewer.finish_choice(owner, choice, cx))
+                    else {
                         return;
+                    };
+                    let target = match target {
+                        Ok(target) => target,
+                        Err(notice) => {
+                            let _ = viewer.update(cx, |viewer, cx| {
+                                viewer.annotations_taken_out(Err(notice), None, cx);
+                            });
+                            return;
+                        }
                     };
                     #[cfg(test)]
                     crate::store::drill::point("annotations:chosen").unwrap();
-                    Some(target)
+                    (stop, Some(target))
                 }
             };
-            let stop = Stop::default();
             let current = move |v: &Viewer, cx: &gpui::App| {
                 v.document.as_ref().is_some_and(|doc| doc.id == source_id)
                     && v.shared().is_some_and(|doc| doc.read(cx).key == owner)
@@ -384,15 +369,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
-        let mut outcome = ExportOutcome {
-            seq: next_export_outcome_seq(),
-            line: String::new(),
-            description: None,
-            detail: None,
-            warn: false,
-            retry: None,
-            reveal: None,
-        };
+        let mut outcome = ExportOutcome::plain(String::new(), false);
         let event = match result {
             Ok(Some(done)) => {
                 let name = saved.as_ref().and_then(|path| path.file_name());

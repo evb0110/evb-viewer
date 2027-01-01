@@ -110,17 +110,30 @@ export const PACKAGING_SCRIPT_INPUTS = [
     '.github/actions/setup-ci-env/**',
 ] as const satisfies readonly string[];
 
-export const NATIVE_RUST_INPUTS = [
-    'native/**',
+export const RUST_WORKSPACE_INPUTS = [
     '**/Cargo.*',
     '**/rust-toolchain*',
     '**/nextest.toml',
     '**/.cargo/**',
+] as const satisfies readonly string[];
+
+export const NATIVE_RUST_INPUTS = [
+    'native/**',
+    ...RUST_WORKSPACE_INPUTS,
     'packages/contracts/**',
     'public/fonts/annotation/**',
     'tests/fixtures/fonts/liberation-sans/**',
     'tests/fixtures/electron/interop/**',
 ] as const satisfies readonly string[];
+
+export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
+    'desktop_native_linux_build',
+    'desktop_native_linux_tests',
+    'desktop_native_linux_roundtrip',
+    'desktop_engine_tests',
+] as const satisfies readonly string[]);
+
+const DESKTOP_LINUX_GATE_JOB_SET = new Set<string>(DESKTOP_LINUX_GATE_JOBS);
 
 export const ANDROID_OWN_INPUTS = [
     'android/**',
@@ -814,12 +827,7 @@ export function buildCiRunLaneSummary(options: {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
         }
-        if (
-            lane.id === 'desktop_native_linux_build' ||
-            lane.id === 'desktop_native_linux_tests' ||
-            lane.id === 'desktop_native_linux_roundtrip' ||
-            lane.id === 'desktop_engine_tests'
-        ) {
+        if (DESKTOP_LINUX_GATE_JOB_SET.has(lane.id)) {
             return options.selected.includes('desktop_native');
         }
         if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests_windows') {
