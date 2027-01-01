@@ -902,6 +902,10 @@ pub fn open_restored(
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
             workspace.sides.start(sidebar, assistant);
+            if assistant {
+                // Nobody presses its button, which reads the providers.
+                crate::assistant::runtime::recheck_on_return(cx);
+            }
             workspace.not_reopened(notices, cx);
             workspace.write_checkpoint_now(cx);
             workspace

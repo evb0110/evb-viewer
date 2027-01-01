@@ -3521,6 +3521,11 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
         if !picture {
             options.memory = Some(1 << 30);
         }
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true),
+            cx,
+        );
+        crate::assistant::runtime::install_with(Some(dir.path().into()), true, vec![], cx);
         let stored = Stored {
             partial: false,
             directories: BTreeMap::new(),
@@ -3532,7 +3537,7 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
                 active_tab_id: Some("blank".into()),
                 layout: None,
                 sidebar_open: None,
-                assistant_open: None,
+                assistant_open: Some(true),
                 panes: vec![checkpoint::PaneState {
                     pane_id: "pane".into(),
                     tab_ids: vec!["blank".into(), "hidden".into()],
@@ -3574,6 +3579,9 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let hidden = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[1].3.clone());
     cx.read(|cx| {
+        // The open Assistant comes back with its providers, though nobody pressed its button.
+        let assistant = cx.global::<crate::assistant::runtime::Assistant>();
+        assert!(assistant.instances.is_some());
         let viewer = hidden.read(cx);
         assert!(viewer.is_cold() && viewer.owner().is_none());
         assert!(!viewer.vacant() && !viewer.can_reuse_for_open());
