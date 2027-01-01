@@ -121,7 +121,7 @@ fn component_and_numeric_links_follow_reordered_pages_without_external_actions()
 #[test]
 fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
     let options = ConversionOptions {
-        subsample: 2,
+        subsample: 3,
         ..Default::default()
     };
     let result = convert(MIXED, &options, |_, _| true).unwrap();
@@ -129,7 +129,7 @@ fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
     assert!(result.source_text_not_preserved);
     assert_eq!(result.source_text_lost_pages, [1]);
     let pdf = read(&result.pdf);
-    for (n, width, height, points) in [(1, 320, 240, [640., 480.]), (2, 256, 256, [122.88, 122.88])]
+    for (n, width, height, points) in [(1, 213, 160, [640., 480.]), (2, 171, 171, [122.88, 122.88])]
     {
         let page = dictionary(&pdf, pdf.get_pages()[&n]);
         let bbox = page.get(b"MediaBox").unwrap().as_array().unwrap();

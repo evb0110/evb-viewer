@@ -257,6 +257,7 @@ thread_local! {
 /// Capture only diagnostics from this test thread and export them through the normal filters.
 #[cfg(test)]
 pub(crate) fn capture_export(run: impl FnOnce()) -> String {
+    install_log_bridge();
     TEST_LOG.set(Some(Vec::new()));
     run();
     let lines = TEST_LOG.take().unwrap();

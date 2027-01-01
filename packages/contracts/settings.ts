@@ -69,22 +69,6 @@ export const SETTINGS_SAVE_KEYS = [
     'penPressure',
 ] as const satisfies readonly TSettingsSaveKey[];
 
-const SETTINGS_SAVE_KEY_SET: ReadonlySet<string> = new Set(SETTINGS_SAVE_KEYS);
-
-export function isSettingsSaveKey(key: string): key is TSettingsSaveKey {
-    return SETTINGS_SAVE_KEY_SET.has(key);
-}
-
-export function pickSettingsSavePatch(settings: ISettingsData): TSettingsSavePatch {
-    const patch: TSettingsSavePatch = {};
-    for (const key of SETTINGS_SAVE_KEYS) {
-        if (Object.hasOwn(settings, key)) {
-            Object.assign(patch, { [key]: settings[key] });
-        }
-    }
-    return patch;
-}
-
 export const DEFAULT_SETTINGS: ISettingsData = {
     version: SETTINGS_SCHEMA_VERSION,
     authorName: '',
@@ -117,16 +101,6 @@ export class UnsupportedSettingsSchemaError extends Error {
     }
 }
 
-export function decodeSettingsRecoveryNotice(value: unknown): ISettingsRecoveryNotice | null {
-    if (!isRecord(value) || (value.reason !== 'corrupt' && value.reason !== 'unsupported' && value.reason !== 'unreadable')) {
-        return null;
-    }
-    return {
-        reason: value.reason,
-        ...(typeof value.quarantinePath === 'string' ? { quarantinePath: value.quarantinePath } : {}),
-    };
-}
-
 export function assertSupportedSettingsSchema(raw: unknown): void {
     if (!isRecord(raw)) {
         return;
@@ -138,18 +112,8 @@ export function assertSupportedSettingsSchema(raw: unknown): void {
     }
 }
 
-/** Carries the stored UI scale to a window's preload, so the first layout can use it. */
-export const UI_SCALE_PREFERENCE_ARGUMENT_PREFIX = '--evb-ui-scale-preference=';
-
-/** Carries the resolved startup window theme (`'light' | 'dark'`) to preload so the startup overlay matches the window surface. */
-export const STARTUP_THEME_ARGUMENT_PREFIX = '--evb-startup-theme=';
-
 export function decodeUiScalePreference(value: unknown): ISettingsData['uiScale'] | null {
     return isOneOf(UI_SCALE_PREFERENCES, value) ? value : null;
-}
-
-export function decodeStartupTheme(value: unknown): ISettingsData['theme'] | null {
-    return value === 'light' || value === 'dark' ? value : null;
 }
 
 export function normalizeTheme(theme: unknown): ISettingsData['theme'] {

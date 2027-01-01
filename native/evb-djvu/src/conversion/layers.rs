@@ -214,8 +214,8 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
 pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> Result<Page> {
     let (w, h, rotation) = dimensions(page);
     let dpi = f64::from(page.dpi().max(1));
-    let points = |v: usize, d: f64| (v as f64 * 72. / d) as f32;
-    let (scale, quality, compact) = if strategy == PdfStrategy::CompactDjvuAware {
+    let points = [w, h].map(|v| ((v as f64 * 72. / dpi) as f32).max(1.));
+    let (scale, quality) = if strategy == PdfStrategy::CompactDjvuAware {
         let (cap, photo, background) = match subsample {
             1 => (1200., 95, 95),
             2 | 3 => (300., 85, 80),
@@ -224,15 +224,15 @@ pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> 
         if rotation == 0 {
             if let Some(images) = compact_layers(page, background)? {
                 return Ok(Page {
-                    points: [points(w, dpi).max(1.), points(h, dpi).max(1.)],
+                    points,
                     images,
                     text: Default::default(),
                 });
             }
         }
-        ((dpi / cap).max(1.), photo, true)
+        ((dpi / cap).max(1.), photo)
     } else {
-        (f64::from(subsample), 92, false)
+        (f64::from(subsample), 92)
     };
     let size = |v: usize| ((v as f64 / scale).round() as usize).max(1);
     let (width, height) = (size(w), size(h));
@@ -245,12 +245,6 @@ pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> 
         },
     )?
     .ok_or(Error::Invalid("Missing DjVu page image"))?;
-    let output_dpi = (dpi / scale).round().max(1.);
-    let points = if compact {
-        [points(w, dpi).max(1.), points(h, dpi).max(1.)]
-    } else {
-        [points(width, output_dpi), points(height, output_dpi)]
-    };
     Ok(Page {
         points,
         images: vec![jpeg(raster, quality)?],
