@@ -2918,6 +2918,8 @@ export default {
             timeout: 'OCR operation timed out after 30 minutes',
             start: 'Could not start OCR',
             noPdfData: 'No PDF data or path in response',
+            checkSource: 'Could not read the original PDF to check the copy. Make it available and try again.',
+            checkCopy: 'The new copy failed the check. The original PDF is unchanged. Try again.',
             createSearchablePdf: 'Could not create a searchable PDF',
             documentChanged: 'The document changed during OCR, so the results were not applied. Run OCR again.',
             fileChanged:
