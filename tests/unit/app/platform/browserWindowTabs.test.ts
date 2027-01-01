@@ -9,7 +9,7 @@ import { readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceChec
 import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
 import { browserPublication } from '@app/platform/browser/browserPublication';
 import type { IWorkspaceCheckpointAnnotationRecovery } from '@contracts/workspaceCheckpoint';
-import { createFileSystemFileHandle } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createFileSystemFileHandle, FakeIndexedDbFactory, FakeLockManager } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import {
     createBrowserRecoveryCluster,
     seedClosedWindowDraft,
@@ -2056,5 +2056,43 @@ describe('browser recovery claim interleavings', () => {
                 await cluster.dispose();
             }
         }
+    });
+
+    it('grants consecutive shared waiters after exclusive release and marks rejected FakeObjectStore.put requests done', async () => {
+        const locks = new FakeLockManager();
+        const releaseExclusive = await locks.acquireExternal('shared-drain');
+        expect(releaseExclusive).not.toBeNull();
+        const bothHeld = Promise.withResolvers<void>();
+        let activeShared = 0;
+        let maxShared = 0;
+        const waitShared = () =>
+            locks.request('shared-drain', { mode: 'shared' }, async () => {
+                activeShared += 1;
+                maxShared = Math.max(maxShared, activeShared);
+                if (activeShared === 2) {
+                    bothHeld.resolve();
+                }
+                await bothHeld.promise;
+                activeShared -= 1;
+            });
+        const first = waitShared();
+        const second = waitShared();
+        releaseExclusive!();
+        await Promise.all([first, second]);
+        expect(maxShared).toBe(2);
+
+        const factory = new FakeIndexedDbFactory();
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const req = factory.open('put-error-test', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('docs', { keyPath: 'ref' });
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        const putReq = db.transaction('docs', 'readwrite').objectStore('docs').put({ noKey: true });
+        await new Promise<void>((resolve) => {
+            putReq.onerror = () => resolve();
+        });
+        expect(putReq.readyState).toBe('done');
+        expect(putReq.error).toBeInstanceOf(DOMException);
     });
 });
