@@ -28,16 +28,12 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global,
-    HighlightStyle, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement, Role,
-    SharedString, Styled, StyledText, WeakEntity, Window, canvas, div, prelude::*, px, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global, Hsla,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, Styled, WeakEntity, Window, div,
+    prelude::*, px, rgba, svg,
 };
 use serde_json::json;
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
-use unicode_bidi::{BidiClass, bidi_class};
+use std::collections::{HashMap, HashSet};
 
 /// Row heights in unscaled pixels for the virtualized all-documents list.
 const DOC_ROW: f32 = 38.;
@@ -1462,133 +1458,16 @@ pub(super) struct ColdSearchInfo {
     pub revision: String,
 }
 
-fn all_preview_element(
-    excerpt: &search::Excerpt,
-    highlight: Hsla,
-    theme: Theme,
-    scale: f32,
-    all_entity: Entity<AllSearch>,
-    key_id: usize,
-    excerpt_cut: bool,
-) -> impl IntoElement {
-    let (text, matched) = results::preview(excerpt);
-    let key = format!("all-hit-{key_id}");
-    let tip = excerpt_cut.then(|| text.clone());
-    let block = div()
-        .id(("search-all-excerpt", key_id))
-        .relative()
-        .when_some(tip, |block, tip| block.app_tooltip(tip, ""))
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .line_height(px(18. * scale))
-        .text_color(theme.text);
-    if text
-        .chars()
-        .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL))
-    {
-        let before = text[..matched.start].trim_end();
-        let after = text[matched.end..].trim_start();
-        let hit = &text[matched.clone()];
-        let parts = [before, hit, after]
-            .into_iter()
-            .map(|part| (SharedString::from(part.to_owned()), 0..0))
-            .collect();
-        return block
-            .child(all_cut_probe(all_entity, key, parts, 1))
-            .when(!before.is_empty(), |d| {
-                d.child(
-                    div()
-                        .truncate()
-                        .text_ellipsis_start()
-                        .child(before.to_owned()),
-                )
-            })
-            .child(
-                div().flex().min_w_0().child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .bg(highlight)
-                        .font_weight(FontWeight::BOLD)
-                        .child(text[matched].to_owned()),
-                ),
-            )
-            .when(!after.is_empty(), |d| {
-                d.child(div().truncate().child(after.to_owned()))
-            });
+fn record_cut(all: Entity<AllSearch>, key: String) -> impl FnOnce(bool, usize, &mut App) -> bool {
+    move |cut, _, cx| {
+        all.update(cx, |state, _| {
+            if cut {
+                state.cut.insert(key)
+            } else {
+                state.cut.remove(&key)
+            }
+        })
     }
-    let parts = vec![(SharedString::from(text.clone()), matched.clone())];
-    block
-        .child(all_cut_probe(all_entity, key, parts, 3))
-        .whitespace_normal()
-        .line_clamp(3)
-        .text_ellipsis()
-        .child(StyledText::new(text).with_highlights([(
-            matched,
-            HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
-                background_color: Some(highlight),
-                ..Default::default()
-            },
-        )]))
-}
-
-fn all_cut_probe(
-    all_entity: Entity<AllSearch>,
-    key: String,
-    parts: Vec<(SharedString, Range<usize>)>,
-    lines: usize,
-) -> impl IntoElement {
-    canvas(
-        move |bounds, window, cx| {
-            let style = window.text_style();
-            let size = style.font_size.to_pixels(window.rem_size());
-            let cut = parts.iter().any(|(text, bold)| {
-                let plain = style.to_run(text.len());
-                let mut runs = Vec::with_capacity(3);
-                for (len, heavy) in [
-                    (bold.start, false),
-                    (bold.len(), true),
-                    (text.len() - bold.end, false),
-                ] {
-                    let mut run = plain.clone();
-                    run.len = len;
-                    if heavy {
-                        run.font.weight = FontWeight::BOLD;
-                    }
-                    if len > 0 {
-                        runs.push(run);
-                    }
-                }
-                let text_system = window.text_system();
-                if lines == 1 {
-                    let line = text_system.shape_line(text.clone(), size, &runs, None);
-                    return line.width > bounds.size.width + px(0.5);
-                }
-                text_system
-                    .shape_text(text.clone(), size, &runs, Some(bounds.size.width), None)
-                    .is_ok_and(|wrapped| {
-                        let painted: usize = wrapped
-                            .iter()
-                            .map(|line| line.wrap_boundaries().len() + 1)
-                            .sum();
-                        painted > lines
-                    })
-            });
-            all_entity.update(cx, |all, _| {
-                let changed = if cut {
-                    all.cut.insert(key)
-                } else {
-                    all.cut.remove(&key)
-                };
-                if changed {
-                    window.request_animation_frame();
-                }
-            });
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
 }
 
 impl Viewer {
@@ -2655,11 +2534,10 @@ impl Viewer {
                     .min_w_0()
                     .truncate()
                     .when(summary_cut, |d| d.app_tooltip(summary.clone(), ""))
-                    .child(all_cut_probe(
-                        all_entity.clone(),
-                        "summary".into(),
+                    .child(results::cut_probe(
                         vec![(summary.clone().into(), 0..0)],
                         1,
+                        record_cut(all_entity.clone(), "summary".into()),
                     ))
                     .child(summary),
             )
@@ -2919,11 +2797,10 @@ impl Viewer {
                     .min_w_0()
                     .truncate()
                     .when(is_cut, |d| d.app_tooltip(title.clone(), ""))
-                    .child(all_cut_probe(
-                        all_entity.clone(),
-                        cut_key,
+                    .child(results::cut_probe(
                         vec![(title.clone().into(), 0..0)],
                         1,
+                        record_cut(all_entity.clone(), cut_key),
                     ))
                     .child(title),
             )
@@ -2958,29 +2835,19 @@ impl Viewer {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (doc_key, hit, current, cursor, doc_title, flat_pos, excerpt_cut) = {
-            let state = all_entity.read(cx);
-            let entry = &state.entries[doc_idx];
-            let doc_key = entry.key;
-            let hit = entry.results[hit_idx].clone();
-            let current = state.current == Some((doc_key, hit_idx));
-            let cursor = current && state.header.is_none();
-            let flat_pos: usize = state.entries[..doc_idx]
-                .iter()
-                .map(|e| e.results.len())
-                .sum::<usize>()
-                + hit_idx;
-            let excerpt_cut = state.cut.contains(&format!("all-hit-{flat_pos}"));
-            (
-                doc_key,
-                hit,
-                current,
-                cursor,
-                entry.title.clone(),
-                flat_pos,
-                excerpt_cut,
-            )
-        };
+        let state = all_entity.read(cx);
+        let entry = &state.entries[doc_idx];
+        let doc_key = entry.key;
+        let doc_title = &entry.title;
+        let hit = &entry.results[hit_idx];
+        let current = state.current == Some((doc_key, hit_idx));
+        let cursor = current && state.header.is_none();
+        let flat_pos = state.entries[..doc_idx]
+            .iter()
+            .map(|e| e.results.len())
+            .sum::<usize>()
+            + hit_idx;
+        let key = format!("all-hit-{flat_pos}");
         let dark = cx.global::<Settings>().active.dark;
         let palette = ui::contrast::palette(dark);
         let highlight: Hsla = rgba(if current {
@@ -2996,7 +2863,7 @@ impl Viewer {
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
         let subtitle = format!("{page} · {match_label}");
-        let (excerpt, _) = results::preview(&hit.excerpt);
+        let (excerpt, matched) = results::preview(&hit.excerpt);
         let list_focus = self
             .tab
             .sidebar
@@ -3027,14 +2894,14 @@ impl Viewer {
                 .text_color(if current { theme.primary } else { theme.muted })
                 .child(subtitle),
         )
-        .child(all_preview_element(
-            &hit.excerpt,
+        .child(results::preview_element(
+            div().id(("search-all-excerpt", flat_pos)),
+            (excerpt, matched),
             highlight,
             theme,
             scale,
-            all_entity.clone(),
-            flat_pos,
-            excerpt_cut,
+            state.cut.contains(&key),
+            record_cut(all_entity.clone(), key),
         ))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             if let Some(focus) = &list_focus {
