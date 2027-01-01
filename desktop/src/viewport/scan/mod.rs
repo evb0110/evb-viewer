@@ -2902,6 +2902,18 @@ mod tests {
                     .unwrap();
                 assert!((b0.0 - 0.2).abs() < 1e-6 && (b0.2 - 0.4).abs() < 1e-6);
 
+                // Where the pointer shows no resize, a press moves the zone.
+                let beside_corner = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(332.), px(332.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&beside_corner, cx));
+                let drag = viewer.scan.zone_drag.take().unwrap();
+                assert!(matches!(drag.mode, ZoneDragMode::Move { .. }), "{drag:?}");
+
                 // 2. Drag the bottom-right corner handle (0.6, 0.6 -> px 340, 340) inward to (300, 260)
                 //    i.e. (-0.1, -0.2), resizing the existing zone in place to w=0.3, h=0.2.
                 let corner_press = gpui::MouseDownEvent {
