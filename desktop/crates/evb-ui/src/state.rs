@@ -131,6 +131,34 @@ impl StateColors {
         self
     }
 
+    /// A control with its own solid surface fill (for example a colour swatch)
+    /// that keeps that fill under the pointer instead of painting a grey hover.
+    pub fn solid(fill: Hsla) -> Self {
+        Self {
+            hover: fill,
+            pressed: fill,
+            on: fill,
+            on_hover: fill,
+            on_ink: gpui::transparent_black(),
+            frame: None,
+            hover_ink: None,
+        }
+    }
+
+    /// Hover and press fill the error surface with its contrasting ink (for example
+    /// the window Close caption button on Windows and Linux).
+    pub fn danger(theme: Theme) -> Self {
+        Self {
+            hover: theme.error,
+            pressed: theme.error,
+            on: theme.error,
+            on_hover: theme.error,
+            on_ink: theme.on_error,
+            frame: None,
+            hover_ink: Some(theme.on_error),
+        }
+    }
+
     /// The fill of a control nobody touches.
     pub fn rest(self, held: Held) -> Option<Hsla> {
         match held {
