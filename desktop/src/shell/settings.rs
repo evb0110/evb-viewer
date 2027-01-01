@@ -60,43 +60,7 @@ fn auto_scale(display: f32) -> f32 {
 
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
-/// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
-pub enum ViewMode {
-    #[default]
-    Single,
-    Facing,
-    FacingFirstSingle,
-}
-
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
-impl ViewMode {
-    pub const ALL: [Self; 3] = [Self::Single, Self::Facing, Self::FacingFirstSingle];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Single => "single",
-            Self::Facing => "facing",
-            Self::FacingFirstSingle => "facing-first-single",
-        }
-    }
-
-    pub fn from_json_str(value: &str) -> Option<Self> {
-        match value {
-            "single" => Some(Self::Single),
-            "facing" => Some(Self::Facing),
-            "facing-first-single" => Some(Self::FacingFirstSingle),
-            _ => None,
-        }
-    }
-}
+pub use crate::layout::ViewMode;
 
 /// `tabMemoryPolicy` (`packages/contracts/settings.ts`, handoff 4 for B2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

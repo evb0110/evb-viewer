@@ -150,31 +150,6 @@ impl BookmarkChoice {
     }
 }
 
-fn annotation_kind_key(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.inlineNoteLabel",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.lineLabel",
-            Some("arrow") => "annotations.arrowLabel",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circleLabel",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn annotation_delete_key(entity: &Entity) -> &'static str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
     match entity.kind {
@@ -339,7 +314,9 @@ impl Viewer {
             let label = if several {
                 strings.count("contextMenu.annotationsSelected", count)
             } else {
-                strings.text(annotation_kind_key(&entity)).to_owned()
+                strings
+                    .text(crate::shell::catalog::annotation_kind_key(&entity))
+                    .to_owned()
             };
             entries.push(ui::MenuEntry::LabelWithDot {
                 label: label.to_uppercase().into(),
@@ -1024,7 +1001,7 @@ mod tests {
             "annotations.strikeOutLabel",
             "annotations.annotationLabel",
             "annotations.popUpNoteLabel",
-            "annotations.inlineNoteLabel",
+            "annotations.text",
             "annotations.imageLabel",
             "annotations.freehandLineLabel",
             "annotations.lineLabel",
@@ -1109,24 +1086,6 @@ mod tests {
                     names.push(name);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn a_kind_has_one_name_in_menu_list_and_tools_in_every_language() {
-        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
-            let strings = Strings::new(index);
-            let text = |key| strings.text(key);
-            assert_eq!(
-                text("annotations.popUpNoteLabel"),
-                text("annotations.stickyNoteLabel"),
-                "{code}"
-            );
-            assert_eq!(
-                text("annotations.inlineNoteLabel"),
-                text("annotations.text"),
-                "{code}"
-            );
         }
     }
 

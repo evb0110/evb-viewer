@@ -38,6 +38,33 @@ pub struct Strings {
 
 /// Only a known write location identifies the full volume. Combine may carry a file name
 /// instead of diagnostics, so never interpret that name as an OS error.
+/// The catalogue key for an annotation's kind (shared by the comments list and context menu).
+pub(crate) fn annotation_kind_key(entity: &crate::history::annotations::Entity) -> &'static str {
+    use crate::history::annotations::Kind;
+    let field = |key: &str| entity.fields.get(key).and_then(serde_json::Value::as_str);
+    match entity.kind {
+        Kind::TextMarkup => match field("subtype") {
+            Some("Highlight") => "annotations.highlightLabel",
+            Some("Underline") => "annotations.underlineLabel",
+            Some("Squiggly") => "annotations.squiggleLabel",
+            Some("StrikeOut") => "annotations.strikeOutLabel",
+            _ => "annotations.annotationLabel",
+        },
+        Kind::Note => "annotations.popUpNoteLabel",
+        Kind::TextBox => "annotations.text",
+        Kind::PlacedImage => "annotations.imageLabel",
+        Kind::Shape => match field("tool") {
+            Some("draw") => "annotations.freehandLineLabel",
+            Some("line") => "annotations.lineLabel",
+            Some("arrow") => "annotations.arrowLabel",
+            Some("rectangle") => "annotations.rectangleLabel",
+            Some("circle") => "annotations.circleLabel",
+            Some("polygon") => "annotations.polygonLabel",
+            _ => "annotations.annotationLabel",
+        },
+    }
+}
+
 pub(crate) fn file_code(error: &crate::engine::Error) -> &str {
     use crate::engine::UserReason;
     match (&error.user_reason, error.code.as_str()) {

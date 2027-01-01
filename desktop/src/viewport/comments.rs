@@ -317,32 +317,6 @@ fn highlighted_wrapped_text(
     bidi.into_any_element()
 }
 
-/// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
-fn kind_label(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.text",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.lineLabel",
-            Some("arrow") => "annotations.arrowLabel",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circleLabel",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     if entity.kind != Kind::Shape || !text.is_empty() {
         return None;
@@ -447,7 +421,7 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
     Row {
         id: entity.identity.id.clone(),
         page: entity.page_index + 1,
-        kind: kind_label(entity),
+        kind: crate::shell::catalog::annotation_kind_key(entity),
         color: kinds::rgb(entity.fields.get(if entity.kind == Kind::Shape {
             "strokeColor"
         } else {

@@ -341,19 +341,11 @@ fn zoom_of(mode: Option<&str>, value: Option<f64>) -> Option<Zoom> {
     }
 }
 
-fn view_mode_str(mode: ViewMode) -> &'static str {
-    match mode {
-        ViewMode::Single => "single",
-        ViewMode::Facing => "facing",
-        ViewMode::FacingFirstSingle => "facing-first-single",
-    }
-}
-
 fn view_mode_of(mode: Option<&str>) -> ViewMode {
     match mode {
-        Some("facing") => ViewMode::Facing,
-        Some("facing-first-single") | Some("facingFirstSingle") => ViewMode::FacingFirstSingle,
-        _ => ViewMode::Single,
+        Some("facingFirstSingle") => ViewMode::FacingFirstSingle,
+        Some(value) => ViewMode::from_json_str(value).unwrap_or_default(),
+        None => ViewMode::Single,
     }
 }
 
@@ -388,7 +380,7 @@ impl ViewState {
             }),
             zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
             continuous_scroll: Some(self.continuous),
-            view_mode: Some(view_mode_str(self.view_mode).to_owned()),
+            view_mode: Some(self.view_mode.as_str().to_owned()),
             right_to_left: self.right_to_left,
             hide_margins: self.hide_margins,
             view_rotation: Some(self.rotation),
@@ -2559,7 +2551,7 @@ impl Viewer {
                 zoom: self.scale(self.viewport),
                 zoom_mode: zoom_mode(v.zoom).into(),
                 view_mode: ReadingMode {
-                    name: view_mode_str(v.view_mode).into(),
+                    name: v.view_mode.as_str().into(),
                     right_to_left: v.right_to_left,
                     hide_margins: v.hide_margins,
                 },
