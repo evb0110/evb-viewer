@@ -4638,7 +4638,13 @@ fn attachment_lightbox_captures_traps_and_restores_keyboard_focus(cx: &mut gpui:
         let panel = &cx.global::<Assistant>().panels[&owner];
         assert!(panel.lightbox_focus[1].is_focused(window));
     });
-    visual.simulate_keystrokes("enter");
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke: enter });
     visual.update(|window, cx| {
         let panel = &cx.global::<Assistant>().panels[&owner];
         assert_eq!(panel.expanded_image, None);
