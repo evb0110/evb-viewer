@@ -272,6 +272,15 @@ describe('WASM transfer verification', () => {
         await expect(
             restoreWasmTransfer({
                 archive: file,
+                destination: destination('cross-run-bad-commit'),
+                expected: { ...crossRunExpected, commits: [headCommit] },
+                verify: (subject: string) => attest(subject, sharedBrowserDigest),
+            }),
+        ).rejects.toThrow(/expected checkout/u);
+
+        await expect(
+            restoreWasmTransfer({
+                archive: file,
                 destination: destination('cross-run-bad-run'),
                 expected: { ...crossRunExpected, runId: '456' },
                 verify: (subject: string) => attest(subject, sharedBrowserDigest),
