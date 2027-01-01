@@ -2,8 +2,8 @@
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
 //! localized label/description strings, and updates state in [`Switch::press`].
-use super::Press;
 use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
+use super::{Press, press::keep};
 use crate::shell::theme::Theme;
 use evb_ui::Look;
 use gpui::{
@@ -116,7 +116,11 @@ impl RenderOnce for Switch {
 
         let has_copy = self.label.is_some() || self.description.is_some();
         if !has_copy {
-            return div().flex().items_center().child(control);
+            return div()
+                .flex()
+                .items_center()
+                .when(disabled, keep)
+                .child(control);
         }
 
         let font_size = self.size.label_font_size();
@@ -150,6 +154,7 @@ impl RenderOnce for Switch {
         div()
             .flex()
             .items_start()
+            .when(disabled, keep)
             .child(
                 div()
                     .flex()

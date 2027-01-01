@@ -20,7 +20,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1683,11 +1683,12 @@ fn handle_event(
             {
                 owner.notice = Notice::Off;
                 let wait = cx.spawn(async move |cx| {
+                    let mut refused = None;
                     loop {
                         cx.background_executor()
                             .timer(Duration::from_secs(60))
                             .await;
-                        cx.update(restart_when_idle);
+                        cx.update(|cx| restart_when_idle(&mut refused, cx));
                     }
                 });
                 cx.global_mut::<Owner>().waiting = Some(wait);
@@ -2241,15 +2242,21 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
-fn restart_when_idle(cx: &mut App) {
+/// `refused`: when the reader last had something to lose. The quiet time counts from there.
+fn restart_when_idle(refused: &mut Option<Instant>, cx: &mut App) {
     const QUIET_SECONDS: f64 = 300.;
+    let now = cx.background_executor().now();
+    let Some(background) = session::idle_restart_background(cx) else {
+        *refused = Some(now);
+        return;
+    };
     let owner = cx.global::<Owner>();
     if owner.health == LaunchHealth::Page
         && matches!(owner.summary(), StateSummary::Ready { .. })
         && Command::Install.enabled(cx)
         && owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS)
+        && refused.is_none_or(|at| (now - at).as_secs_f64() >= QUIET_SECONDS)
         && workspace_settled(cx)
-        && let Some(background) = session::idle_restart_background(cx)
     {
         perform(Command::Install, cx);
         let owner = cx.global_mut::<Owner>();
