@@ -173,7 +173,6 @@ fn upright_layer(layer: RgbImage, rotation: Rotation, cancelled: &Check) -> Resu
 /// layers the page keeps. A JPEG layer is not kept.
 pub(crate) fn has_windows(page: &DjVuPage, mode: Mode) -> bool {
     mode == Mode::Color
-        && usize::from(page.width()) * usize::from(page.height()) <= Pixmap::MAX_PIXELS
         && [b"BGjp", b"FGjp"]
             .iter()
             .all(|id| page.raw_chunk(id).is_none())
@@ -275,8 +274,22 @@ fn native(page: &DjVuPage, mode: Mode, cancelled: &Check) -> Result<Option<RgbIm
         check_cancelled(cancelled)?;
         return upright_layer(layer, page.rotation(), cancelled).map(Some);
     }
-    if w.checked_mul(h).is_none_or(|p| p > Pixmap::MAX_PIXELS) {
-        return Err(Error::Invalid("DjVu page dimensions exceed limit"));
+    if w * h > Pixmap::MAX_PIXELS {
+        if !has_windows(page, mode) {
+            return Err(Error::Invalid("DjVu page dimensions exceed limit"));
+        }
+        // One pixmap cannot hold the page, so it is drawn in strips.
+        let mut bytes = Vec::with_capacity(w * h * 3);
+        for y in (0..h).step_by(512) {
+            let strip = Rectangle {
+                x: 0,
+                y,
+                width: w,
+                height: (h - y).min(512),
+            };
+            bytes.extend(native_window(page, strip, cancelled)?.into_data());
+        }
+        return image(w, h, bytes).map(Some);
     }
     if page.raw_chunk(b"BG44").is_none() {
         if let Some(bytes) = page.raw_chunk(b"BGjp") {
