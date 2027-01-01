@@ -98,6 +98,40 @@ pub trait Handler: Send + Sync + 'static {
 struct Shared {
     stopping: Cancel,
     connections: AtomicUsize,
+    #[cfg(test)]
+    listener_open: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+struct ListenerOpen(Arc<AtomicBool>);
+
+#[cfg(test)]
+impl Drop for ListenerOpen {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub struct ServerState {
+    port: u16,
+    shared: Arc<Shared>,
+}
+
+#[cfg(test)]
+impl ServerState {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn is_serving(&self) -> bool {
+        !self.shared.stopping.is_cancelled() && self.shared.listener_open.load(Ordering::SeqCst)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        !self.shared.listener_open.load(Ordering::SeqCst)
+    }
 }
 
 pub struct Server {
@@ -149,6 +183,8 @@ impl Server {
         let shared = Arc::new(Shared {
             stopping,
             connections: AtomicUsize::new(0),
+            #[cfg(test)]
+            listener_open: Arc::new(AtomicBool::new(true)),
         });
         let (state, serves) = (shared.clone(), handler.clone());
         let (serving, accept) = mpsc::channel::<()>();
@@ -156,6 +192,8 @@ impl Server {
             .name("evb-mcp-accept".into())
             .spawn(move || {
                 let _serving = serving;
+                #[cfg(test)]
+                let _open = ListenerOpen(state.listener_open.clone());
                 let (listener, handler) = (listener, serves);
                 for stream in listener.incoming() {
                     if state.stopping.is_cancelled() {
@@ -199,6 +237,24 @@ impl Server {
         self.shared.connections.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub fn state(&self) -> ServerState {
+        ServerState {
+            port: self.port(),
+            shared: self.shared.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_serving(&self) -> bool {
+        !self.shared.stopping.is_cancelled() && self.shared.listener_open.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool {
+        !self.shared.listener_open.load(Ordering::SeqCst)
+    }
+
     /// Ends the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
     /// thread, which serves nothing any more.
     pub fn stop(&self) {
@@ -207,6 +263,9 @@ impl Server {
         let Some(accept) = accept else { return };
         let deadline = Instant::now() + STOP_LIMIT;
         while Instant::now() < deadline {
+            if matches!(accept.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+                return;
+            }
             // Wake the accept loop so it drops the listener.
             let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
             if let Err(mpsc::RecvTimeoutError::Disconnected) =
@@ -425,43 +484,6 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
     }
 }
 
-/// Darwin can finish a TCP handshake while a concurrent posix_spawn still
-/// holds the listening socket. Probe the stopped server with one real request.
-/// Even one response byte counts as serving. A timeout is a test failure.
-#[cfg(test)]
-pub fn serves_http(port: u16) -> bool {
-    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset};
-
-    fn probe(port: u16) -> io::Result<bool> {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-        stream
-            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
-        Ok(stream.read(&mut [0])? != 0)
-    }
-
-    // Bound the entire exchange. On Darwin, setting a socket timeout after
-    // the peer has already reset the connection can itself fail with EINVAL.
-    let (send, receive) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = send.send(probe(port));
-    });
-    match receive
-        .recv_timeout(Duration::from_secs(5))
-        .expect("HTTP probe did not finish")
-    {
-        Ok(served) => served,
-        Err(e)
-            if matches!(
-                e.kind(),
-                ConnectionRefused | ConnectionReset | ConnectionAborted | BrokenPipe
-            ) =>
-        {
-            false
-        }
-        Err(e) => panic!("could not check the listener on port {port}: {e}"),
-    }
-}
-
 /// A blocking loopback client for the checks.
 #[cfg(test)]
 pub fn post(
@@ -644,7 +666,7 @@ mod tests {
         assert_eq!(next(), Wait::Started);
         server.stop();
         assert_eq!(next(), Wait::Cancelled(true));
-        assert!(!serves_http(port));
+        assert!(!server.is_serving() && server.is_closed());
         let _ = held.flush();
     }
 
@@ -669,7 +691,9 @@ mod tests {
         assert_eq!(next(), Wait::Cancelled(true));
         let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
-        assert!(!serves_http(server.port()));
+        assert!(!server.is_serving());
+        server.stop();
+        assert!(server.is_closed());
         assert!(receive.try_recv().is_err());
     }
 
