@@ -100,6 +100,8 @@ enum Row {
     Conversion,
     AdvancedRaster,
     Bookmarks,
+    /// Split's way to Clean up scan, which finds the fold on every page of an uneven scan.
+    CleanUpScan,
     Apply,
     Cancel,
 }
@@ -467,7 +469,7 @@ impl OutputDialog {
                 }
                 rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
-            Target::Split => rows.push(Row::Order),
+            Target::Split => rows.extend([Row::Order, Row::CleanUpScan]),
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(print) => {
@@ -537,6 +539,7 @@ impl OutputDialog {
             Row::Conversion => s.text(self.conversion.label()).to_owned(),
             Row::AdvancedRaster => s.text("djvu.convertDialog.advancedRaster").to_owned(),
             Row::Bookmarks => s.text("djvu.convertDialog.preserveBookmarks").to_owned(),
+            Row::CleanUpScan => s.text("toolbar.cleanUpScan").to_owned(),
             Row::Apply => s
                 .text(match self.target {
                     Target::Docx => "toolbar.exportDocx",
@@ -1532,6 +1535,14 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
+                Row::CleanUpScan => {
+                    self.dismiss(window, cx);
+                    let target = self.document.as_ref().map(|doc| doc.id);
+                    let action = Action::Reader(Command::ScanCleanup);
+                    let origin = crate::shell::commands::Origin::Menu;
+                    self.dispatch(action, origin, target, window, cx);
+                    return;
+                }
                 Row::Format | Row::Paper | Row::Order | Row::Marks => return,
                 Row::FirstSingle => {
                     d.layout.print.layout = match d.layout.print.layout {
@@ -2314,7 +2325,27 @@ impl Viewer {
             )
         };
         if split {
-            body = body.children(select_row(Row::Order));
+            body = body.children(select_row(Row::Order)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_MD))
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .text_color(theme.muted)
+                    .child(div().min_w_0().child(s.text("print.splitScan").to_owned()))
+                    .child(
+                        Button::quiet(
+                            "split-clean-up-scan",
+                            d.caption(Row::CleanUpScan, &s),
+                            theme,
+                            scale,
+                        )
+                        .hosted(active_row == Some(Row::CleanUpScan))
+                        .on_click(cx.listener(
+                            |v, _: &ClickEvent, w, cx| v.choose_row(Row::CleanUpScan, 1, w, cx),
+                        )),
+                    ),
+            );
         }
         if !djvu && (!pdf || show_range_error) {
             let narrow_summary = window.viewport_size().width < px(27.0 * tokens::FONT_SIZE_BASE);
@@ -3193,7 +3224,7 @@ mod tests {
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
                 d.ids(),
-                "Close All Current Selected Range Order Cancel Apply"
+                "Close All Current Selected Range Order CleanUpScan Cancel Apply"
                     .split(' ')
                     .collect::<Vec<_>>()
             );
