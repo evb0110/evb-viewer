@@ -1211,6 +1211,10 @@ fn document_resources_read_through_the_view_and_inspect_text_reports_coverage() 
     assert_eq!(inspected["textStatus"]["status"], "complete");
     assert_eq!(inspected["textStatus"]["pageCount"], 4);
     assert_eq!(inspected["recommendations"], json!([]));
+    assert_eq!(
+        inspected["textStatus"]["recommendation"],
+        "The check for pages needing OCR is unavailable."
+    );
 }
 
 #[test]
@@ -1676,7 +1680,11 @@ fn unreadable_and_incomplete_pages_report_honest_search_and_read_status() {
     let inspected = tool(&cx, "evb_inspect_document_text", json!({}))["structuredContent"].clone();
     assert_eq!(inspected["textStatus"]["status"], "partial");
     assert_eq!(inspected["textStatus"]["incompleteText"], true);
-    assert_eq!(inspected["recommendations"][0]["id"], "ocr_all_pages");
+    assert_eq!(inspected["recommendations"], json!([]));
+    assert_eq!(
+        inspected["textStatus"]["recommendation"],
+        "The check for pages needing OCR is unavailable."
+    );
     assert_eq!(
         inspected["textStatus"]["unavailableTextPageSample"],
         json!([1])
