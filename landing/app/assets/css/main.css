@@ -177,6 +177,7 @@
   --landing-accent: var(--color-accent-500);
   --landing-accent-tint: #e6eaee;
   --landing-on-accent: #fff;
+  --landing-focus-ring: 3px solid var(--landing-accent);
 
   /* Control primitives (components/ui): accent buttons and badges on slate
      surfaces, the roles the site's buttons, cards and popovers paint with. */
@@ -245,6 +246,11 @@
 
   a {
     color: inherit;
+  }
+
+  :focus-visible {
+    outline: var(--landing-focus-ring);
+    outline-offset: 2px;
   }
 
   .landing-root {
@@ -602,6 +608,11 @@
       0 18px 40px -28px rgba(28, 26, 22, 0.26);
   }
 
+  /* The list clips its rows, so their ring stays inside. */
+  .installer-list :focus-visible {
+    outline-offset: -3px;
+  }
+
   .installer-item {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 3rem;
@@ -949,10 +960,8 @@
     cursor: pointer;
   }
 
-  .bookmark-link:hover,
-  .bookmark-link:focus-visible {
+  .bookmark-link:hover {
     background: color-mix(in srgb, var(--landing-surface-strong) 88%, white 12%);
-    outline: none;
   }
 
   .docs-main {

@@ -65,10 +65,6 @@
     text-decoration: inherit;
   }
 
-  a:focus-visible {
-    outline-offset: 0;
-  }
-
   b,
   strong {
     font-weight: bolder;
@@ -106,10 +102,6 @@
     text-indent: 0;
     border-color: inherit;
     border-collapse: collapse;
-  }
-
-  :-moz-focusring:where(:not(iframe)) {
-    outline: auto;
   }
 
   progress {

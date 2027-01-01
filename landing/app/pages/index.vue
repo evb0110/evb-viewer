@@ -82,9 +82,6 @@
             :theme="filmTheme"
             title="EVB Viewer"
             :label="t('home.film.ariaLabel')"
-            :play-label="t('home.film.play')"
-            :pause-label="t('home.film.pause')"
-            :position-label="t('home.film.position')"
           />
           <p class="home-film-caption">
             {{ t('home.film.caption') }}

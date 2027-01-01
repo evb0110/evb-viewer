@@ -88,15 +88,9 @@ const buttonClasses = computed(() => [
     align-items: center;
     border-radius: 0.375rem;
     font-weight: 500;
-    outline-color: color-mix(in oklab, var(--landing-button-tone) 25%, transparent);
     transition-property: color, background-color, border-color, box-shadow;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .landing-button:focus-visible {
-    outline-style: solid;
-    outline-width: 3px;
   }
 
   .landing-button__label {

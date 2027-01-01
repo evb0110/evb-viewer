@@ -194,12 +194,6 @@ a:hover {
   text-underline-offset: 0.2em;
 }
 
-button:focus-visible,
-a:focus-visible {
-  outline: 3px solid var(--landing-accent);
-  outline-offset: 3px;
-}
-
 .time {
   font: 500 0.85rem var(--font-mono);
   white-space: nowrap;
