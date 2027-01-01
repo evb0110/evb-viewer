@@ -5648,7 +5648,8 @@ mod tests {
                 })
             })
         };
-        click_with(gpui::Modifiers::control(), cx);
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        click_with(toggle, cx);
         assert_eq!(cx.opened_url(), None);
         click_with(Default::default(), cx);
         assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/"));
@@ -6093,7 +6094,7 @@ mod tests {
     fn modified_clicks_choose_rows_without_turning_the_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-multi-click", five(), cx);
         let shift = gpui::Modifiers::shift();
-        let toggle = gpui::Modifiers::control();
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
         let page = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).page);
 
         click(&view, "A", Default::default(), cx);
@@ -6160,8 +6161,9 @@ mod tests {
     fn removing_chosen_bookmarks_is_one_undo_step(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-multi-remove", five(), cx);
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.set_expanded(&vec![0], true, cx)));
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
         for title in ["A", "A1", "C"] {
-            click(&view, title, gpui::Modifiers::control(), cx);
+            click(&view, title, toggle, cx);
         }
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
@@ -7129,13 +7131,13 @@ mod tests {
                     v.jump(1);
                     v.explicit_jump(4, cx);
                     v.rotate(turns);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     v.navigate(Step::Back, cx);
-                    let g = v.fit(v.viewport, 1., cx);
+                    let g = v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 1, "{mode:?}, {turns} turns");
                     assert!(g.visible_area(&g.page_rects[0], v.scroll, 0.) > 0.);
                     v.navigate(Step::Forward, cx);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 4);
                 });
             }

@@ -1,7 +1,7 @@
 import { PDFDocument, PDFHexString, PDFName } from 'pdf-lib';
 
 export type TPdfConformanceFixtureKind =
-    'plain' | 'tagged' | 'acroform' | 'xfa' | 'signed' | 'signed-object-stream' | 'unsigned-signature-field';
+    'plain' | 'tagged' | 'acroform' | 'xfa' | 'signed' | 'signed-object-stream' | 'reserved-signature' | 'unsigned-signature-field';
 
 /**
  * One-page PDFs with the catalog structure each conformance fact reads. The
@@ -38,7 +38,8 @@ export async function createPdfConformanceFixture(
             pdf.getForm().acroForm.dict.set(PDFName.of('XFA'), context.obj([]));
         }
     }
-    if (kind === 'signed' || kind === 'signed-object-stream' || kind === 'unsigned-signature-field') {
+    const reserved = kind === 'reserved-signature';
+    if (kind === 'signed' || kind === 'signed-object-stream' || reserved || kind === 'unsigned-signature-field') {
         const field = context.obj({
             FT: 'Sig',
             T: PDFHexString.fromText('Signature1'),
@@ -56,8 +57,9 @@ export async function createPdfConformanceFixture(
                         Type: 'Sig',
                         Filter: 'Adobe.PPKLite',
                         SubFilter: 'adbe.pkcs7.detached',
-                        ByteRange: [0, 0, 0, 0],
-                        Contents: PDFHexString.of('00'.repeat(64)),
+                        // Only an unfilled reservation has both an all-zero range and all-zero contents.
+                        ByteRange: reserved ? [0, 0, 0, 0] : [0, 100, 230, 100],
+                        Contents: PDFHexString.of((reserved ? '00' : '01').repeat(64)),
                     }),
                 ),
             );

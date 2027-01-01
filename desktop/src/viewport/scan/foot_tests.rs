@@ -266,10 +266,7 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
     view.update(cx, |viewer, cx| {
-        let toggle = Modifiers {
-            control: true,
-            ..Modifiers::default()
-        };
+        let toggle = Modifiers::secondary_key(cx);
         viewer.scan_select_page(2, toggle, cx);
         viewer.scan_select_page(2, toggle, cx);
         assert_eq!(viewer.scan.page, 1);

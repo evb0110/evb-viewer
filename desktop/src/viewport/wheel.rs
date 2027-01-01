@@ -934,17 +934,17 @@ mod tests {
             )
         };
         assert!(scroll(&mut stream, Started, 30., 0));
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(scroll(&mut stream, Moved, 15., 400));
         assert!(!scroll(&mut stream, Ended, 0., 420));
         assert!(scroll(&mut stream, Started, 12., 425));
         assert!(!scroll(&mut stream, Ended, 0., 450));
         assert!(!stream.motion(start + Duration::from_millis(451)).moving);
         assert!(scroll(&mut stream, Moved, 15., 480));
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(!scroll(&mut stream, Moved, 8., 500));
         assert!(scroll(&mut stream, Moved, -3., 510));
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(scroll(&mut stream, Moved, -3., 720));
         assert!(!stream.motion(start + Duration::from_millis(921)).moving);
     }
@@ -988,7 +988,7 @@ mod tests {
         assert!(!deliver(&mut stream, 10, Phase::Ended, Phase::None, 0.));
         assert!(deliver(&mut stream, 20, Phase::None, Phase::Began, 15.));
         assert!(stream.motion(start + Duration::from_millis(21)).coasting);
-        stream.fence();
+        stream.fence(&mut Scroll::default());
         assert!(!deliver(&mut stream, 350, Phase::None, Phase::Changed, 13.));
         assert!(!deliver(&mut stream, 370, Phase::None, Phase::Ended, 0.));
         assert!(deliver(&mut stream, 380, Phase::Began, Phase::None, 20.));
