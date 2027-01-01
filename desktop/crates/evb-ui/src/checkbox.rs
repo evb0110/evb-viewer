@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use gpui::{
-    App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, BoxShadow, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     Toggled, Window, div, prelude::FluentBuilder, px, relative, svg,
 };
