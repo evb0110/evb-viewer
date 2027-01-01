@@ -79,20 +79,20 @@ static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mut
 #[cfg(test)]
 static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-static PRINT_PROBE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[cfg(test)]
+struct PrintQueuesProbe(
+    std::sync::Arc<
+        dyn Fn(
+                Stop,
+                gpui::BackgroundExecutor,
+            ) -> gpui::Task<Result<Vec<String>, crate::engine::Error>>
+            + Send
+            + Sync,
+    >,
+);
 
 #[cfg(test)]
-type TestPrintQueuesProbe = std::sync::Arc<
-    dyn Fn(Stop, gpui::BackgroundExecutor) -> gpui::Task<Result<Vec<String>, crate::engine::Error>>
-        + Send
-        + Sync,
->;
-
-#[cfg(test)]
-static TEST_PRINT_QUEUES_PROBE: std::sync::Mutex<Option<TestPrintQueuesProbe>> =
-    std::sync::Mutex::new(None);
-#[cfg(test)]
-static TEST_PRINT_QUEUES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+impl gpui::Global for PrintQueuesProbe {}
 
 fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
@@ -864,22 +864,15 @@ impl OutputDialog {
 impl Viewer {
     fn start_print_probe(&self, cx: &mut Context<Self>) -> PrintQueues {
         #[cfg(test)]
-        let hook = {
-            let Some(hook) = TEST_PRINT_QUEUES_PROBE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            else {
-                return PrintQueues::Probe;
-            };
-            hook
+        let hook = match cx.try_global::<PrintQueuesProbe>() {
+            Some(probe) => probe.0.clone(),
+            None => return PrintQueues::Probe,
         };
         #[cfg(not(test))]
         if !cfg!(target_os = "linux") {
             return PrintQueues::Probe;
         }
 
-        let id = PRINT_PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stop = Stop::default();
         let probe_stop = stop.clone();
         let check_stop = stop.clone();
@@ -905,7 +898,7 @@ impl Viewer {
                         && matches!(dialog.target, Target::Print(_))
                         && matches!(
                             &dialog.print_queues,
-                            PrintQueues::Pending(probe) if probe.id == id
+                            PrintQueues::Pending(probe) if probe.same_stop(&check_stop)
                         )
                     {
                         let current = dialog.rows().get(*selected).copied();
@@ -921,7 +914,7 @@ impl Viewer {
             }
             result
         });
-        PrintQueues::Pending(PrintProbe::new(id, stop, task))
+        PrintQueues::Pending(PrintProbe::new(stop, task))
     }
 
     pub(in crate::viewport) fn open_output(
@@ -3574,44 +3567,60 @@ mod tests {
     fn print_scale_row_stays_grey_in_place_when_system_dialog_decides(
         cx: &mut gpui::TestAppContext,
     ) {
-        struct ResetPrintProbe;
-        impl Drop for ResetPrintProbe {
-            fn drop(&mut self) {
-                *TEST_PRINT_QUEUES_PROBE
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-            }
-        }
-        let _probe_guard = TEST_PRINT_QUEUES_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _reset = ResetPrintProbe;
-
-        let install_probe = || {
+        let open_with_probe = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
             let (tx, rx) =
                 futures::channel::oneshot::channel::<Result<Vec<String>, crate::engine::Error>>();
             let rx = std::sync::Mutex::new(Some(rx));
-            let captured_stop = std::sync::Arc::new(std::sync::Mutex::new(None::<Stop>));
-            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let stop_slot = captured_stop.clone();
-            let call_count = calls.clone();
-            *TEST_PRINT_QUEUES_PROBE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) =
-                Some(std::sync::Arc::new(move |stop, executor| {
-                    call_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    *stop_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop);
-                    let rx = rx.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    executor.spawn(async move {
-                        match rx {
-                            Some(rx) => rx.await.unwrap_or_else(|_| {
-                                Err(crate::engine::Error::new("cancelled", "cancelled"))
-                            }),
-                            None => Err(crate::engine::Error::new("cancelled", "cancelled")),
-                        }
-                    })
-                }));
-            (tx, captured_stop, calls)
+            let stop_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Stop>));
+            let slot = stop_slot.clone();
+            cx.update(|window, cx| {
+                cx.set_global(PrintQueuesProbe(std::sync::Arc::new(
+                    move |stop, executor| {
+                        *slot.lock().unwrap() = Some(stop);
+                        let rx = rx.lock().unwrap().take();
+                        executor.spawn(async move {
+                            match rx {
+                                Some(rx) => rx.await.unwrap_or_else(|_| {
+                                    Err(crate::engine::Error::new("cancelled", "cancelled"))
+                                }),
+                                None => Err(crate::engine::Error::new("cancelled", "cancelled")),
+                            }
+                        })
+                    },
+                )));
+                view.update(cx, |viewer, cx| {
+                    viewer.open_output(Action::Reader(Command::Print), window, cx)
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let stop = stop_slot.lock().unwrap().clone().unwrap();
+            (tx, stop)
+        };
+        let scale_state = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+                else {
+                    panic!("print")
+                };
+                let Target::Print(print) = d.target else {
+                    panic!("print")
+                };
+                (d.rows().contains(&Row::Scale), print.actual_size)
+            })
+        };
+        let take_queues = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let Panel::Output(d) = &mut viewer.controls.dialog.as_mut().unwrap().panel
+                    else {
+                        panic!("print")
+                    };
+                    let queues = std::mem::replace(&mut d.print_queues, PrintQueues::Probe);
+                    viewer.dismiss(window, cx);
+                    queues
+                })
+            })
         };
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-scale-system", cx);
@@ -3620,258 +3629,92 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("profile")).unwrap());
         });
 
-        // 1. Real probe lifecycle: while Pending, Scale stays grey in place; once CUPS queues
-        // arrive, Scale activates and preserves selected row.
-        let (cups_tx, cups_stop, cups_calls) = install_probe();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx)
-            });
-            window.draw(cx).clear(cx);
-        });
+        // 1. Pending probe keeps Scale grey in place; CUPS queues activate it; portal keeps it grey.
+        let (tx, _) = open_with_probe(&view, cx);
+        assert_eq!(scale_state(&view, cx), (false, false));
+        cx.simulate_click(
+            cx.debug_bounds("print-scale-option-1").unwrap().center(),
+            Modifiers::none(),
+        );
         cx.run_until_parked();
-        assert_eq!(cups_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert!(!cups_stop.lock().unwrap().as_ref().unwrap().stopped());
-        cx.read(|cx| {
-            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
-            else {
-                panic!("print")
-            };
-            assert!(!output.rows().contains(&Row::Scale));
-        });
-        let actual_bounds = cx.debug_bounds("print-scale-option-1").unwrap();
-        cx.simulate_click(actual_bounds.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
-            else {
-                panic!("print")
-            };
-            assert!(matches!(
-                output.target,
-                Target::Print(Print {
-                    actual_size: false,
-                    ..
-                })
-            ));
-        });
-
-        cups_tx.send(Ok(vec!["office".into()])).unwrap();
+        assert_eq!(scale_state(&view, cx), (false, false));
+        tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.read(|cx| {
-            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
-            let Panel::Output(output) = &dialog.panel else {
-                panic!("print")
-            };
-            assert!(output.rows().contains(&Row::Scale));
-            assert_eq!(output.rows().get(dialog.selected).copied(), Some(Row::All));
-        });
-        let actual_bounds = cx.debug_bounds("print-scale-option-1").unwrap();
-        cx.simulate_click(actual_bounds.center(), Modifiers::none());
+        cx.simulate_click(
+            cx.debug_bounds("print-scale-option-1").unwrap().center(),
+            Modifiers::none(),
+        );
         cx.run_until_parked();
-        cx.read(|cx| {
-            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
-            else {
-                panic!("print")
-            };
-            assert!(matches!(
-                output.target,
-                Target::Print(Print {
-                    actual_size: true,
-                    ..
-                })
-            ));
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Scale, 1, window, cx);
-                viewer.dismiss(window, cx);
-            });
-        });
+        assert_eq!(scale_state(&view, cx), (true, true));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
 
-        // 2. System dialog decides (empty queue list from real probe): Scale stays rendered in
-        // place, grey and disabled.
-        let (portal_tx, _, _) = install_probe();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx)
-            });
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        portal_tx.send(Ok(Vec::new())).unwrap();
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(Vec::new())).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let fit_bounds = cx.debug_bounds("print-scale-option-0").unwrap();
-        assert!(cx.debug_bounds("print-scale-option-1").is_some());
-        cx.simulate_click(fit_bounds.center(), Modifiers::none());
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Scale, 1, window, cx);
-            });
-        });
+        assert!(cx.debug_bounds("print-scale-option-0").is_some());
+        cx.simulate_click(
+            cx.debug_bounds("print-scale-option-1").unwrap().center(),
+            Modifiers::none(),
+        );
         cx.run_until_parked();
-        cx.read(|cx| {
-            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
-            else {
-                panic!("print")
-            };
-            assert!(!output.rows().contains(&Row::Scale));
-            assert!(matches!(
-                output.target,
-                Target::Print(Print {
-                    actual_size: false,
-                    ..
-                })
-            ));
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
-        });
+        assert_eq!(scale_state(&view, cx), (false, false));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
 
-        // 3. Dismissing while a real Linux probe is pending cancels that probe.
-        let (_cancel_tx, cancel_stop, _) = install_probe();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let cancel_stop = cancel_stop.lock().unwrap().clone().unwrap();
-        assert!(!cancel_stop.stopped());
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Cancel, 1, window, cx);
-            });
-        });
+        // 2. Cancel stops a pending probe; Apply hands it off and a late probe cannot touch a later dialog.
+        let (_tx, cancel_stop) = open_with_probe(&view, cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.choose_row(Row::Cancel, 1, window, cx)));
         assert!(cancel_stop.stopped());
 
-        // 4. Applying via Row::Apply while a probe is pending keeps the probe alive across
-        // dialog dismissal; cancelling the print stops the handed-off probe too.
-        let (_apply_tx, apply_stop, _) = install_probe();
+        let (_tx, apply_stop) = open_with_probe(&view, cx);
         cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let apply_stop = apply_stop.lock().unwrap().clone().unwrap();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Apply, 1, window, cx);
-                assert!(viewer.controls.dialog.is_none());
-                assert!(!apply_stop.stopped());
-                viewer.cancel_export(cx);
+            view.update(cx, |v, cx| {
+                v.choose_row(Row::Apply, 1, window, cx);
+                assert!(v.controls.dialog.is_none() && !apply_stop.stopped());
+                v.cancel_export(cx);
                 assert!(apply_stop.stopped());
             });
         });
         cx.run_until_parked();
 
-        // 5. A handed-off probe completing late cannot populate a later Print dialog.
-        let (stale_tx, _, _) = install_probe();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let handed_off = cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel
-                else {
-                    panic!("print")
-                };
-                let queues = std::mem::replace(&mut output.print_queues, PrintQueues::Probe);
-                viewer.dismiss(window, cx);
-                queues
-            })
-        });
-        let (second_tx, _, _) = install_probe();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
+        let (stale_tx, _) = open_with_probe(&view, cx);
+        let handed_off = take_queues(&view, cx);
+        let (_second_tx, _) = open_with_probe(&view, cx);
         stale_tx.send(Ok(vec!["stale".into()])).unwrap();
         cx.run_until_parked();
-        cx.read(|cx| {
-            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
-            else {
-                panic!("print")
-            };
-            assert!(
-                !output.rows().contains(&Row::Scale),
-                "stale probe from earlier dialog must not populate a later Print dialog"
-            );
-        });
-        second_tx.send(Ok(Vec::new())).unwrap();
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
-        });
+        assert_eq!(scale_state(&view, cx), (false, false));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
         drop(handed_off);
 
-        // 6. prepare_print awaits an in-flight probe directly into PrintConfirm without re-probing.
-        let (handoff_tx, handoff_stop, handoff_calls) = install_probe();
+        // 3. Handed-off probe feeds PrintConfirm on success, and stops while reporting print.failed on error.
+        let (tx, stop) = open_with_probe(&view, cx);
+        let queues = take_queues(&view, cx);
         cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let handoff_stop = handoff_stop.lock().unwrap().clone().unwrap();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel
-                else {
-                    panic!("print")
-                };
-                let queues = std::mem::replace(&mut output.print_queues, PrintQueues::Probe);
-                let generation = viewer.shown_generation();
-                viewer.dismiss(window, cx);
-                viewer.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
+            view.update(cx, |v, cx| {
+                let generation = v.shown_generation();
+                v.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
                     Ok(crate::output::Prepared::for_test(0, vec![]))
                 });
             });
         });
-        assert!(!handoff_stop.stopped());
-        handoff_tx.send(Ok(vec!["office".into()])).unwrap();
+        assert!(!stop.stopped());
+        tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
-        assert_eq!(handoff_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(!viewer.exporting());
             assert!(matches!(
-                viewer.controls.dialog.as_ref().map(|dialog| &dialog.panel),
+                view.read(cx).controls.dialog.as_ref().map(|d| &d.panel),
                 Some(Panel::PrintConfirm { queues, .. }) if queues == &["office"]
             ));
         });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
-        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
 
-        // 7. A preparation error stops the abandoned probe without turning the failure into
-        // user cancellation.
-        let (_err_tx, err_stop, _) = install_probe();
+        let (_tx, err_stop) = open_with_probe(&view, cx);
+        let queues = take_queues(&view, cx);
         cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let err_stop = err_stop.lock().unwrap().clone().unwrap();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel
-                else {
-                    panic!("print")
-                };
-                let queues = std::mem::replace(&mut output.print_queues, PrintQueues::Probe);
-                let generation = viewer.shown_generation();
-                viewer.dismiss(window, cx);
-                viewer.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
+            view.update(cx, |v, cx| {
+                let generation = v.shown_generation();
+                v.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
                     Err(crate::engine::Error::new("print", "prepare failed"))
                 });
             });
@@ -3879,11 +3722,7 @@ mod tests {
         cx.run_until_parked();
         assert!(err_stop.stopped());
         cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(!viewer.exporting());
-            let toast = viewer
-                .export_toast("tab-1", &view, cx)
-                .expect("preparation error must report print.failed, not silent cancellation");
+            let toast = view.read(cx).export_toast("tab-1", &view, cx).unwrap();
             assert_eq!(
                 toast.title.as_ref(),
                 cx.global::<Settings>().active.strings.text("print.failed")

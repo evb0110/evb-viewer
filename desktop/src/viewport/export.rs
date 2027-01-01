@@ -1614,20 +1614,22 @@ impl Viewer {
 /// One in-flight Linux `print::queues` probe. Dropping it before completion
 /// stops its `Stop` handle without marking `prepare_print`'s own cancel flag.
 pub(super) struct PrintProbe {
-    pub(super) id: u64,
     stop: Stop,
     done: bool,
     task: Option<Task<Result<Vec<String>, Error>>>,
 }
 
 impl PrintProbe {
-    pub(super) fn new(id: u64, stop: Stop, task: Task<Result<Vec<String>, Error>>) -> Self {
+    pub(super) fn new(stop: Stop, task: Task<Result<Vec<String>, Error>>) -> Self {
         Self {
-            id,
             stop,
             done: false,
             task: Some(task),
         }
+    }
+
+    pub(super) fn same_stop(&self, other: &Stop) -> bool {
+        self.stop.same(other)
     }
 
     fn stop_handle(&self) -> Stop {
