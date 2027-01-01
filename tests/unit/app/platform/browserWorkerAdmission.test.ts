@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserHeavyWorkerAdmission, resolveBrowserHeavyWorkerLimit } from '@app/platform/browser-api/browserWorkerAdmission';
-import { RendererHeavyWorkClient } from '@app/platform/browser-api/rendererHeavyWork';
 
 describe('browserHeavyWorkerAdmission', () => {
     it('enforces the aggregate concurrency cap across DjVu and search while reserving an interactive slot', async () => {
@@ -362,8 +361,7 @@ describe('weighted browser worker admission', () => {
 
 describe('browser worker limits', () => {
     it('keeps the interactive slot available while two browser decoders are busy', () => {
-        const client = new RendererHeavyWorkClient();
-        const admission = new BrowserHeavyWorkerAdmission(() => 3, { desktopLease: client });
+        const admission = new BrowserHeavyWorkerAdmission(() => 3);
 
         // Browser concurrency limit (3) and synchronous tryAcquire stay intact.
         const r1 = admission.tryAcquire('djvu', 'batch');

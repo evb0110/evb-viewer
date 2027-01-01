@@ -134,11 +134,14 @@ it('submits a list of pages and ranges for DOCX in document order', async () => 
     const onSubmit = vi.fn();
     const host = mountDialog(PdfExportScopeDialog, { ...pageProps, totalPages: 7, mode: 'docx', onSubmit });
     const field = host.querySelector<HTMLInputElement>('input[aria-describedby]')!;
+    const submit = host.querySelector<HTMLButtonElement>('footer button:last-child')!;
     field.dispatchEvent(new Event('focus'));
+    await nextTick();
+    expect(submit.disabled).toBe(true);
     field.value = '5, 1-2, 5';
     field.dispatchEvent(new Event('input'));
     await nextTick();
-    host.querySelector<HTMLButtonElement>('footer button:last-child')!.click();
+    submit.click();
     expect(onSubmit).toHaveBeenCalledOnce();
     expect(materializePageSelection(onSubmit.mock.calls[0]![0].pageSelection)).toEqual([1, 2, 5]);
 });
