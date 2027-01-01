@@ -1343,6 +1343,7 @@ fn placement_picker(
             strings.text(alignment_key(Alignment::Ink)).to_owned(),
         ))
         .aria_selected(ink_selected)
+        .aria_toggled(gpui::Toggled::from(ink_selected))
         .flex()
         .items_center()
         .w_full()
