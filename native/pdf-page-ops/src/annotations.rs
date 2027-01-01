@@ -6,11 +6,6 @@ pub(crate) use crate::text_box_appearance::{
 use lopdf::dictionary;
 use std::collections::hash_map::Entry;
 
-/// PDF's standard sticky-note icon is a 20 point square. The mutation
-/// protocol still carries the marker's normalized anchor, so the writer
-/// expands that anchor into the physical icon rectangle on disk.
-pub(crate) const TEXT_NOTE_ICON_SIZE_PT: f64 = 20.0;
-
 pub(crate) struct NoteTarget {
     pub(crate) annotation_id: ObjectId,
     pub(crate) annotation_subtype: String,
@@ -92,23 +87,17 @@ pub(crate) fn find_note_target_page(
         .or_else(|| find_annotation_page_from_annots(document, target.annotation_id).ok())
 }
 
+/// Expand the marker around its centre to a 20-point square on the destination page.
 pub(crate) fn text_note_pdf_rect(
     marker_rect: MarkerRect,
     page_view: PdfRect,
     page_rotation: i64,
+    user_unit: f64,
 ) -> Result<PdfRect> {
-    // A quarter-turn swaps the normalized axes. Account for that swap so the
-    // resulting PDF-space rectangle remains a 20 point square on rectangular
-    // pages as well as square pages.
+    let size = 20.0 / user_unit;
     let (width, height) = match normalize_page_rotation(page_rotation) {
-        90 | 270 => (
-            TEXT_NOTE_ICON_SIZE_PT / page_view.height(),
-            TEXT_NOTE_ICON_SIZE_PT / page_view.width(),
-        ),
-        _ => (
-            TEXT_NOTE_ICON_SIZE_PT / page_view.width(),
-            TEXT_NOTE_ICON_SIZE_PT / page_view.height(),
-        ),
+        90 | 270 => (size / page_view.height(), size / page_view.width()),
+        _ => (size / page_view.width(), size / page_view.height()),
     };
     if !width.is_finite()
         || !height.is_finite()
@@ -120,7 +109,6 @@ pub(crate) fn text_note_pdf_rect(
         return Err("Text note icon does not fit within the PDF page dimensions".into());
     }
 
-    // Expand around the marker's centre, keeping the icon inside the page.
     let anchor = MarkerRect {
         left: (marker_rect.left + (marker_rect.width - width) / 2.0).clamp(0.0, 1.0 - width),
         top: (marker_rect.top + (marker_rect.height - height) / 2.0).clamp(0.0, 1.0 - height),
@@ -132,13 +120,15 @@ pub(crate) fn text_note_pdf_rect(
 
 fn text_note_pdf_rect_from_existing(
     document: &impl PdfObjectSource,
+    page_id: ObjectId,
     dict: &Dictionary,
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
     let existing_rect = read_annotation_rect(document, dict)?;
     let marker_rect = pdf_rect_to_marker_rect(existing_rect, page_view, page_rotation)?;
-    text_note_pdf_rect(marker_rect, page_view, page_rotation)
+    let unit = resolve_page_user_unit(document, page_id)?;
+    text_note_pdf_rect(marker_rect, page_view, page_rotation, unit)
 }
 
 pub(crate) fn update_note_text(
@@ -270,7 +260,8 @@ pub(crate) fn update_note_geometry(
                 source_page_rotation,
             );
         let pdf_rect = if target.annotation_subtype == "text" || marker_form {
-            text_note_pdf_rect(update.marker_rect, page_view, page_rotation)?
+            let unit = resolve_page_user_unit(document, destination_page_id)?;
+            text_note_pdf_rect(update.marker_rect, page_view, page_rotation, unit)?
         } else {
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
@@ -336,7 +327,8 @@ where
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
-        let pdf_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
+        let unit = resolve_page_user_unit(document, page_id)?;
+        let pdf_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation, unit)?;
         let mut note_name = replayable_free_text_note_name(note);
         let index = &annotation_indexes[&page_id];
         let existing = if note.create_only {
@@ -1456,9 +1448,13 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
             let page_rotation = resolve_page_rotation(document, page_id)?;
             let marker = document.dictionary(target.annotation_id)?;
             if is_free_text_note_marker(document, marker, page_view, page_rotation) {
-                if let Ok(pdf_rect) =
-                    text_note_pdf_rect_from_existing(document, marker, page_view, page_rotation)
-                {
+                if let Ok(pdf_rect) = text_note_pdf_rect_from_existing(
+                    document,
+                    page_id,
+                    marker,
+                    page_view,
+                    page_rotation,
+                ) {
                     convert_free_text_marker_to_text(
                         document.dictionary_mut(target.annotation_id)?,
                         pdf_rect,

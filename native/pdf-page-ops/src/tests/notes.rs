@@ -433,6 +433,7 @@ fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
     });
     let page_two_id = document.add_object(dictionary! {
         "Type" => "Page",
+        "UserUnit" => 2,
         "Parent" => pages_id,
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
     });
@@ -534,10 +535,10 @@ fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
         .any(|object| object.as_reference().ok() == Some(popup_id)));
 
     let expected_rect = PdfRect {
-        x1: 125.0,
-        y1: 59.0,
-        x2: 145.0,
-        y2: 79.0,
+        x1: 130.0,
+        y1: 64.0,
+        x2: 140.0,
+        y2: 74.0,
     };
     let target = loaded.get_dictionary(target_id).unwrap();
     assert_eq!(
@@ -1989,6 +1990,7 @@ fn canonical_notes_input_also_writes_a_text_annotation() {
 #[test]
 fn first_edit_converts_only_the_target_marker_and_preserves_its_payload() {
     let (mut document, page_id) = create_test_document();
+    document.get_dictionary_mut(page_id).unwrap().set("UserUnit", 2);
     let blank_appearance = document.add_object(Stream::new(
         dictionary! {
             "Type" => "XObject",
@@ -2082,6 +2084,9 @@ fn first_edit_converts_only_the_target_marker_and_preserves_its_payload() {
     let loaded = Document::load(&output_path).unwrap();
     let target = loaded.get_dictionary(target_id).unwrap();
     assert_eq!(annotation_subtype(target), "text");
+    let rect = parse_rect(target.get(b"Rect").unwrap()).unwrap();
+    assert_approximately(rect.width(), 10.0);
+    assert_approximately(rect.height(), 10.0);
     assert_unowned_keys_unchanged(
         &target_before,
         target,
@@ -4967,6 +4972,7 @@ fn a_recoloured_note_gets_a_picture_in_its_new_colour() {
 fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
     let modified = "D:20261202000000Z";
     let (mut doc, page_id) = create_versioned_note_test_doc("2.0", None);
+    doc.get_dictionary_mut(page_id).unwrap().set("UserUnit", 2);
     let custom_ap_content = b"q 0 0 1 rg 0 0 16 16 re f Q\n".to_vec();
     let custom_ap_id = doc.add_object(Stream::new(
         dictionary! {
@@ -5027,6 +5033,10 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
     let after_text = append_native_mutations_to_bytes(&base_bytes, &text_edit, modified).unwrap();
     let reloaded_text = Document::load_mem(&after_text.data).unwrap();
     assert_eq!(non_xref_object_count(&reloaded_text), base_count);
+    assert_eq!(
+        reloaded_text.get_dictionary(note_id).unwrap().get(b"Rect").unwrap(),
+        doc.get_dictionary(note_id).unwrap().get(b"Rect").unwrap()
+    );
     let ap_ref = reloaded_text
         .get_dictionary(note_id)
         .unwrap()
