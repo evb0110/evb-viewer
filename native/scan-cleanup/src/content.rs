@@ -2925,10 +2925,9 @@ fn build_text_line_mask(
 
 /// On a page written from top to bottom the columns are its lines. Rows
 /// across them hold none, only chance gaps between signs. Such a page has most
-/// of its ink in long columns one sign wide with clean paper between them,
-/// and the signs of a column follow each other closer than half a sign. The
-/// numbers of a table stand farther apart, a line gap each. Any other page
-/// keeps the lines found in `text`.
+/// of its ink in long columns one sign wide, and the signs of a column follow
+/// each other closer than half a sign. The numbers of a table stand farther
+/// apart, a line gap each. Any other page keeps the lines found in `text`.
 fn with_written_columns(
     mut text: TextLineMask,
     content: &BinaryImage,
@@ -2936,6 +2935,7 @@ fn with_written_columns(
     calibration: PageCalibration,
 ) -> TextLineMask {
     let sign = calibration.nominal_text_height();
+    let half_sign = (0.5 * sign) as usize;
     let mut columns = Vec::new();
     let (mut ink, mut column_ink) = (0, 0);
     for block in blocks.iter().filter(|block| block.initialized) {
@@ -2947,7 +2947,9 @@ fn with_written_columns(
         }
         ink += histogram.iter().sum::<usize>();
         let mut left = block.left;
-        for band in histogram.split(|&count| count == 0) {
+        // A running head, a line under it and specks leave a little ink
+        // between the columns.
+        for band in histogram.split(|&count| 20 * count <= block.height()) {
             let (column_left, width) = (left, band.len());
             left += width + 1;
             if !(0.5 * sign..=2.5 * sign).contains(&(width as f64)) {
@@ -2957,39 +2959,44 @@ fn with_written_columns(
             let inked: Vec<usize> = (block.top..=block.bottom)
                 .filter(|&y| content.count_black_in_row_range(y, column_left, right) > 0)
                 .collect();
-            let (top, bottom) = (inked[0], inked[inked.len() - 1]);
             let mut gaps: Vec<usize> = inked
                 .windows(2)
                 .map(|pair| pair[1] - pair[0] - 1)
                 .filter(|&gap| gap > 0)
                 .collect();
             let middle = gaps.len() / 2;
-            let close = gaps.is_empty() || *gaps.select_nth_unstable(middle).1 as f64 <= 0.5 * sign;
-            if close && bottom + 1 - top >= 4 * width {
-                column_ink += band.iter().sum::<usize>();
-                columns.push((column_left, right, top, bottom));
+            let close = gaps.is_empty() || *gaps.select_nth_unstable(middle).1 <= half_sign;
+            if !close || inked.len() < 3 * width {
+                continue;
             }
+            columns.push((block, column_left, right, inked[0], inked[inked.len() - 1]));
+            column_ink += band.iter().sum::<usize>();
         }
     }
     if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
         return text;
     }
     let mut filled = BinaryImage::new(content.width(), content.height());
-    for &(left, right, top, bottom) in &columns {
+    for &(block, left, right, top, bottom) in &columns {
+        // Small signs beside a column explain how to read it.
+        let beside_left = left.saturating_sub(half_sign).max(block.left);
+        let beside_right = (right + half_sign).min(block.right);
         for y in top..=bottom {
             filled.set_row_range(y, left, right);
-            text.mask.or_row_range_from(content, y, left, right);
+            text.vicinity_mask
+                .set_row_range(y, beside_left, beside_right);
+            text.mask
+                .or_row_range_from(content, y, beside_left, beside_right);
         }
     }
-    text.vicinity_mask = text.vicinity_mask.or(&filled);
-    text.written_columns = Some(filled);
     let mut widths: Vec<usize> = columns
         .iter()
-        .map(|column| column.1 + 1 - column.0)
+        .map(|column| column.2 + 1 - column.1)
         .collect();
     text.summary.line_count = widths.len();
     let middle = widths.len() / 2;
     text.median_line_height = *widths.select_nth_unstable(middle).1;
+    text.written_columns = Some(filled);
     text
 }
 
@@ -4345,6 +4352,14 @@ mod tests {
         columns: bool,
         places: impl Iterator<Item = (usize, usize)>,
     ) -> ContentAnalysisEvidence {
+        sheet_evidence(&sign_sheet(width, columns, places))
+    }
+
+    fn sign_sheet(
+        width: usize,
+        columns: bool,
+        places: impl Iterator<Item = (usize, usize)>,
+    ) -> GrayImage {
         let mut image = GrayImage::new(760, 760, 235);
         for (along, across) in places {
             for i in 0..width {
@@ -4360,8 +4375,12 @@ mod tests {
                 }
             }
         }
+        image
+    }
+
+    fn sheet_evidence(image: &GrayImage) -> ContentAnalysisEvidence {
         analyze_content_evidence_calibrated_with_wolf(
-            &image,
+            image,
             None,
             calibration_at_150_dpi(2.0, 14.0),
             None,
@@ -4387,6 +4406,22 @@ mod tests {
             let (x, y) = if columns { (gap.1, gap.0) } else { gap };
             assert!(!evidence.text_vicinity_mask.get(x, y), "columns={columns}");
         }
+    }
+
+    #[test]
+    fn a_running_head_and_its_line_leave_the_columns_below_apart() {
+        // Places run along the column first: the head stands before the text.
+        let text =
+            (0..14).flat_map(|line| (0..26).map(move |sign| (120 + sign * 18, 90 + line * 32)));
+        let head = (0..20).map(|sign| (82, 150 + sign * 16));
+        let mut image = sign_sheet(14, true, text.chain(head));
+        for x in 85..525 {
+            image.set(x, 105, 30);
+            image.set(x, 106, 30);
+        }
+        let evidence = sheet_evidence(&image);
+        assert_eq!(evidence.text_line_count, 14);
+        assert!(evidence.written_columns.is_some());
     }
 
     #[test]
