@@ -12,8 +12,9 @@
 //! - Keyboard stepping: Up/Down (`±step`), PageUp/PageDown (`±10*step`),
 //!   Home/End (`min`/`max`), Enter (commit), Escape (revert).
 
-use super::{
-    Access,
+use crate::{
+    Access, ControlStates as _, Look, Theme,
+    field::{self, Field},
     press::refuse,
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
@@ -22,9 +23,6 @@ use super::{
     },
     tooltip::TooltipExt as _,
 };
-use crate::ui::ControlStates as _;
-use crate::{field::Field, shell::theme::Theme};
-use evb_ui::Look;
 use gpui::{
     App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
@@ -136,7 +134,7 @@ fn infer_step_precision(step: f64) -> u8 {
     }
 }
 
-pub(crate) fn digit(c: char) -> char {
+pub fn digit(c: char) -> char {
     match c {
         // Both decimal blocks start at a multiple of 16.
         '٠'..='٩' | '۰'..='۹' => char::from(b'0' + (c as u8 & 15)),
@@ -145,7 +143,7 @@ pub(crate) fn digit(c: char) -> char {
 }
 
 /// Integer page fields accept digits only, never signs, decimals or exponents.
-pub(crate) fn page_digits(text: &str) -> Option<String> {
+pub fn page_digits(text: &str) -> Option<String> {
     let digits: String = text.chars().filter(|&c| c != '٬').map(digit).collect();
     digits.bytes().all(|b| b.is_ascii_digit()).then_some(digits)
 }
@@ -177,10 +175,103 @@ pub fn parse_localized_number(raw: &str, unit_suffix: Option<&str>) -> Option<f6
         .then_some(if parsed == 0.0 { 0.0 } else { parsed })
 }
 
+/// Rounds a non-negative finite `f64` using its shortest decimal representation
+/// with half-away-from-zero rounding, matching ECMA-402 / `Intl.NumberFormat`
+/// (`halfExpand`). Returns `(integer_digits, fraction_digits)`.
+pub fn round_decimal_half_away(abs: f64, fraction_digits: usize) -> (String, String) {
+    let scientific = format!("{abs:e}");
+    let (mantissa, exp_str) = scientific
+        .split_once('e')
+        .expect("scientific format contains exponent");
+    let exp: i32 = exp_str.parse().unwrap_or(0);
+    let digits: Vec<u8> = mantissa
+        .bytes()
+        .filter(|b| b.is_ascii_digit())
+        .map(|b| b - b'0')
+        .collect();
+    if digits.is_empty() || digits.iter().all(|&d| d == 0) {
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+
+    // Number of significant digits from digits[0] down to 10^(-fraction_digits).
+    let cut = exp as i64 + 1 + fraction_digits as i64;
+    if cut < 0 {
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+    if cut == 0 {
+        if digits[0] >= 5 {
+            if fraction_digits == 0 {
+                return ("1".to_owned(), String::new());
+            }
+            let mut frac = "0".repeat(fraction_digits - 1);
+            frac.push('1');
+            return ("0".to_owned(), frac);
+        }
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+
+    let keep = cut as usize;
+    let round_up = keep < digits.len() && digits[keep] >= 5;
+    let mut kept = digits[..keep.min(digits.len())].to_vec();
+    if kept.len() < keep {
+        kept.resize(keep, 0);
+    }
+    if round_up {
+        let mut carry = 1u8;
+        for d in kept.iter_mut().rev() {
+            let sum = *d + carry;
+            if sum >= 10 {
+                *d = sum - 10;
+                carry = 1;
+            } else {
+                *d = sum;
+                carry = 0;
+                break;
+            }
+        }
+        if carry > 0 {
+            kept.insert(0, carry);
+        }
+    }
+
+    let to_ascii = |slice: &[u8]| -> String { slice.iter().map(|&d| (b'0' + d) as char).collect() };
+    if fraction_digits == 0 {
+        (to_ascii(&kept), String::new())
+    } else if kept.len() <= fraction_digits {
+        let mut frac = "0".repeat(fraction_digits - kept.len());
+        frac.push_str(&to_ascii(&kept));
+        ("0".to_owned(), frac)
+    } else {
+        let split = kept.len() - fraction_digits;
+        (to_ascii(&kept[..split]), to_ascii(&kept[split..]))
+    }
+}
+
+/// Formats a finite floating-point number with up to `max_fraction_digits`
+/// fractional digits using `decimal_sep`, trimming trailing zeros, with
+/// half-away-from-zero rounding and no thousands grouping (for editable numeric
+/// inputs such as [`NumberField`]).
+pub fn format_decimal_plain(value: f64, max_fraction_digits: usize, decimal_sep: &str) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let negative = value.is_sign_negative();
+    let (int_part, frac_full) = round_decimal_half_away(value.abs(), max_fraction_digits);
+    let trimmed = frac_full.trim_end_matches('0');
+    let frac_part = (!trimmed.is_empty()).then_some(trimmed);
+    let is_zero = int_part.bytes().all(|b| b == b'0')
+        && frac_part.is_none_or(|frac| frac.bytes().all(|b| b == b'0'));
+    let sign = if negative && !is_zero { "-" } else { "" };
+    match frac_part {
+        Some(frac) => format!("{sign}{int_part}{decimal_sep}{frac}"),
+        None => format!("{sign}{int_part}"),
+    }
+}
+
 /// Formats `value` using `decimal_sep` (`"."` or `","`), trimming redundant trailing zeros
-/// with ECMA-402 half-away-from-zero rounding via `shell::catalog::format_decimal_plain`.
+/// with ECMA-402 half-away-from-zero rounding via [`format_decimal_plain`].
 pub fn format_localized_number(value: f64, precision: u8, decimal_sep: &str) -> String {
-    crate::shell::catalog::format_decimal_plain(value, usize::from(precision.min(6)), decimal_sep)
+    format_decimal_plain(value, usize::from(precision.min(6)), decimal_sep)
 }
 
 /// Density matching Stable's `AppInputNumber` (`default` vs `compact` for dense grids).
@@ -677,7 +768,7 @@ impl NumberFieldElement {
     }
 
     /// Reclaim chrome space without changing the selected font size.
-    pub(crate) fn tight_steppers(mut self, tight: bool) -> Self {
+    pub fn tight_steppers(mut self, tight: bool) -> Self {
         self.tight_steppers = tight;
         self
     }
@@ -956,7 +1047,7 @@ impl RenderOnce for NumberFieldElement {
                     press_entity.update(cx, |this, cx| this.commit(window, cx));
                 }
             })
-            .capture_action(move |_: &crate::field::Up, window, cx| {
+            .capture_action(move |_: &field::Up, window, cx| {
                 if disabled || up_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
@@ -965,7 +1056,7 @@ impl RenderOnce for NumberFieldElement {
                     this.step_preview(config.step, Some(window), cx);
                 });
             })
-            .capture_action(move |_: &crate::field::Down, window, cx| {
+            .capture_action(move |_: &field::Down, window, cx| {
                 if disabled || down_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
@@ -974,7 +1065,7 @@ impl RenderOnce for NumberFieldElement {
                     this.step_preview(-config.step, Some(window), cx);
                 });
             })
-            .capture_action(move |_: &crate::field::Home, window, cx| {
+            .capture_action(move |_: &field::Home, window, cx| {
                 if disabled || home_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
@@ -983,7 +1074,7 @@ impl RenderOnce for NumberFieldElement {
                     home_entity.update(cx, |this, cx| this.jump_to(min, window, cx));
                 }
             })
-            .capture_action(move |_: &crate::field::End, window, cx| {
+            .capture_action(move |_: &field::End, window, cx| {
                 if disabled || end_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
@@ -992,14 +1083,14 @@ impl RenderOnce for NumberFieldElement {
                     end_entity.update(cx, |this, cx| this.jump_to(max, window, cx));
                 }
             })
-            .capture_action(move |_: &crate::field::CommitSearch, window, cx| {
+            .capture_action(move |_: &field::CommitSearch, window, cx| {
                 if disabled || commit_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
                 cx.stop_propagation();
                 commit_entity.update(cx, |this, cx| this.commit(window, cx));
             })
-            .capture_action(move |_: &crate::field::CancelSearch, window, cx| {
+            .capture_action(move |_: &field::CancelSearch, window, cx| {
                 if disabled || cancel_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
@@ -1117,20 +1208,15 @@ impl RenderOnce for NumberFieldElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::catalog::language;
-    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     #[test]
-    fn arabic_and_persian_numbers_keep_page_and_decimal_rules() {
+    fn arabic_and_persian_numbers_keep_decimal_and_digit_rules() {
         assert_eq!(parse_localized_number("١٢٫٥ mm", Some("mm")), Some(12.5));
         assert_eq!(parse_localized_number("−۱٬۲۳۴٫۵", None), Some(-1234.5));
         assert_eq!(parse_localized_number("۱۲٫۳٫۴", None), None);
-        let labels = crate::page_labels::PageLabels::default();
-        assert_eq!(labels.find("۱۲", 12), Some(12));
-        assert_eq!(labels.find("١٢٫٥", 13), None);
-        assert_eq!(labels.find("١٣", 12), None);
-        assert_eq!(crate::page_range::ends("٢–۵", 5), Some((2, 5)));
+        assert_eq!(page_digits("۱۲").as_deref(), Some("12"));
+        assert_eq!(page_digits("١٢٫٥"), None);
     }
 
     #[test]
@@ -1181,11 +1267,11 @@ mod tests {
     #[gpui::test]
     fn number_field_steps_parses_decimal_comma_and_never_shifts(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut settings = Settings::load(None);
-            settings.active.strings = crate::shell::catalog::Strings::new(language("de"));
-            cx.set_global(settings);
+            cx.set_global(Look {
+                decimal: ",",
+                ..Look::default()
+            });
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| {
             let number = NumberField::new(
@@ -1266,9 +1352,8 @@ mod tests {
     fn numeric_value_and_commit_ignore_ime_preedit(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler as _;
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(280.), px(120.)), |_, cx| {
             let number = NumberField::new(
@@ -1350,9 +1435,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(280.), px(120.)), |_, cx| {
             let number = NumberField::new(
@@ -1439,9 +1523,8 @@ mod tests {
     #[gpui::test]
     fn step_from_none_respects_negative_range_bounds(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| {
             let number = NumberField::new(
@@ -1491,9 +1574,8 @@ mod tests {
             }
         }
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| DisabledHarness {
             number: NumberField::new(
@@ -1543,9 +1625,8 @@ mod tests {
             }
         }
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| {
             let number = NumberField::new(
@@ -1654,9 +1735,8 @@ mod tests {
             }
         }
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let handle = cx.open_window(size(px(200.), px(80.)), |_, cx| CompactHarness {
             number: NumberField::new(

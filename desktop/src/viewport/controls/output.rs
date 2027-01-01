@@ -29,6 +29,32 @@ use gpui::{
 };
 use std::collections::BTreeSet;
 
+/// Translates a DjVu metadata-read error through the file-open error owner so damaged or
+/// unreadable files never say "DjVu conversion failed" before conversion even starts.
+fn djvu_info_error_message(
+    error: &crate::engine::Error,
+    path: Option<&std::path::Path>,
+    strings: &Strings,
+) -> String {
+    let djvu_path = path
+        .filter(|path| crate::djvu::is_djvu(path))
+        .unwrap_or_else(|| std::path::Path::new("document.djvu"));
+    let code = crate::shell::catalog::file_code(error);
+    let key = crate::application::open_error_key(code, Some(djvu_path));
+    let text = strings.text(key);
+    if !text.contains("{name}") {
+        return text.to_owned();
+    }
+    match path
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => crate::ocr::session::fill(text, &[("name", name)]),
+        None => strings.text("errors.file.open").to_owned(),
+    }
+}
+
 /// Materialization cap matching Stable `PRINT_PAGE_RANGE_MATERIALIZATION_LIMIT`.
 const MAX_MATERIALIZED_PAGES: usize = 100_000;
 
@@ -1252,12 +1278,6 @@ impl Viewer {
         let source = self.output_source(cx);
         let stop = Stop::default();
         let cancel_stop = stop.clone();
-        let fallback = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("errors.djvu.open")
-            .to_owned();
         let Some(dialog) = self.output_dialog_mut() else {
             return;
         };
@@ -1277,7 +1297,8 @@ impl Viewer {
                         crate::ui::kept::Stage::File(src.grant.path.clone(), Err((src, stop)))
                     }
                     None => crate::ui::kept::Stage::Read(Ok(Err(crate::engine::Error::new(
-                        "djvu", fallback,
+                        "open",
+                        "DjVu source unavailable",
                     )))),
                 }
             },
@@ -1314,13 +1335,9 @@ impl Viewer {
             Err(error) if error.code == "cancelled" => None,
             Err(error) => {
                 crate::app_log::error(&format!("DjVu information failed: {error}"));
-                let msg = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("errors.djvu.open")
-                    .to_owned();
-                Some(Err(msg))
+                let path = self.document.as_ref().map(|doc| doc.path.as_path());
+                let strings = &cx.global::<Settings>().active.strings;
+                Some(Err(djvu_info_error_message(&error, path, strings)))
             }
         };
         if should_estimate {
@@ -1730,10 +1747,7 @@ impl Viewer {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
             }
             "enter"
-                if !in_field
-                    && !event.is_held
-                    && row == d.scope
-                    && !matches!(d.target, Target::Split | Target::File(Format::Pdf)) =>
+                if !in_field && !event.is_held && row == d.scope && d.target != Target::Split =>
             {
                 self.choose_row(Row::Apply, 1, window, cx)
             }
@@ -4000,7 +4014,7 @@ mod tests {
                     cx.global::<Settings>()
                         .active
                         .strings
-                        .text("errors.djvu.open")
+                        .text("errors.file.invalidDjvu")
                 )
             );
         });
@@ -4493,8 +4507,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // DjVu Convert must start on Row::All (not invisible Row::Conversion) and Enter must not
-        // silently cycle conversion presets.
+        // DjVu Convert must start on Row::All (not invisible Row::Conversion) and Enter starts
+        // the conversion like the main Convert button.
         let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         *TEST_DJVU_HOOKS.lock().unwrap() = Some(TestDjvuHooks {
             info_loader: Some(Box::new(|| {
@@ -4508,9 +4522,12 @@ mod tests {
             estimate_loader: None,
         });
         cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
             view.update(cx, |viewer, cx| {
                 viewer.open_output(Action::ConvertDjvu, window, cx);
             });
+            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
         cx.read(|cx| {
@@ -4523,6 +4540,7 @@ mod tests {
             let Panel::Output(output) = &dialog.panel else {
                 panic!("expected DjVu Convert dialog");
             };
+            assert!(output.djvu_info_ok().is_some());
             assert_eq!(
                 output.rows().get(dialog.selected).copied(),
                 Some(Row::All),
@@ -4532,22 +4550,10 @@ mod tests {
         });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.read(|cx| {
-            let dialog = view
-                .read(cx)
-                .controls
-                .dialog
-                .as_ref()
-                .expect("DjVu Convert stays open on Row::All Enter");
-            let Panel::Output(output) = &dialog.panel else {
-                panic!("expected DjVu Convert dialog");
-            };
-            assert_eq!(
-                output.conversion,
-                Conversion::CompactBalanced,
-                "pressing Enter immediately after opening DjVu Convert must not mutate conversion preset"
-            );
-        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
         *TEST_DJVU_HOOKS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4792,5 +4798,43 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn djvu_info_error_reports_damaged_or_unreadable_file() {
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        let book = std::path::Path::new("/books/scan.djvu");
+
+        for code in ["invalid-djvu", "djvu", "native-failure", "invalid-request"] {
+            let err = crate::engine::Error::new(code, "truncated chunk");
+            assert_eq!(
+                djvu_info_error_message(&err, Some(book), &strings),
+                strings.text("errors.file.invalidDjvu"),
+                "code={code}"
+            );
+        }
+        assert_eq!(
+            djvu_info_error_message(
+                &crate::engine::Error::new("component", "missing p0001.djvu"),
+                Some(book),
+                &strings,
+            ),
+            strings.text("errors.file.djvuComponentsRequired")
+        );
+        let missing = djvu_info_error_message(
+            &crate::engine::Error::new("not-found", "missing"),
+            Some(book),
+            &strings,
+        );
+        assert!(missing.contains("scan.djvu"), "{missing}");
+        assert!(!missing.contains("{name}"), "{missing}");
+        assert_eq!(
+            djvu_info_error_message(
+                &crate::engine::Error::new("open", "unavailable"),
+                None,
+                &strings,
+            ),
+            strings.text("errors.file.open")
+        );
     }
 }
