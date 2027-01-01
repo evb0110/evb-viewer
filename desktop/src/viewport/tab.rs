@@ -306,6 +306,7 @@ pub struct ViewState {
     /// Only live views carry the open workspace across a move or split.
     scan: bool,
     scan_review: Option<ScanCheckpoint>,
+    chats: Option<Vec<crate::assistant::chat::Kept>>,
 }
 
 impl ViewState {
@@ -369,6 +370,7 @@ impl ViewState {
             query: Default::default(),
             search: None,
             scan_review: tab.scan_review.clone(),
+            chats: tab.chats.clone(),
             scan: false,
         }
     }
@@ -388,6 +390,7 @@ impl ViewState {
             view_rotation: Some(self.rotation),
             anchor: self.anchor,
             panels: Some(self.panels),
+            chats: self.chats.clone(),
             ..TabState::default()
         }
     }
@@ -407,6 +410,7 @@ impl ViewState {
             search: None,
             scan: false,
             scan_review: None,
+            chats: None,
         }
     }
 }
@@ -1123,10 +1127,19 @@ impl Viewer {
     }
 
     /// The directory of the unsaved work that waits with this tab.
-    pub(crate) fn silent_work(&self) -> Option<&str> {
+    pub(crate) fn waiting_work(&self) -> Option<&str> {
         let lost = self.tab.lost_work.as_ref();
-        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+        lost.filter(|_| self.tab.silent.is_none_or(|silent| silent.unsaved))
             .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn retry_file(&self, cx: &gpui::App) -> Option<&std::path::Path> {
+        self.silent_file().or_else(|| {
+            let lost = self.tab.lost_work.as_ref()?;
+            let path = std::path::Path::new(lost.source_ref.as_deref()?);
+            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+                .then_some(path)
+        })
     }
 
     pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
@@ -1196,13 +1209,16 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut silent) = self.tab.silent.take() else {
+        if let Some(mut silent) = self.tab.silent.take() {
+            if self.shared().is_some() {
+                // Keep the waiting view and its page observer until the new reader is proved.
+                silent.asking = true;
+                self.tab.silent = Some(silent);
+            }
+        } else if shared.is_some() {
+            self.close(cx);
+        } else {
             return;
-        };
-        if self.shared().is_some() {
-            // Keep the waiting view and its page observer until the new reader is proved.
-            silent.asking = true;
-            self.tab.silent = Some(silent);
         }
         let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
@@ -1535,6 +1551,7 @@ impl Viewer {
             search: None,
             scan: self.scan_open(),
             scan_review: None,
+            chats: None,
         }
     }
 
@@ -1636,6 +1653,7 @@ impl Viewer {
             }
         };
         view.scan_review = None;
+        view.chats = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1984,6 +2002,10 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
+            if let Some(chats) = view.chats {
+                let owner = crate::assistant::chat::DocumentTab::of(self.tab.id.clone(), self, cx);
+                crate::assistant::runtime::restore_chats(&owner, chats, cx);
+            }
             if let Some((_, panel)) = view.panels.sidebar {
                 let (text, scope) = view.query;
                 match &mut self.tab.sidebar {
@@ -2282,27 +2304,46 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
+        use futures::FutureExt as _;
         let readers = cx.global::<session::Session>().readers.clone();
-        #[cfg(test)]
-        let gate = readers.take_open_gate();
-        cx.spawn(async move |this, cx| {
+        let executor = cx.background_executor().clone();
+        let linked = self
+            .shared()
+            .filter(|doc| lease.is_none() && matches!(moved, Ok(None)) && doc.read(cx).views() > 1);
+        let start = move || {
             #[cfg(test)]
-            let refused = match gate {
-                Some(gate) => gate.await.ok().and_then(Result::err),
-                None => None,
-            };
-            #[cfg(not(test))]
-            let refused = None;
-            let opened = match refused {
-                Some(error) => Err(error),
-                None => {
-                    let open = {
-                        let path = path.clone();
-                        move || Opened::open(path, None, readers, lease)
-                    };
-                    files::run(path, cx.background_executor(), open).await
+            let gate = readers.take_open_gate();
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.await.unwrap_or(Ok(()))?;
                 }
-            };
+                files::run(path.clone(), &executor, move || {
+                    Opened::open(path, None, readers, lease)
+                })
+                .await
+            }
+        };
+        let open = if let Some(doc) = linked {
+            let common = doc.update(cx, |doc, _| {
+                if let Some(open) = doc.reopening.as_ref().and_then(|weak| weak.upgrade()) {
+                    return open;
+                }
+                let open = start()
+                    .map(|r| r.map(|o| Rc::new(RefCell::new(o))))
+                    .boxed_local()
+                    .shared();
+                doc.reopening = open.downgrade();
+                open
+            });
+            common
+                .map(|r| r.map(|o| o.borrow_mut().for_view()))
+                .left_future()
+        } else {
+            start().right_future()
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = open.await;
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put

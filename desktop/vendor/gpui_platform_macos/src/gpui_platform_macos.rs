@@ -50,7 +50,7 @@ pub use platform::{
     MenuCommand, arrange_windows_in_front, cancel_attention, cancel_termination,
     on_termination_request, request_critical_attention, set_system_menus, show_about_panel,
 };
-pub use window::{is_window_in_front, present_window};
+pub use window::{is_window_in_front, present_window, restore_in_background};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;
