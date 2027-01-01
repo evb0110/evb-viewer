@@ -4,6 +4,7 @@ use super::{
     super::process::{Children, Line, Provider, Spec, receive_before},
     Driver, Instance, Launch, value,
 };
+use crate::assistant::chat::Notice;
 use crate::shell::catalog::Strings;
 use regex::Regex;
 use serde_json::Value;
@@ -55,32 +56,36 @@ impl Status {
 
     /// How to sign in: with the CLI and the account directory this instance uses.
     pub fn sign_in_message(&self, instance: &Instance, strings: &Strings) -> String {
-        if has_secret_home(instance) {
-            return strings
-                .text("dialogs.agentAssistant.signInConfiguredFolder")
-                .to_owned();
-        }
-        let home = self.home.as_deref();
-        let key = match (instance.driver, home.is_some()) {
-            (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
-            (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
-            (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
-            (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
-            (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
-            (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
-        };
-        let command = match self.program.as_deref().or(instance.binary_path.as_deref()) {
-            None => instance.driver.id().to_owned(),
-            Some(path) if cfg!(windows) => {
-                format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
-            }
-            Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
-        };
-        strings
-            .text(key)
-            .replace("{command}", &command)
-            .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
+        sign_in(instance, self.program.as_deref(), self.home.as_deref()).render(strings)
     }
+}
+
+pub fn sign_in(instance: &Instance, program: Option<&Path>, home: Option<&str>) -> Notice {
+    if has_secret_home(instance) {
+        return Notice::new("dialogs.agentAssistant.signInConfiguredFolder", &[]);
+    }
+    let key = match (instance.driver, home.is_some()) {
+        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
+        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
+        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
+        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
+        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
+        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
+    };
+    let command = match program.or(instance.binary_path.as_deref()) {
+        None => instance.driver.id().to_owned(),
+        Some(path) if cfg!(windows) => {
+            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
+        }
+        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
+    };
+    Notice::new(
+        key,
+        &[
+            ("command", &command),
+            ("home", &format!("{:?}", home.unwrap_or_default())),
+        ],
+    )
 }
 
 /// `identifyAssistantExecutable`: what `--version` prints for this driver.

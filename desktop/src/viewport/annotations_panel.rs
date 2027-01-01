@@ -215,10 +215,9 @@ impl Viewer {
         let inspector =
             self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
 
-        crate::ui::focus_ring_scroll_y("annotations-panel", scale)
+        crate::ui::focus_ring_column("annotations-panel", scale)
             .debug_selector(|| "annotations-panel".into())
             .flex_1()
-            .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(
@@ -239,6 +238,7 @@ impl Viewer {
                     .child(list),
             )
             .child(inspector)
+            .map(|body| ui::scroll_area(body, &scroll))
             .into_any_element()
     }
 
@@ -605,7 +605,7 @@ impl Viewer {
                             .child(heading.clone()),
                     )
                     .child(
-                        crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
+                        crate::ui::focus_ring_column("annotation-inspector-body", scale)
                             .debug_selector(|| "annotation-inspector-body".into())
                             .flex_1()
                             .pt(crate::ui::focus_ring_bleed(scale))
@@ -613,7 +613,8 @@ impl Viewer {
                                 div()
                                     .debug_selector(|| "annotation-inspector-content".into())
                                     .child(body),
-                            ),
+                            )
+                            .map(crate::ui::scroll_y),
                     )
             })
             .id("annotation-inspector-region")

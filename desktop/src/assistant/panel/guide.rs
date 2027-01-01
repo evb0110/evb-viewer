@@ -1,22 +1,18 @@
 //! External MCP setup guide and pending confirmation dialog.
-use super::{button, text};
-use crate::ui::ControlStates as _;
+use super::text;
+use crate::ui::Button;
 use crate::{
     assistant::{
         codex_registration::State as Registration,
         runtime::{self, Assistant},
     },
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl, Theme},
-    },
+    shell::{settings::Settings, theme::Theme},
     ui::{Dialog, DialogButton, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role as A11y, SharedString, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, FocusHandle, FontWeight, Hsla, Role as A11y, SharedString, Window, div,
+    prelude::*, px, relative, rgba,
 };
-use gpui_component::scroll::ScrollableElement as _;
 
 const COPY_BUTTON_WIDTH: f32 = 116.0;
 
@@ -309,12 +305,18 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
         .when(
             matches!(g.registration, Some(Registration::Mismatched)) && running && !g.busy,
             |d| {
-                d.child(div().flex().pt(px(tokens::SPACE_XS * scale)).child(button(
-                    "mcp-guide-repair",
-                    t("settings.agentMcpRepair"),
-                    theme,
-                    runtime::repair,
-                )))
+                d.child(
+                    div().flex().pt(px(tokens::SPACE_XS * scale)).child(
+                        Button::outline(
+                            "mcp-guide-repair",
+                            t("settings.agentMcpRepair"),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .on_click(|_, window, cx| runtime::repair(window, cx)),
+                    ),
+                )
             },
         );
 
@@ -366,53 +368,25 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             format!("{} · {}", t("menu.copy"), t(title_key))
         };
         let copy_icon = if copied { "ph:check" } else { "ph:copy" };
-        let copy_act = move |_: &mut Window, cx: &mut App| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
-            cx.global_mut::<Assistant>().guide.copied = Some(name);
-            runtime::trace_guide(cx);
-            cx.refresh_windows();
-        };
-        let copy_key_act = copy_act.clone();
-
-        let copy_btn = div()
-            .id(("mcp-guide-copy", idx))
-            .debug_selector(move || format!("mcp-guide-copy-{name}"))
-            .role(A11y::Button)
-            .aria_label(SharedString::from(copy_aria))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .gap(px(tokens::SPACE_SM * scale))
-            .w(px(COPY_BUTTON_WIDTH * scale))
-            .h(px(tokens::CONTROL_HEIGHT_XS * scale))
-            .px(px(tokens::SPACE_3XL * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(if copied { theme.success } else { theme.border })
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if copied { theme.success } else { theme.text })
-            .control_states(theme.raised, false)
-            .keyboard_control(theme)
-            .child(
-                svg()
-                    .path(copy_icon)
-                    .size(px(tokens::ICON_SIZE_XS * scale))
-                    .flex_none()
-                    .text_color(if copied { theme.success } else { theme.muted }),
+        let copy_btn = div().w(px(COPY_BUTTON_WIDTH * scale)).flex_none().child(
+            Button::outline(
+                SharedString::from(format!("mcp-guide-copy-{name}")),
+                copy_text,
+                theme,
+                scale,
             )
-            .child(div().min_w_0().truncate().child(copy_text))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_: &ClickEvent, window, cx| copy_act(window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    copy_key_act(window, cx);
-                    cx.stop_propagation();
-                }
-            });
+            .small()
+            .wide()
+            .truncated()
+            .icon(copy_icon)
+            .aria_label(copy_aria)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
+                cx.global_mut::<Assistant>().guide.copied = Some(name);
+                runtime::trace_guide(cx);
+                cx.refresh_windows();
+            }),
+        );
 
         let mut section = div()
             .id(("mcp-guide-section", idx))
@@ -475,7 +449,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
                                 .child(snippet.clone())
-                                .overflow_x_scrollbar(),
+                                .map(crate::ui::scroll_x),
                         ),
                 )
                 .child(copy_btn),

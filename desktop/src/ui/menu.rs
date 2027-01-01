@@ -1084,8 +1084,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .max_h(max_height)
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .when(toolbar, |body| {
                 body.py(s(2. * SPACE_SM))
                     .px(s(if cfg!(target_os = "macos") {
@@ -1728,14 +1726,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .flex_col()
                             .gap(px(1.))
                             .max_h(max_h)
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
                             .pr(s(SPACE_4XL))
                             .children(rows);
                         body = body.child(super::nested_vertical_wheel(
                             ("menu-scroll-list-wheel", ix),
                             &scroll,
-                            super::vertical_scrollbar(div().relative().child(list), &scroll),
+                            super::scroll_area(list, &scroll),
                         ));
                     } else {
                         body = body.child(div().flex().flex_col().gap(px(1.)).children(rows));
@@ -1987,10 +1983,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             }))
             .children(search_header)
             // A menu longer than its window shows that more rows follow.
-            .child(super::vertical_scrollbar(
-                div().relative().child(body),
-                &self.scroll,
-            ))
+            .child(super::scroll_area(body, &self.scroll))
             .children(submenu_layer)
     }
 }

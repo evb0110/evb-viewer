@@ -9,6 +9,7 @@
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
 use super::{Viewer, settings_page::StartRailSection};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     application::update,
@@ -39,7 +40,6 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, SharedString, Window, div,
     prelude::*, px, relative, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::{
     cmp::Ordering,
@@ -1119,8 +1119,6 @@ impl Viewer {
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
         let palette = crate::ui::contrast::palette(active.dark);
-        let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
-        let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();
         let layout = self.start_layout(scale, window, cx);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
@@ -1156,68 +1154,19 @@ impl Viewer {
         // Drop zone: top-aligned dashed panel when empty, 320 px left column when wide + queued,
         // and compact single-row dashed bar when queued in a <= 991 px container (matching Stable).
         let compact_dropzone = has_files && !wide_split;
-        let choose_label = if has_files {
-            t("combinePdf.addMore")
+        let choose_btn = if has_files {
+            Button::outline("combine-add-more", t("combinePdf.addMore"), theme, scale)
         } else {
-            t("combinePdf.chooseFiles")
-        };
-        let choose_primary = !has_files;
-        let choose_fg = if choose_primary {
-            primary_fg
-        } else {
-            theme.text
-        };
-        let mut choose_btn = div()
-            .id(if has_files {
-                "combine-add-more"
-            } else {
-                "combine-choose-files"
-            })
-            .role(Role::Button)
-            .aria_label(choose_label.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_3XL * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(if choose_primary {
-                theme.primary
-            } else {
-                theme.border
-            })
-            .when(choose_primary, |s| s.bg(theme.primary))
-            .when(!choose_primary, |s| s.bg(app_bg))
-            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-            .font_weight(if choose_primary {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(choose_fg)
-            .children(icon_svg("ph:folder-open", 15.0 * scale, choose_fg))
-            .child(choose_label);
-        if locked {
-            choose_btn = choose_btn
-                .opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-        } else {
-            choose_btn = choose_btn
-                .keyboard_control(theme)
-                .map(|btn| {
-                    if choose_primary {
-                        btn.hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                    } else {
-                        btn.control_states(theme.raised, false)
-                    }
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.combine_pick(cx);
-                }));
+            Button::primary(
+                "combine-choose-files",
+                t("combinePdf.chooseFiles"),
+                theme,
+                scale,
+            )
         }
+        .icon("ph:folder-open")
+        .disabled(locked)
+        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.combine_pick(cx)));
 
         let drop_icon_size = if compact_dropzone { 18.0 } else { 32.0 } * scale;
         let drop_copy = div()
@@ -1333,43 +1282,22 @@ impl Viewer {
             let count_label = strings.count("combinePdf.fileCount", file_count);
             let list_title = t("combinePdf.listTitle");
 
-            let small_btn = |id: &'static str, icon: &'static str, label: String, enabled: bool| {
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tokens::SPACE_SM * scale))
-                    .px(px(tokens::SPACE_5XL * scale))
-                    .py(px(tokens::SPACE_SM * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.text)
-                    .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                    .child(label)
-                    .keyboard_button(theme, theme.raised, enabled.then_some(ui::Held::Off))
-            };
-
             let mut header_actions = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_SM * scale));
-            let clear_btn = small_btn("combine-clear", "ph:trash", t("combinePdf.clear"), !locked)
-                .debug_selector(|| "combine-clear".into())
-                .when(!locked, |b| {
-                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.clear_files()
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
+            let clear_btn = Button::quiet("combine-clear", t("combinePdf.clear"), theme, scale)
+                .small()
+                .icon("ph:trash")
+                .disabled(locked)
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.clear_files()
+                    {
+                        cx.notify();
+                    }
+                }));
             header_actions = header_actions.child(clear_btn);
 
             let wb_header = div()
@@ -1432,9 +1360,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .py(bleed)
-                .overflow_y_scroll()
-                .track_scroll(&page.scroll);
+                .py(bleed);
 
             let list_bounds = page.scroll.bounds();
             let pointer = window.mouse_position();
@@ -1771,64 +1697,18 @@ impl Viewer {
             } else {
                 strings.count("combinePdf.combineCountAction", file_count)
             };
-            let mut primary_btn = div()
-                .id("combine-submit")
-                .debug_selector(|| "combine-submit".into())
-                .role(Role::Button)
-                .aria_label(primary_label.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(tokens::SPACE_3XL * scale))
-                .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_3XL * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(theme.primary)
-                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(primary_fg)
-                // `combine-progress` owns the single combining progress mark; keep the disabled button static.
-                .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
-                .child(primary_label);
-            if running || page.probing.is_some() {
-                primary_btn = primary_btn
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-            } else {
-                primary_btn = primary_btn
-                    .keyboard_control(theme)
-                    .hover(move |s| s.bg(primary_hover))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.combine_run(cx);
-                    }));
-            }
+            // `combine-progress` owns the single combining progress mark; keep the disabled button static.
+            let primary_btn = Button::primary("combine-submit", primary_label, theme, scale)
+                .icon("ph:stack-plus")
+                .disabled(running || page.probing.is_some())
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.combine_run(cx);
+                }));
 
             let cancel_btn = running.then(|| {
-                let label = t("common.cancel");
-                div()
-                    .id("combine-cancel")
-                    .debug_selector(|| "combine-cancel".into())
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .keyboard_control(theme)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tokens::SPACE_SM * scale))
-                    .px(px(tokens::SPACE_9XL * scale))
-                    // Less its border, so the footer keeps its height when this comes and goes.
-                    .py(px(tokens::SPACE_3XL * scale - 1.))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .text_color(theme.text)
-                    .control_states(theme.raised, false)
-                    .children(icon_svg("ph:x", 14.0 * scale, theme.text))
-                    .child(label)
-                    .child(ui::stop_place::StopPlace)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                Button::outline("combine-cancel", t("common.cancel"), theme, scale)
+                    .icon("ph:x")
+                    .stops(true)
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                         viewer.combine_cancel(cx);
                     }))
@@ -1940,8 +1820,7 @@ impl Viewer {
                         .flex_auto()
                         .h(floor)
                         .min_h(floor)
-                        .child(list)
-                        .vertical_scrollbar(&page.scroll),
+                        .child(ui::scroll_area(list, &page.scroll)),
                 ))
                 .children(progress_el)
                 .child(options_el)

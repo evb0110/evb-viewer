@@ -1168,7 +1168,6 @@ impl Viewer {
         };
         ui::Dialog::new(&dialog.focus, title)
             .close_ring(dialog.selected == notice.index(Answer::Close))
-            .autofocus_close()
             .keyboard(false)
             // The buttons follow the checkbox, in the order of the answers.
             .selected(

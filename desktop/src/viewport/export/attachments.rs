@@ -3,8 +3,7 @@
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
 use crate::ui::Button;
-use gpui::uniform_list;
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
 const ROW_HEIGHT: f32 = 48.0;
@@ -81,17 +80,29 @@ impl Viewer {
                 .child(strings.text("sidebar.attachmentsDamaged").to_owned())
         });
         let all = (count > 1).then(|| {
-            Button::new("attachments-save-all")
-                .outline()
-                .small()
-                .flex_none()
+            div()
+                .flex()
                 .mx(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .mt_2()
-                .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .label(strings.text("sidebar.saveAttachments").to_owned())
-                .disabled(self.exporting())
-                .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)))
+                .child(
+                    Button::outline(
+                        "attachments-save-all",
+                        strings.text("sidebar.saveAttachments").to_owned(),
+                        theme,
+                        scale,
+                    )
+                    .wide()
+                    .disabled(self.exporting())
+                    .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
+                )
         });
+        let scroll = self
+            .tab
+            .sidebar
+            .as_ref()
+            .unwrap()
+            .attachments_scroll
+            .clone();
         let rows = uniform_list(
             "attachments-list",
             count,
@@ -107,7 +118,8 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .children(note)
-            .child(rows.flex_1())
+            .child(rows.flex_1().track_scroll(&scroll))
+            .child(ui::list_bar(&scroll))
             .children(all)
             .into_any_element()
     }

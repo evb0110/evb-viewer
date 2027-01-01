@@ -37,7 +37,7 @@ share sheet for a PDF.
 
 ## Work with pages
 
-Open the sidebar and choose **Pages**. A line marks your reading position.
+Open the sidebar and choose **Pages**. The page you are reading is highlighted.
 A check mark shows which pages you have selected for an operation. The number
 identifies a page by its position in the file. If the PDF also defines a
 different page label, such as _iv_, or a bookmark title, you can see it beside

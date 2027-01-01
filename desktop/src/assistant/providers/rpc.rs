@@ -1,7 +1,7 @@
 //! Newline-delimited JSON-RPC to a provider child: correlated requests with
 //! a timeout, notifications and server requests to the driver. A malformed
 //! or oversized line ends the stream; the driver reports the exit once.
-use super::super::process::{Line, Provider, Spec};
+use super::super::process::{Provider, Spec};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -44,26 +44,11 @@ impl Rpc {
             .name("evb-provider-rpc".into())
             .spawn(move || {
                 let reason = loop {
-                    let line = match received.recv() {
-                        Ok(Line::Text(line)) => line,
-                        Ok(Line::Oversized) => {
-                            break "the provider sent an oversized message".to_owned();
-                        }
-                        Ok(Line::Closed) | Err(_) => {
-                            let detail = weak
-                                .upgrade()
-                                .and_then(|p| p.lock().ok().map(|p| p.diagnostic()))
-                                .unwrap_or_default();
-                            break if detail.is_empty() {
-                                "the provider exited".to_owned()
-                            } else {
-                                format!("the provider exited: {detail}")
-                            };
-                        }
-                    };
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                        break "the provider sent malformed output".to_owned();
-                    };
+                    let message =
+                        match crate::assistant::process::message(&received, &weak, "Codex") {
+                            Ok(message) => message,
+                            Err(reason) => break reason,
+                        };
                     let method = message
                         .get("method")
                         .and_then(Value::as_str)

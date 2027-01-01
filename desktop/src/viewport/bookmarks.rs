@@ -19,6 +19,7 @@
 use super::{Source, Viewer};
 use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
@@ -3749,10 +3750,10 @@ impl Viewer {
                 )
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
+                .map(crate::ui::scroll_y)
                 .into_any_element();
         };
         self.bookmarks_load
@@ -3771,19 +3772,7 @@ impl Viewer {
                     .disabled(!enabled)
             };
         let text_button = |id: &'static str, key: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(strings.text(key).to_owned())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
-                .border_1()
-                .border_color(theme.border)
-                .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| b.control_states(theme.bar, false))
-                .child(strings.text(key).to_owned())
+            Button::outline(id, strings.text(key).to_owned(), theme, scale).disabled(!enabled)
         };
         let removed = roots(&chosen).len();
         let display_group = div()
@@ -3946,7 +3935,6 @@ impl Viewer {
                     .when(choosing_parent, |panel| {
                         panel.child(
                             text_button("bookmark-use-root", "bookmarks.addTopLevel", true)
-                                .tab_index(0)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_bookmark_target(None, window, cx)
                                 })),
@@ -3988,7 +3976,6 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .gap_2()
                 .py(px(14.0 * scale))
                 .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
@@ -4024,15 +4011,15 @@ impl Viewer {
                         .child(draft.field.clone())
                 } else {
                     slot.child(
-                        text_button("bookmark-add-first", "bookmarks.addFirst", true)
-                            .h_full()
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.add_bookmark_from_toolbar(window, cx)
-                            })),
+                            }),
+                        ),
                     )
                 });
             }
-            container.child(empty)
+            container.child(crate::ui::scroll_y(empty))
         } else {
             let entity = cx.entity();
             let row_height = px(row_height);
@@ -4587,28 +4574,31 @@ impl Viewer {
             .track_scroll(&scroll)
             .flex_1()
             .min_h_0();
-            container.child(list).when(can_edit, |d| {
-                d.child(
-                    div()
-                        .id("bookmark-drop-end")
-                        .relative()
-                        .flex_none()
-                        .w_full()
-                        .h(px(20. * scale))
-                        .when(root_end_active, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left(px(15. * scale))
-                                    .right(px(15. * scale))
-                                    .top(px(4. * scale))
-                                    .h(px(2. * scale))
-                                    .rounded_full()
-                                    .bg(theme.primary),
-                            )
-                        }),
-                )
-            })
+            container
+                .child(list)
+                .child(crate::ui::list_bar(&scroll))
+                .when(can_edit, |d| {
+                    d.child(
+                        div()
+                            .id("bookmark-drop-end")
+                            .relative()
+                            .flex_none()
+                            .w_full()
+                            .h(px(20. * scale))
+                            .when(root_end_active, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(15. * scale))
+                                        .right(px(15. * scale))
+                                        .top(px(4. * scale))
+                                        .h(px(2. * scale))
+                                        .rounded_full()
+                                        .bg(theme.primary),
+                                )
+                            }),
+                    )
+                })
         };
 
         div()

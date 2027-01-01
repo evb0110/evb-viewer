@@ -9,18 +9,18 @@
 //! live preview updates, [`ColorCommitted`] for the single undoable commit, and
 //! [`ColorCancelled`] for Escape / Cancel dismissal.
 
+use super::Button;
 use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
 use crate::shell::{
     settings::{Settings, normalize_recent_annotation_colors},
-    theme::{KeyboardControl as _, Theme},
+    theme::Theme,
 };
-use crate::ui::ControlStates as _;
 use crate::ui::disclosure::Disclosure;
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, slider_over_track};
 use crate::ui::tokens::{
     ANNOTATION_COLOR_CONTROL_SIZE, CONTROL_RADIUS, RADIUS_SM, SPACE_2XL, SPACE_3XL, SPACE_3XS,
-    SPACE_9XL, SPACE_SM, SPACE_XL, TEXT_SIZE_BODY, TEXT_SIZE_CAPTION,
+    SPACE_9XL, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_CAPTION,
 };
 use crate::ui::tooltip::TooltipExt as _;
 use gpui::{
@@ -983,46 +983,16 @@ pub fn color_picker(
                         .child(hex_field),
                 )
                 .child(
-                    div()
-                        .id("color-picker-cancel")
-                        .debug_selector(|| "color-picker-cancel".into())
-                        .role(Role::Button)
-                        .aria_label(labels.cancel.clone())
-                        .keyboard_control(theme)
-                        .rounded(px(CONTROL_RADIUS * scale))
-                        .px(px(SPACE_XL * scale))
-                        .py(px(SPACE_SM * scale))
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            picker_cancel.update(cx, |p, cx| p.cancel(cx));
-                        })
-                        .child(labels.cancel.clone()),
+                    Button::quiet("color-picker-cancel", labels.cancel.clone(), theme, scale)
+                        .small()
+                        .on_click(move |_, _, cx| picker_cancel.update(cx, |p, cx| p.cancel(cx))),
                 )
                 .child(
-                    div()
-                        .id("color-picker-apply")
-                        .debug_selector(|| "color-picker-apply".into())
-                        .role(Role::Button)
-                        .aria_label(labels.apply.clone())
-                        .keyboard_control(theme)
-                        .rounded(px(CONTROL_RADIUS * scale))
-                        .px(px(SPACE_XL * scale))
-                        .py(px(SPACE_SM * scale))
-                        .border_1()
-                        .border_color(theme.border)
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            picker_apply.update(cx, |p, cx| {
-                                p.commit_hex_input(window, cx);
-                            });
-                        })
-                        .child(labels.apply.clone()),
+                    Button::outline("color-picker-apply", labels.apply.clone(), theme, scale)
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            picker_apply.update(cx, |p, cx| p.commit_hex_input(window, cx));
+                        }),
                 ),
         )
         // Fixed palette swatch grid (24×24 squares; never moves) + optional "Used lately" row

@@ -117,6 +117,11 @@ fn snapshot_omits_undo_until_there_is_a_step() {
 
 #[test]
 fn page_capture_accepts_reads_and_legacy_runs() {
+    assert!(
+        !contract()
+            .instructions
+            .contains("evb_run_action for document.capture_page_image")
+    );
     let args = json!({"id":"document.capture_page_image","input":{"page":2,"region":"right"}});
     for name in ["evb_read_action", "evb_run_action"] {
         assert_eq!(validate_tool(name, &args).unwrap(), args);
@@ -966,6 +971,24 @@ pub(super) fn applied_actions(fake: &Fake) -> Vec<(String, Value, bool)> {
 }
 
 #[test]
+fn pdf_reads_explain_unavailable_targets() {
+    let mut target = tab("tab-a", "a.djvu", "r1");
+    target.kind = Kind::Djvu;
+    for id in [
+        "page_labels.read",
+        "document.search",
+        "annotation.create_text_markup",
+    ] {
+        let advertised = availability(template(id).unwrap(), Some(&target));
+        assert_eq!(
+            advertised["reason"],
+            require_pdf(&target).unwrap_err(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn every_capability_this_build_runs_is_advertised_available() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let client = TestClient::new();
@@ -1646,6 +1669,14 @@ fn capture_delivers_one_image_and_keeps_the_page_metadata() {
 }
 
 #[test]
+fn external_markup_refuses_a_long_query() {
+    refused_markup(
+        json!({"text":"x".repeat(2049),"page":1}),
+        "Search query is too long.",
+    );
+}
+
+#[test]
 fn external_markup_refuses_a_misspelled_page() {
     refused_markup(json!({"text":"ffi","pgae":2}), "pgae");
 }
@@ -1828,11 +1859,21 @@ fn scoped_bookmark_depth_requires_the_current_parent_revision() {
 #[test]
 fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
     let items = vec![
-        json!({"title":"First","pageIndex":0,"items":[]}),
+        json!({"title":"First","pageIndex":0,"color":"#336699","items":[]}),
         json!({"title":"Second","pageIndex":1,"items":[]}),
     ];
     let revision = bookmarks::revision(&items);
     for (id, input, field) in [
+        (
+            "bookmarks.update",
+            json!({"path":[0],"items":[],"color":"red"}),
+            "hex color",
+        ),
+        (
+            "bookmarks.update",
+            json!({"path":[0],"items":[],"page":2,"pageIndex":0}),
+            "conflicts",
+        ),
         (
             "bookmarks.delete_batch",
             json!({"paths":[[-1]],"revision":revision}),
