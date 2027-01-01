@@ -1510,6 +1510,10 @@ impl Viewer {
                 if hidden && let Some(doc) = &mut viewer.document {
                     retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
                 }
+                if retired.is_empty() {
+                    // The memory of tiles that went while pages moved still waits for reuse.
+                    crate::tiles::trim_allocator(cx);
+                }
                 viewer.drop_on_owner_window(retired, cx);
                 if hidden && reader_too {
                     viewer.request_engine_release(false);
