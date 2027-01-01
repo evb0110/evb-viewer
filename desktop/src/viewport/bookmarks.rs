@@ -7129,13 +7129,13 @@ mod tests {
                     v.jump(1);
                     v.explicit_jump(4, cx);
                     v.rotate(turns);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     v.navigate(Step::Back, cx);
-                    let g = v.fit(v.viewport, 1., cx);
+                    let g = v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 1, "{mode:?}, {turns} turns");
                     assert!(g.visible_area(&g.page_rects[0], v.scroll, 0.) > 0.);
                     v.navigate(Step::Forward, cx);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 4);
                 });
             }

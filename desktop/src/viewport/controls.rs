@@ -2984,7 +2984,6 @@ impl Viewer {
                 self.paste_image(cx);
             }
             Reader(Undo | Redo) => {
-                // The Assistant's step does not take the reader away from the page.
                 let turn = (source == Origin::Agent).then(|| turn.unwrap_or_default());
                 self.step_history(action == Reader(Redo), turn, cx)
             }
