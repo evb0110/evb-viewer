@@ -1322,6 +1322,27 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
     }
 }
 
+/// None while busy, otherwise whether all windows are in the background.
+pub(crate) fn idle_restart_background(cx: &mut App) -> Option<bool> {
+    let mut background = true;
+    let quiet = can_restart(cx)
+        && !is_changing(cx)
+        && !unsaved(cx)
+        && about_window(cx).is_none()
+        && workspaces(cx).into_iter().all(|w| {
+            w.update(cx, |workspace, window, cx| {
+                background &= !window.is_window_active();
+                !crate::shell::fullscreen(window)
+                    && !workspace.has_dialog(window, cx)
+                    && !workspace
+                        .owned_tabs()
+                        .any(|(_, v)| v.read(cx).shows_unsaved(cx))
+            })
+            .unwrap_or(false)
+        });
+    quiet.then_some(background)
+}
+
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab.
 pub fn can_restart(cx: &App) -> bool {
     restart_state(cx) == crate::viewport::RestartState::Ready
@@ -1763,7 +1784,6 @@ pub fn close_about_window(cx: &mut App) {
 }
 
 /// Returns the standalone About window handle if it is currently open.
-#[cfg(test)]
 pub(crate) fn about_window(cx: &App) -> Option<WindowHandle<about::AboutWindow>> {
     let handle = cx.try_global::<Session>()?.about_window?;
     cx.windows()

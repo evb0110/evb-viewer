@@ -3,7 +3,7 @@
 //!
 //! Helper stdout, one JSON object per line: `{"event":"ready",…}` once it holds
 //! the staging lock and everything verified, or `{"event":"refused",…}`; then
-//! `{"event":"finished","outcome":…}`. App to helper stdin: `commit` after
+//! `{"event":"finished","outcome":…}`. App to helper stdin: `commit` or `commit-background` after
 //! preservation, right before the app exits, or `cancel`. End of input
 //! without `commit` (the app crashed or dropped the handle) cancels.
 
@@ -213,15 +213,16 @@ impl Event {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
-    Commit,
+    Commit(bool),
     Cancel,
 }
 
-/// Reads the app's decision. Anything but `commit` cancels.
+/// Reads the app's decision. Only an explicit commit proceeds.
 fn read_decision(input: &mut impl BufRead) -> Decision {
     let mut line = String::new();
     match input.read_line(&mut line) {
-        Ok(_) if line == "commit\n" => Decision::Commit,
+        Ok(_) if line == "commit\n" => Decision::Commit(false),
+        Ok(_) if line == "commit-background\n" => Decision::Commit(true),
         _ => Decision::Cancel,
     }
 }
@@ -280,7 +281,7 @@ pub fn run_handoff(
     }
     .emit(output);
     let outcome = match read_decision(input) {
-        Decision::Commit => session.apply(config.launcher, config.timeouts),
+        Decision::Commit(background) => session.apply(config.launcher, config.timeouts, background),
         Decision::Cancel => session.cancel(),
     };
     Event::Finished {
@@ -444,9 +445,13 @@ impl HelperHandle {
 
     /// After preservation and `HealthStore::commit_install`, right before the
     /// app exits. The helper then waits for every process from the bundle.
-    pub fn commit(&mut self) -> Result<(), Error> {
+    pub fn commit(&mut self, background: bool) -> Result<(), Error> {
         self.committed = true;
-        self.send("commit")
+        self.send(if background {
+            "commit-background"
+        } else {
+            "commit"
+        })
     }
 
     /// Whether the helper is gone, without waiting for it.
@@ -628,7 +633,7 @@ mod tests {
         let (dir, mut handle) = helper(&format!("{READY_LINE}\nread go\necho $go > told\nwait"));
         let id = handle.id();
         handle.wait_ready(&|| true).unwrap();
-        handle.commit().unwrap();
+        handle.commit(false).unwrap();
         drop(handle);
         std::thread::sleep(Duration::from_millis(500));
         let told = fs::read_to_string(dir.path().join("told")).unwrap();
