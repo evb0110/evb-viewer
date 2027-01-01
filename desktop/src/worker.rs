@@ -8,7 +8,7 @@ use std::{
 };
 
 /// A named thread, for a caller that handles the refusal itself.
-pub(crate) fn builder(name: &str) -> thread::Builder {
+pub fn builder(name: &str) -> thread::Builder {
     let builder = thread::Builder::new().name(name.to_owned());
     #[cfg(test)]
     if refusal::active() {
@@ -20,7 +20,7 @@ pub(crate) fn builder(name: &str) -> thread::Builder {
 
 /// Calls `work` once: on a new thread with `None`, or on this one with the system's refusal. Short
 /// work ignores the refusal and just runs. Long work reports it as its own failure and returns.
-pub(crate) fn run(name: &str, work: impl FnOnce(Option<io::Error>) + Send + 'static) {
+pub fn run(name: &str, work: impl FnOnce(Option<io::Error>) + Send + 'static) {
     let work = Arc::new(Mutex::new(Some(work)));
     let theirs = work.clone();
     let take = |work: &Mutex<Option<_>>| work.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -30,7 +30,7 @@ pub(crate) fn run(name: &str, work: impl FnOnce(Option<io::Error>) + Send + 'sta
         }
     });
     if let Err(error) = spawned {
-        crate::app_log::error(&format!("cannot start the thread {name}: {error}"));
+        log::error!("cannot start the thread {name}: {error}");
         if let Some(work) = take(&work) {
             work(Some(error));
         }
@@ -39,7 +39,7 @@ pub(crate) fn run(name: &str, work: impl FnOnce(Option<io::Error>) + Send + 'sta
 
 /// Runs `work` on all `items` at the same time and returns the results in order. An item that gets
 /// no thread runs on this one.
-pub(crate) fn each<T: Sync, R: Send>(
+pub fn each<T: Sync, R: Send>(
     name: &str,
     items: &[T],
     work: impl Fn(&T) -> R + Sync,
