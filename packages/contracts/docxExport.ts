@@ -9,16 +9,6 @@ export interface IDocxExportFileCapability {
     cancelDocxFileStream: (sessionId: TSessionId) => Promise<boolean>;
 }
 
-export const DOCX_EXPORT_STREAM_CHANNELS = {
-    begin: 'file:writeDocx:stream:begin',
-    writeChunk: 'file:writeDocx:stream:chunk',
-    commit: 'file:writeDocx:stream:commit',
-    cancel: 'file:writeDocx:stream:cancel',
-} as const;
-
-export const DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES = 4 * 1024 * 1024;
-export const DOCX_EXPORT_STREAM_SESSION_TIMEOUT_MS = 10 * 60 * 1000;
-
 export interface IDocxExportStreamBeginResult {
     readonly sessionId: TSessionId;
 }
