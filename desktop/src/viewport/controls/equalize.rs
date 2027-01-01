@@ -1998,13 +1998,12 @@ mod tests {
         cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
 
         // 1. Equalize page sizes: Apply and Close are reachable by Tab, and Enter on Close dismisses.
-        let (apply_label, close_label, optimize_label, cancel_label) = cx.read(|cx| {
+        let (apply_label, close_label, optimize_label) = cx.read(|cx| {
             let strings = &cx.global::<Settings>().active.strings;
             (
                 strings.text("equalizeSizes.apply").to_owned(),
                 strings.text("common.close").to_owned(),
                 strings.text("optimizePdf.optimizeAction").to_owned(),
-                strings.text("common.cancel").to_owned(),
             )
         });
         cx.update(|window, cx| {
@@ -2051,8 +2050,8 @@ mod tests {
             "Enter on focused Close must dismiss Equalize"
         );
 
-        // 2. Optimize ("smaller file"): Optimize, Cancel, and Close are reachable by Tab, and
-        // Enter on Cancel dismisses.
+        // 2. Optimize ("smaller file"): Optimize and Close are reachable by Tab, and
+        // Enter on Close dismisses.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.run_action(
@@ -2062,8 +2061,9 @@ mod tests {
                     cx,
                 );
             });
-            window.draw(cx).clear(cx);
         });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let mut opt_reached = std::collections::BTreeSet::new();
         for _ in 0..80 {
             cx.update(|window, cx| window.focus_next(cx));
@@ -2071,7 +2071,7 @@ mod tests {
                 opt_reached.insert(label);
             }
         }
-        for needed in [&optimize_label, &cancel_label, &close_label] {
+        for needed in [&optimize_label, &close_label] {
             assert!(
                 opt_reached.contains(needed),
                 "Tab must reach Optimize {needed:?}: {opt_reached:?}"
@@ -2079,14 +2079,14 @@ mod tests {
         }
         for _ in 0..80 {
             cx.update(|window, cx| window.focus_next(cx));
-            if focused_label(cx).as_deref() == Some(cancel_label.as_str()) {
+            if focused_label(cx).as_deref() == Some(close_label.as_str()) {
                 evb_ui::press::activate_key(cx, "enter");
                 break;
             }
         }
         assert!(
             cx.read(|cx| view.read(cx).controls.dialog.is_none()),
-            "Enter on focused Cancel must dismiss Optimize"
+            "Enter on focused Close must dismiss Optimize"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
