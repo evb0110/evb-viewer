@@ -46,9 +46,14 @@ impl Look {
 
     /// The size of controls in `window`. Two windows on two displays each have their own.
     pub fn scale(self, window: &Window) -> f32 {
+        self.scale_at(window.scale_factor())
+    }
+
+    /// The same where only the scale of the window's display is known.
+    pub fn scale_at(self, display: f32) -> f32 {
         match self.size {
             Size::Fixed(scale) => scale,
-            Size::PerDisplay(scale) => scale(window.scale_factor()),
+            Size::PerDisplay(scale) => scale(display),
         }
     }
 

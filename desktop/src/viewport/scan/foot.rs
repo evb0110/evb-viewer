@@ -26,6 +26,7 @@ use crate::{
         ProgressBarVariant, TooltipExt as _, motion, popover, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, EntityId, FocusHandle, Focusable as _, FontWeight, Hsla,
     MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative, svg,
@@ -1016,7 +1017,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = &cx.global::<Settings>().active;
-        let (strings, scale) = (settings.strings.clone(), settings.scale());
+        let (strings, scale) = (settings.strings.clone(), Look::of(cx).scale(window));
         let s = |v: f32| px(v * scale);
 
         let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);

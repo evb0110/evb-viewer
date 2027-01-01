@@ -24,6 +24,7 @@ use crate::{
     ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, Styled, WeakEntity, Window, div,
@@ -2301,11 +2302,12 @@ impl Viewer {
         &self,
         ring: bool,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let (scale, strings) = (active.scale(), active.strings.clone());
+        let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
         let empty = |voice, icon, title: &str, description: String| {
             Some(
                 div()

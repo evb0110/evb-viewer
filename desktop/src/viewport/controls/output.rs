@@ -22,6 +22,7 @@ use crate::{
         SelectOption, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role,
     SharedString, Window, div, prelude::*, px,
@@ -581,7 +582,7 @@ impl OutputDialog {
         let active = &cx.global::<Settings>().active;
         let s = &active.strings;
         let theme = Theme::new(active.dark);
-        let pad = |value: f32| px(value * active.scale());
+        let pad = |value: f32| px(value * Look::of(cx).scale(window));
         let wide = window.viewport_size().width >= px(40. * tokens::FONT_SIZE_BASE);
         let group = |id: &'static str, key: &'static str, choices: gpui::Div| {
             let label = s.text(key).to_owned();
@@ -1801,7 +1802,7 @@ impl Viewer {
                         || d.range_touched
                         || !d.field.focus_handle(cx).is_focused(window))));
 
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let mut body = div()
             .id("output-rows")
@@ -4207,8 +4208,8 @@ mod tests {
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
-            assert!((cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-4);
         });
+        assert!((cx.read(|cx| Look::of(cx).text_scale()) - 1.25).abs() < 1e-4);
         cx.simulate_resize(size(px(480.), px(640.)));
         for locale_idx in 0..9 {
             cx.update(|_, cx| {

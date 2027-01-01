@@ -17,6 +17,7 @@ use crate::{
     },
     ui::{self, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
     MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, anchored,
@@ -384,7 +385,7 @@ impl Viewer {
             {
                 ui::MenuAnchor::BelowEnd(*bounds)
             } else {
-                let scale = cx.global::<Settings>().active.scale();
+                let scale = Look::of(cx).scale(window);
                 let viewport_w = f32::from(window.viewport_size().width);
                 let x = ((viewport_w - min_width * scale) / 2.0).max(ui::menu::MENU_MARGIN);
                 let y = if crate::shell::fullscreen(window) {
@@ -1270,7 +1271,7 @@ impl Viewer {
         };
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = &active.strings;
         let in_section = !sheet.path.is_empty();
         let filtering = sheet.filtering();

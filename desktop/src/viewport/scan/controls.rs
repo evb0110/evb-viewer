@@ -30,6 +30,7 @@ use crate::{
         popover, select, slider, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Modifiers, MouseButton,
     Pixels, Role, ScrollHandle, SharedString, Subscription, Window, canvas, div, font, prelude::*,
@@ -2234,10 +2235,15 @@ impl Viewer {
         panel::Column::new(width, scale)
     }
 
-    pub(super) fn scan_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_rail(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let handles = self.ensure_scan_controls_ui(cx);
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let s = |v: f32| px(v * scale);
 
