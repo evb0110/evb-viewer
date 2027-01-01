@@ -3224,7 +3224,7 @@ mod tests {
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
                 d.ids(),
-                "Close All Current Selected Range Order Cancel Apply"
+                "Close All Current Selected Range Order CleanUpScan Cancel Apply"
                     .split(' ')
                     .collect::<Vec<_>>()
             );
