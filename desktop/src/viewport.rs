@@ -1507,7 +1507,7 @@ impl Viewer {
         let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
-            name: document.name.clone(),
+            name: (shared.as_ref()).map_or_else(|| document.name.clone(), |s| s.name()),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,

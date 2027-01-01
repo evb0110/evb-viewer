@@ -422,6 +422,42 @@ fn work_that_could_not_be_opened_returns_to_the_tab_that_lost_it(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Opening the file of recovered edits by its path says that it changed only when it did.
+#[gpui::test]
+fn a_recovered_file_opened_again_is_changed_only_when_it_is(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("recovered-reopen");
+    let disk = Disk::open(&root, cx);
+    let book = root.join("Book.pdf");
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    // A change time this young proves nothing yet.
+    crate::store::drill::testing::let_time_pass();
+    disk.restore(cx);
+    let owner = cx.read(|cx| documents(cx).next().unwrap());
+    let changed = |cx: &TestAppContext| {
+        let grant = Grant::acquire(book.clone()).unwrap();
+        cx.read(|cx| {
+            let doc = owner.read(cx);
+            assert!(doc.shows(&grant));
+            doc.changed_on_disk(&grant)
+        })
+    };
+    assert!(!changed(cx));
+    // Same size and time: only the change time tells.
+    let modified = book.metadata().unwrap().modified().unwrap();
+    std::fs::write(&book, b"%PDF-1.5\n").unwrap();
+    let file = std::fs::File::options().write(true).open(&book).unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(changed(cx));
+    drill::clear();
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Another program changed the file while the app was away. Edits whose own version is stored show on that
 /// one; edits nobody can place stay stored. The reader hears which of the two it is, and where they are.
 #[gpui::test]
