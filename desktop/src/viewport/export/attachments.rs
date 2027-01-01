@@ -323,7 +323,11 @@ impl Viewer {
         strings: &Strings,
     ) {
         let (event, outcome) = match result {
-            Ok(Some(Saved { mut paths, failed })) => {
+            Ok(Some(Saved {
+                mut paths,
+                failed,
+                lost_rights,
+            })) => {
                 let mut outcome = ExportOutcome::plain(String::new(), false);
                 let count = paths.len().to_string();
                 outcome.line = fill(
@@ -338,6 +342,7 @@ impl Viewer {
                         &[("names", names)],
                     )
                 });
+                outcome.warn_about_rights(lost_rights, strings);
                 outcome.reveal = (!paths.is_empty()).then(|| paths.swap_remove(0));
                 ("saved", Some(outcome))
             }

@@ -145,6 +145,7 @@ fn partial(words: &Marked) -> bool {
 
 /// What the job did.
 pub(super) struct Done {
+    lost_rights: bool,
     text: String,
     count: usize,
     gaps: FilterGaps,
@@ -245,6 +246,7 @@ impl Viewer {
                 .unread
                 .max(words.found.values().filter(|w| w.is_none()).count());
             Done {
+                lost_rights: false,
                 text: compose(&mut list, &words.found, &format, notice),
                 count: list.len(),
                 gaps: filter_gaps,
@@ -335,9 +337,12 @@ impl Viewer {
                 if let Some((target, path)) = target.zip(saved.clone()) {
                     let (write, labels) = (stop.clone(), strings.clone());
                     let save = move || {
-                        target
-                            .save(&done.text, &write, &labels)
-                            .map(|ok| ok.then_some(done))
+                        target.save(&done.text, &write, &labels).map(|saved| {
+                            saved.map(|lost_rights| Done {
+                                lost_rights,
+                                ..done
+                            })
+                        })
                     };
                     return stop
                         .file(files::run(path, &executor, save))
@@ -384,6 +389,7 @@ impl Viewer {
                 let event = if saved.is_some() {
                     outcome.line = strings.text("annotations.saved").to_owned();
                     outcome.reveal = saved;
+                    outcome.warn_about_rights(done.lost_rights, &strings);
                     "saved"
                 } else {
                     outcome.line = strings.count("annotations.copied", done.count);

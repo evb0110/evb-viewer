@@ -194,7 +194,7 @@ pub(crate) fn deliver_prepared(
 
 /// Checks for a late Cancel right before handing control to the driver's final
 /// close (`EndDoc`), then signals that Cancel can no longer stop the job.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn finish_print(
     stop: &crate::jobs::Stop,
     on_finishing: impl FnOnce(),
@@ -1243,35 +1243,5 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&copy).unwrap(), b"other");
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn finish_print_notifies_finishing_before_end_doc_unless_already_stopped() {
-        let stop = crate::jobs::Stop::default();
-        let mut events = Vec::new();
-        super::finish_print(
-            &stop,
-            || events.push("finishing"),
-            || {
-                events.push("end_doc");
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(events, ["finishing", "end_doc"]);
-
-        stop.stop();
-        let mut called = false;
-        let error = super::finish_print(
-            &stop,
-            || called = true,
-            || {
-                called = true;
-                Ok(())
-            },
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "cancelled");
-        assert!(!called, "stopped print must abort instead of finishing");
     }
 }

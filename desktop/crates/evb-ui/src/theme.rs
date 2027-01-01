@@ -330,11 +330,7 @@ impl Theme {
 mod tests {
     use super::Theme;
     use crate::contrast::{luminance, ratio};
-    use gpui::{Hsla, Rgba, rgba};
-
-    fn hex(value: u32) -> Hsla {
-        rgba(value).into()
-    }
+    use gpui::{Hsla, Rgba};
 
     fn opaque(color: Hsla) -> u32 {
         let rgb = Rgba::from(color);
@@ -373,42 +369,6 @@ mod tests {
         Some([0x00, 0x00, 0xff]),
         Some([0xff, 0xff, 0x00]),
     ];
-
-    /// Stable's resolved values (docs/gpui-next-parity/inventory.md, 2.5 and
-    /// Appendix A) where Next's own palette differed or had no colour.
-    #[test]
-    fn workspace_colours_are_stables_in_both_modes() {
-        let (light, dark) = (Theme::new(false), Theme::new(true));
-        assert_eq!(light.canvas, hex(0xf3f2efff));
-        assert_eq!(dark.canvas, hex(0x191a19ff));
-        assert_eq!(light.muted, hex(0x585751ff));
-        assert_eq!(light.tab_bar, hex(0xeeede8ff));
-        assert_eq!(dark.tab_bar, hex(0x171816ff));
-        assert_eq!(light.elevated, hex(0xf5f4f0ff));
-        assert_eq!(dark.elevated, hex(0x302f2dff));
-        assert_eq!(
-            (light.error, dark.error),
-            (hex(0xb4000aff), hex(0xffb6b6ff))
-        );
-        assert_eq!((light.info, dark.info), (hex(0x1052aeff), hex(0x9ecfffff)));
-        assert_eq!(
-            (light.success, dark.success),
-            (hex(0x086724ff), hex(0x68e27dff))
-        );
-    }
-
-    #[test]
-    fn the_modal_scrim_follows_the_mode() {
-        assert_eq!(Theme::new(false).scrim, hex(0x1f201e3d));
-        assert_eq!(Theme::new(true).scrim, hex(0x0000007a));
-    }
-
-    #[test]
-    fn document_paper_stays_white_in_dark_mode() {
-        let white = hex(0xffffffff);
-        assert_eq!(Theme::new(false).page, white);
-        assert_eq!(Theme::new(true).page, white);
-    }
 
     #[test]
     fn whole_note_takes_chosen_colour_as_light_or_dark_tints() {

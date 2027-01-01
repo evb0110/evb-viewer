@@ -215,16 +215,28 @@ pub(crate) fn present(window: &mut Window, reason: Reason, cx: &mut App) {
 /// Gives one quiet sign that a job the reader asked for at `asked` is over, if it took long and
 /// another program is in front. The system ends the sign when the reader comes back.
 pub(crate) fn job_ended(asked: Instant, cx: &mut App) {
-    if asked.elapsed() < LONG_JOB {
+    #[cfg(test)]
+    let threshold = cx
+        .try_global::<Owner>()
+        .and_then(|owner| owner.recorder.as_ref())
+        .and_then(|recorder| recorder.long_job)
+        .unwrap_or(LONG_JOB);
+    #[cfg(not(test))]
+    let threshold = LONG_JOB;
+    if asked.elapsed() < threshold {
         return;
     }
-    let in_front = cx.windows().into_iter().any(|handle| {
-        let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
-        front.unwrap_or(false)
+    // Defer until any active window update releases its borrow so checking and
+    // signalling windows work equally from `update` and `update_in` callbacks.
+    cx.defer(move |cx| {
+        let in_front = cx.windows().into_iter().any(|handle| {
+            let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
+            front.unwrap_or(false)
+        });
+        if !in_front && let Some(front) = super::session::front(cx) {
+            let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
+        }
     });
-    if !in_front && let Some(front) = super::session::front(cx) {
-        let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
-    }
 }
 
 fn quiet_sign(window: &Window, cx: &mut App) {
@@ -569,6 +581,7 @@ pub(crate) enum Event {
 struct TestRecorder {
     refuses_front: bool,
     defer_fallback: bool,
+    long_job: Option<Duration>,
     not_foreground: HashSet<WindowId>,
     events: Vec<Event>,
     cancelled_windows: Vec<WindowId>,
@@ -582,6 +595,13 @@ pub(crate) mod testing {
     pub(crate) fn record(cx: &mut App) {
         let owner = ensure(cx);
         owner.recorder = Some(TestRecorder::default());
+    }
+
+    /// Overrides the minimum duration for `job_ended` in caller tests.
+    pub(crate) fn set_long_job(threshold: Duration, cx: &mut App) {
+        let owner = ensure(cx);
+        let recorder = owner.recorder.get_or_insert_with(TestRecorder::default);
+        recorder.long_job = Some(threshold);
     }
 
     /// Simulates a system that refuses front activation (macOS cooperative
