@@ -892,7 +892,7 @@ impl Viewer {
             return false;
         };
         let page = entity.page_index as usize + 1;
-        let place = crate::pilot_edit::Place {
+        let place = super::place::Place {
             page: entity.page_index,
             bounds: kinds::bounds(entity),
         };

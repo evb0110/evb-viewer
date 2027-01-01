@@ -295,7 +295,7 @@ mod tests {
                         v.zoom = Zoom::Manual(2.);
                         v.jump(1);
                         v.scroll_by(0., 10_000.);
-                        v.fit(v.viewport, 1., cx);
+                        v.fit(v.viewport, 1.);
                         assert_eq!(v.page_text(), "3");
                         assert_eq!(v.agent_tab(cx).current_page, Some(3));
                         v.prepare_rail(

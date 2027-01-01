@@ -285,7 +285,6 @@ impl Viewer {
         !self.toolbar_cacheable(cx)
             || self.controls.menu_stale()
             || self.controls.page_editor_field().is_some()
-            || self.changed_places_ready()
             || self.review_open()
             || self.editor.composing()
     }
