@@ -2,10 +2,10 @@
 //! during prepaint, before GPUI asks the input for its synthetic children.
 //! Publish that same geometry, in logical text order, once per active frame.
 use super::{Affinity, Field, Layout, Mode, Piece, line_y};
-use crate::text_layout::Cluster;
 use accesskit::{
     Action, ActionData, Node, NodeId, Rect, Role, TextDirection, TextPosition, TextSelection,
 };
+use evb_ui::text_layout::Cluster;
 use gpui::{
     A11ySubtreeBuilder, Bounds, Context, Div, Pixels, Stateful, StatefulInteractiveElement,
 };
@@ -268,7 +268,7 @@ fn runs<P>(
 mod tests {
     use super::super::LINE_HEIGHT;
     use super::*;
-    use crate::text_layout::{self, BaseDirection, Shaped};
+    use evb_ui::text_layout::{self, BaseDirection, Shaped};
     use gpui::{point, px, size};
     use unicode_segmentation::UnicodeSegmentation;
 

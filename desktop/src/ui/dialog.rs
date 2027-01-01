@@ -8,12 +8,14 @@
 //! Escape dismisses, Enter presses the selected button (else the primary one),
 //! and Tab, Shift+Tab, Left and Right move the selection among the buttons.
 //! A caller that already routes these keys turns `keyboard` off and passes
-//! its own `selected`.
+//! its own `selected`. A caller that turns `keyboard` off without `selected`
+//! leaves Tab and Enter/Space to GPUI's own focus on the close and footer
+//! buttons.
 
 use super::{
     Button, ButtonLook, Heading as _, Press, state::focus_ring, tokens, tooltip::TooltipExt as _,
 };
-use crate::shell::theme::Theme;
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use crate::ui::ControlStates as _;
 use evb_ui::Look;
 use gpui::{
@@ -165,6 +167,7 @@ pub struct Dialog {
     footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
     selected: Option<usize>,
+    selected_managed: bool,
     keyboard: bool,
     panel_layout: bool,
     header_border: bool,
@@ -197,6 +200,7 @@ impl Dialog {
             footer_leading: None,
             buttons: Vec::new(),
             selected: None,
+            selected_managed: false,
             keyboard: true,
             panel_layout: false,
             header_border: true,
@@ -241,6 +245,7 @@ impl Dialog {
     /// The selected button, drawn with the focus ring; Enter presses it.
     pub fn selected(mut self, selected: Option<usize>) -> Self {
         self.selected = selected;
+        self.selected_managed = true;
         self
     }
 
@@ -600,6 +605,7 @@ impl Dialog {
         let description_size = self.description_size.unwrap_or(tokens::FONT_SIZE_SM);
         let buttons = Rc::new(self.buttons);
         let selected = self.selected;
+        let native_focus = !self.keyboard && !self.selected_managed;
 
         let compact_header = self.fullscreen && self.flush_body;
         let mut header = div()
@@ -663,8 +669,10 @@ impl Dialog {
                     ),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
-            let close_active =
-                self.close_ring && selected.is_none() && self.focus.is_focused(window);
+            let close_active = !native_focus
+                && self.close_ring
+                && selected.is_none()
+                && self.focus.is_focused(window);
             let ring = close_active && window.last_input_was_keyboard();
             let back = self.on_back.is_some();
             let icon = if back { "ph:arrow-left" } else { "ph:x" };
@@ -690,6 +698,9 @@ impl Dialog {
                     }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
                     .when(ring, |button| button.shadow(focus_ring(theme, scale, None)))
+                    .when(native_focus, |button| {
+                        button.keyboard_control(theme).keeps_press_keys()
+                    })
                     .when(back, crate::ui::navigation_cursor)
                     .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -761,7 +772,7 @@ impl Dialog {
             Button::new(button.look, id, button.label.clone(), theme, scale)
                 .icon(button.icon)
                 .stops(button.stops)
-                .hosted(Some(index) == selected)
+                .when(!native_focus, |el| el.hosted(Some(index) == selected))
                 .press(button.press.clone())
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
@@ -1621,6 +1632,121 @@ mod tests {
             assert!(
                 bounds.top() >= view.top() && bounds.bottom() <= view.bottom(),
                 "{button} {bounds:?} stays outside {view:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_off_without_selected_lets_tab_and_enter_reach_close_and_footer_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        struct NativeHost {
+            focus: FocusHandle,
+            pass_selected: bool,
+            seen: Rc<RefCell<Vec<String>>>,
+            leaked_keys: Rc<RefCell<usize>>,
+        }
+
+        impl Render for NativeHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let seen = self.seen.clone();
+                let log = move |what: &'static str| {
+                    let seen = seen.clone();
+                    move |_: &mut Window, _: &mut App| seen.borrow_mut().push(what.into())
+                };
+                let mut dialog = Dialog::new(&self.focus, "Equalize page sizes")
+                    .keyboard(false)
+                    .on_dismiss("Close", log("dismiss"))
+                    .button(DialogButton::primary("Apply", log("apply")))
+                    .button(DialogButton::with(
+                        ButtonLook::Outline,
+                        "Disabled",
+                        Press::Refused(None),
+                    ))
+                    .button(DialogButton::secondary("Done", log("done")));
+                if self.pass_selected {
+                    dialog = dialog.selected(None);
+                }
+                let leaked = self.leaked_keys.clone();
+                div()
+                    .size_full()
+                    .relative()
+                    .on_key_down(move |_, _, _| *leaked.borrow_mut() += 1)
+                    .child(dialog)
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let leaked_keys = Rc::new(RefCell::new(0));
+        let (host, cx) = cx.add_window_view(|_, cx| NativeHost {
+            focus: cx.focus_handle(),
+            pass_selected: false,
+            seen: seen.clone(),
+            leaked_keys: leaked_keys.clone(),
+        });
+        cx.simulate_accessibility_activation();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&host.read(cx).focus.clone(), cx);
+            window.draw(cx).clear(cx);
+        });
+
+        // Tab reaches Close, Apply, and Done (skipping Disabled), and Enter/Space presses each
+        // without leaking the key to the parent container.
+        let mut visited = Vec::new();
+        for _ in 0..8 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if let Some(label) = crate::ui::focused_label(cx)
+                && !visited.contains(&label)
+            {
+                visited.push(label.clone());
+                match label.as_str() {
+                    "Close" => evb_ui::press::activate_key(cx, "enter"),
+                    "Apply" => evb_ui::press::activate_key(cx, "enter"),
+                    "Done" => evb_ui::press::activate_key(cx, "space"),
+                    _ => {}
+                }
+            }
+        }
+        assert!(visited.contains(&"Close".to_owned()), "visited {visited:?}");
+        assert!(visited.contains(&"Apply".to_owned()), "visited {visited:?}");
+        assert!(visited.contains(&"Done".to_owned()), "visited {visited:?}");
+        assert!(
+            !visited.contains(&"Disabled".to_owned()),
+            "disabled button must not be a Tab stop: {visited:?}"
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec!["dismiss", "apply", "done"],
+            "Enter/Space must activate each focused button"
+        );
+        assert_eq!(*leaked_keys.borrow(), 0, "button press keys must not leak");
+
+        // When the caller passes `.selected(..)`, footer buttons stay hosted (not Tab stops).
+        host.update(cx, |host, cx| {
+            host.pass_selected = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.focus(&host.read(cx).focus.clone(), cx);
+            window.draw(cx).clear(cx);
+        });
+        let mut hosted_visited = Vec::new();
+        for _ in 0..8 {
+            cx.update(|window, cx| window.focus_next(cx));
+            if let Some(label) = crate::ui::focused_label(cx) {
+                hosted_visited.push(label);
+            }
+        }
+        for label in ["Close", "Apply", "Done"] {
+            assert!(
+                !hosted_visited.contains(&label.to_owned()),
+                "hosted dialog must keep {label} out of Tab order: {hosted_visited:?}"
             );
         }
     }
