@@ -992,7 +992,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         assert!(paste_image(&owner, cx));
         cx.write_to_clipboard(clip);
         assert!(paste_image(&owner, cx));
-        open_image_preview(&owner, 0, cx);
+        open_image_preview(&owner, 0, window, cx);
         assert_eq!(
             cx.global::<Assistant>().panels[&owner].expanded_image,
             Some(0)
@@ -1008,7 +1008,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
             cx.global::<Assistant>().panels[&owner].expanded_image,
             Some(0)
         );
-        close_image_preview(&owner, cx);
+        close_image_preview(&owner, window, cx);
         assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
     });
 
@@ -4547,5 +4547,101 @@ fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
     visual.run_until_parked();
     visual.update(|_, cx| {
         assert!(crate::assistant::runtime::choice_for(&owner, "codex", cx).fast);
+    });
+}
+
+#[gpui::test]
+fn attachment_lightbox_captures_traps_and_restores_keyboard_focus(cx: &mut gpui::TestAppContext) {
+    use composer::{open_image_preview, paste_image, remove_image};
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "lightbox-focus");
+    let field_focus = visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        let focus = field.read(cx).focus_handle(cx);
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "draft", window, cx)
+        });
+        window.focus(&focus, cx);
+        let clip = gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            small_png(),
+        ));
+        cx.write_to_clipboard(clip.clone());
+        assert!(paste_image(&owner, cx));
+        cx.write_to_clipboard(clip);
+        assert!(paste_image(&owner, cx));
+        open_image_preview(&owner, 0, window, cx);
+        window.draw(cx).clear(cx);
+        focus
+    });
+
+    // Opening moves keyboard focus into the lightbox instead of leaving it in the composer behind it.
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(!field_focus.is_focused(window));
+        assert!(panel.lightbox_focus[1].is_focused(window));
+        assert!(panel.lightbox_focus[0].contains_focused(window, cx));
+    });
+
+    // Typing does not leak into the composer field behind the lightbox; arrow keys navigate attachments.
+    visual.simulate_keystrokes("x");
+    visual.simulate_keystrokes("right");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "draft");
+        assert_eq!(panel.expanded_image, Some(1));
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("left");
+    visual.update(|_, cx| {
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner].expanded_image,
+            Some(0)
+        );
+    });
+
+    // Tab and Shift+Tab wrap strictly within the lightbox's controls (close -> prev -> next -> close).
+    for expected in [2, 3, 1] {
+        visual.simulate_keystrokes("tab");
+        visual.update(|window, cx| {
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            assert!(panel.lightbox_focus[expected].is_focused(window));
+            assert!(panel.lightbox_focus[0].contains_focused(window, cx));
+        });
+    }
+    visual.simulate_keystrokes("shift-tab");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.lightbox_focus[3].is_focused(window));
+    });
+
+    // Escape closes the lightbox and returns keyboard focus to the previous target.
+    visual.simulate_keystrokes("escape");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.expanded_image, None);
+        assert!(field_focus.is_focused(window));
+    });
+
+    // With a single image, Tab stays trapped on the close button and Enter dismisses + restores focus.
+    visual.update(|window, cx| {
+        let second_id = cx.global::<Assistant>().panels[&owner].images[1]
+            .attachment
+            .id;
+        remove_image(&owner, second_id, window, cx);
+        window.focus(&field_focus, cx);
+        open_image_preview(&owner, 0, window, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("tab");
+    visual.simulate_keystrokes("shift-tab");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.lightbox_focus[1].is_focused(window));
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.expanded_image, None);
+        assert!(field_focus.is_focused(window));
     });
 }

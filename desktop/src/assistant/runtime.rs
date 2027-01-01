@@ -85,6 +85,10 @@ pub struct Panel {
     pub picker_state: super::panel::PickerState,
     /// Index into `images` when the full-window image lightbox is open.
     pub expanded_image: Option<usize>,
+    /// Focus handles for the open attachment preview: `[surface, close, prev, next]`.
+    pub lightbox_focus: [FocusHandle; 4],
+    /// Focus held before the attachment preview opened, restored when it closes.
+    pub lightbox_return_focus: Option<FocusHandle>,
     /// Status key of the provider banner the user dismissed (reappears on status change).
     pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
