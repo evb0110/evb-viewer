@@ -13,6 +13,7 @@ use super::{
     tab::Panel,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     history::annotations::{Entity, Kind},
@@ -1272,25 +1273,19 @@ impl Viewer {
                                 })
                                 .when(filtered, |d| {
                                     d.child(
-                                        div()
-                                            .id("notes-clear-search")
-                                            .role(Role::Button)
-                                            .aria_label(
-                                                strings.text("search.clearSearchLabel").to_owned(),
-                                            )
-                                            .keyboard_control(theme)
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .px_2()
-                                            .py_1()
-                                            .child(
-                                                strings.text("search.clearSearchLabel").to_owned(),
-                                            )
-                                            .on_click(move |_, window, cx| {
+                                        Button::outline(
+                                            "notes-clear-search",
+                                            strings.text("search.clearSearchLabel").to_owned(),
+                                            theme,
+                                            scale,
+                                        )
+                                        .small()
+                                        .on_click(
+                                            move |_, window, cx| {
                                                 field
                                                     .update(cx, |field, cx| field.clear(window, cx))
-                                            }),
+                                            },
+                                        ),
                                     )
                                 }),
                         )

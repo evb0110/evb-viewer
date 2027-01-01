@@ -4,7 +4,8 @@
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::Button;
+use crate::ui::ControlStates as _;
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -18,12 +19,12 @@ use crate::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
         Sampler, Snapshot, SortColumn, SortState,
     },
-    ui::{self, Kept, ProgressBar, TooltipExt as _, tokens},
+    ui::{self, Kept, ProgressBar, tokens},
     workspace::session,
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, rgba, svg,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -747,61 +748,24 @@ impl Viewer {
         let cpu_tip = processor_tooltip(logical_cpus, &strings);
 
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
-        let free_label = text(cx, "taskManager.freeMemory");
-        let copy_label = text(cx, "taskManager.copyReport");
-        let palette = crate::ui::contrast::palette(dark);
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
-
-        let free_btn = div()
-            .id("tm-free-memory")
-            .debug_selector(|| "tm-free-memory".into())
-            .role(Role::Button)
-            .aria_label(free_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.strong_border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .control_states(theme.raised, false)
-            .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
-            .child(free_label)
-            .on_click(cx.listener(|viewer, _, _, cx| {
-                viewer.free_all_rebuildable_memory(cx);
-            }));
-
-        let copy_btn = div()
-            .id("tm-copy-report")
-            .debug_selector(|| "tm-copy-report".into())
-            .role(Role::Button)
-            .aria_label(copy_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.primary)
-            .bg(theme.primary)
-            .text_color(primary_fg)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .hover(move |st| st.bg(primary_hover).border_color(primary_hover))
-            .child(svg().path("ph:copy").size(s(14.0)).text_color(primary_fg))
-            .child(copy_label)
-            .on_click(cx.listener(|viewer, _, window, cx| {
-                viewer.copy_task_manager_report(window, cx);
-            }));
+        let free_btn = Button::outline(
+            "tm-free-memory",
+            text(cx, "taskManager.freeMemory"),
+            theme,
+            scale,
+        )
+        .icon("ph:trash")
+        .on_click(cx.listener(|viewer, _, _, cx| viewer.free_all_rebuildable_memory(cx)));
+        let copy_btn = Button::primary(
+            "tm-copy-report",
+            text(cx, "taskManager.copyReport"),
+            theme,
+            scale,
+        )
+        .icon("ph:copy")
+        .on_click(cx.listener(|viewer, _, window, cx| {
+            viewer.copy_task_manager_report(window, cx);
+        }));
 
         let mut header = div()
             .flex()
@@ -1051,7 +1015,6 @@ impl Viewer {
                             strings.text("taskManager.end").to_owned()
                         };
                         let enabled = row.descriptor.can_end;
-                        let held = if restarts { Held::Open } else { Held::Off };
                         let tip = if is_restart {
                             if enabled {
                                 strings.text("taskManager.restartTooltip").to_owned()
@@ -1061,53 +1024,22 @@ impl Viewer {
                         } else {
                             strings.text("taskManager.endTooltip").to_owned()
                         };
-                        let btn_id = SharedString::from(format!("tm-end-{row_id}"));
-                        let danger_bg = theme.error.opacity(if dark { 0.16 } else { 0.08 });
-                        let el = div()
-                            .id(btn_id.clone())
-                            .debug_selector(move || btn_id.to_string())
-                            .role(Role::Button)
-                            .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
-                            .when(enabled, |b| b.keyboard_control(theme))
-                            .h(s(26.0))
-                            .px(s(10.0))
-                            .rounded(s(4.0))
-                            .border_1()
-                            .border_color(if enabled {
-                                theme.strong_border
-                            } else {
-                                theme.border
-                            })
-                            .text_size(s(tokens::FONT_SIZE_XS))
-                            .text_color(if enabled { theme.text } else { theme.dimmed })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(enabled, |b| {
-                                if is_restart {
-                                    b.control_states(theme.row, held)
-                                } else {
-                                    b.hover(move |st| {
-                                        st.bg(danger_bg)
-                                            .border_color(theme.error)
-                                            .text_color(theme.error)
-                                    })
-                                }
-                            })
-                            .child(btn_label)
-                            .app_tooltip(SharedString::from(tip), "");
-                        if enabled {
-                            el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count())
-                                    && !restarts
-                                {
-                                    viewer.execute_end_action(end_action.clone(), cx);
-                                }
-                            }))
-                            .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
+                        Button::outline(
+                            SharedString::from(format!("tm-end-{row_id}")),
+                            btn_label.clone(),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
+                        .tooltip(tip)
+                        .disabled(!enabled || restarts)
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            if crate::ui::icon_button::first_click(event.click_count()) {
+                                viewer.execute_end_action(end_action.clone(), cx);
+                            }
+                        }))
+                        .into_any_element()
                     });
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));

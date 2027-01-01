@@ -3,7 +3,7 @@
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::Button;
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -625,26 +625,9 @@ impl Viewer {
                         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().min_w_0().whitespace_normal().child(hint))
                         .child(
-                            div()
-                                .id("cancel-crop")
-                                .flex_none()
-                                .cursor_default()
-                                .debug_selector(|| "cancel-crop".into())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(cancel.clone()))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.strong_border)
-                                .bg(theme.overlay)
-                                .control_states(theme.raised, false)
-                                .text_color(theme.text)
-                                .px(pad(tokens::SPACE_3XL))
-                                .py(pad(tokens::SPACE_XS))
-                                .child(cancel)
-                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
+                            Button::outline("cancel-crop", cancel, theme, scale)
+                                .small()
+                                .hosted(false)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dismiss(window, cx)
                                 })),

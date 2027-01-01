@@ -4,8 +4,9 @@
 use super::{
     Target, focus_composer, key_of,
     provider_icon::{instance_badge, render_provider_icon},
-    secret_control, selected_instance, set_open, sign_in_needed, text,
+    selected_instance, set_open, sign_in_needed, text,
 };
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
@@ -23,8 +24,8 @@ use crate::{
     viewport::Viewer,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, KeyDownEvent, Role as A11y,
-    SharedString, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Role as A11y, SharedString,
+    Window, div, prelude::*, px, svg,
 };
 use std::rc::Rc;
 
@@ -135,6 +136,7 @@ pub(super) fn secret_row(
     };
     let (paste_name, remove_name) = (name.to_owned(), name.to_owned());
     let (paste_instance, remove_instance) = (instance.to_owned(), instance.to_owned());
+    let scale = crate::ui::text_scale(cx);
     let (paste_owner, remove_owner) = (owner.clone(), owner.clone());
     fn report_secret_save(saved: runtime::Saved, owner: DocumentTab, cx: &mut App) {
         cx.spawn(async move |cx| {
@@ -165,11 +167,16 @@ pub(super) fn secret_row(
         .px_2()
         .text_size(crate::ui::font_px(cx, tokens::FONT_SIZE_XS))
         .child(div().flex_1().min_w_0().child(format!("{name} · {state}")))
-        .child(secret_control(
-            ("assistant-secret-paste", index),
-            paste_label,
-            theme,
-            move |_, cx| {
+        .child(
+            Button::quiet(
+                ("assistant-secret-paste", index),
+                text(cx, "menu.paste"),
+                theme,
+                scale,
+            )
+            .small()
+            .aria_label(paste_label)
+            .on_click(move |_, _, cx| {
                 let value = evb_pointer::clipboard::Wanted::Text
                     .read(|| cx.read_from_clipboard())
                     .and_then(|c| c.text())
@@ -180,20 +187,18 @@ pub(super) fn secret_row(
                     report_secret_save(saved, paste_owner.clone(), cx);
                 }
                 cx.refresh_windows();
-            },
-            text(cx, "menu.paste"),
-        ))
-        .child(secret_control(
-            ("assistant-secret-remove", index),
-            remove_label,
-            theme,
-            move |_, cx| {
-                let saved = runtime::revoke_secret(&remove_instance, &remove_name, cx);
-                report_secret_save(saved, remove_owner.clone(), cx);
-                cx.refresh_windows();
-            },
-            "✕".into(),
-        ))
+            }),
+        )
+        .child(
+            Button::quiet(("assistant-secret-remove", index), "✕", theme, scale)
+                .small()
+                .aria_label(remove_label)
+                .on_click(move |_, _, cx| {
+                    let saved = runtime::revoke_secret(&remove_instance, &remove_name, cx);
+                    report_secret_save(saved, remove_owner.clone(), cx);
+                    cx.refresh_windows();
+                }),
+        )
         .into_any_element()
 }
 
@@ -306,21 +311,19 @@ pub(super) fn shorten_start(text: &str, max_chars: usize) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn banner_button(
+/// A provider to choose: its own mark and, under its name, which account it is.
+fn provider_choice(
     cx: &App,
     selector: String,
     label: String,
     detail: Option<(String, String)>,
-    tooltip: Option<String>,
+    accessible: String,
     icon: AnyElement,
     focus: Option<FocusHandle>,
-    bordered: bool,
     blocked: bool,
     theme: Theme,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let key_act = act.clone();
-    let accessible = tooltip.clone().unwrap_or_else(|| label.clone());
     let text_el: AnyElement = match detail {
         Some((detail_sel, detail_text)) => div()
             .flex()
@@ -346,10 +349,8 @@ fn banner_button(
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
         .role(A11y::Button)
-        .aria_label(SharedString::from(accessible))
-        .when_some(tooltip, |el, tip| {
-            el.app_tooltip(SharedString::from(tip), "")
-        })
+        .aria_label(SharedString::from(accessible.clone()))
+        .app_tooltip(SharedString::from(accessible), "")
         .min_w_0()
         .max_w_full()
         .flex()
@@ -358,17 +359,9 @@ fn banner_button(
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))
         .rounded(px(tokens::RADIUS_SM))
-        .when(bordered, |el| {
-            el.border_1().border_color(theme.strong_border)
-        })
-        .text_size(crate::ui::font_px(
-            cx,
-            if bordered {
-                tokens::TEXT_SIZE_BODY_SM
-            } else {
-                tokens::TEXT_SIZE_KICKER
-            },
-        ))
+        .border_1()
+        .border_color(theme.strong_border)
+        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
         .text_color(theme.text)
         .when(blocked, |el| {
             el.opacity(tokens::OPACITY_DISABLED)
@@ -379,14 +372,7 @@ fn banner_button(
                 .keyboard_control(theme)
                 .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_act(window, cx);
-                        cx.stop_propagation();
-                    }
-                })
+                .keeps_press_keys()
         })
         .child(div().flex_none().child(icon))
         .child(text_el)
@@ -526,15 +512,14 @@ pub(super) fn render_provider_banner(
                     let why = ["assistant.stateChecking", "assistant.statusNotFound"];
                     full = format!("{full} · {}", text(cx, why[usize::from(missing)]));
                 }
-                row.child(banner_button(
+                row.child(provider_choice(
                     cx,
                     format!("assistant-choose-{}", inst.id),
                     primary,
                     detail.map(|d| (format!("assistant-choose-detail-{}", inst.id), d)),
-                    Some(full),
+                    full,
                     icon,
                     focuses.get(&inst.id).cloned(),
-                    true,
                     !found,
                     theme,
                     move |window, cx| choose_inline(&own, id.clone(), window, cx),
@@ -689,13 +674,7 @@ pub(super) fn render_provider_banner(
     } else {
         format!("{title}: {body}")
     };
-    let icon = |p: &'static str| {
-        svg()
-            .path(p)
-            .size(px(tokens::ICON_SIZE_XS))
-            .text_color(theme.muted)
-            .into_any_element()
-    };
+    let scale = crate::ui::text_scale(cx);
     Some(
         banner_card(cx, theme)
             .child(
@@ -743,34 +722,30 @@ pub(super) fn render_provider_banner(
                         .items_center()
                         .gap(px(tokens::SPACE_SM))
                         .when(show_retry, |row| {
-                            row.child(banner_button(
-                                cx,
-                                "assistant-banner-refresh-btn".into(),
-                                text(cx, "assistant.tryAgain"),
-                                None,
-                                None,
-                                icon("ph:arrows-clockwise"),
-                                None,
-                                false,
-                                false,
-                                theme,
-                                move |_, cx| refresh_status(&refresh_owner, cx),
-                            ))
+                            row.child(
+                                Button::quiet(
+                                    "assistant-banner-refresh-btn",
+                                    text(cx, "assistant.tryAgain"),
+                                    theme,
+                                    scale,
+                                )
+                                .small()
+                                .icon("ph:arrows-clockwise")
+                                .on_click(move |_, _, cx| refresh_status(&refresh_owner, cx)),
+                            )
                         })
                         .when(show_settings, |row| {
-                            row.child(banner_button(
-                                cx,
-                                "assistant-banner-settings-btn".into(),
-                                text(cx, "assistant.openSettings"),
-                                None,
-                                None,
-                                icon("ph:gear"),
-                                None,
-                                false,
-                                false,
-                                theme,
-                                open_assistant_settings,
-                            ))
+                            row.child(
+                                Button::quiet(
+                                    "assistant-banner-settings-btn",
+                                    text(cx, "assistant.openSettings"),
+                                    theme,
+                                    scale,
+                                )
+                                .small()
+                                .icon("ph:gear")
+                                .on_click(|_, window, cx| open_assistant_settings(window, cx)),
+                            )
                         }),
                 )
             })
