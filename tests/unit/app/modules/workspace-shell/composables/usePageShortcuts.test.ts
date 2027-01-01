@@ -316,4 +316,26 @@ describe('usePageShortcuts', () => {
         expect(paste(null, [image])).toBe(true);
         expect(deps.handlePasteImageFile).toHaveBeenCalledWith(image);
     });
+
+    it('yields Zen Escape and treats shortcuts as in-dialog when a modal or dialog is open', async () => {
+        const { isInDialog, shouldExitZenModeOnEscape } = await import('@app/modules/workspace-shell/composables/usePageShortcuts');
+        const escapeEvent = createKeyboardEventFixture({ key: 'Escape', code: 'Escape' });
+
+        expect(shouldExitZenModeOnEscape(escapeEvent, { isFullscreen: true, hasOpenModal: false })).toBe(true);
+        expect(shouldExitZenModeOnEscape(escapeEvent, { isFullscreen: true, hasOpenModal: true })).toBe(false);
+        expect(shouldExitZenModeOnEscape(escapeEvent, { isFullscreen: false, hasOpenModal: false })).toBe(false);
+
+        const fakeDialog = {
+            closest: (selector: string) => (selector.includes('[role="dialog"]') ? fakeDialog : null),
+        };
+        vi.stubGlobal('Element', class ElementStub {});
+        Object.setPrototypeOf(fakeDialog, Element.prototype);
+        const dialogEscape = createKeyboardEventFixture({ key: 'Escape', code: 'Escape', target: fakeDialog as unknown as EventTarget });
+        expect(shouldExitZenModeOnEscape(dialogEscape, { isFullscreen: true, hasOpenModal: false })).toBe(false);
+
+        const modalDoc = { documentElement: { hasAttribute: (name: string) => name === 'data-modal-open' } };
+        vi.stubGlobal('document', modalDoc);
+        expect(isInDialog(null)).toBe(true);
+        expect(shouldExitZenModeOnEscape(escapeEvent, { isFullscreen: true, hasOpenModal: false })).toBe(false);
+    });
 });
