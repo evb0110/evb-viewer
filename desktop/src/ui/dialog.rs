@@ -914,11 +914,23 @@ impl Dialog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::shell::settings::Settings;
     use gpui::{Context, Entity, Focusable as _, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
+
+    pub(crate) fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let focus = tree["gpui_focus"].as_str()?;
+            tree["nodes"][focus]["aria"]["label"]
+                .as_str()
+                .map(str::to_owned)
+        })
+    }
 
     struct Host {
         focus: FocusHandle,
@@ -1690,27 +1702,6 @@ mod tests {
         });
         cx.simulate_accessibility_activation();
 
-        let focused_label = |cx: &mut VisualTestContext| -> Option<String> {
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                let tree = window.debug_a11y_tree_json().unwrap();
-                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                let focus = tree["gpui_focus"].as_str()?;
-                tree["nodes"][focus]["aria"]["label"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-        };
-        let tap_key = |cx: &mut VisualTestContext, key: &str| {
-            let keystroke = gpui::Keystroke::parse(key).unwrap();
-            cx.simulate_event(KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        };
-
         cx.update(|window, cx| {
             window.activate_window();
             window.focus(&host.read(cx).focus.clone(), cx);
@@ -1726,9 +1717,9 @@ mod tests {
                 if !visited.contains(&label) {
                     visited.push(label.clone());
                     match label.as_str() {
-                        "Close" => tap_key(cx, "enter"),
-                        "Apply" => tap_key(cx, "enter"),
-                        "Done" => tap_key(cx, "space"),
+                        "Close" => evb_ui::press::activate_key(cx, "enter"),
+                        "Apply" => evb_ui::press::activate_key(cx, "enter"),
+                        "Done" => evb_ui::press::activate_key(cx, "space"),
                         _ => {}
                     }
                 }

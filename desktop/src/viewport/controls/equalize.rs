@@ -1983,32 +1983,12 @@ mod tests {
             catalog::Command,
             commands::{Action, Origin},
         };
+        use crate::ui::dialog::tests::focused_label;
         cx.executor().allow_parking();
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("equalize-optimize-tab", cx);
         cx.simulate_accessibility_activation();
         cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
-
-        let focused_label = |cx: &mut gpui::VisualTestContext| -> Option<String> {
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                let tree = window.debug_a11y_tree_json().unwrap();
-                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                let focus = tree["gpui_focus"].as_str()?;
-                tree["nodes"][focus]["aria"]["label"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-        };
-        let tap_key = |cx: &mut gpui::VisualTestContext, key: &str| {
-            let keystroke = gpui::Keystroke::parse(key).unwrap();
-            cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        };
 
         // 1. Equalize page sizes: Apply and Close are reachable by Tab, and Enter on Close dismisses.
         let (apply_label, close_label, optimize_label, cancel_label) = cx.read(|cx| {
@@ -2055,7 +2035,7 @@ mod tests {
         for _ in 0..80 {
             cx.update(|window, cx| window.focus_next(cx));
             if focused_label(cx).as_deref() == Some(close_label.as_str()) {
-                tap_key(cx, "enter");
+                evb_ui::press::activate_key(cx, "enter");
                 break;
             }
         }
@@ -2093,7 +2073,7 @@ mod tests {
         for _ in 0..80 {
             cx.update(|window, cx| window.focus_next(cx));
             if focused_label(cx).as_deref() == Some(cancel_label.as_str()) {
-                tap_key(cx, "enter");
+                evb_ui::press::activate_key(cx, "enter");
                 break;
             }
         }
