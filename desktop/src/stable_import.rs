@@ -1835,17 +1835,13 @@ fn copy_verified_model(
         return ModelCopyOutcome::Skipped;
     }
 
-    // Double-check destination was not created concurrently before committing.
-    if fs::symlink_metadata(dest).is_ok() {
+    let placed = crate::store::gate::write().and_then(|_write| fsio::move_exclusive(&temp, dest));
+    if let Err(error) = placed {
         let _ = fs::remove_file(&temp);
-        return ModelCopyOutcome::Skipped;
-    }
-
-    let placed = crate::store::gate::write()
-        .and_then(|_write| fsio::retry_windows(|| fs::rename(&temp, dest)));
-    if placed.is_err() {
-        let _ = fs::remove_file(&temp);
-        return ModelCopyOutcome::Retryable;
+        return match error.kind() {
+            io::ErrorKind::AlreadyExists => ModelCopyOutcome::Skipped,
+            _ => ModelCopyOutcome::Retryable,
+        };
     }
     let _ = fsio::sync_dir(parent);
     ModelCopyOutcome::Copied
