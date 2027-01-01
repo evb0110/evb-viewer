@@ -1,3 +1,4 @@
+import type { IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 
 type TBrowserOpenFilePicker = (options?: {
@@ -118,4 +119,10 @@ export function resolveBrowserCapabilityTier(): IBrowserCapabilityTier {
         saveFilePicker,
         indexedDbFactory,
     };
+}
+
+/** Whether the browser runtime can run Scan Cleanup's WebAssembly worker engine. */
+export function getBrowserScanCleanupSupport(): IScanCleanupSupport {
+    const engine = typeof window !== 'undefined' && typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined';
+    return { preview: engine, detection: engine, calibration: engine, conversion: engine };
 }

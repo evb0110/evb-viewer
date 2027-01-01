@@ -8,36 +8,14 @@ import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import { browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
-import {
-    OPEN_IMAGE_ACCEPT,
-    OPEN_INPUT_ACCEPT,
-    buildDocxSaveTypes,
-    buildImagePickerTypes,
-    buildOpenPdfPickerTypes,
-    buildPdfSaveTypes,
-} from '@app/platform/browser-api/browserFileAccepts';
-import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
-import {
-    ensureDocxExtension,
-    ensurePdfExtension,
-    isDjvuFileName,
-    isSupportedBrowserOpenFileName,
-} from '@app/platform/browser-api/browserFileName';
+import { ensureDocxExtension, isDjvuFileName } from '@app/platform/browser-api/browserFileName';
 import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
-import { notifyDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import {
     analyzeBrowserPdfConformance,
     validateBrowserPdfData,
     validateBrowserPdfPath,
 } from '@app/platform/browser-api/browserPdfValidation';
-import {
-    openBrowserOutputSink,
-    type IPickedBrowserFile,
-    pickFiles,
-    pickSaveTarget,
-    pickSingleFile,
-    type IBrowserOutputSink,
-} from '@app/platform/browser-api/browserFilePickerAdapter';
+import { openBrowserOutputSink, type IBrowserOutputSink } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { showBrowserDocumentInDownloads } from '@app/platform/browser-api/showBrowserDocumentInDownloads';
 import { buildBlankPdf } from '@pdf-core/blankPdf';
 import { whiteboardBaseName } from '@pdf-core/whiteboard';
@@ -59,11 +37,7 @@ import {
     runBrowserPdfOperation,
 } from '@app/platform/browser-api/browserPdfOperation';
 import { tryRunBrowserPageOpsWithWasm } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import {
-    acquireBrowserDjvuDirectOpenLease,
-    findIndirectDjvuSelection,
-    openPickedIndirectDjvu,
-} from '@app/platform/browser-api/browserDjvuComponents';
+import { acquireBrowserDjvuDirectOpenLease } from '@app/platform/browser-api/browserDjvuComponents';
 import {
     BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
     isBrowserPageOpsWasmFailure,
@@ -103,8 +77,13 @@ interface IBrowserNativeMutationLease {
 interface ICreateBrowserDocumentsFileCapabilityOptions {
     clearSearchCaches: (pdfPath?: string) => void | Promise<void>;
 }
-// Recent Files belong to the documents facade, which lists them without loading this capability.
-type TCanonicalDocumentsFileCapability = Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
+// Recent Files and picker/save-dialog prompts belong to the documents facade so they run
+// synchronously inside transient user activation without loading this capability.
+type TCanonicalDocumentsFileCapability = Omit<
+    IDocumentsFileCapability,
+    'recentFiles' | 'openDocumentDialog' | 'openCombineDialog' | 'openImageDialog' | 'savePdfDialog' | 'saveDocxAs'
+> &
+    Omit<IDocxExportFileCapability, 'saveDocxAs'>;
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 function abortErrorFromSignal(signal: AbortSignal) {
@@ -202,92 +181,6 @@ export function createBrowserDocumentsFileCapability(
         return stagedOutput.leaseId;
     }
 
-    // Cleanup is best effort for failed transient opens.
-    async function cleanupTransientOpenRefs(paths: string[]) {
-        await Promise.all(paths.map((path) => browserDocumentStore.remove(path).catch(() => undefined)));
-    }
-
-    async function pickOutputTarget(suggestedName: string, saveKind: 'pdf' | 'docx') {
-        const normalizeName = saveKind === 'pdf' ? ensurePdfExtension : ensureDocxExtension;
-        const saveResult = await pickSaveTarget({
-            suggestedName: normalizeName(suggestedName),
-            pickerTypes: saveKind === 'pdf' ? buildPdfSaveTypes() : buildDocxSaveTypes(),
-        });
-        if (saveResult.canceled) {
-            return null;
-        }
-        const name = saveResult.handle?.name ?? normalizeName(saveResult.fileName);
-        return browserDocumentStore.createStoredDocument(name, new Uint8Array(), {
-            mimeType: saveKind === 'pdf' ? 'application/pdf' : DOCX_MIME_TYPE,
-            saveKind,
-            kind: 'output',
-            retention: 'transient',
-            saveHandle: saveResult.handle,
-        });
-    }
-
-    function assertSupportedPickedFiles(pickedFiles: IPickedBrowserFile[]) {
-        const unsupported = pickedFiles.find((picked) => !isSupportedBrowserOpenFileName(picked.file.name));
-        if (unsupported) {
-            throw new DocumentOpenRefusalError('unsupported-file-type', `Unsupported file type: ${unsupported.file.name}`, {
-                fileName: unsupported.file.name,
-            });
-        }
-    }
-
-    // One picked file opens as itself, saved back to its handle and kept in Recent.
-    async function openPickedDocument(picked: IPickedBrowserFile) {
-        assertSupportedPickedFiles([picked]);
-        notifyDocumentPickerSelection({ fileName: picked.file.name, fileCount: 1 });
-        const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
-            kind: 'source',
-            saveKind: 'pdf',
-            saveHandle: picked.handle ?? null,
-        });
-
-        const keepOpenSource = (result: { kind?: string } | null | undefined) =>
-            result?.kind === 'pdf-needs-password' || result?.kind === 'djvu';
-
-        try {
-            return await browserDocumentStore.withPendingOpen([registered.ref], () => openDocumentPaths([registered.ref]), keepOpenSource);
-        } catch (error) {
-            if (registered.created) {
-                await cleanupTransientOpenRefs([registered.ref]);
-            }
-            throw error;
-        }
-    }
-
-    // Several picked files open as one generated PDF, in the order given.
-    async function openPickedBatch(pickedFiles: IPickedBrowserFile[]) {
-        assertSupportedPickedFiles(pickedFiles);
-        notifyDocumentPickerSelection({
-            fileName: pickedFiles.length === 1 ? (pickedFiles[0]?.file.name ?? null) : null,
-            fileCount: pickedFiles.length,
-        });
-        const refs: string[] = [];
-        for (const picked of pickedFiles) {
-            const ref = await browserDocumentStore.registerFile(picked.file, {
-                kind: 'source',
-                retention: 'transient',
-                saveKind: 'generic',
-                saveHandle: null,
-            });
-            refs.push(ref);
-        }
-
-        try {
-            return await browserDocumentStore.withPendingOpen(
-                refs,
-                () => openDocumentPaths(refs),
-                (result) => result?.kind === 'pdf-needs-password' || result?.kind === 'djvu',
-            );
-        } catch (error) {
-            await cleanupTransientOpenRefs(refs);
-            throw error;
-        }
-    }
-
     async function runRevisionFencedPageRead<
         TSchema extends v.GenericSchema<unknown, { expectedDocumentRevisionToken: TDocumentRevisionToken }>,
         TWorkerResult,
@@ -339,50 +232,6 @@ export function createBrowserDocumentsFileCapability(
     }
 
     return {
-        async openDocumentDialog() {
-            // Several files open as one combined document, as on desktop. An
-            // indirect DjVu index picked with the files beside it opens as
-            // that DjVu, reading its pages from those files.
-            const pickedFiles = await pickFiles({
-                accept: OPEN_INPUT_ACCEPT,
-                multiple: true,
-                pickerTypes: buildOpenPdfPickerTypes(),
-            });
-            const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
-            if (indirectDjvu) {
-                notifyDocumentPickerSelection({ fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length });
-                return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
-            }
-            if (pickedFiles.length > 1) {
-                return openPickedBatch(pickedFiles);
-            }
-            const picked = pickedFiles[0];
-            return picked ? openPickedDocument(picked) : null;
-        },
-        async openCombineDialog() {
-            const pickedFiles = await pickFiles({
-                accept: OPEN_INPUT_ACCEPT,
-                multiple: true,
-                pickerTypes: buildOpenPdfPickerTypes(),
-            });
-            return pickedFiles.length > 0 ? openPickedBatch(pickedFiles) : null;
-        },
-        async openImageDialog() {
-            const picked = await pickSingleFile({
-                accept: OPEN_IMAGE_ACCEPT,
-                pickerTypes: buildImagePickerTypes(),
-            });
-            if (!picked) {
-                return null;
-            }
-
-            return browserDocumentStore.registerFile(picked.file, {
-                kind: 'source',
-                retention: 'transient',
-                saveKind: 'generic',
-                saveHandle: picked.handle ?? null,
-            });
-        },
         async openDocumentDirect(path, request) {
             if (!isBrowserDocumentRef(path)) {
                 return null;
@@ -421,8 +270,6 @@ export function createBrowserDocumentsFileCapability(
         },
         // A direct caller picks before any of its own work, as desktop does.
         ...browserOptimizeMethods,
-        savePdfDialog: (suggestedName) => pickOutputTarget(suggestedName, 'pdf'),
-        saveDocxAs: (workingCopyPath) => pickOutputTarget(getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, ''), 'docx'),
         readFile: (path) => browserDocumentStore.read(path),
         async readPdfPageLabelRanges(path) {
             const catalog = await readBrowserCatalogShared(path);
@@ -899,7 +746,7 @@ export function createBrowserDocumentsFileCapability(
                     throw error;
                 }
             } finally {
-                await cleanupTransientOpenRefs(refs);
+                await Promise.all(refs.map((path) => browserDocumentStore.remove(path).catch(() => undefined)));
             }
         },
     };
