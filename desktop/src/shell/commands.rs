@@ -390,11 +390,11 @@ impl Action {
                 "menu.rotateViewClockwise",
                 "ph:arrow-clockwise",
             ),
-            Self::ViewModeSingle => ("view-mode-single", "menu.singlePage", "ph:file"),
-            Self::ViewModeFacing => ("view-mode-facing", "menu.facingPages", "ph:book-open"),
+            Self::ViewModeSingle => ("view-mode-single", "zoom.singlePage", "ph:file"),
+            Self::ViewModeFacing => ("view-mode-facing", "zoom.facingPages", "ph:book-open"),
             Self::ViewModeFacingFirstSingle => (
                 "view-mode-facing-first-single",
-                "menu.facingWithFirstSingle",
+                "zoom.facingWithFirstSingle",
                 "ph:book-open",
             ),
             Self::RightToLeftPages => (
@@ -433,7 +433,7 @@ impl Action {
                 "menu.pasteImageFromClipboard",
                 "ph:clipboard-text",
             ),
-            Self::Close => ("close", "menu.closeTab", "ph:x"),
+            Self::Close => ("close", "tabs.closeTab", "ph:x"),
             Self::CloseWindow => ("close-window", "menu.closeWindow", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::SearchCommands => (
@@ -447,7 +447,7 @@ impl Action {
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
             Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
-            Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
+            Self::Edit => ("edit", "sidebar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
             Self::SelectDrawings => (
                 "select-drawings",
@@ -511,10 +511,10 @@ impl Action {
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::TaskManager => ("task-manager", "menu.taskManager", "ph:gauge"),
-            Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
+            Self::NewTab => ("new-tab", "tabs.newTab", "ph:plus"),
             Self::ReopenClosedTab => (
                 "reopen-closed-tab",
-                "menu.reopenClosedTab",
+                "tabs.reopenClosedTab",
                 "ph:arrow-counter-clockwise",
             ),
             Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
@@ -2501,7 +2501,7 @@ mod tests {
             Action::Reader(Command::PageNavigation).descriptor().1,
             "menu.goToPage"
         );
-        assert_eq!(Action::Close.descriptor().1, "menu.closeTab");
+        assert_eq!(Action::Close.descriptor().1, "tabs.closeTab");
         assert_eq!(Action::CloseWindow.descriptor().1, "menu.closeWindow");
         assert_eq!(Action::NextTab.descriptor().1, "menu.nextTab");
         assert_eq!(Action::PreviousTab.descriptor().1, "menu.previousTab");
@@ -2596,13 +2596,13 @@ mod tests {
                 "Shift"
             };
 
-            assert_eq!(find_keys("menu.newTab"), Some(format!("{primary}+T")));
+            assert_eq!(find_keys("tabs.newTab"), Some(format!("{primary}+T")));
             assert_eq!(find_keys("menu.nextTab"), Some(format!("{ctrl}+{tab}")));
             assert_eq!(
                 find_keys("menu.previousTab"),
                 Some(format!("{ctrl}+{shift}+{tab}"))
             );
-            assert_eq!(find_keys("menu.closeTab"), Some(format!("{primary}+W")));
+            assert_eq!(find_keys("tabs.closeTab"), Some(format!("{primary}+W")));
             assert_eq!(
                 find_keys("documentSourceSidebar.searchPlaceholder"),
                 Some(format!("{primary}+F"))

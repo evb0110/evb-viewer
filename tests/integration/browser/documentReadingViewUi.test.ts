@@ -1798,7 +1798,7 @@ it.each([
         await overflowMenu.waitFor({ state: 'hidden' });
         await expect.poll(() => moreTools.evaluate((element) => element === document.activeElement)).toBe(true);
 
-        await page.getByRole('button', { name: 'Find...' }).click();
+        await page.getByRole('button', { name: 'Find…' }).click();
         const search = page.locator('#editor-global-search-host input');
         expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(48);
@@ -2003,8 +2003,8 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         const searchTools = page.getByRole('textbox', { name: 'Search tools', exact: true });
         expect((await searchTools.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         await searchTools.fill('Find');
-        await page.getByRole('menuitem', { name: 'Find...', exact: true }).tap();
-        const find = page.getByRole('searchbox', { name: 'Find...', exact: true });
+        await page.getByRole('menuitem', { name: 'Find…', exact: true }).tap();
+        const find = page.getByRole('searchbox', { name: 'Find…', exact: true });
         await find.waitFor();
         // Typing should reach the document search without a second tap to focus it.
         await page.keyboard.type('folio');

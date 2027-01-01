@@ -66,7 +66,7 @@
                 @mousedown.stop.prevent
                 @click.stop="cancelPlacement"
             >
-                {{ t('annotations.cancelImagePlacement') }}
+                {{ t('common.cancel') }}
             </button>
             <button
                 type="button"

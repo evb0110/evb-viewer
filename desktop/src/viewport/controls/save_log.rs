@@ -475,7 +475,7 @@ impl Viewer {
                 dismiss_footer,
             ))
             .button(
-                DialogButton::primary(strings.text("saveLog.saveAction").to_owned(), submit)
+                DialogButton::primary(strings.text("saveLog.title").to_owned(), submit)
                     .icon("ph:floppy-disk"),
             )
             .into_any_element()

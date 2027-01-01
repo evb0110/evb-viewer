@@ -6,7 +6,7 @@
         >
             <header class="about-header">
                 <p class="about-eyebrow">{{ t('about.eyebrow') }}</p>
-                <h1 id="about-title">{{ t('about.title') }}</h1>
+                <h1 id="about-title">{{ t('menu.about') }}</h1>
                 <p class="about-version">
                     <span>{{ t('about.version', { version: appVersion }) }}</span>
                     <AppBadge
@@ -24,7 +24,7 @@
                     class="about-section"
                     aria-labelledby="about-acknowledgements-title"
                 >
-                    <h2 id="about-acknowledgements-title">{{ t('about.acknowledgementsHeading') }}</h2>
+                    <h2 id="about-acknowledgements-title">{{ t('menu.acknowledgements') }}</h2>
                     <div class="about-sentry-card">
                         <img
                             class="about-sentry-wordmark"
@@ -104,7 +104,7 @@ const appVersion = resolveRendererAppVersion();
 
 const { t } = useTypedI18n();
 
-useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
+useHead(() => ({ title: `${t('menu.about')} | ${t('app.title')}` }));
 </script>
 
 <style scoped>

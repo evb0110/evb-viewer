@@ -522,7 +522,7 @@ fn matches_assistant_query(query: &str, cx: &App) -> bool {
     }
     let strings = &cx.global::<Settings>().active.strings;
     let mut haystacks: Vec<String> = [
-        "settings.assistantPanel",
+        "assistant.title",
         "settings.assistantPanelDescription",
         "settings.assistantPanelToggle",
         "settings.assistantPanelStatusEnabled",
@@ -767,7 +767,7 @@ fn render_assistant_band(
     let scale = layout.scale;
     let split = assistant_split_layout(layout.main_width, scale);
 
-    let title = strings.text("settings.assistantPanel").to_owned();
+    let title = strings.text("assistant.title").to_owned();
     let status_heading = strings
         .text(if active.assistant {
             "settings.assistantPanelStatusEnabled"
@@ -1513,7 +1513,7 @@ fn render_detail_header(
             ghost_icon(
                 "settings-provider-delete",
                 "ph:trash",
-                strings.text("assistant.deleteInstance").to_owned(),
+                strings.text("annotations.delete").to_owned(),
                 layout,
             )
             .icon_color(theme.error),
@@ -1523,10 +1523,10 @@ fn render_detail_header(
             ghost_icon(
                 "settings-provider-reset",
                 "ph:arrow-counter-clockwise",
-                strings.text("assistant.resetProvider").to_owned(),
+                strings.text("textReview.reset").to_owned(),
                 layout,
             )
-            .tooltip_text(strings.text("assistant.resetProviderTooltip").to_owned()),
+            .tooltip_text(strings.text("scanCleanup.settingsBadges.reset").to_owned()),
         )
     } else {
         None
@@ -2480,14 +2480,14 @@ pub(super) fn render_modal(
                 (
                     "assistant.resetProviderTitle",
                     "assistant.resetProviderConfirm",
-                    "assistant.resetProvider",
+                    "textReview.reset",
                     ui::dialog::ButtonKind::Primary,
                 )
             } else {
                 (
                     "assistant.deleteProviderTitle",
                     "assistant.deleteProviderConfirm",
-                    "assistant.deleteInstance",
+                    "annotations.delete",
                     ui::dialog::ButtonKind::Danger,
                 )
             };
@@ -3291,7 +3291,7 @@ mod tests {
     #[test]
     fn every_assistant_settings_key_exists_in_all_nine_locales() {
         let string_keys = [
-            "settings.assistantPanel",
+            "assistant.title",
             "settings.assistantPanelDescription",
             "settings.assistantPanelToggle",
             "settings.assistantPanelStatusEnabled",
@@ -3386,11 +3386,11 @@ mod tests {
             "assistant.instanceId",
             "assistant.invalidInstanceId",
             "assistant.enableProvider",
-            "assistant.resetProvider",
-            "assistant.resetProviderTooltip",
+            "textReview.reset",
+            "scanCleanup.settingsBadges.reset",
             "assistant.resetProviderTitle",
             "assistant.resetProviderConfirm",
-            "assistant.deleteInstance",
+            "annotations.delete",
             "assistant.deleteProviderTitle",
             "assistant.deleteProviderConfirm",
             "assistant.accentColor",

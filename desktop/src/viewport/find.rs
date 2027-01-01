@@ -1184,7 +1184,7 @@ pub(super) mod tests {
             assert!(viewer.selected_phrase().is_some());
             assert!(
                 viewer
-                    .choose_app_menu_label("Edit", "Find...", window, cx)
+                    .choose_app_menu_label("Edit", "Find…", window, cx)
                     .is_some()
             );
         });

@@ -153,7 +153,7 @@ struct Done {
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
     let extension = form.extension();
     let stem = document.file_stem().map(|stem| stem.to_string_lossy());
-    let title = strings.text("annotations.annotations");
+    let title = strings.text("sidebar.annotations");
     stem.filter(|stem| !stem.is_empty())
         .and_then(|stem| {
             let name = format!("{stem}{extension}");
@@ -417,7 +417,7 @@ impl Viewer {
             Ok(None) => {
                 outcome.line = format!(
                     "{} · {}",
-                    strings.text("annotations.annotations"),
+                    strings.text("sidebar.annotations"),
                     strings.text("annotations.replyStatus.cancelled")
                 );
                 "cancelled"

@@ -314,8 +314,8 @@ const directions = computed<Array<{ value: TReviewDirection; label: string }>>((
     {
         value: 'auto',
         label: active.value
-            ? t('textReview.auto') + ' · ' + paragraphDirection({ ...active.value, direction: 'auto' }).toUpperCase()
-            : t('textReview.auto'),
+            ? t('settings.uiScaleAuto') + ' · ' + paragraphDirection({ ...active.value, direction: 'auto' }).toUpperCase()
+            : t('settings.uiScaleAuto'),
     },
     { value: 'ltr', label: 'LTR' },
     { value: 'rtl', label: 'RTL' },

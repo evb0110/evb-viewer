@@ -361,7 +361,7 @@ impl Viewer {
         let tool_grid = div()
             .id("annotation-tool-grid")
             .role(Role::Group)
-            .aria_label(labels.text("annotations.annotations").to_owned())
+            .aria_label(labels.text("sidebar.annotations").to_owned())
             .flex()
             .flex_col()
             .gap(px(grid_gap))

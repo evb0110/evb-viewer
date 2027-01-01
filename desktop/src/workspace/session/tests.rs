@@ -891,7 +891,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
                 .into_iter()
                 .find(|id| id.starts_with("open-image-"))?;
             let item = host.item_for_test(&id)?;
-            assert_eq!(item.title, "Opening scan.tif...");
+            assert_eq!(item.title, "Opening scan.tif…");
             Some((
                 item.phase.clone().unwrap().1.to_string(),
                 item.progress_percent,
@@ -3885,7 +3885,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         .unwrap();
     assert_eq!(unsplit_labels[0], "Side by side");
     assert_eq!(unsplit_labels[1], "One above the other");
-    assert!(unsplit_labels.iter().any(|l| l == "Open File..."));
+    assert!(unsplit_labels.iter().any(|l| l == "Open File…"));
     assert!(unsplit_labels.iter().any(|l| l == "New Whiteboard"));
     assert!(!unsplit_labels.iter().any(|l| l == "Close this side"));
     assert!(!unsplit_labels.iter().any(|l| l == "Join all panes"));
@@ -7674,7 +7674,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         (
             "File > Combine Files",
             file_downs,
-            "menu-row-Combine Files to PDF...",
+            "menu-row-Combine Files to PDF…",
         ),
         ("File > New Tab", file_downs, "menu-row-New Tab"),
         ("Settings", settings_downs, "menu-row-Settings"),

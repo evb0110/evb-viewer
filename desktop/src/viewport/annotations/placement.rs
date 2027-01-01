@@ -122,7 +122,7 @@ impl Viewer {
             })
             .children(
                 [
-                    ("image-cancel", "annotations.cancelImagePlacement", false),
+                    ("image-cancel", "common.cancel", false),
                     ("image-apply", "annotations.embedImageToPage", true),
                 ]
                 .map(|(id, key, apply)| {

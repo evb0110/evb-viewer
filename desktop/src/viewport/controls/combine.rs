@@ -3264,7 +3264,7 @@ mod tests {
                 "combinePdf.reorderAnnouncement",
                 "combinePdf.progressTitle",
                 "combinePdf.progressReading",
-                "combinePdf.progressPage",
+                "scanCleanup.preview.page",
                 "combinePdf.progressFile",
                 "combinePdf.progressWriting",
                 "combinePdf.outputHint",

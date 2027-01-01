@@ -93,7 +93,7 @@ async function find(browser) {
     try {
         await snap('pdf');
         await p.keyboard.press('Control+f');
-        const field = p.getByPlaceholder('Search...');
+        const field = p.getByPlaceholder('Search…');
         await field.waitFor();
         await p.waitForTimeout(550);
         await snap('find', field);

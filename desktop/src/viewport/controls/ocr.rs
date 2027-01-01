@@ -474,7 +474,7 @@ impl Viewer {
                 vec![
                     all_label,
                     session::fill(
-                        strings.text("ocr.currentPage"),
+                        strings.text("print.scopeCurrent"),
                         &[("page", strings.format_uint(self.page as u64))],
                     ),
                     t("ocr.customRange"),
@@ -1570,9 +1570,13 @@ impl Viewer {
                     t("common.close"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::ExportDocx, ButtonKind::Primary, t("ocr.exportDocx"))
-                        .icon("ph:file-text")
-                        .enabled(!self.exporting()),
+                    FooterAction::new(
+                        Act::ExportDocx,
+                        ButtonKind::Primary,
+                        t("toolbar.exportDocx"),
+                    )
+                    .icon("ph:file-text")
+                    .enabled(!self.exporting()),
                 );
             }
             (_, Page::Main) => {
@@ -1657,7 +1661,7 @@ impl Viewer {
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
-                    t("ocr.pages"),
+                    t("sidebar.pages"),
                     range_value,
                     None,
                     active_target == Some(Act::PageRange),
@@ -1844,7 +1848,7 @@ impl Viewer {
                 let start_key = if downloads > 0 {
                     "ocr.languagePicker.downloadAndStart"
                 } else {
-                    "ocr.languagePicker.startWithoutDownload"
+                    "ocr.start"
                 };
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
