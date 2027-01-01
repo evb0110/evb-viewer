@@ -324,7 +324,11 @@ impl Viewer {
     ) {
         let mut outcome = ExportOutcome::plain(String::new(), false);
         let event = match result {
-            Ok(Some(Saved { mut paths, failed })) => {
+            Ok(Some(Saved {
+                mut paths,
+                failed,
+                lost_rights,
+            })) => {
                 let count = paths.len().to_string();
                 outcome.line = fill(
                     strings.text("sidebar.attachmentsSaved"),
@@ -338,6 +342,7 @@ impl Viewer {
                         &[("names", names)],
                     )
                 });
+                outcome.warn_about_rights(lost_rights, strings);
                 outcome.reveal = (!paths.is_empty()).then(|| paths.swap_remove(0));
                 "saved"
             }
