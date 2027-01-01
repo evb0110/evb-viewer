@@ -6772,10 +6772,9 @@ impl Render for Viewer {
                                 {
                                     notices.extend(viewer.whiteboard_strip(bounds, window, cx));
                                 }
-                                let strip = frame
-                                    .strip
-                                    .take()
-                                    .map(|strip| strip.element(bounds, window, cx));
+                                let strip = frame.strip.take().map(|strip| {
+                                    strip.element(bounds, &mut viewer.quiet.room, window, cx)
+                                });
                                 (frame, notices, strip)
                             })
                         }
