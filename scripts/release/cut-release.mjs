@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { run } from './command-runner.mjs';
 import { isAtOrAfterCreatedAfter, listWorkflowRuns, waitForWorkflowRunStart } from './github-workflow-run.mjs';
 import { ACTIVE_RELEASE_RUN_STATUSES } from './live-release-freeze.mjs';
 import {
@@ -17,23 +17,13 @@ import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
-export { ACTIVE_RELEASE_RUN_STATUSES };
+export { ACTIVE_RELEASE_RUN_STATUSES, run };
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
 const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate']);
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const USAGE =
     'Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
-
-/** @param {string} command @param {string[]} args */
-export function run(command, args) {
-    return String(
-        execFileSync(command, args, {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-        }),
-    ).trim();
-}
 
 /** @param {string} tag @returns {number[]} */
 export function releaseVersionParts(tag) {
@@ -334,12 +324,9 @@ export async function dispatchReleaseWorkflow(
     }
 
     const started = await waitForWorkflowRunStartFn({
-        createdAfter: dispatchedAt,
-        displayTitles: [expectedTitle],
-        findWorkflowRunFn: () => findDispatchedRun(),
+        findWorkflowRunFn: findDispatchedRun,
         label: expectedTitle,
         nowFn,
-        workflow: 'release.yml',
     });
     if (typeof started.databaseId !== 'number' || started.databaseId <= 0) {
         throw new Error(`Dispatched ${expectedTitle} (${started.url}), but its workflow run ID was missing.`);
