@@ -234,7 +234,8 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
         "{short:?} {widest:?}"
     );
     cx.simulate_mouse_up(at(0.), MouseButton::Left, Modifiers::none());
-    for _ in 0..40 {
+    // The card stays for its second after the drag, then gives its room back.
+    for _ in 0..90 {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(16));
         cx.update(|window, cx| {
