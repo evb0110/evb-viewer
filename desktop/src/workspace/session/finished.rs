@@ -6,7 +6,7 @@ use crate::shell::settings::Settings;
 use futures::future::Either::{Left as Live, Right as Open};
 use std::io;
 use waiting::Selected;
-const FAILURE: &str = "scanCleanup.openResultFailed";
+const FAILURE: &str = "externalDocuments.resultUnsavedTitle";
 type Choice = (PathBuf, Value, bool);
 
 #[derive(Default)]
@@ -39,6 +39,7 @@ pub(in crate::workspace) fn items(cx: &App) -> Vec<ui::ToastItem> {
     for (dir, entry) in &state.entries {
         let key = match entry {
             _ if state.busy.as_ref() == Some(dir) => "assistant.checking",
+            Ok(r) if r["kind"] == "combine" => FAILURE,
             Ok(_) => "scanCleanup.completedTitle",
             _ => FAILURE,
         };
@@ -98,7 +99,7 @@ pub(in crate::workspace) fn items(cx: &App) -> Vec<ui::ToastItem> {
     items
 }
 
-pub(in crate::workspace) fn refresh(cx: &mut App) {
+pub(crate) fn refresh(cx: &mut App) {
     run(vec![], cx)
 }
 
@@ -118,11 +119,11 @@ fn open(store: &Store, r: &Value, selected: Selected) -> io::Result<Recovered> {
     let n = crate::engine::read_page_sizes(file)
         .map_err(|e| io::Error::other(e.to_string()))?
         .page_count;
-    if r["kind"] != "scan-convert"
+    if !matches!(r["kind"].as_str(), Some("scan-convert" | "combine"))
         || n == 0
         || r.get("summary").is_some_and(|s| s["outputPages"] != n)
     {
-        return Err(io::Error::other("invalid scan result"));
+        return Err(io::Error::other("invalid PDF result"));
     }
     let source = PathBuf::from(r["name"].as_str().unwrap_or_default());
     let edits = PilotEdit::generated_as(store, source.clone(), file, Some(id))

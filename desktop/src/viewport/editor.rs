@@ -3038,12 +3038,19 @@ impl Viewer {
                             && matches!(saved, Saved::Done)
                             && !partial
                             && !later;
+                        let adopted = saved != Saved::Unadopted;
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
-                            Saved::LostRights => viewer.editor.feedback_notice(
+                            Saved::LostRights { unacknowledged } => viewer.editor.feedback_notice(
                                 NoticeText::Key("errors.save.savedLostRights"),
-                                None,
+                                unacknowledged.then(|| {
+                                    cx.global::<Settings>()
+                                        .active
+                                        .strings
+                                        .text("errors.save.savedUnacknowledged")
+                                        .to_owned()
+                                }),
                                 true,
                             ),
                             Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
@@ -3076,7 +3083,7 @@ impl Viewer {
                                 crate::workspace::session::add_lasting_notice(notice, cx)
                             });
                         }
-                        viewer.settle_close(true, cx);
+                        viewer.settle_close(adopted, cx);
                     }
                     Err(error) => {
                         if repick {
