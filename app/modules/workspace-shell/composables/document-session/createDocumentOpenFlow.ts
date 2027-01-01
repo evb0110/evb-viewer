@@ -10,7 +10,6 @@ import { consumeRegisteredPdfRasterDisplayProfile } from '@app/types/pdfRasterDi
 import type { TPdfSource } from '@app/types/pdfUi';
 import { createRequestId } from '@contracts/shared';
 import { parseEpochMs } from '@contracts/timestamps';
-import { isRecord } from '@contracts/runtimeGuards';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import type { IPdfLoadedState } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
@@ -21,7 +20,6 @@ import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 import { readDocumentBytes } from '@app/utils/documentBytes';
-import { getErrorMessage } from '@app/utils/error';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { resolveOpenPathSecondaryPerformancePolicy } from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
 import {
@@ -308,27 +306,14 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         options: IPdfRasterDisplayProfileOpenOptions = {},
     ) {
         if (result.keptOriginalPath) {
-            // A save kept a file beside the PDF; every open says so until the person dismisses it, as one notice per PDF.
-            const originalPath = result.originalPath;
+            // A save kept a file beside the PDF; show one notice per PDF.
             presentNoticeToast({
-                id: `kept-original:${originalPath}`,
+                id: `kept-original:${result.originalPath}`,
                 tone: 'warning',
                 title: deps.t('errors.file.recoveryKeptOriginalTitle'),
                 description: deps.t('errors.file.recoveryKeptOriginal', { path: result.keptOriginalPath }),
                 duration: Number.POSITIVE_INFINITY,
                 progress: false,
-                onDismiss: () =>
-                    void getDocumentOpenCapability()
-                        .forgetKeptOriginal?.(originalPath)
-                        .catch((error: unknown) => {
-                            if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
-                                return;
-                            }
-                            BrowserLogger.warn(RECENT_OPEN_LOG_SECTION, 'Could not dismiss a kept-original notice', {
-                                originalPath,
-                                error: getErrorMessage(error),
-                            });
-                        }),
             });
         }
         if (result.recoveryDirtyBaseline === true) {

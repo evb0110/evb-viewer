@@ -24,13 +24,11 @@ const mocks = vi.hoisted(() => ({
         statFile: vi.fn(),
         writeFile: vi.fn(),
         getDocumentRevision: vi.fn(),
-        getPdfOpeningGeometry: vi.fn(),
     },
     documentOpen: {
         onOpenDocumentDirectBatchProgress: vi.fn(() => vi.fn()),
         openDocumentDirect: vi.fn(),
         openDocumentDirectBatch: vi.fn(),
-        forgetKeptOriginal: vi.fn(async () => undefined),
     },
     documentPdf: { validatePdfPath: vi.fn() },
     documentPicker: { openDocumentDialog: vi.fn() },

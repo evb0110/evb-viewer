@@ -1,12 +1,10 @@
 import { MAX_U32 } from '@contracts/browserPageOpsWasm.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
-import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
 import { PDF_PAGE_IMAGE_REQUEST_SCHEMA } from '@contracts/pdfPageImage';
 import { PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
-import type { IRecentReadingView } from '@contracts/recentReadingView';
-import type { TEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
 
 const safeInteger = v.pipe(v.number(), v.safeInteger());
@@ -23,29 +21,6 @@ const pageNumberSchema = v.pipe(
     positiveSafeInteger,
     v.transform((value) => requirePageNumber(value)),
 );
-
-export interface IPdfOpeningGeometry {
-    pageNumber: TPageNumber;
-    pageCount: number;
-    width: number;
-    height: number;
-    rotation: 0 | 90 | 180 | 270;
-    widestPageWidth: number;
-    tallestPageHeight: number;
-    size: number;
-    modifiedAt: TEpochMs;
-    // Where the reader left these unchanged bytes, when Recent has it;
-    // the shape is that place's page.
-    readingView?: IRecentReadingView | null;
-    // Every page's exact shape, in order, when the open starts at a
-    // reader's place: the pages around it set where it sits.
-    pages?: Array<{
-        widthPoints: number;
-        heightPoints: number;
-        rotation: 0 | 90 | 180 | 270;
-        userUnit: number;
-    }> | null;
-}
 
 export const PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA = v.object({
     mode: v.literal('exact', 'native page sizes options.mode must be exact'),
