@@ -150,31 +150,6 @@ impl BookmarkChoice {
     }
 }
 
-fn annotation_kind_key(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.text",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.line",
-            Some("arrow") => "annotations.arrow",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circle",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn annotation_delete_key(entity: &Entity) -> &'static str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
     match entity.kind {
@@ -339,7 +314,9 @@ impl Viewer {
             let label = if several {
                 strings.count("contextMenu.annotationsSelected", count)
             } else {
-                strings.text(annotation_kind_key(&entity)).to_owned()
+                strings
+                    .text(crate::shell::catalog::annotation_kind_key(&entity))
+                    .to_owned()
             };
             entries.push(ui::MenuEntry::LabelWithDot {
                 label: label.to_uppercase().into(),

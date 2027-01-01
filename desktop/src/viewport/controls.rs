@@ -930,13 +930,7 @@ impl Viewer {
     pub(super) fn defaults(&mut self, cx: &App) {
         let active = &cx.global::<Settings>().active;
         self.continuous = active.continuous;
-        self.view_mode = match active.default_view_mode {
-            crate::shell::settings::ViewMode::Single => crate::layout::ViewMode::Single,
-            crate::shell::settings::ViewMode::Facing => crate::layout::ViewMode::Facing,
-            crate::shell::settings::ViewMode::FacingFirstSingle => {
-                crate::layout::ViewMode::FacingFirstSingle
-            }
-        };
+        self.view_mode = active.default_view_mode;
         self.right_to_left = None;
         self.margins.on = false;
         self.equalize_widths = active.equalize_page_widths;
