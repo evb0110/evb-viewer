@@ -96,6 +96,23 @@ fn keep_scan_pixels(
     }
 }
 
+fn scaled_edge(points: f64, dpi: u32) -> Option<u32> {
+    let raw = points * f64::from(dpi) / 72.0;
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let nearest = raw.round();
+    let scaled = if nearest >= 1.0 && (raw - nearest).abs() <= 1e-9 {
+        nearest
+    } else {
+        raw.ceil()
+    };
+    if !scaled.is_finite() || scaled <= 0.0 || scaled > f64::from(u32::MAX) {
+        return None;
+    }
+    Some((scaled as u32).max(1))
+}
+
 fn resolution_for_pages(
     detected: Option<u64>,
     pages: &[(f64, f64)],
@@ -105,15 +122,12 @@ fn resolution_for_pages(
     let requested = export_requested_dpi(detected);
     let fits = |dpi: u32| -> bool {
         pages.iter().all(|&(w_pts, h_pts)| {
-            let w = (w_pts * dpi as f64 / 72.).ceil();
-            let h = (h_pts * dpi as f64 / 72.).ceil();
-            if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
+            let (Some(w), Some(h)) = (scaled_edge(w_pts, dpi), scaled_edge(h_pts, dpi)) else {
                 return false;
-            }
-            if w > max_edge as f64 || h > max_edge as f64 {
-                return false;
-            }
-            (w as u64).saturating_mul(h as u64) <= max_pixels
+            };
+            w <= max_edge
+                && h <= max_edge
+                && u64::from(w).saturating_mul(u64::from(h)) <= max_pixels
         })
     };
     if requested <= 1200 && fits(requested) {
@@ -167,6 +181,7 @@ struct Page {
     view: PdfRect,
     unit: f64,
     rotation: i64,
+    exact_pixels: Option<(u32, u32)>,
 }
 
 impl Page {
@@ -180,14 +195,45 @@ impl Page {
         }
     }
 
+    fn exact_scan_pixels(
+        &self,
+        evidence: Option<ExportPageDpi>,
+        dpi: u32,
+        limit: Option<ExportDpiLimit>,
+        max_edge: u32,
+        max_pixels: u64,
+    ) -> Option<(u32, u32)> {
+        if limit.is_some() {
+            return None;
+        }
+        let evidence = evidence?;
+        if evidence.source_dpi != Some(u64::from(dpi)) {
+            return None;
+        }
+        let (x_px, y_px) = evidence.full_page_scan_pixels?;
+        let (width, height) = if matches!(self.rotation, 90 | 270) {
+            (y_px, x_px)
+        } else {
+            (x_px, y_px)
+        };
+        let pixels = u64::from(width).saturating_mul(u64::from(height));
+        (width <= max_edge && height <= max_edge && pixels > 0 && pixels <= max_pixels)
+            .then_some((width, height))
+    }
+
     fn size(&self, dpi: u32) -> Result<RasterSize> {
+        if let Some((width, height)) = self.exact_pixels {
+            return Ok(RasterSize {
+                width,
+                height,
+                dpi_x: dpi,
+                dpi_y: dpi,
+            });
+        }
         let (width_pts, height_pts) = self.physical_points();
         let edge = |points: f64| -> Result<u32> {
-            let scaled = (points * dpi as f64 / 72.).ceil();
-            if !scaled.is_finite() || scaled <= 0. || scaled > u32::MAX as f64 {
-                return Err(too_large("Image exceeds the export raster limit"));
-            }
-            Ok((scaled as u32).max(1))
+            scaled_edge(points, dpi)
+                .ok_or_else(|| too_large("Image exceeds the export raster limit"))
         };
         Ok(RasterSize {
             width: edge(width_pts)?,
@@ -242,13 +288,28 @@ impl Page {
         }
         let budget = ImageBudget::for_job(self.picture_bytes).with_smaller_jpx();
         let mut pdf = SinglePageSlice::open_with_image_budget(slice, budget)?;
-        let s = self.unit * dpi as f64 / 72.;
+        let (sx, sy) = if self.exact_pixels.is_some() {
+            if matches!(self.rotation, 90 | 270) {
+                (
+                    f64::from(size.height) / self.view.width(),
+                    f64::from(size.width) / self.view.height(),
+                )
+            } else {
+                (
+                    f64::from(size.width) / self.view.width(),
+                    f64::from(size.height) / self.view.height(),
+                )
+            }
+        } else {
+            let s = self.unit * f64::from(dpi) / 72.;
+            (s, s)
+        };
         let PdfRect { x1, x2, y1, y2 } = self.view;
         let transform = match self.rotation {
-            90 => [0., s, s, 0., -y1 * s, -x1 * s],
-            180 => [-s, 0., 0., s, x2 * s, -y1 * s],
-            270 => [0., -s, -s, 0., y2 * s, x2 * s],
-            _ => [s, 0., 0., -s, -x1 * s, y2 * s],
+            90 => [0., sx, sy, 0., -y1 * sy, -x1 * sx],
+            180 => [-sx, 0., 0., sy, x2 * sx, -y1 * sy],
+            270 => [0., -sx, -sy, 0., y2 * sy, x2 * sx],
+            _ => [sx, 0., 0., -sy, -x1 * sx, y2 * sy],
         };
         let tile_width = size.width.min(MAX_TILE_WIDTH);
         let tile_height = (MAX_TILE_PIXELS / tile_width).clamp(1, MAX_TILE_HEIGHT);
@@ -443,6 +504,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             view,
             unit,
             rotation,
+            exact_pixels: None,
         };
         if print {
             let page_dpi = if gdi_sheet {
@@ -548,6 +610,10 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     max_pixels,
                 )?,
             );
+            if let Some(info) = geometry.get_mut(&page) {
+                info.exact_pixels =
+                    info.exact_scan_pixels(evidence, dpi, limit, MAX_EDGE, max_pixels);
+            }
             resolutions.insert(page, dpi);
             if let Some(limit) = limit {
                 if let Some(report) = &mut clamped {
@@ -623,6 +689,7 @@ fn recorded_resolution() {
             },
             unit: 1.,
             rotation: 90,
+            exact_pixels: None,
         }
         .size(dpi)
         .unwrap();
@@ -834,6 +901,7 @@ mod print_tests {
             },
             unit: 1.,
             rotation: 0,
+            exact_pixels: None,
         };
         let drawn = 990 * 1440;
         let mut weigh = |number| {
@@ -982,6 +1050,7 @@ mod print_tests {
                 source_dpi: None,
                 picture_dpi: None,
                 bilevel_scan_dpi: scan,
+                full_page_scan_pixels: None,
                 coverage: ExportPageCoverage::ScanOrUnknown,
             })
         };
@@ -1768,6 +1837,7 @@ mod print_tests {
             },
             unit: 1.0,
             rotation: 0,
+            exact_pixels: None,
         };
         let cancelled = AtomicBool::new(false);
         let mut strips = 0usize;
@@ -1795,5 +1865,142 @@ mod print_tests {
             strips, 1,
             "600 dpi A4 spans multiple strips and must stop after the first strip once cancelled"
         );
+    }
+
+    #[test]
+    fn full_page_scan_export_keeps_exact_grid_and_bilevel_g4() {
+        let bilevel_xobject = |width: u32, height: u32, bitmap: &[u8]| -> String {
+            let mut hex = String::with_capacity(bitmap.len() * 2 + 1);
+            for &b in bitmap {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex.push('>');
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}\nendstream",
+                hex.len()
+            )
+        };
+
+        // 1. 1-bit scan scaled by Combine's matchImagePageWidths (200.0551 DPI):
+        //    rounding to 200 DPI previously dropped row 1815, shifted rows 1816..2338 up by one,
+        //    and left gray 164 pixels on row 2338 (which also prevented 1-bit G4 TIFF output).
+        let (w, h) = (64u32, 2339u32);
+        let stride = (w / 8) as usize;
+        let mut bitmap = vec![0xffu8; stride * h as usize];
+        let set_black = |buf: &mut [u8], x: u32, y: u32| {
+            buf[y as usize * stride + (x / 8) as usize] &= !(0x80u8 >> (x % 8));
+        };
+        for &(x, y) in &[
+            (1, 0),
+            (7, 1814),
+            (15, 1815),
+            (23, 1816),
+            (31, 2337),
+            (39, 2338),
+        ] {
+            set_black(&mut bitmap, x, y);
+        }
+        let scale = 595.276 / 595.44;
+        let w_pts = (f64::from(w) * 72.0 / 200.0) * scale;
+        let h_pts = (f64::from(h) * 72.0 / 200.0) * scale;
+        let dict = format!(
+            "/MediaBox [0 0 {w_pts:.4} {h_pts:.4}] /Resources << /XObject << /Im 5 0 R >> >>"
+        );
+        let content = format!("q {w_pts:.4} 0 0 {h_pts:.4} 0 0 cm /Im Do Q");
+        let pdf =
+            build_raw_pdf_with_extras("", &[(&dict, &content)], &[bilevel_xobject(w, h, &bitmap)]);
+
+        // PNG preserves every row, including row 1815 and the bottom row 2338, with pure 0/255 pixels.
+        let png = png_pages(&pdf, &[1], false).pop().unwrap();
+        let decoded = decode_png(
+            &png,
+            DecodeLimits {
+                max_pixels: 1_000_000,
+                max_dimension: 4_000,
+                max_compressed_bytes: 1_000_000,
+            },
+        )
+        .unwrap()
+        .rgb;
+        assert_eq!((decoded.width() as u32, decoded.height() as u32), (w, h));
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize * 3;
+                let expected = if (bitmap[y as usize * stride + (x / 8) as usize]
+                    & (0x80u8 >> (x % 8)))
+                    == 0
+                {
+                    0
+                } else {
+                    255
+                };
+                assert_eq!(
+                    &decoded.data()[i..i + 3],
+                    &[expected, expected, expected],
+                    "png mismatch at ({x}, {y})"
+                );
+            }
+        }
+
+        // TIFF preserves exact pixels AND encodes as 1-bit CCITT Group 4 (compression=4, bpc=1).
+        let (event, output) = run_selection("exact-bilevel-tiff", &pdf, "tiff", Some(&[1]), false);
+        assert_eq!(event["type"], "result", "{event}");
+        let tiff = output.unwrap();
+        let word = |at: usize| u16::from_be_bytes(tiff[at..at + 2].try_into().unwrap());
+        let long = |at: usize| u32::from_be_bytes(tiff[at..at + 4].try_into().unwrap());
+        let dir = long(4) as usize;
+        let count = word(dir) as usize;
+        let mut tags = std::collections::HashMap::new();
+        for i in 0..count {
+            let at = dir + 2 + 12 * i;
+            tags.insert(word(at), at);
+        }
+        assert_eq!(long(tags[&256] + 8), w);
+        assert_eq!(long(tags[&257] + 8), h);
+        assert_eq!(word(tags[&258] + 8), 1); // BitsPerSample = 1
+        assert_eq!(word(tags[&259] + 8), 4); // Compression = CCITT Group 4
+        assert_eq!(word(tags[&262] + 8), 0); // Photometric = WhiteIsZero
+
+        // 2. Native unscaled 1654x16 at 200 DPI (595.44 * 200 / 72 = 1654.0000000000002)
+        //    must stay 1654 px wide rather than rounding up to 1655.
+        let wide_bitmap = vec![0xffu8; (1654usize.div_ceil(8)) * 16];
+        let wide_pdf = build_raw_pdf_with_extras(
+            "",
+            &[(
+                "/MediaBox [0 0 595.44 5.76] /Resources << /XObject << /Im 5 0 R >> >>",
+                "q 595.44 0 0 5.76 0 0 cm /Im Do Q",
+            )],
+            &[bilevel_xobject(1654, 16, &wide_bitmap)],
+        );
+        assert_eq!(png_size(&png_pages(&wide_pdf, &[1], false)[0]), (1654, 16));
+
+        // 3. /Rotate 90 full-page scan keeps swapped exact dimensions without dropping row 1815.
+        let mut rot_bitmap = vec![0xffu8; (2339usize.div_ceil(8)) * 64];
+        let rot_stride = 2339usize.div_ceil(8);
+        // PDF X = 1815 maps to output Y = 1815 under /Rotate 90.
+        rot_bitmap[10 * rot_stride + 1815 / 8] &= !(0x80u8 >> (1815 % 8));
+        let rot_dict = format!(
+            "/MediaBox [0 0 {h_pts:.4} {w_pts:.4}] /Rotate 90 /Resources << /XObject << /Im 5 0 R >> >>"
+        );
+        let rot_content = format!("q {h_pts:.4} 0 0 {w_pts:.4} 0 0 cm /Im Do Q");
+        let rot_pdf = build_raw_pdf_with_extras(
+            "",
+            &[(&rot_dict, &rot_content)],
+            &[bilevel_xobject(2339, 64, &rot_bitmap)],
+        );
+        assert_eq!(png_size(&png_pages(&rot_pdf, &[1], false)[0]), (64, 2339));
+
+        // 4. Anisotropic 200x100 DPI fax scan still resamples to square pixels (128x128).
+        let fax_bitmap = vec![0xffu8; 16 * 64];
+        let fax_pdf = build_raw_pdf_with_extras(
+            "",
+            &[(
+                "/MediaBox [0 0 46.08 46.08] /Resources << /XObject << /Im 5 0 R >> >>",
+                "q 46.08 0 0 46.08 0 0 cm /Im Do Q",
+            )],
+            &[bilevel_xobject(128, 64, &fax_bitmap)],
+        );
+        assert_eq!(png_size(&png_pages(&fax_pdf, &[1], false)[0]), (128, 128));
     }
 }
