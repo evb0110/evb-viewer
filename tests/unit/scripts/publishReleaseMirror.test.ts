@@ -27,7 +27,6 @@ import {
 } from '@scripts/release/publish-release-mirror.mjs';
 import { androidAssetNames } from '@scripts/release/androidReleaseArtifacts.mjs';
 import { verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
-import { RELEASE_SHARED_ARCHIVE } from '@scripts/wasm-transfer.mjs';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
 const environment = {
@@ -1343,7 +1342,8 @@ describe('release mirror publisher', () => {
         expect(JSON.parse(unresolvedFixture.stored.get('evb-viewer/channels/stable.json')!.toString()).release.tag).toBe('v2.0.0');
     });
 
-    it('excludes the internal Store shared-build tarball from the public mirror', async () => {
+    it('keeps the shared build of Stables up to 0.2.7 off the public mirror', async () => {
+        const RELEASE_SHARED_ARCHIVE = 'release-shared-build.tar';
         expect(MIRROR_EXCLUDED_ASSETS.has(RELEASE_SHARED_ARCHIVE)).toBe(true);
         const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-exclude-tar-');
         await writeFile(join(artifactDirectory, 'asset.zip'), 'payload');
