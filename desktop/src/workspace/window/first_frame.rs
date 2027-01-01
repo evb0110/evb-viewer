@@ -899,12 +899,19 @@ fn a_narrow_split_under_a_drawn_frame_keeps_its_strip_controls_apart(cx: &mut Te
     rig.finish();
 }
 
-/// Two documents open together. The one behind draws its first view after the one in front has
-/// shown its own, so the first switch to it shows the page at once.
-#[gpui::test]
-fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
-    let root = crate::store::testing::scratch("opened-behind");
-    let (wake, _requests) = std::sync::mpsc::sync_channel(1);
+type Tab = (String, Entity<Viewer>);
+
+/// Two documents opened together, whose readers never answer: the one in front and the one behind.
+fn two_waiting_documents(
+    root: &std::path::Path,
+    cx: &mut TestAppContext,
+) -> (
+    WorkspaceHandle,
+    VisualTestContext,
+    [Tab; 2],
+    std::sync::mpsc::Receiver<()>,
+) {
+    let (wake, requests) = std::sync::mpsc::sync_channel(1);
     cx.update(|cx| {
         let options = session::tests::test_session(cx);
         let seeds = ["behind.pdf", "front.pdf"].map(|name| {
@@ -926,22 +933,31 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
         let workspace = handle.read(cx).unwrap();
         let front = workspace.model.active_tab().unwrap().clone();
         let behind = (workspace.tabs.keys().find(|id| **id != front)).unwrap();
-        (
-            workspace.tabs[&front].clone(),
-            (behind.clone(), workspace.tabs[behind].clone()),
-        )
+        let tab = |id: &String| (id.clone(), workspace.tabs[id].clone());
+        (tab(&front), tab(behind))
     });
-    let deliver = |viewer: &Entity<Viewer>, view: &mut VisualTestContext| {
-        viewer.update(view, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
-        view.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        view.run_until_parked();
-    };
     view.update(|window, cx| window.draw(cx).clear(cx));
-    deliver(&front, &mut view);
-    view.read(|cx| assert!(front.read(cx).painted_a_page_for_test()));
+    (handle, view, [front, behind], requests)
+}
+
+/// Answers what `viewer` asked for, and draws the window.
+fn deliver(viewer: &Entity<Viewer>, view: &mut VisualTestContext) {
+    viewer.update(view, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+}
+
+/// The one behind draws its first view after the one in front has shown its own, so the first
+/// switch to it shows the page at once.
+#[gpui::test]
+fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("opened-behind");
+    let (handle, mut view, [front, behind], _requests) = two_waiting_documents(&root, cx);
+    deliver(&front.1, &mut view);
+    view.read(|cx| assert!(front.1.read(cx).painted_a_page_for_test()));
     deliver(&behind.1, &mut view);
     view.read(|cx| assert!(behind.1.read(cx).first_view_ready_for_test()));
 
@@ -957,6 +973,65 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
         );
     });
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A chosen tab whose page is not drawn yet leaves what is on screen, a document or the Settings,
+/// until it is. Closed meanwhile, it is forgotten.
+fn a_chosen_tab_waits(from_settings: bool, closes: bool, cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("chosen-waits");
+    let (handle, mut view, [front, behind], _requests) = two_waiting_documents(&root, cx);
+    deliver(&front.1, &mut view);
+    if from_settings {
+        view.update(|_, cx| {
+            session::run_in_window(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Settings),
+                cx,
+            );
+        });
+        view.run_until_parked();
+    }
+    let active = |view: &VisualTestContext| {
+        view.read(|cx| handle.read(cx).unwrap().model.active_tab().cloned())
+    };
+    let shown = active(&view);
+    assert_ne!(shown.as_ref(), Some(&behind.0));
+    handle
+        .update(&mut view, |w, window, cx| w.activate(&behind.0, window, cx))
+        .unwrap();
+    for _ in 0..2 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+        assert_eq!(active(&view), shown, "the page is not drawn yet");
+    }
+    if closes {
+        handle
+            .update(&mut view, |w, window, cx| {
+                w.remove_tab(&behind.0, window, cx)
+            })
+            .unwrap();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(active(&view), shown);
+    } else {
+        deliver(&behind.1, &mut view);
+        assert_eq!(active(&view), Some(behind.0.clone()));
+        view.read(|cx| assert!(behind.1.read(cx).painted_a_page_for_test()));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_chosen_tab_waits_behind_a_document_until_its_page_is_drawn(cx: &mut TestAppContext) {
+    a_chosen_tab_waits(false, false, cx);
+}
+
+#[gpui::test]
+fn a_chosen_tab_waits_behind_the_settings_until_its_page_is_drawn(cx: &mut TestAppContext) {
+    a_chosen_tab_waits(true, false, cx);
+}
+
+#[gpui::test]
+fn a_chosen_tab_closed_while_it_waits_is_forgotten(cx: &mut TestAppContext) {
+    a_chosen_tab_waits(false, true, cx);
 }
 
 /// The Start page with populated recent files (including an unavailable entry that
