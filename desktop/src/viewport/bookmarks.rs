@@ -21,7 +21,7 @@ use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::drag::{self, Moved, scroll_by};
-use crate::ui::{Button, Press};
+use crate::ui::{Button, Pick, Press, Selection};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -297,62 +297,22 @@ struct Carried {
     auto_expand_task: Option<Task<()>>,
 }
 
-/// The outline rows chosen for editing, and the row the keyboard is on.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Selection {
-    cursor: Option<Path>,
-    /// Where a Shift range starts.
-    anchor: Option<Path>,
-    chosen: BTreeSet<Path>,
+/// Puts the keyboard on `path`. Several chosen rows stay chosen; a single one gives way.
+fn go_on_at(selection: &mut Selection<Path>, path: Option<Path>) {
+    if selection.len() > 1 {
+        selection.cursor = path;
+    } else {
+        *selection = Selection::single(path);
+    }
 }
 
-impl Selection {
-    fn single(path: Option<Path>) -> Self {
-        Self {
-            chosen: path.iter().cloned().collect(),
-            anchor: path.clone(),
-            cursor: path,
-        }
-    }
-
-    /// Puts the keyboard on `path`. Several chosen rows stay chosen; a single one gives way.
-    fn move_to(&mut self, path: Option<Path>) {
-        if self.chosen.len() > 1 {
-            self.cursor = path;
-        } else {
-            *self = Self::single(path);
-        }
-    }
-
-    /// Adds or removes one row (Ctrl or Cmd click).
-    fn toggle(&mut self, path: Path) {
-        if !self.chosen.remove(&path) {
-            self.chosen.insert(path.clone());
-        }
-        self.anchor = Some(path.clone());
-        self.cursor = Some(path);
-    }
-
-    /// Chooses the shown rows from the anchor to `path`; without a shown anchor, `path` alone.
-    fn extend(&mut self, path: Path, shown: &[Row]) {
-        let index = |wanted: &Path| shown.iter().position(|row| &row.path == wanted);
-        match (self.anchor.as_ref().and_then(index), index(&path)) {
-            (Some(from), Some(to)) => {
-                self.chosen = shown[from.min(to)..=from.max(to)]
-                    .iter()
-                    .map(|row| row.path.clone())
-                    .collect();
-                self.cursor = Some(path);
-            }
-            _ => *self = Self::single(Some(path)),
-        }
-    }
-
-    /// Carries every path through `to`, dropping those with no place left.
-    fn retarget(&mut self, mut to: impl FnMut(&Path) -> Option<Path>) {
-        self.cursor = self.cursor.as_ref().and_then(&mut to);
-        self.anchor = self.anchor.as_ref().and_then(&mut to);
-        self.chosen = self.chosen.iter().filter_map(to).collect();
+/// The shown rows between two paths, if both are shown.
+fn between(shown: &[Row]) -> impl Fn(&Path, &Path) -> Option<Vec<Path>> + '_ {
+    |from, to| {
+        let index = |wanted| shown.iter().position(|row| &row.path == wanted);
+        let (from, to) = (index(from)?, index(to)?);
+        let rows = &shown[from.min(to)..=from.max(to)];
+        Some(rows.iter().map(|row| row.path.clone()).collect())
     }
 }
 
@@ -393,7 +353,7 @@ struct HeldBranches {
 
 /// The panel's own state, kept with the tab's sidebar.
 pub(super) struct Outline {
-    selection: Selection,
+    selection: Selection<Path>,
     /// The entries shown closed, derived from `display`, `expanded` and the current page.
     collapsed: BTreeSet<Path>,
     pub rename: Option<RenameState>,
@@ -907,7 +867,7 @@ fn same_shape(a: &[Value], b: &[Value]) -> bool {
 
 /// Keeps `selection` on the same bookmarks across an edit made elsewhere (Undo, Redo, a linked
 /// view or the assistant). A renamed entry keeps its place when the tree keeps its shape.
-fn follow_selection(selection: &mut Selection, old: &[Value], new: &[Value]) {
+fn follow_selection(selection: &mut Selection<Path>, old: &[Value], new: &[Value]) {
     if same_but_style(old, new) {
         return;
     }
@@ -1889,7 +1849,7 @@ impl Viewer {
                             outline.marked = outline.marked.take().and_then(|(page, path)| {
                                 Some((page, remap_path(&path, &outcome.ops)?))
                             });
-                            outline.selection.move_to(outcome.selected.clone());
+                            go_on_at(&mut outline.selection, outcome.selected.clone());
                         }
                     }
                     // Opened branches follow the edit (SB-B4), and its result stays in view.
@@ -1939,7 +1899,7 @@ impl Viewer {
         self.tab
             .sidebar
             .as_ref()
-            .map(|sidebar| sidebar.outline.selection.chosen.clone())
+            .map(|sidebar| BTreeSet::clone(&sidebar.outline.selection))
             .unwrap_or_default()
     }
 
@@ -2379,7 +2339,7 @@ impl Viewer {
         match choice {
             Edit => {
                 if let Some(outline) = self.outline() {
-                    outline.selection.move_to(Some(path));
+                    go_on_at(&mut outline.selection, Some(path));
                 }
                 self.start_rename(window, cx);
             }
@@ -2800,17 +2760,19 @@ impl Viewer {
         {
             return;
         }
-        let toggle = modifiers.platform || modifiers.control;
+        let pick = Pick::of(modifiers);
         // On editable PDFs, a modified click chooses rows without turning the page.
-        if self.editable() && (modifiers.shift || toggle) {
+        if self.editable() && pick != Pick::Plain {
             let page = self.page;
-            if let Some((shown, _, false)) = self.sync_outline()
+            if let Some((shown, active, false)) = self.sync_outline()
                 && let Some(outline) = self.outline()
             {
-                if modifiers.shift {
-                    outline.selection.extend(clicked.path.clone(), &shown);
+                let path = clicked.path.clone();
+                if let Pick::Range { add } = pick {
+                    let here = outline.current_row(&active).unwrap_or_else(|| path.clone());
+                    outline.selection.extend(here, path, add, between(&shown));
                 } else {
-                    outline.selection.toggle(clicked.path.clone());
+                    outline.selection.toggle(path);
                 }
                 outline.marked = Some((page, clicked.path.clone()));
                 cx.notify();
@@ -2958,10 +2920,10 @@ impl Viewer {
                     && let Some(source) = outline.drag.row().cloned()
                 {
                     // Dragging a chosen row takes every chosen one; another row is chosen alone.
-                    if !outline.selection.chosen.contains(&source) {
+                    if !outline.selection.contains(&source) {
                         outline.selection = Selection::single(Some(source));
                     }
-                    outline.carried.moving = roots(&outline.selection.chosen);
+                    outline.carried.moving = roots(&outline.selection);
                 }
             }
         }
@@ -3439,7 +3401,9 @@ impl Viewer {
                     }
                 });
                 if let (Some(row), Some(outline)) = (shown.get(next), self.outline()) {
-                    outline.selection.extend(row.path.clone(), &shown);
+                    let here = shown[current.unwrap_or(next)].path.clone();
+                    let to = row.path.clone();
+                    outline.selection.extend(here, to, false, between(&shown));
                     outline.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 }
                 self.rested = false;
@@ -3542,7 +3506,7 @@ impl Viewer {
             && let Some(path) = outline.current_row(paths)
         {
             // A single choice goes with the reader, so buttons and keys act on the marked row.
-            if outline.selection.chosen.len() == 1 {
+            if outline.selection.len() == 1 {
                 outline.selection = Selection::single(Some(path.clone()));
             }
             // Visible paths are in tree order. A closed branch stands for its children.
@@ -3568,7 +3532,7 @@ impl Viewer {
         let focus = sidebar.focuses.outline.clone();
         let scroll = sidebar.outline.scroll.clone();
         let cursor = sidebar.outline.selection.cursor.clone();
-        let chosen = sidebar.outline.selection.chosen.clone();
+        let chosen = BTreeSet::clone(&sidebar.outline.selection);
         let rename = sidebar.outline.rename.clone();
         let collapsed = sidebar.outline.collapsed.clone();
         let display = sidebar.outline.display;
@@ -3993,6 +3957,7 @@ impl Viewer {
                                 identity: None,
                                 preview: pending_new,
                             };
+                            let indent = px((15. + (16. * row.depth as f32).min(80.)) * scale);
                             if choosing_target {
                                 let button = div()
                                     .id(("bookmark-parent", index))
@@ -4002,7 +3967,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .h(row_height)
-                                    .pl(px((15. + 16. * row.depth as f32) * scale))
+                                    .pl(indent)
                                     .child(label);
                                 if choosing_parent && !edit::can_add_child(&row.path) {
                                     return Some(button.opacity(0.45).into_any_element());
@@ -4121,6 +4086,11 @@ impl Viewer {
                             } else {
                                 div().w(px(25.6 * scale)).flex_none().into_any_element()
                             };
+                            let mark = crate::ui::RowMark {
+                                here: is_current,
+                                chosen: multi_selected,
+                                keys: ringed,
+                            };
                             let mut entry = div()
                                 .id(("bookmark", index))
                                 .debug_selector(move || format!("bookmark-row-{index}"))
@@ -4130,7 +4100,6 @@ impl Viewer {
                                 .aria_selected(on)
                                 .when(row.children, |d| d.aria_expanded(!is_collapsed))
                                 .when(at_cursor, |d| d.aria_active_descendant())
-                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
@@ -4141,21 +4110,16 @@ impl Viewer {
                                 // Stable's 1 px border, 2 px at the start, then 4 px.
                                 .pl(px(5. * scale))
                                 .pr(px(4. * scale))
-                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(gpui::transparent_black())
                                 .text_size(row_font)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                .control_states(theme.bar, is_current || multi_selected)
-                                .when(multi_selected, |d| d.border_color(theme.strong_border))
+                                .map(|d| mark.show(d, &theme))
                                 .when(is_dragging, |d| d.opacity(drag::CARRIED))
                                 .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
                                     d.bg(theme.bar.on).border_color(theme.primary)
                                 })
-                                .when(ringed, |d| d.border_color(theme.primary))
                                 .when(row_drop == Some(DropPosition::Before), |d| {
                                     d.child(
                                         drag::line(&theme)
@@ -4400,13 +4364,12 @@ impl Viewer {
                                     );
                                 entry = entry.child(actions_btn);
                             }
-                            let indent = (16. * row.depth as f32).min(80.);
                             Some(
                                 div()
                                     .w_full()
                                     .h(row_height)
                                     .flex()
-                                    .pl(px((15. + indent) * scale))
+                                    .pl(indent)
                                     .pr(px(15. * scale))
                                     .child(entry)
                                     .when_some(
@@ -4704,16 +4667,14 @@ mod tests {
         let entry = |page: usize| json!({"title": "Same", "pageIndex": page, "items": []});
         let old: Vec<Value> = (0..40).map(entry).collect();
         let new: Vec<Value> = (0..40).rev().map(entry).collect();
-        let mut selection = Selection {
-            chosen: (0..30).map(|index| vec![index]).collect(),
-            ..Selection::single(Some(vec![0]))
-        };
+        let mut selection = Selection::single(Some(vec![0]));
+        selection.set((0..30).map(|index| vec![index]));
         TREE_WALKS.set(0);
         follow_selection(&mut selection, &old, &new);
         assert_eq!(TREE_WALKS.get(), 4, "two for the shapes, two for the rows");
         assert_eq!(selection.cursor, Some(vec![39]));
         let moved: BTreeSet<Path> = (10..40).map(|index| vec![index]).collect();
-        assert_eq!(selection.chosen, moved);
+        assert_eq!(*selection, moved);
     }
 
     #[test]
