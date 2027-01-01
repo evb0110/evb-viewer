@@ -961,9 +961,19 @@ fn pdf_reads_explain_unavailable_targets() {
     let mut target = tab("tab-a", "a.djvu", "r1");
     target.kind = Kind::Djvu;
     for id in [
-        "page_labels.read",
+        "document.inspect_text",
+        "document.read_pages",
         "document.search",
+    ] {
+        let advertised = availability(template(id).unwrap(), Some(&target));
+        assert_eq!(advertised["available"], true, "{id}: {advertised}");
+    }
+    for id in [
+        "page_labels.read",
         "annotation.create_text_markup",
+        "bookmarks.add",
+        "ocr.start",
+        "page_ops.crop",
     ] {
         let advertised = availability(template(id).unwrap(), Some(&target));
         assert_eq!(
@@ -972,6 +982,107 @@ fn pdf_reads_explain_unavailable_targets() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn djvu_tabs_support_text_reads_search_and_page_resources_without_pdf_mutations() {
+    let mut djvu = tab("tab-d", "book.djvu", "r1");
+    djvu.kind = Kind::Djvu;
+    djvu.total_pages = Some(2);
+    let fake = Fake::new(vec![djvu]);
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(1, "Alpha DjVu text".into());
+    fake.page_texts.lock().unwrap().insert(2, String::new());
+    let client = TestClient::new();
+    let cx = client.context(&fake, Caller::External);
+
+    let read = tool(
+        &cx,
+        "evb_read_document_pages",
+        json!({"tabId": "tab-d", "pages": [1, 2]}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(read["pages"][0]["text"], "Alpha DjVu text");
+    assert_eq!(read["pages"][1]["hasText"], false);
+
+    let found = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-d", "query": "Alpha"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(found["returnedResults"], 1);
+    assert_eq!(found["results"][0]["pageNumber"], 1);
+    assert_eq!(found["originalPath"], "/books/book.djvu");
+    assert!(found.get("resolvedPdfPath").is_none());
+
+    let inspected =
+        tool(&cx, "evb_inspect_document_text", json!({"tabId": "tab-d"}))["structuredContent"]
+            .clone();
+    assert_eq!(inspected["textStatus"]["status"], "partial");
+    assert_eq!(inspected["textStatus"]["textPageCount"], 1);
+    assert!(inspected["textStatus"].get("recommendation").is_none());
+    assert_eq!(inspected["recommendations"], json!([]));
+    assert!(inspected.get("resolvedPdfPath").is_none());
+
+    let resources = call(&cx, "resources/list", json!({}))["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        resources
+            .iter()
+            .any(|item| item["uri"] == "evb://document/tab-d/page/1"),
+        "expected DjVu page resource in {resources:?}"
+    );
+    let page_res = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-d/page/1"}),
+    );
+    assert_eq!(page_res["result"]["contents"][0]["text"], "Alpha DjVu text");
+    let status_res = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-d/text-status"}),
+    );
+    assert!(status_res["result"]["contents"][0]["text"].is_string());
+
+    for call_err in [
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id": "annotation.create_text_markup", "tabId": "tab-d", "input": {"text": "Alpha", "page": 1}}),
+        ),
+        tool(
+            &cx,
+            "evb_read_action",
+            json!({"id": "page_labels.read", "tabId": "tab-d"}),
+        ),
+    ] {
+        assert_eq!(call_err["isError"], true);
+        assert!(
+            call_err["structuredContent"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("djvu document; convert/open it as PDF first."),
+            "{call_err}"
+        );
+    }
+    let labels_res = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-d/page-labels"}),
+    );
+    assert!(
+        labels_res["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("djvu document; convert/open it as PDF first."),
+        "{labels_res}"
+    );
 }
 
 #[test]

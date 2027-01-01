@@ -70,9 +70,9 @@ impl TabView {
             Kind::Empty => json!({"status": "empty", "reasons": [], "recommendations": []}),
             Kind::Pdf => json!({"status": "unknown", "reasons": [], "recommendations": []}),
             Kind::Djvu => json!({"status": "needs-preparation",
-                "reasons": ["DjVu documents have no searchable PDF text in EVB Viewer."],
+                "reasons": ["DjVu text can be read and searched directly, but editing, annotations, bookmarks, page labels, and OCR require PDF conversion."],
                 "recommendations": [{"id": "convert-to-pdf", "title": "Convert to PDF",
-                    "reason": "Convert the DjVu document to PDF before deep text analysis."}]}),
+                    "reason": "Convert the DjVu document to PDF before editing, annotating, or running OCR."}]}),
         };
         let path = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let identity = self

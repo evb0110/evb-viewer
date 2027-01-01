@@ -60,7 +60,6 @@ pub(crate) const VISUAL: &[&str] = &[
     "annotation.focus",
     "annotation.create_note",
     "annotation.select_tool",
-    "annotation.create_text_markup",
     "page_ops.insert_pages",
     "file.save_as",
     "file.print_current_page",
@@ -688,7 +687,7 @@ impl Context<'_> {
     /// `inspectAgentDocumentText`: the searchable text of every page, at the tab's revision.
     fn inspect_text(&self, params: &Value) -> Result<Value, String> {
         let (_, tab) = self.target(params)?;
-        require_pdf(&tab)?;
+        require_readable_document(&tab)?;
         let total = tab.total_pages.unwrap_or(0);
         let mut coverage = Coverage::default();
         let mut unavailable = Vec::new();
@@ -699,7 +698,8 @@ impl Context<'_> {
             self.check_live()?;
         }
         let mut status = text_status(&coverage, None, &unavailable);
-        let check = (total > 0).then(|| self.workspace.needs_ocr(&tab, self.cancel));
+        let check = (total > 0 && tab.kind == Kind::Pdf)
+            .then(|| self.workspace.needs_ocr(&tab, self.cancel));
         let recommendations = match check {
             Some(Ok(true)) => vec![
                 json!({"id": "ocr_all_pages", "title": "OCR pages without usable text",
@@ -736,7 +736,7 @@ impl Context<'_> {
 
     fn read_pages(&self, params: &Value) -> Result<Value, String> {
         let (_, tab) = self.target(params)?;
-        require_pdf(&tab)?;
+        require_readable_document(&tab)?;
         let plan = pages::plan_read(
             params.as_object().unwrap_or(&Map::new()),
             tab.current_page.or(tab.total_pages.map(|_| 1)),
@@ -807,7 +807,7 @@ impl Context<'_> {
 
     fn search(&self, params: &Value) -> Result<Value, String> {
         let (_, tab) = self.target(params)?;
-        require_pdf(&tab)?;
+        require_readable_document(&tab)?;
         let query = params
             .get("query")
             .and_then(Value::as_str)
@@ -909,7 +909,7 @@ fn add_read_paths(tab: &TabView, response: &mut Value) {
     let path = json!(tab.path.as_ref().map(|p| p.to_string_lossy()));
     response["originalPath"] = path.clone();
     response["requestedPath"] = path.clone();
-    if !tab.picture_source {
+    if tab.kind == Kind::Pdf && !tab.picture_source {
         response["resolvedPdfPath"] = path;
     }
 }
@@ -979,6 +979,20 @@ fn query_error(key: &str) -> &str {
     }
 }
 
+fn require_readable_document(tab: &TabView) -> Result<(), String> {
+    match tab.kind {
+        Kind::Pdf | Kind::Djvu if tab.path.is_some() => Ok(()),
+        Kind::Pdf | Kind::Djvu => Err(format!(
+            "Tab {} does not expose a readable document path yet.",
+            tab.tab_id
+        )),
+        Kind::Empty => Err(format!(
+            "Tab {} is an empty document; open a PDF or DjVu document first.",
+            tab.tab_id
+        )),
+    }
+}
+
 fn require_pdf(tab: &TabView) -> Result<(), String> {
     match tab.kind {
         Kind::Pdf if tab.path.is_some() => Ok(()),
@@ -1010,13 +1024,21 @@ fn availability(template: &Value, tab: Option<&TabView>) -> Value {
     let Some(tab) = tab else {
         return json!({"available": false, "reason": "No target tab is available."});
     };
+    let djvu_readable = matches!(
+        id,
+        "document.inspect_text" | "document.read_pages" | "document.search"
+    );
     let reason = if !tab.has_document() {
         Some(format!(
             "Tab {} does not have an open document.",
             tab.tab_id
         ))
     } else if kind.contains("pdf")
-        && let Err(reason) = require_pdf(tab)
+        && let Err(reason) = if djvu_readable {
+            require_readable_document(tab)
+        } else {
+            require_pdf(tab)
+        }
     {
         Some(reason)
     } else if kind.starts_with("renderer") && tab.opening {
@@ -1288,7 +1310,7 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                         .filter(|&p| p >= 1)
                         .ok_or_else(|| format!("Invalid EVB document page resource URI: {uri}"))?;
                     let (_, tab) = cx.target(&target)?;
-                    require_pdf(&tab)?;
+                    require_readable_document(&tab)?;
                     if let Some(total) = tab.total_pages
                         && page > total
                     {
@@ -1375,7 +1397,7 @@ fn list_resources(cx: &Context) -> Result<Value, String> {
     for tab in view
         .tabs
         .iter()
-        .filter(|t| t.kind == Kind::Pdf && t.has_document())
+        .filter(|t| matches!(t.kind, Kind::Pdf | Kind::Djvu) && t.has_document())
     {
         let safe: String = tab
             .tab_id

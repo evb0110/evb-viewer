@@ -704,3 +704,172 @@ fn stop_save_preset_refuses_a_model_save_before_publication(cx: &mut TestAppCont
         assert_eq!(case.dialog(), None);
     }
 }
+
+#[gpui::test]
+fn hidden_scoped_text_markup_edits_bound_tab_without_changing_focus_while_visual_actions_stay_guarded(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("assistant-hidden-markup");
+    let path_a = root.join("a.pdf");
+    let path_b = root.join("b.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
+    let (shared_a, shared_b) = cx.update(|cx| {
+        let options = test_session(cx);
+        let make_seed = |path: &PathBuf, cx: &mut App| {
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
+            let revision = crate::engine::file_revision(path).unwrap();
+            let mut edits = PilotEdit::new(path.clone(), None);
+            edits.set_fake_publish_for_test();
+            edits.import(vec![], &revision).unwrap();
+            let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+            let mut seed = Seed::opened(Ok(opened));
+            seed.tab.shared = Some(shared.clone());
+            (shared, seed)
+        };
+        let (shared_a, seed_a) = make_seed(&path_a, cx);
+        let (shared_b, seed_b) = make_seed(&path_b, cx);
+        window::open(options, vec![seed_a, seed_b], None, cx);
+        (shared_a, shared_b)
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let tabs: Vec<(String, Entity<Viewer>)> = handle
+        .update(cx, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .map(|(id, _, _, v)| (id.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap();
+    let (tab_a, viewer_a) = tabs[0].clone();
+    let (tab_b, _) = tabs[1].clone();
+    let visual_cx = VisualTestContext::from_window(handle.window(), cx).into_mut();
+    handle
+        .update(visual_cx, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+            window.activate_window();
+        })
+        .unwrap();
+    visual_cx.run_until_parked();
+    let active_tab = |vcx: &mut VisualTestContext| {
+        vcx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned())
+    };
+    assert_eq!(active_tab(visual_cx).as_deref(), Some(tab_b.as_str()));
+    let focused_before = visual_cx.update(|window, cx| window.focused(cx));
+    assert!(focused_before.is_some());
+
+    let state_a = visual_cx.read(|cx| viewer_a.read(cx).agent_tab(cx));
+    let scopes = Scopes::default();
+    let binding = Binding {
+        session: "chat".into(),
+        leave_unsaved: false,
+        turn: scopes.next_turn(),
+        window: handle.window_id().as_u64(),
+        guard: Guard {
+            tab_id: tab_a.clone(),
+            instance: state_a.instance,
+            content: state_a.content,
+        },
+    };
+    scopes.bind(binding.clone());
+    let run_scoped = |vcx: &mut VisualTestContext, command: Command, guard: Guard| -> Answer {
+        let (send, mut jobs) = unbounded();
+        let (answered, answer) = mpsc::channel();
+        let window_id = handle.window_id().as_u64();
+        let turn = Turn::of(&scopes, &binding);
+        std::thread::spawn(move || {
+            let ran = Bridge::new(send).run(
+                Some(window_id),
+                command,
+                Some(guard),
+                &turn,
+                &Cancel::default(),
+            );
+            let _ = answered.send(ran);
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            while let Ok(job) = jobs.try_recv() {
+                TestAppContext::update(vcx, |cx| job(cx));
+            }
+            vcx.run_until_parked();
+            if let Ok(result) = answer.try_recv() {
+                vcx.run_until_parked();
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("scoped bridge command did not answer");
+    };
+
+    let markup = run_scoped(
+        visual_cx,
+        Command::Action {
+            tab_id: Some(tab_a.clone()),
+            id: "annotation.create_text_markup".into(),
+            input: serde_json::json!({
+                "text": "Alpha",
+                "matchedText": "Alpha",
+                "page": 1,
+                "markup": "highlight",
+                "quads": [[72.0, 720.0, 120.0, 720.0, 72.0, 708.0, 120.0, 708.0]]
+            }),
+            dry_run: false,
+            scoped: true,
+            edits: true,
+        },
+        binding.guard.clone(),
+    )
+    .expect("hidden scoped text markup should succeed");
+    assert_eq!(markup.result["created"], true);
+    assert_eq!(markup.result["targetTabId"], tab_a);
+    assert_eq!(active_tab(visual_cx).as_deref(), Some(tab_b.as_str()));
+    assert_eq!(
+        visual_cx.update(|window, cx| window.focused(cx)),
+        focused_before
+    );
+    assert!(visual_cx.read(|cx| shared_a.read(cx).dirty()));
+    assert_eq!(
+        visual_cx.read(|cx| shared_a.read(cx).edits.as_ref().unwrap().live().count()),
+        1
+    );
+    assert!(!visual_cx.read(|cx| shared_b.read(cx).dirty()));
+    assert_eq!(
+        visual_cx.read(|cx| shared_b.read(cx).edits.as_ref().unwrap().live().count()),
+        0
+    );
+
+    let next_guard = markup.successor.expect("markup must advance guard");
+    for guarded in ["annotation.create_note", "page_ops.insert_pages"] {
+        let error = run_scoped(
+            visual_cx,
+            Command::Action {
+                tab_id: Some(tab_a.clone()),
+                id: guarded.into(),
+                input: serde_json::json!({}),
+                dry_run: false,
+                scoped: true,
+                edits: true,
+            },
+            next_guard.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("to be visible"),
+            "{guarded} must still require a visible tab, got: {}",
+            error.message
+        );
+    }
+    assert_eq!(active_tab(visual_cx).as_deref(), Some(tab_b.as_str()));
+    assert_eq!(
+        visual_cx.update(|window, cx| window.focused(cx)),
+        focused_before
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
