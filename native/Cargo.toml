@@ -50,7 +50,7 @@ codegen-units = 1
 lto = "thin"
 overflow-checks = true
 panic = "unwind"
-strip = "symbols"
+strip = "none"
 
 # Workspace crates keep overflow checks in release. Third-party raster, codec
 # and font crates are built without them, as upstream ships them, so their
