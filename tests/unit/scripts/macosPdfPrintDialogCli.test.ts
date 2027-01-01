@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const macOsDescribe = process.platform === 'darwin' ? describe : describe.skip;
@@ -11,6 +13,7 @@ const helperPath = resolve(
     'bin',
     'pdf-print-dialog',
 );
+const samplePdfPath = resolve(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf');
 
 function runHelper(args: string[]) {
     return spawnSync(helperPath, args, {
@@ -41,5 +44,44 @@ macOsDescribe('macOS PDF print dialog CLI', () => {
         expect(result.status).toBe(65);
         expect(result.stdout).toBe('');
         expect(result.stderr).toBe('unable to open PDF\n');
+    });
+
+    it('accepts layout, actual-size, title, and save-to flags together', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'evb-print-dialog-'));
+        try {
+            const output = join(dir, 'saved.pdf');
+            const result = runHelper([
+                '--layout',
+                '--actual-size',
+                '--title',
+                'Sample Document.pdf',
+                '--save-to',
+                output,
+                '--',
+                samplePdfPath,
+            ]);
+
+            expect({ status: result.status, stderr: result.stderr }).toEqual({
+                status: 0,
+                stderr: '',
+            });
+            expect(existsSync(output)).toBe(true);
+            expect(statSync(output).size).toBeGreaterThan(0);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('exits with an error instead of cancelled when save-to fails', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'evb-print-dialog-'));
+        try {
+            const output = join(dir, 'missing-dir', 'saved.pdf');
+            const result = runHelper(['--title', 'Sample.pdf', '--save-to', output, '--', samplePdfPath]);
+
+            expect(result.status).toBe(67);
+            expect(result.stderr).toContain('print operation failed');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
