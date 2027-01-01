@@ -1377,6 +1377,16 @@ mod tests {
                 );
             });
         });
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.toggle_sidebar_numbering(cx);
+            viewer.become_djvu_for_test(cx);
+            viewer.document.as_mut().unwrap().edits = None;
+        });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("sidebar-number-pages-toggle").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar-opening-page-row").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

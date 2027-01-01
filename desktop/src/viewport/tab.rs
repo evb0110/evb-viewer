@@ -2960,23 +2960,18 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
-        if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
+        if doc.pages.is_empty() {
             return None;
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let strings = active.strings.clone();
-        let opening_page = doc
-            .edits
-            .as_ref()
-            .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
+        let metadata = doc.edits.as_ref().map(PilotEdit::metadata);
+        let opening_page = metadata
+            .and_then(|m| m.opening.as_ref()?.0)
             .map(|zero_based| zero_based + 1);
-        let can_number = doc
-            .edits
-            .as_ref()
-            .and_then(|edits| edits.metadata().labels.as_ref())
-            .is_some();
+        let can_number = metadata.is_some_and(|m| m.labels.is_some());
         let (inline_form, apply) = open
             .then(|| self.render_sidebar_numbering(can_number, cx))
             .flatten()
@@ -3015,7 +3010,6 @@ impl Viewer {
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
                         .aria_expanded(open)
-                        .keyboard_control(theme)
                         .flex()
                         .flex_none()
                         .items_center()
@@ -3024,10 +3018,21 @@ impl Viewer {
                         .px_1p5()
                         .py_1()
                         .rounded_md()
-                        .control_states(theme.bar, false)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            viewer.toggle_sidebar_numbering(cx);
-                        }))
+                        .when_else(
+                            self.editable(),
+                            |d| {
+                                d.keyboard_control(theme)
+                                    .control_states(theme.bar, false)
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                        viewer.toggle_sidebar_numbering(cx);
+                                    }))
+                            },
+                            |d| {
+                                d.opacity(tokens::OPACITY_DISABLED).a11y_synthetic_children(
+                                    |tree| tree.parent_node().set_disabled(),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .flex()
