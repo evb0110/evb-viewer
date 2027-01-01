@@ -1092,11 +1092,17 @@ mod tests {
         });
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.extend(names.iter().map(|name| dir.join(name)));
-        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
-        view.read_with(cx, |viewer, cx| {
-            let lands = viewer.insert_refusal(cx).is_none();
-            assert_eq!(viewer.rail.drop_line().is_some(), lands);
-        });
+        let lands = view.read_with(cx, |viewer, cx| viewer.insert_refusal(cx).is_none());
+        let line = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, _| viewer.rail.drop_line().is_some())
+        };
+        let enter = gpui::FileDropEvent::Entered { position, paths };
+        cx.simulate_event(enter.clone());
+        assert_eq!(line(cx), lands);
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+        assert!(!line(cx), "the files left the window");
+        cx.simulate_event(enter);
+        assert_eq!(line(cx), lands);
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         cx.run_until_parked();
         drop(watch);
