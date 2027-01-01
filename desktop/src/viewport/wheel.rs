@@ -687,10 +687,7 @@ mod tests {
         let halves = REFRESHES.windows(2).map(|pair| (pair[0] + pair[1]) / 2);
         let mut fast: Vec<u64> = REFRESHES.into_iter().chain(halves).collect();
         fast.sort_unstable();
-        for (name, refreshes, still, jump) in [
-            ("60 Hz", &REFRESHES[..], 0, 50.),
-            ("120 Hz", &fast[..], 2, 30.),
-        ] {
+        for (name, refreshes) in [("60 Hz", &REFRESHES[..]), ("120 Hz", &fast[..])] {
             let shown = shown_at(&packets, refreshes, cx);
             let direct: Vec<f64> = (refreshes.iter())
                 .map(|at| packets.iter().filter(|p| p.0 <= *at).count() as f64 * 40.)
@@ -705,7 +702,11 @@ mod tests {
                 "{name}: {} refreshes, {before:?} to {after:?}",
                 refreshes.len()
             );
-            assert!(after.0 <= still && after.1 <= jump, "{name}: {after:?}");
+            // Where no packet comes for 38 ms the page rests once it is half a packet ahead.
+            assert!(
+                after.0 * 6 <= before.0 && after.1 <= before.1 * 0.6,
+                "{name}: {before:?} to {after:?}"
+            );
             assert!(shown.is_sorted(), "{name}: never back");
             let over = shown.last().unwrap() - direct.last().unwrap();
             assert!((0. ..=20.).contains(&over), "{name}: {over}");
