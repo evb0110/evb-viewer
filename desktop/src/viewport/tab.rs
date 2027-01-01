@@ -147,6 +147,7 @@ pub struct TabSeed {
     pub view: Option<ViewState>,
     pub(crate) history: History,
     pub notes: Vec<NoteDraft>,
+    pub(crate) note_fields: Vec<Entity<Field>>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -305,6 +306,7 @@ pub struct ViewState {
     /// Only live views carry the open workspace across a move or split.
     scan: bool,
     scan_review: Option<ScanCheckpoint>,
+    chats: Option<Vec<crate::assistant::chat::Kept>>,
 }
 
 impl ViewState {
@@ -368,6 +370,7 @@ impl ViewState {
             query: Default::default(),
             search: None,
             scan_review: tab.scan_review.clone(),
+            chats: tab.chats.clone(),
             scan: false,
         }
     }
@@ -387,6 +390,7 @@ impl ViewState {
             view_rotation: Some(self.rotation),
             anchor: self.anchor,
             panels: Some(self.panels),
+            chats: self.chats.clone(),
             ..TabState::default()
         }
     }
@@ -406,6 +410,7 @@ impl ViewState {
             search: None,
             scan: false,
             scan_review: None,
+            chats: None,
         }
     }
 }
@@ -647,6 +652,7 @@ pub(super) struct Tab {
     pending_view: Option<ViewState>,
     pub(super) blank_insert: Option<(u64, u32)>,
     pending_notes: Vec<NoteDraft>,
+    pending_fields: Vec<Entity<Field>>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -793,6 +799,7 @@ impl Viewer {
             mut view,
             history,
             notes,
+            note_fields,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -865,6 +872,7 @@ impl Viewer {
         }
         viewer.tab.pending_view = view;
         viewer.tab.pending_notes = notes;
+        viewer.tab.pending_fields = note_fields;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         if silent.is_some() {
@@ -1119,10 +1127,19 @@ impl Viewer {
     }
 
     /// The directory of the unsaved work that waits with this tab.
-    pub(crate) fn silent_work(&self) -> Option<&str> {
+    pub(crate) fn waiting_work(&self) -> Option<&str> {
         let lost = self.tab.lost_work.as_ref();
-        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+        lost.filter(|_| self.tab.silent.is_none_or(|silent| silent.unsaved))
             .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn retry_file(&self, cx: &gpui::App) -> Option<&std::path::Path> {
+        self.silent_file().or_else(|| {
+            let lost = self.tab.lost_work.as_ref()?;
+            let path = std::path::Path::new(lost.source_ref.as_deref()?);
+            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+                .then_some(path)
+        })
     }
 
     pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
@@ -1192,13 +1209,16 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut silent) = self.tab.silent.take() else {
+        if let Some(mut silent) = self.tab.silent.take() {
+            if self.shared().is_some() {
+                // Keep the waiting view and its page observer until the new reader is proved.
+                silent.asking = true;
+                self.tab.silent = Some(silent);
+            }
+        } else if shared.is_some() {
+            self.close(cx);
+        } else {
             return;
-        };
-        if self.shared().is_some() {
-            // Keep the waiting view and its page observer until the new reader is proved.
-            silent.asking = true;
-            self.tab.silent = Some(silent);
         }
         let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
@@ -1387,7 +1407,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
-        self.editor.restore_note(note, cx);
+        self.editor.restore_note(note, None, cx);
         self.sync_note(cx);
         cx.notify();
     }
@@ -1531,6 +1551,7 @@ impl Viewer {
             search: None,
             scan: self.scan_open(),
             scan_review: None,
+            chats: None,
         }
     }
 
@@ -1548,7 +1569,8 @@ impl Viewer {
             return None;
         }
         if self.document.is_some() {
-            let mut seed = self.document_seed(cx)?;
+            let mut seed = self.linked_seed(cx)?;
+            (seed.notes, seed.note_fields) = self.editor.transfer_notes(cx);
             seed.history = self.tab.history.clone();
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
@@ -1631,6 +1653,7 @@ impl Viewer {
             }
         };
         view.scan_review = None;
+        view.chats = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1652,14 +1675,7 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
-    pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
-        let mut seed = self.document_seed(cx)?;
-        seed.notes.clear();
-        Some(seed)
-    }
-
-    /// What another view of the shown document starts from.
-    fn document_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
+    pub fn linked_seed(&self, _cx: &gpui::App) -> Option<TabSeed> {
         Some(TabSeed {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
@@ -1668,7 +1684,6 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.capture_view()
             }),
-            notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1987,6 +2002,10 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
+            if let Some(chats) = view.chats {
+                let owner = crate::assistant::chat::DocumentTab::of(self.tab.id.clone(), self, cx);
+                crate::assistant::runtime::restore_chats(&owner, chats, cx);
+            }
             if let Some((_, panel)) = view.panels.sidebar {
                 let (text, scope) = view.query;
                 match &mut self.tab.sidebar {
@@ -2033,8 +2052,9 @@ impl Viewer {
             self.apply_pending_all_jump(pending, cx);
         }
         if !self.tab.pending_notes.is_empty() {
+            let mut fields = std::mem::take(&mut self.tab.pending_fields).into_iter();
             for note in std::mem::take(&mut self.tab.pending_notes) {
-                self.editor.restore_note(note, cx);
+                self.editor.restore_note(note, fields.next(), cx);
             }
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
@@ -2284,27 +2304,46 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
+        use futures::FutureExt as _;
         let readers = cx.global::<session::Session>().readers.clone();
-        #[cfg(test)]
-        let gate = readers.take_open_gate();
-        cx.spawn(async move |this, cx| {
+        let executor = cx.background_executor().clone();
+        let linked = self
+            .shared()
+            .filter(|doc| lease.is_none() && matches!(moved, Ok(None)) && doc.read(cx).views() > 1);
+        let start = move || {
             #[cfg(test)]
-            let refused = match gate {
-                Some(gate) => gate.await.ok().and_then(Result::err),
-                None => None,
-            };
-            #[cfg(not(test))]
-            let refused = None;
-            let opened = match refused {
-                Some(error) => Err(error),
-                None => {
-                    let open = {
-                        let path = path.clone();
-                        move || Opened::open(path, None, readers, lease)
-                    };
-                    files::run(path, cx.background_executor(), open).await
+            let gate = readers.take_open_gate();
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.await.unwrap_or(Ok(()))?;
                 }
-            };
+                files::run(path.clone(), &executor, move || {
+                    Opened::open(path, None, readers, lease)
+                })
+                .await
+            }
+        };
+        let open = if let Some(doc) = linked {
+            let common = doc.update(cx, |doc, _| {
+                if let Some(open) = doc.reopening.as_ref().and_then(|weak| weak.upgrade()) {
+                    return open;
+                }
+                let open = start()
+                    .map(|r| r.map(|o| Rc::new(RefCell::new(o))))
+                    .boxed_local()
+                    .shared();
+                doc.reopening = open.downgrade();
+                open
+            });
+            common
+                .map(|r| r.map(|o| o.borrow_mut().for_view()))
+                .left_future()
+        } else {
+            start().right_future()
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = open.await;
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put
@@ -4285,7 +4324,7 @@ pub(super) mod tests {
             let draft = shared.read(cx).note("right").unwrap().clone();
             let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(draft, cx);
+                view.editor.restore_note(draft, None, cx);
             });
             right
         });
@@ -4696,7 +4735,7 @@ pub(super) mod tests {
             }
             note.text = text.into();
             view.update(cx, |v, cx| {
-                v.editor.restore_note(note.clone(), cx);
+                v.editor.restore_note(note.clone(), None, cx);
                 v.sync_note(cx);
             });
             cx.run_until_parked();
@@ -5407,7 +5446,7 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
                 let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
-                viewer.editor.restore_note(note, cx);
+                viewer.editor.restore_note(note, None, cx);
             });
             // The registry finds a reader only while somebody holds it.
             let mut opened = None;

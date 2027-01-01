@@ -260,34 +260,11 @@ pub(crate) fn analyze_page(
                 analysis_sheet: (prepared.normalized.width(), prepared.normalized.height()),
             },
         ));
-        if options.match_page_size {
-            // Matched margins are composed on the final document grid, but
-            // their untrusted request geometry still has to pass the same
-            // finite-arithmetic checks before the engine omits them here.
-            content_result_for_dimensions(
-                region.width.ceil().max(1.0) as usize,
-                region.height.ceil().max(1.0) as usize,
-                options.dpi,
-                detected_content,
-                options.margins_mm.map(crate::MarginsMm::values),
-                options.margins_pixels,
-            )?;
-        }
         let content = content_result_for_dimensions(
             region.width.ceil().max(1.0) as usize,
             region.height.ceil().max(1.0) as usize,
-            options.dpi,
+            options,
             detected_content,
-            if options.match_page_size {
-                None
-            } else {
-                options.margins_mm.map(crate::MarginsMm::values)
-            },
-            if options.match_page_size {
-                Some([0.0; 4])
-            } else {
-                options.margins_pixels
-            },
         )?;
         options.validate_derived_raster_dimensions(
             content.output_rect.width,

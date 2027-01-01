@@ -432,7 +432,6 @@ impl Viewer {
     pub(super) fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
         if page != self.scan.page {
             self.scan.page = page;
-            self.scan.demand.clear();
             self.scan_drop_gestures();
             self.scan_rest_pan();
             self.record(

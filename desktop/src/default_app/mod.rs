@@ -822,14 +822,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn activation_refresh_rule_skips_routine_window_switches() {
-        assert!(!should_refresh_on_activation(false, false));
-        assert!(should_refresh_on_activation(true, false));
-        assert!(should_refresh_on_activation(false, true));
-        assert!(should_refresh_on_activation(true, true));
-    }
-
     #[gpui::test]
     fn activation_and_settings_open_only_query_status_when_needed(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

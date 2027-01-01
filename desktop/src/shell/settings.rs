@@ -26,21 +26,6 @@ const VERSION: u64 = 2;
 const MAX_SETTINGS: u64 = 4 << 20;
 const MAX_AUTHOR_NAME_LENGTH: usize = 256;
 pub const DEFAULT_ANNOTATION_COLOR: &str = "#ffd400";
-#[cfg(test)]
-pub const LABELS: &[&str] = &[
-    "settings.language",
-    "settings.theme",
-    "settings.uiScale",
-    "settings.defaultZoom",
-    "settings.defaultScrollMode",
-    "settings.rememberDocumentView",
-    // M23: the two separate opt-ins of section 12.1, both off by default.
-    "assistant.title",
-    "settings.agentMcp",
-    // Opens the External MCP setup guide (M23); not a preference.
-    "settings.agentMcpSetupGuide",
-    "common.close",
-];
 const SCALES: &[(&str, &str, f32)] = &[
     ("auto", "settings.uiScaleAuto", 1.0),
     ("compact", "settings.uiScaleCompact", 0.9),
@@ -658,11 +643,6 @@ pub(crate) fn os_username() -> String {
     String::new()
 }
 
-#[cfg(test)]
-fn next(value: usize, delta: isize, len: usize) -> usize {
-    (value as isize + delta).rem_euclid(len as isize) as usize
-}
-
 impl Preferences {
     fn from_json(data: &Value) -> Self {
         let author_name = data["authorName"]
@@ -781,46 +761,6 @@ impl Preferences {
         SCALES[self.scale].0
     }
 
-    #[cfg(test)]
-    pub fn value(&self, row: usize) -> &str {
-        let key = match row {
-            0 => return LANGUAGES[self.strings.language].1,
-            1 if self.dark => "settings.themeDark",
-            1 => "settings.themeLight",
-            2 => SCALES[self.scale].1,
-            3 => match self.zoom {
-                0 => "zoom.fitWidth",
-                1 => "zoom.fitHeight",
-                2 => return "100%",
-                3 => return "125%",
-                _ => return "150%",
-            },
-            4 if self.continuous => "settings.scrollContinuous",
-            4 => "settings.scrollPageByPage",
-            5 => return if self.remember_view { "✓" } else { "—" },
-            6 => return if self.assistant { "✓" } else { "—" },
-            7 => return if self.agent_mcp { "✓" } else { "—" },
-            8 => return "›",
-            _ => return "",
-        };
-        self.strings.text(key)
-    }
-
-    #[cfg(test)]
-    fn change(&mut self, row: usize, delta: isize) {
-        match row {
-            0 => self.strings = Strings::new(next(self.strings.language, delta, LANGUAGES.len())),
-            1 => self.dark = !self.dark,
-            2 => self.scale = next(self.scale, delta, SCALES.len()),
-            3 => self.zoom = next(self.zoom, delta, ZOOMS.len()),
-            4 => self.continuous = !self.continuous,
-            5 => self.remember_view = !self.remember_view,
-            6 => self.assistant = !self.assistant,
-            7 => self.agent_mcp = !self.agent_mcp,
-            _ => {}
-        }
-    }
-
     fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
@@ -836,22 +776,6 @@ impl Preferences {
             settings.remove("updateOfferDay");
         }
         data["version"] = VERSION.into();
-    }
-
-    #[cfg(test)]
-    fn patch(&self, data: &mut Value, row: usize) {
-        Self::migrate(data);
-        match row {
-            0 => data["locale"] = LANGUAGES[self.strings.language].0.into(),
-            1 => data["theme"] = if self.dark { "dark" } else { "light" }.into(),
-            2 => data["uiScale"] = SCALES[self.scale].0.into(),
-            3 => data["defaultZoomPreset"] = ZOOMS[self.zoom].into(),
-            4 => data["defaultContinuousScroll"] = self.continuous.into(),
-            5 => data["reopenWhereLeft"] = self.remember_view.into(),
-            6 => data["assistantPanelEnabled"] = self.assistant.into(),
-            7 => consent::record(data, self.agent_mcp),
-            _ => {}
-        }
     }
 }
 
@@ -1447,151 +1371,161 @@ impl Settings {
             cx.refresh_windows();
             return;
         }
+        let Some(rebuild_menus) = store.apply_edit(edit) else {
+            return;
+        };
+        store.pending = true;
+        Self::flush(cx);
+        if rebuild_menus {
+            super::menus(cx);
+        }
+        cx.refresh_windows();
+    }
+
+    fn apply_edit(&mut self, edit: PreferenceEdit) -> Option<bool> {
         let mut rebuild_menus = false;
-        Preferences::migrate(&mut store.data);
+        Preferences::migrate(&mut self.data);
         match edit {
-            PreferenceEdit::AgentMcp(enabled) => consent::record(&mut store.data, enabled),
+            PreferenceEdit::AgentMcp(enabled) => consent::record(&mut self.data, enabled),
             PreferenceEdit::OcrLanguages(languages) => {
-                store.data["lastOcrLanguages"] = languages.into()
+                self.data["lastOcrLanguages"] = languages.into()
             }
-            PreferenceEdit::SilenceUnprotected { copy } => store.silence_unprotected(Silenced {
+            PreferenceEdit::SilenceUnprotected { copy } => self.silence_unprotected(Silenced {
                 original: !copy,
-                copy: copy || store.active.unprotected_silenced.copy,
+                copy: copy || self.active.unprotected_silenced.copy,
             }),
             PreferenceEdit::Locale(index) => {
                 let index = index % LANGUAGES.len();
-                store.active.strings = Strings::new(index);
-                store.data["locale"] = LANGUAGES[index].0.into();
+                self.active.strings = Strings::new(index);
+                self.data["locale"] = LANGUAGES[index].0.into();
                 rebuild_menus = true;
             }
             PreferenceEdit::Dark(dark) => {
-                store.active.dark = dark;
-                store.data["theme"] = if dark { "dark" } else { "light" }.into();
+                self.active.dark = dark;
+                self.data["theme"] = if dark { "dark" } else { "light" }.into();
             }
             PreferenceEdit::UiScale(index) => {
                 let index = index % SCALES.len();
-                store.active.scale = index;
-                store.data["uiScale"] = SCALES[index].0.into();
+                self.active.scale = index;
+                self.data["uiScale"] = SCALES[index].0.into();
             }
             PreferenceEdit::DefaultZoomPreset(index) => {
                 let index = index % ZOOMS.len();
-                store.active.zoom = index;
-                store.data["defaultZoomPreset"] = ZOOMS[index].into();
+                self.active.zoom = index;
+                self.data["defaultZoomPreset"] = ZOOMS[index].into();
             }
             PreferenceEdit::DefaultViewMode(mode) => {
-                store.active.default_view_mode = mode;
-                store.data["defaultViewMode"] = mode.as_str().into();
+                self.active.default_view_mode = mode;
+                self.data["defaultViewMode"] = mode.as_str().into();
             }
             PreferenceEdit::DefaultContinuousScroll(continuous) => {
-                store.active.continuous = continuous;
-                store.data["defaultContinuousScroll"] = continuous.into();
+                self.active.continuous = continuous;
+                self.data["defaultContinuousScroll"] = continuous.into();
             }
             PreferenceEdit::RememberDocumentView(remember) => {
-                store.active.remember_view = remember;
-                store.data["reopenWhereLeft"] = remember.into();
+                self.active.remember_view = remember;
+                self.data["reopenWhereLeft"] = remember.into();
             }
             PreferenceEdit::EqualizePageWidths(equalize) => {
-                store.active.equalize_page_widths = equalize;
-                store.data["equalizePageWidths"] = equalize.into();
+                self.active.equalize_page_widths = equalize;
+                self.data["equalizePageWidths"] = equalize.into();
             }
             PreferenceEdit::DefaultAnnotationColor(color) => {
                 let normalized = normalize_annotation_color(&color);
-                store.active.default_annotation_color = normalized.clone();
-                store.data["defaultAnnotationColor"] = normalized.into();
+                self.active.default_annotation_color = normalized.clone();
+                self.data["defaultAnnotationColor"] = normalized.into();
                 // The tools that start from the default take the new one.
-                let styles = &mut store.active.annotation_styles;
+                let styles = &mut self.active.annotation_styles;
                 if styles.forget_inherited_colors() {
-                    store.data["annotationStyles"] = styles.to_json();
+                    self.data["annotationStyles"] = styles.to_json();
                 }
             }
             PreferenceEdit::AnnotationStyles(styles) => {
                 let normalized = styles.normalized();
-                store.data["annotationStyles"] = normalized.to_json();
-                store.active.annotation_styles = normalized;
+                self.data["annotationStyles"] = normalized.to_json();
+                self.active.annotation_styles = normalized;
             }
             PreferenceEdit::RememberAnnotationColor(color) => {
-                let Some(hex) = normalize_hex_color_opt(&color) else {
-                    return;
-                };
+                let hex = normalize_hex_color_opt(&color)?;
                 let recent = normalize_recent_annotation_colors(
-                    std::iter::once(hex).chain(store.active.recent_annotation_colors.clone()),
+                    std::iter::once(hex).chain(self.active.recent_annotation_colors.clone()),
                 );
-                store.data["recentAnnotationColors"] = Value::Array(
+                self.data["recentAnnotationColors"] = Value::Array(
                     recent
                         .iter()
                         .map(|item| Value::String(item.clone()))
                         .collect(),
                 );
-                store.active.recent_annotation_colors = recent;
+                self.active.recent_annotation_colors = recent;
             }
             PreferenceEdit::AuthorName(name) => {
                 let trimmed: String = name.trim().chars().take(MAX_AUTHOR_NAME_LENGTH).collect();
-                store.data["authorName"] = trimmed.clone().into();
-                store.active.author_name = if trimmed.is_empty() {
+                self.data["authorName"] = trimmed.clone().into();
+                self.active.author_name = if trimmed.is_empty() {
                     os_username()
                 } else {
                     trimmed
                 };
             }
             PreferenceEdit::SystemTitleBar(enabled) => {
-                store.active.system_title_bar = enabled;
-                store.data["systemTitleBar"] = enabled.into();
+                self.active.system_title_bar = enabled;
+                self.data["systemTitleBar"] = enabled.into();
             }
             PreferenceEdit::TabMemoryPolicy(policy) => {
-                store.active.tab_memory_policy = policy;
-                store.data["tabMemoryPolicy"] = policy.as_str().into();
+                self.active.tab_memory_policy = policy;
+                self.data["tabMemoryPolicy"] = policy.as_str().into();
             }
             PreferenceEdit::PerformanceMode(mode) => {
-                store.active.performance_mode = mode;
-                store.data["performanceMode"] = mode.as_str().into();
+                self.active.performance_mode = mode;
+                self.data["performanceMode"] = mode.as_str().into();
             }
             PreferenceEdit::OptimizePdfOnSaveAs(enabled) => {
-                store.active.optimize_pdf_on_save_as = enabled;
-                store.data["optimizePdfOnSaveAs"] = enabled.into();
+                self.active.optimize_pdf_on_save_as = enabled;
+                self.data["optimizePdfOnSaveAs"] = enabled.into();
             }
             PreferenceEdit::AssistantPanelEnabled(enabled) => {
-                store.active.assistant = enabled;
-                store.data["assistantPanelEnabled"] = enabled.into();
+                self.active.assistant = enabled;
+                self.data["assistantPanelEnabled"] = enabled.into();
             }
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
                 // The switch speaks for every save, so an answer for copies alone ends here.
-                store.silence_unprotected(Silenced {
+                self.silence_unprotected(Silenced {
                     original: suppress,
                     copy: false,
                 });
             }
             PreferenceEdit::UsageCount(enabled) => {
-                store.active.usage_count = enabled;
-                store.refused.usage_count = !enabled;
-                store.usage_consent.store(enabled, Ordering::Relaxed);
-                store.data["usageCountEnabled"] = enabled.into();
+                self.active.usage_count = enabled;
+                self.refused.usage_count = !enabled;
+                self.usage_consent.store(enabled, Ordering::Relaxed);
+                self.data["usageCountEnabled"] = enabled.into();
             }
             PreferenceEdit::ErrorReports(consent) => {
-                store.active.error_reports = consent;
-                store.refused.error_reports = consent == Consent::Denied;
-                store.data["clientDiagnosticsPreference"] = consent.as_str().into();
+                self.active.error_reports = consent;
+                self.refused.error_reports = consent == Consent::Denied;
+                self.data["clientDiagnosticsPreference"] = consent.as_str().into();
                 // `flush` allows sending when the consent is on disk.
                 if consent != Consent::Granted {
                     crash_report::obey(consent);
                 }
             }
             PreferenceEdit::SuppressDefaultViewerPrompt(suppress) => {
-                store.active.suppress_default_viewer_prompt = suppress;
-                store.data["suppressDefaultViewerPrompt"] = suppress.into();
+                self.active.suppress_default_viewer_prompt = suppress;
+                self.data["suppressDefaultViewerPrompt"] = suppress.into();
             }
             PreferenceEdit::DefaultViewerPrompt(state, suppress) => {
-                store.active.suppress_default_viewer_prompt = suppress;
-                store.data["suppressDefaultViewerPrompt"] = suppress.into();
-                store.data["defaultViewerPrompt"] = state.to_json();
-                store.active.default_viewer_prompt = state;
+                self.active.suppress_default_viewer_prompt = suppress;
+                self.data["suppressDefaultViewerPrompt"] = suppress.into();
+                self.data["defaultViewerPrompt"] = state.to_json();
+                self.active.default_viewer_prompt = state;
             }
             PreferenceEdit::PenTabletMode(enabled) => {
-                store.active.pen_tablet_mode = enabled;
-                store.data["penTabletMode"] = enabled.into();
+                self.active.pen_tablet_mode = enabled;
+                self.data["penTabletMode"] = enabled.into();
             }
             PreferenceEdit::AnnotationKeepActive(enabled) => {
-                store.active.annotation_keep_active = enabled;
-                store.data["annotationKeepActive"] = enabled.into();
+                self.active.annotation_keep_active = enabled;
+                self.data["annotationKeepActive"] = enabled.into();
             }
             PreferenceEdit::SidebarWidth(width) => {
                 let clamped = clamp_panel_width(
@@ -1600,8 +1534,8 @@ impl Settings {
                     SIDEBAR_WIDTH_MAX,
                     SIDEBAR_WIDTH_DEFAULT,
                 );
-                store.active.sidebar_width = clamped;
-                store.data["sidebarWidth"] = clamped.into();
+                self.active.sidebar_width = clamped;
+                self.data["sidebarWidth"] = clamped.into();
             }
             PreferenceEdit::AssistantWidth(width) => {
                 let clamped = clamp_panel_width(
@@ -1610,16 +1544,11 @@ impl Settings {
                     ASSISTANT_WIDTH_MAX,
                     ASSISTANT_WIDTH_DEFAULT,
                 );
-                store.active.assistant_width = clamped;
-                store.data["assistantWidth"] = clamped.into();
+                self.active.assistant_width = clamped;
+                self.data["assistantWidth"] = clamped.into();
             }
         }
-        store.pending = true;
-        Self::flush(cx);
-        if rebuild_menus {
-            super::menus(cx);
-        }
-        cx.refresh_windows();
+        Some(rebuild_menus)
     }
 
     /// Convenience wrapper for persisting `annotationStyles` through the one `Settings` writer.
@@ -1683,22 +1612,6 @@ impl Settings {
         store.proposed = Some(Proposed { edit, done });
         Self::flush(cx);
         Some(result)
-    }
-
-    #[cfg(test)]
-    pub fn change(row: usize, delta: isize, cx: &mut App) {
-        let store = cx.global_mut::<Self>();
-        if !store.writable || row >= LABELS.len() - 1 {
-            return;
-        }
-        store.active.change(row, delta);
-        store.active.patch(&mut store.data, row);
-        store.pending = true;
-        Self::flush(cx);
-        if row == 0 {
-            super::menus(cx);
-        }
-        cx.refresh_windows();
     }
 
     pub fn placement(&self) -> Option<super::placement::Placement> {
@@ -2060,8 +1973,8 @@ mod tests {
         });
         let mut first = cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
-            Settings::change(1, 1, cx);
-            Settings::change(3, 1, cx);
+            Settings::set_preference(PreferenceEdit::Dark(true), cx);
+            Settings::set_preference(PreferenceEdit::DefaultZoomPreset(1), cx);
             Settings::drain(cx)
         });
         cx.run_until_parked();
@@ -2177,13 +2090,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut done = cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
-            Settings::change(1, 1, cx);
+            Settings::set_preference(PreferenceEdit::Dark(true), cx);
             let done = Settings::save_update(
                 UpdateEdit::Skip(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
                 cx,
             )
             .unwrap();
-            Settings::change(3, 1, cx);
+            Settings::set_preference(PreferenceEdit::DefaultZoomPreset(1), cx);
             Settings::remember_cohort("1111-abcd-3456-7890", cx);
             let store = cx.global::<Settings>();
             assert!(store.data["skippedUpdateVersion"].is_null());
@@ -2225,7 +2138,7 @@ mod tests {
         assert_eq!(done.try_recv().unwrap(), Some(false));
         assert_eq!(fs::read(&file).unwrap(), b"foreign write");
         fs::write(&file, before).unwrap();
-        cx.update(|cx| Settings::change(1, 1, cx));
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::Dark(true), cx));
         cx.run_until_parked();
         let store = Settings::load(Some(dir.path()));
         assert_eq!(store.data["updateChannel"], "stable");
@@ -2235,14 +2148,15 @@ mod tests {
 
     #[test]
     fn migrating_one_preference_retains_the_other_clients_data() {
-        let mut data = json!({"version":1,"theme":"dark","performanceMode":"high",
+        let dir = tempfile::tempdir().unwrap();
+        let data = json!({"version":1,"theme":"dark","performanceMode":"high",
             "updateChannel":"nightly","defaultZoomPreset":"125","authorName":"س"});
-        let mut settings = Preferences::from_json(&data);
-        assert_eq!(settings.value(3), "125%");
-        settings.change(3, -1);
-        settings.patch(&mut data, 3);
+        fs::write(dir.path().join("settings.json"), data.to_string()).unwrap();
+        let mut store = Settings::load(Some(dir.path()));
+        assert_eq!(ZOOMS[store.active.zoom], "125");
+        store.apply_edit(PreferenceEdit::DefaultZoomPreset(2));
         assert_eq!(
-            data,
+            store.data,
             json!({"version":2,"theme":"dark","performanceMode":"high",
             "tabMemoryPolicy":"conservative","updateChannel":"nightly",
             "defaultZoomPreset":"100","authorName":"س"})
@@ -2259,7 +2173,7 @@ mod tests {
         let settings = Settings::load(Some(&dir));
         assert!(settings.startup_notice.is_none());
         assert!(settings.active.dark);
-        assert_eq!(settings.active.value(0), "Deutsch");
+        assert_eq!(LANGUAGES[settings.active.strings.language].1, "Deutsch");
         assert_eq!(settings.active.error_reports, Consent::Denied);
         assert!(!settings.active.usage_count);
         assert!(written.contains(r#""rememberDocumentView": false"#));
@@ -2300,13 +2214,16 @@ mod tests {
         .unwrap();
         let mut store = Settings::load(Some(&dir));
         assert!(store.active.dark);
-        assert_eq!(store.active.value(0), "Português (Brasil)");
-        store.active.change(0, 1);
-        store.active.patch(&mut store.data, 0);
+        assert_eq!(
+            LANGUAGES[store.active.strings.language].1,
+            "Português (Brasil)"
+        );
+        let next_locale = store.active.strings.language + 1;
+        store.apply_edit(PreferenceEdit::Locale(next_locale));
         let bytes = serde_json::to_vec(&store.data).unwrap();
         write(&file, store.saved.as_deref(), &bytes).unwrap();
         let reloaded = Settings::load(Some(&dir));
-        assert_eq!(reloaded.active.value(0), "Nederlands");
+        assert_eq!(LANGUAGES[reloaded.active.strings.language].1, "Nederlands");
         assert_eq!(reloaded.data["x"]["n"], 9);
         assert_eq!(reloaded.data["authorName"], "A");
         for bad in [r#"{"version":99}"#, "[]", "broken"] {
@@ -2593,10 +2510,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut drained = cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
-            Settings::change(1, 1, cx);
+            Settings::set_preference(PreferenceEdit::Dark(true), cx);
             assert!(cx.global::<Settings>().saving);
             // Queue a second edit while the first flush is already in flight.
-            Settings::change(3, 1, cx);
+            Settings::set_preference(PreferenceEdit::DefaultZoomPreset(1), cx);
             assert!(cx.global::<Settings>().pending);
             Settings::drain(cx)
         });

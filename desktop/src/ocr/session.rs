@@ -526,7 +526,7 @@ impl Outcome {
 }
 
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
-pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
+pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -592,17 +592,17 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 ));
             }
             lines.dedup();
-            let title = match &outline.stopped {
-                Some(stopped) => fill(
-                    strings.text("ocr.stopped"),
-                    &[
-                        ("done", strings.format_uint(u64::from(stopped.with_text))),
-                        ("total", strings.format_uint(u64::from(stopped.total))),
-                    ],
-                ),
-                None if warn => strings.text("ocr.partialComplete").to_owned(),
-                None => strings.text("ocr.complete").to_owned(),
-            };
+            let mut title = fill(
+                strings.text("ocr.stopped"),
+                &[
+                    ("done", strings.format_uint(u64::from(outline.with_text))),
+                    ("total", strings.format_uint(u64::from(outline.total))),
+                ],
+            );
+            if unsaved {
+                title.push_str(" · ");
+                title.push_str(strings.text("scanCleanup.notSavedYet"));
+            }
             (title, warn, lines)
         }
         Outcome::NothingToDo { outline } => {
@@ -718,10 +718,10 @@ pub fn states(models: &Models) -> std::collections::HashMap<&'static str, State>
 #[test]
 fn an_unconfirmed_file_suggests_reloading_and_first_protects_edits() {
     let strings = Strings::default();
-    let (local, warning, _) = outcome(&Outcome::Changed, &strings);
+    let (local, warning, _) = outcome(&Outcome::Changed, &strings, false);
     assert!(warning && local.contains("Run OCR again"));
     assert!(!local.to_lowercase().contains("reload"));
-    let (external, warning, _) = outcome(&Outcome::FileChanged, &strings);
+    let (external, warning, _) = outcome(&Outcome::FileChanged, &strings, false);
     assert!(warning && external.contains("could not confirm") && external.contains("on disk"));
     assert!(!external.contains("during OCR"));
     assert!(external.find("Save As").unwrap() < external.find("reload").unwrap());
@@ -740,6 +740,7 @@ mod tests {
                 outline: Default::default(),
             },
             &strings,
+            false,
         );
         assert!(failed);
         assert_eq!(title, strings.text("errors.disk.appFull"));
@@ -756,6 +757,7 @@ mod tests {
                 outline: Default::default(),
             },
             &strings,
+            false,
         );
         assert_eq!(
             net,
@@ -792,7 +794,10 @@ mod tests {
             ..Default::default()
         };
         let mixed = Outcome::Applied { outline: mixed };
-        assert_eq!(outcome(&mixed, &strings).2, ["No text found on page 12."]);
+        assert_eq!(
+            outcome(&mixed, &strings, false).2,
+            ["No text found on page 12."]
+        );
         assert_eq!(
             mixed.empty_detail(&strings).unwrap(),
             "Empty pages: \u{2068}5, 251\u{2069}"
@@ -809,7 +814,7 @@ mod tests {
             },
         };
         assert_eq!(
-            outcome(&capped, &strings).2,
+            outcome(&capped, &strings, false).2,
             ["Pages without recognized text: 10,002"]
         );
         assert_eq!(
@@ -820,6 +825,8 @@ mod tests {
         // Single page without recognized text: calm success tone (warn == false), names page 4,
         // placed ahead of existingTextKept so the completion toast always shows it.
         let one = super::super::run::Outline {
+            with_text: 2,
+            total: 4,
             diagnostics: vec![
                 super::super::run::Diagnostic {
                     code: "OCR_EXISTING_TEXT_SKIPPED".into(),
@@ -830,8 +837,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (title, warn, lines) = outcome(&Outcome::Applied { outline: one }, &strings);
-        assert_eq!(title, strings.text("ocr.complete"));
+        let (title, warn, lines) = outcome(&Outcome::Applied { outline: one }, &strings, true);
+        assert_eq!(title, "Text added to 2 of 4 pages · Not saved yet.");
         assert!(!warn, "missing-text pages alone must not raise an alarm");
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "No text found on page 4.");
@@ -841,7 +848,7 @@ mod tests {
             diagnostics: [9, 4, 2, 6, 5, 4].into_iter().map(no_text_diag).collect(),
             ..Default::default()
         };
-        let (_, warn, lines) = outcome(&Outcome::Applied { outline: ranges }, &strings);
+        let (_, warn, lines) = outcome(&Outcome::Applied { outline: ranges }, &strings, false);
         assert!(!warn);
         assert_eq!(
             lines,
@@ -856,7 +863,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let (_, warn, lines) = outcome(&Outcome::Applied { outline: many }, &strings);
+        let (_, warn, lines) = outcome(&Outcome::Applied { outline: many }, &strings, false);
         assert!(!warn);
         assert_eq!(
             lines,
@@ -874,6 +881,7 @@ mod tests {
                 outline: partially_capped,
             },
             &strings,
+            false,
         );
         assert!(!warn);
         assert_eq!(
@@ -891,12 +899,15 @@ mod tests {
                 outline: fully_capped,
             },
             &strings,
+            false,
         );
         assert!(!warn);
         assert_eq!(lines, vec!["Pages without recognized text: 12"]);
 
         // When combined with a real error, warn stays true and no-text pages are still named.
         let with_error = super::super::run::Outline {
+            with_text: 5,
+            total: 7,
             errors: vec!["Page 3 failed".into()],
             diagnostics: vec![no_text_diag(7)],
             ..Default::default()
@@ -906,8 +917,9 @@ mod tests {
                 outline: with_error,
             },
             &strings,
+            false,
         );
-        assert_eq!(title, strings.text("ocr.partialComplete"));
+        assert_eq!(title, "Text added to 5 of 7 pages");
         assert!(warn);
         assert_eq!(lines, vec!["Page 3 failed", "No text found on page 7."]);
 
@@ -939,7 +951,7 @@ mod tests {
         };
         for code in ["en", "ru"] {
             let loc = Strings::new(crate::shell::catalog::language(code));
-            let (_, warn, lines) = outcome(&failed, &loc);
+            let (_, warn, lines) = outcome(&failed, &loc, false);
             assert!(warn);
             assert_eq!(lines, vec![loc.size_refusal(raw, "")]);
             assert!(!lines[0].contains("Embedded image resource"));

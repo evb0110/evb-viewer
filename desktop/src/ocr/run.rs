@@ -83,21 +83,15 @@ pub struct Outline {
     pub no_text_count: u32,
     /// Pages that kept existing text, counted by the engine apart from the capped notice list.
     pub kept_count: u32,
-    pub stopped: Option<Stopped>,
+    /// Counts from the final write and the original request, even after a stop or page move.
+    pub with_text: u32,
+    pub total: u32,
+    /// Pages left unread when the reader stopped the run.
+    pub stopped_before: Option<Vec<u32>>,
     /// The pages it had read, where these are not simply the pages asked for.
     pub read: Option<Vec<u32>>,
     /// Pages read, but turned or cropped before their text was there. They got none.
     pub changed: Vec<u32>,
-}
-
-/// How far a run came that the reader stopped.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Stopped {
-    /// How many of the pages it had read got text.
-    pub with_text: u32,
-    pub total: u32,
-    /// The pages asked for that it had not read.
-    pub left: Vec<u32>,
 }
 
 impl Outline {
@@ -612,18 +606,18 @@ fn recognize(
             failed("protocol", outline)
         };
     };
+    outline.with_text = report["recognizedPages"].as_u64().unwrap_or(0) as u32;
+    outline.total = requested;
     if stopped {
         let added = Outline::from_report(&report);
         outline.diagnostics.extend(added.diagnostics);
         outline.omitted += added.omitted;
         outline.no_text_count = added.no_text_count;
-        outline.stopped = Some(Stopped {
-            with_text: report["recognizedPages"].as_u64().unwrap_or(0) as u32,
-            total: requested,
-            left: (request.pages.numbers())
+        outline.stopped_before = Some(
+            (request.pages.numbers())
                 .filter(|page| !read.contains(page))
                 .collect(),
-        });
+        );
         outline.read = Some(read.into_iter().collect());
     }
     drill::delay_at("ocr-validation");
@@ -733,13 +727,12 @@ pub fn follow(
             })
             .collect(),
         no_text_count: count("noTextPages"),
-        stopped: outline.stopped.map(|stopped| Stopped {
-            with_text: count("recognizedPages"),
-            left: (moved.follow(&stopped.left.iter().copied().collect()))
+        with_text: count("recognizedPages"),
+        stopped_before: outline.stopped_before.map(|left| {
+            (moved.follow(&left.into_iter().collect()))
                 .union(&changed)
                 .copied()
-                .collect(),
-            ..stopped
+                .collect()
         }),
         read: Some(read),
         changed: changed.into_iter().collect(),
