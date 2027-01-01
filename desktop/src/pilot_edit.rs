@@ -67,7 +67,7 @@ pub use pages::{
 mod protected;
 pub(crate) use protected::signed_or_inconclusive;
 mod step;
-pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
+pub(crate) use protected::MAX_PASSWORD_BYTES;
 pub use protected::{Secret, Unlock, opens_prepared};
 pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]

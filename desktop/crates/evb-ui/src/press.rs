@@ -1,8 +1,8 @@
 //! One answer to "may I do this now?". A control holds its action or the refusal of it, never
 //! both, so what looks grey does nothing for the mouse, the keys and a screen reader alike.
 use gpui::{
-    App, ClickEvent, InteractiveElement, MouseButton, SharedString, StatefulInteractiveElement,
-    Window,
+    App, ClickEvent, Global, InteractiveElement, MouseButton, SharedString,
+    StatefulInteractiveElement, Window,
 };
 use std::rc::Rc;
 
@@ -98,6 +98,23 @@ impl Access {
     pub fn when(may: bool) -> Self {
         if may { Self::Edit } else { Self::ReadOnly }
     }
+}
+
+/// Application-supplied predicate checked before text fields accept edits (for example
+/// while an update restart is sealing the session).
+struct InputGate(fn(&App) -> bool);
+
+impl Global for InputGate {}
+
+/// Registers the application-wide input seal predicate checked by text fields.
+pub fn set_input_gate(sealed: fn(&App) -> bool, cx: &mut App) {
+    cx.set_global(InputGate(sealed));
+}
+
+/// True when the application has sealed text input globally.
+pub fn input_sealed(cx: &App) -> bool {
+    cx.try_global::<InputGate>()
+        .is_some_and(|gate| (gate.0)(cx))
 }
 
 /// The hand cursor, for a control that leads to another page or program.
