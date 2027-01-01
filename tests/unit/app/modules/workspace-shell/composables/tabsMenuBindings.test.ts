@@ -8,7 +8,7 @@ import { cast } from '@tests/helpers/cast';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 async function flushMicrotasks() {
@@ -52,7 +52,7 @@ const MENU_COMMANDS = [
 
 function createRegistryMenuApi() {
     const callbacks = new Map<string, () => void>();
-    const platformApi = createElectronPlatformApiFixture();
+    const platformApi = createPlatformApiFixture();
     let externalPaths: Parameters<typeof platformApi.documentMenu.onMenuOpenExternalPaths>[0] | undefined;
     let recentFile: Parameters<typeof platformApi.documentMenu.onMenuOpenRecentFile>[0] | undefined;
     const documentMenu = platformApi.documentMenu;
@@ -214,7 +214,7 @@ describe('registerTabsMenuBindings', () => {
 });
 
 const shell = vi.hoisted(() => ({ showItemInFolder: vi.fn() }));
-const platform = createElectronPlatformApiFixture({ documentWindow: shell });
+const platform = createPlatformApiFixture({ overrides: { documentWindow: shell } });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform }));
 afterEach(() => {
     vi.unstubAllGlobals();
