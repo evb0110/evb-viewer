@@ -3031,7 +3031,7 @@ mod tests {
             })
         };
         let mut revision = 1;
-        let mut end = |left: std::ops::RangeInclusive<u32>, cx: &mut VisualTestContext| {
+        let mut end = |left: std::ops::Range<u32>, cx: &mut VisualTestContext| {
             revision += 1;
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
@@ -3064,9 +3064,9 @@ mod tests {
             cx.simulate_input(chosen);
             cx.run_until_parked();
             let last = if chosen == "1-10" { 10 } else { 30 };
-            end(stopped_at..=last, cx);
+            end(stopped_at..last + 1, cx);
             assert_eq!(range(cx), left, "Stop leaves the unread pages");
-            end(1..=0, cx);
+            end(0..0, cx);
             assert_eq!(range(cx), chosen, "all of them are read");
         }
         let _ = std::fs::remove_dir_all(dir);
