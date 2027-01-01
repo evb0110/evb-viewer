@@ -173,7 +173,7 @@ impl Viewer {
     /// Localized label beside the thumb while the central strip is not shown.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
         // A fast drag shows the number once, in the middle of the pages.
-        if !self.thumb_owns_page() || self.capture.active() || self.quiet.on {
+        if !self.thumb_owns_page() || self.capture.active() || self.quiet.card {
             return None;
         }
         let bar = self.scrollbar(Axis::Vertical)?;
