@@ -81,6 +81,8 @@ pub(crate) const MENU_MARGIN: f32 = 8.;
 
 /// A command menu's widest: a longer row ends in an ellipsis.
 const MAX_WIDTH: f32 = 500.;
+/// Results a searchable menu has room for, however few rows it opened with.
+const SEARCH_MIN_ROWS: f32 = 6.;
 
 /// Stable's padding beside the rows of a toolbar menu: 4 px each for its panel and group, and the
 /// gutter its scrollbar lies in.
@@ -211,6 +213,8 @@ pub struct MenuItem<T> {
     pub label: SharedString,
     /// Optional quiet note shown beneath the label (and read as its accessible description).
     pub description: SharedString,
+    /// Small and quiet behind the label: the menu a found command belongs to.
+    pub note: SharedString,
     /// The shortcut as Stable shows it (`Ctrl+O`, `⌘O`), shown even when the row is disabled.
     pub shortcut: SharedString,
     /// A `ph:` icon name.
@@ -228,6 +232,7 @@ impl<T> MenuItem<T> {
             value,
             label: label.into(),
             description: SharedString::default(),
+            note: SharedString::default(),
             shortcut: SharedString::default(),
             icon: None,
             disabled: false,
@@ -494,6 +499,8 @@ struct MenuSearchState<T: 'static> {
     _sub: Subscription,
     query: String,
     filtered: Vec<MenuEntry<T>>,
+    /// The height of the rows when the first letter came. The results keep it, and so do the rows after.
+    height: Option<Pixels>,
     placeholder: SharedString,
     clear_label: SharedString,
     empty_label: SharedString,
@@ -1080,6 +1087,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .max_h(max_height)
+            .when_some(
+                self.search.as_ref().and_then(|search| search.height),
+                |body, height| {
+                    let rows = (ROW_HEIGHT * scale).round() * SEARCH_MIN_ROWS;
+                    body.h(height.max(px(rows) + s(4. * SPACE_SM)))
+                },
+            )
             .when(toolbar, |body| {
                 body.py(s(2. * SPACE_SM))
                     .px(s(if cfg!(target_os = "macos") {
@@ -1442,6 +1456,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .when(!item.description.is_empty(), |el| {
                             el.aria_description(item.description.clone())
                         })
+                        .when(!item.note.is_empty(), |el| {
+                            el.aria_description(item.note.clone())
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(set_size)
                         .when(has_keys && highlighted && !disabled, |el| {
@@ -1493,11 +1510,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     let label_col = if item.description.is_empty() {
-                        div()
-                            .flex_1()
-                            .min_w_0()
+                        label_with_note(item.label.clone(), item.note.clone(), scale, colors.muted)
                             .truncate()
-                            .child(item.label.clone())
                     } else {
                         div()
                             .flex_1()
@@ -1743,10 +1757,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             body = body.child(
                 div()
                     .id("menu-search-empty")
+                    .debug_selector(|| "menu-search-empty".into())
                     .message(Voice::Status, search.empty_label.clone())
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px((ROW_HEIGHT * scale).round()))
                     .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
-                    .py(s(SPACE_3XL))
                     .text_size(s(FONT_SIZE_SM))
                     .text_color(colors.muted)
                     .child(search.empty_label.clone()),
@@ -1855,6 +1872,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .min_w(px(self.min_width * scale).min(viewport_max_w))
+            .when(self.search.is_some(), |panel| panel.w(s(self.min_width)))
             .when_else(
                 !toolbar && !pdf_context,
                 |panel| {
@@ -2029,7 +2047,7 @@ impl<T: Clone + 'static> Menu<T> {
     }
 
     /// Open a toolbar menu with a pinned search box at its top that filters a
-    /// caller-supplied command catalog in place.
+    /// caller-supplied command catalog in place. It keeps its `width` ([`search_width`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_searchable(
         &mut self,
@@ -2037,7 +2055,7 @@ impl<T: Clone + 'static> Menu<T> {
         entries: Vec<MenuEntry<T>>,
         search: MenuSearch<T>,
         anchor: MenuAnchor,
-        min_width: f32,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2061,6 +2079,8 @@ impl<T: Clone + 'static> Menu<T> {
                         return;
                     };
                     state.query = event.0.clone();
+                    let opened = panel.scroll.bounds().size.height;
+                    state.height.get_or_insert(opened);
                     state.filtered = if state.query.trim().is_empty() {
                         Vec::new()
                     } else {
@@ -2082,6 +2102,7 @@ impl<T: Clone + 'static> Menu<T> {
                     _sub: sub,
                     query: String::new(),
                     filtered: Vec::new(),
+                    height: None,
                     placeholder: search.placeholder,
                     clear_label: search.clear_label,
                     empty_label: search.empty_label,
@@ -2090,7 +2111,7 @@ impl<T: Clone + 'static> Menu<T> {
                 ..RichMenuPanel::new(
                     label,
                     entries,
-                    MenuLayout::Toolbar(min_width),
+                    MenuLayout::Toolbar(width),
                     panel_focus,
                     this,
                 )
@@ -2329,6 +2350,54 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
     (top <= height / 2.).then(|| {
         (height - top - px(MENU_MARGIN) - window.client_inset().unwrap_or_default()).max(px(0.))
     })
+}
+
+/// A row's label with its quiet `note` behind it, on one line.
+pub(crate) fn label_with_note(
+    label: SharedString,
+    note: SharedString,
+    scale: f32,
+    muted: gpui::Hsla,
+) -> gpui::Div {
+    let row = div().flex_1().min_w_0();
+    if note.is_empty() {
+        return row.child(label);
+    }
+    row.flex()
+        .items_baseline()
+        .gap(px(SPACE_3XL * scale))
+        .child(div().min_w_0().overflow_hidden().child(label))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(FONT_SIZE_XS * scale))
+                .text_color(muted)
+                .child(note),
+        )
+}
+
+/// The width, before scaling, at which a searchable menu shows every one of `items` in full.
+pub(crate) fn search_width<'a, T: 'a>(
+    items: impl Iterator<Item = &'a MenuItem<T>>,
+    window: &Window,
+) -> f32 {
+    let style = window.text_style();
+    let text = |text: &SharedString, size: f32| {
+        let run = style.to_run(text.len());
+        let line = (window.text_system()).shape_line(text.clone(), px(size), &[run], None);
+        f32::from(line.width)
+    };
+    let icon = tokens::TOOLBAR_ICON_SIZE + SPACE_9XL;
+    let widest = items.map(|item| {
+        text(&item.label, FONT_SIZE_SM)
+            + SPACE_3XL
+            + text(&item.note, FONT_SIZE_XS)
+            + SPACE_9XL
+            + text(&item.shortcut, FONT_SIZE_XS)
+            + if item.checked == Some(true) { icon } else { 0. }
+    });
+    // The icon before the label, the padding of the row and of the list, and the panel's border.
+    (widest.fold(0., f32::max) + icon + 2. * (SPACE_9XL + 1. + GUTTER + 1.)).ceil()
 }
 
 /// The height of a submenu's rows and separators with the padding around them, before it is laid out.
