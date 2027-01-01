@@ -56,6 +56,27 @@ fn unmatched_options() -> CleanupOptions {
     }
 }
 
+fn final_document(pages: Value) -> Value {
+    serde_json::json!({
+        "version": 3,
+        "operation": "render",
+        "renderMode": "final",
+        "canvasScope": "document",
+        "pages": pages
+    })
+}
+
+fn matched_document(points: (f64, f64), pixels: (usize, usize), pages: Value) -> Value {
+    let mut request = final_document(pages);
+    request["documentCanvas"] = serde_json::json!({
+        "widthPoints": points.0,
+        "heightPoints": points.1,
+        "widthPx": pixels.0,
+        "heightPx": pixels.1
+    });
+    request
+}
+
 fn assert_native_canvas_owns_image(metadata: &Value) {
     assert!(
         metadata["pdfImagePlacement"].is_null(),
@@ -188,36 +209,31 @@ fn final_manifest_writes_pbm_only_for_binary_outputs_and_marks_metadata() {
         output_mode: evb_scan_cleanup::OutputMode::Grayscale,
         ..unmatched_options()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [
-            {
-                "inputPath": input,
-                "sourcePageIndex": 0,
-                "pageMetadataPath": bw_page_metadata,
-                "options": unmatched_options(),
-                "outputs": [{
-                    "outputPath": bw_output,
-                    "metadataPath": bw_metadata,
-                    "bilevelOutputPath": bw_pbm,
-                }],
-            },
-            {
-                "inputPath": input,
-                "sourcePageIndex": 1,
-                "pageMetadataPath": gray_page_metadata,
-                "options": grayscale_options,
-                "outputs": [{
-                    "outputPath": gray_output,
-                    "metadataPath": gray_metadata,
-                    "bilevelOutputPath": gray_pbm,
-                }],
-            },
-        ],
-    });
+    let pages = serde_json::json!([
+        {
+            "inputPath": input,
+            "sourcePageIndex": 0,
+            "pageMetadataPath": bw_page_metadata,
+            "options": unmatched_options(),
+            "outputs": [{
+                "outputPath": bw_output,
+                "metadataPath": bw_metadata,
+                "bilevelOutputPath": bw_pbm,
+            }],
+        },
+        {
+            "inputPath": input,
+            "sourcePageIndex": 1,
+            "pageMetadataPath": gray_page_metadata,
+            "options": grayscale_options,
+            "outputs": [{
+                "outputPath": gray_output,
+                "metadataPath": gray_metadata,
+                "bilevelOutputPath": gray_pbm,
+            }],
+        },
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -294,12 +310,8 @@ fn final_grayscale_render_whitens_unmarked_paper_and_keeps_mark_tone() {
         despeckle: false,
         ..unmatched_options()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -308,8 +320,9 @@ fn final_grayscale_render_whitens_unmarked_paper_and_keeps_mark_tone() {
                 "outputPath": output,
                 "metadataPath": metadata,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -407,18 +420,8 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
         },
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 21.6,
-            "heightPoints": 14.4,
-            "widthPx": 180,
-            "heightPx": 120
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -431,8 +434,9 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
                 "foregroundMaskOutputPath": foreground_mask_output,
                 "foregroundAlphaOutputPath": foreground_alpha_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = matched_document((21.6, 14.4), (180, 120), pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -610,12 +614,8 @@ fn normalized_mixed_picture_does_not_pull_the_paper_surface_through_a_dark_photo
         },
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -626,8 +626,9 @@ fn normalized_mixed_picture_does_not_pull_the_paper_surface_through_a_dark_photo
                 "backgroundOutputPath": background_output,
                 "foregroundMaskOutputPath": foreground_mask_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -721,12 +722,8 @@ fn confirmed_mixed_photo_keeps_pale_interior_tone_near_a_caption() {
         },
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -738,8 +735,9 @@ fn confirmed_mixed_photo_keeps_pale_interior_tone_near_a_caption() {
                 "foregroundMaskOutputPath": foreground_mask_output,
                 "pictureMaskOutputPath": picture_mask_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -864,12 +862,8 @@ fn mixed_render_preserves_dark_picture_tone_before_background_downscale() {
         },
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -881,8 +875,9 @@ fn mixed_render_preserves_dark_picture_tone_before_background_downscale() {
                 "foregroundMaskOutputPath": foreground_mask_output,
                 "pictureMaskOutputPath": picture_mask_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1046,12 +1041,8 @@ fn mixed_render_reuses_source_mrc_layer_for_affine_confirmed_photo() {
         source_background_dpi: Some(75.0),
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "trustedForegroundMaskPath": source_selection,
             "trustedMrcBackgroundPath": source_background,
@@ -1079,8 +1070,9 @@ fn mixed_render_reuses_source_mrc_layer_for_affine_confirmed_photo() {
                 "foregroundMaskOutputPath": flat_foreground_mask_output,
                 "pictureMaskOutputPath": flat_picture_mask_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1248,12 +1240,8 @@ fn mixed_render_rectangularizes_trusted_photo_tone_without_swallowing_a_caption(
         source_has_bilevel_layer: true,
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": plain_input,
             "trustedForegroundMaskPath": plain_selection,
             "trustedMrcBackgroundPath": trusted_background,
@@ -1281,8 +1269,9 @@ fn mixed_render_rectangularizes_trusted_photo_tone_without_swallowing_a_caption(
                 "foregroundMaskOutputPath": captioned_foreground,
                 "pictureMaskOutputPath": captioned_picture,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1505,42 +1494,31 @@ fn matched_canvas_repads_the_published_pbm_without_a_composite() {
         match_page_size: true,
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 24.0,
-            "heightPoints": 21.6,
-            "widthPx": 100,
-            "heightPx": 90
+    let pages = serde_json::json!([
+        {
+            "inputPath": small_input,
+            "sourcePageIndex": 0,
+            "pageMetadataPath": small_page_metadata,
+            "options": cleanup_options,
+            "outputs": [{
+                "outputPath": small_output,
+                "metadataPath": small_metadata,
+                "bilevelOutputPath": small_pbm,
+            }],
         },
-        "pages": [
-            {
-                "inputPath": small_input,
-                "sourcePageIndex": 0,
-                "pageMetadataPath": small_page_metadata,
-                "options": cleanup_options,
-                "outputs": [{
-                    "outputPath": small_output,
-                    "metadataPath": small_metadata,
-                    "bilevelOutputPath": small_pbm,
-                }],
-            },
-            {
-                "inputPath": large_input,
-                "sourcePageIndex": 1,
-                "pageMetadataPath": large_page_metadata,
-                "options": cleanup_options,
-                "outputs": [{
-                    "outputPath": large_output,
-                    "metadataPath": large_metadata,
-                    "bilevelOutputPath": large_pbm,
-                }],
-            },
-        ],
-    });
+        {
+            "inputPath": large_input,
+            "sourcePageIndex": 1,
+            "pageMetadataPath": large_page_metadata,
+            "options": cleanup_options,
+            "outputs": [{
+                "outputPath": large_output,
+                "metadataPath": large_metadata,
+                "bilevelOutputPath": large_pbm,
+            }],
+        },
+    ]);
+    let payload = matched_document((24.0, 21.6), (100, 90), pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1604,13 +1582,11 @@ fn matched_canvas_repads_the_published_pbm_without_a_composite() {
     );
 }
 
-#[test]
-fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
-    let scratch = Scratch::new("matched-crop-alignment");
-    let input = scratch.path("matched-crop-alignment-input.png");
-    let output = scratch.path("matched-crop-alignment-output.png");
-    let metadata = scratch.path("matched-crop-alignment-output.json");
-    let page_metadata = scratch.path("matched-crop-alignment-page.json");
+fn automatic_crop(scratch: &Scratch, alignment: &str, anchor: Option<f64>) -> (Value, PathBuf) {
+    let input = scratch.path("input.png");
+    let output = scratch.path("output.png");
+    let metadata = scratch.path("output.json");
+    let page_metadata = scratch.path("page.json");
     let mut image = GrayImage::new(100, 100, 255);
     for y in 20..70 {
         for x in 30..70 {
@@ -1620,18 +1596,8 @@ fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -1644,7 +1610,7 @@ fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
                 "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
                 "outputMode": "grayscale",
                 "matchPageSize": true,
-                "pageAlignment": "top-left",
+                "pageAlignment": alignment,
                 "automaticContentBoxes": {
                     "full": {
                         "xNormalized": 0.2,
@@ -1656,8 +1622,20 @@ fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
                 }
             },
             "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    });
+        }
+    ]);
+    let mut payload = matched_document((72.0, 72.0), (100, 100), pages);
+    if let Some(y) = anchor {
+        payload["pages"][0]["options"]["placementAnchors"] =
+            serde_json::json!({"full": {"yNormalized": y}});
+    }
+    (payload, metadata)
+}
+
+#[test]
+fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
+    let scratch = Scratch::new("matched-crop-alignment");
+    let (payload, metadata) = automatic_crop(&scratch, "top-left", None);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1682,60 +1660,7 @@ fn matched_canvas_places_an_automatic_crop_by_content_alignment() {
 #[test]
 fn matched_canvas_places_a_crop_where_the_callers_ink_anchor_says_it_sat() {
     let scratch = Scratch::new("matched-ink-anchor");
-    let input = scratch.path("matched-ink-anchor-input.png");
-    let output = scratch.path("matched-ink-anchor-output.png");
-    let metadata = scratch.path("matched-ink-anchor-output.json");
-    let page_metadata = scratch.path("matched-ink-anchor-page.json");
-    let mut image = GrayImage::new(100, 100, 255);
-    for y in 20..70 {
-        for x in 30..70 {
-            if y % 9 < 3 {
-                image.set(x, y, 20);
-            }
-        }
-    }
-    fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
-        },
-        "pages": [{
-            "inputPath": input,
-            "sourcePageIndex": 0,
-            "pageMetadataPath": page_metadata,
-            "options": {
-                "despeckle": true,
-                "dpi": 100.0,
-                "layout": "force-single",
-                "normalizeIllumination": false,
-                "cropContent": true,
-                "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
-                "outputMode": "grayscale",
-                "matchPageSize": true,
-                "pageAlignment": "ink",
-                "placementAnchors": {
-                    "full": {"yNormalized": 0.2}
-                },
-                "automaticContentBoxes": {
-                    "full": {
-                        "xNormalized": 0.2,
-                        "yNormalized": 0.1,
-                        "widthNormalized": 0.6,
-                        "heightNormalized": 0.7,
-                        "rotationDegrees": 0
-                    }
-                }
-            },
-            "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    });
+    let (payload, metadata) = automatic_crop(&scratch, "ink", Some(0.2));
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -1802,18 +1727,8 @@ fn a_scan_placed_at_one_pixel_per_point_cleans_as_the_scan_it_is() {
             scratch.path("output.pbm"),
         );
         let points = |pixels: usize| pixels as f64 / dpi * 72.0;
-        let payload = serde_json::json!({
-            "version": 3,
-            "operation": "render",
-            "renderMode": "final",
-            "canvasScope": "document",
-            "documentCanvas": {
-                "widthPoints": points(width),
-                "heightPoints": points(height),
-                "widthPx": width,
-                "heightPx": height
-            },
-            "pages": [{
+        let pages = serde_json::json!([
+            {
                 "inputPath": input,
                 "sourcePageIndex": 0,
                 "pageMetadataPath": scratch.path("page.json"),
@@ -1834,8 +1749,9 @@ fn a_scan_placed_at_one_pixel_per_point_cleans_as_the_scan_it_is() {
                     "metadataPath": metadata,
                     "bilevelOutputPath": pbm,
                 }]
-            }]
-        });
+            }
+        ]);
+        let payload = matched_document((points(width), points(height)), (width, height), pages);
         let result = capture_fixture(&payload);
         assert!(
             result.is_ok(),
@@ -1907,12 +1823,8 @@ fn auto_resolved_bw_writes_bilevel_output_and_reports_recommendation() {
         layout: evb_scan_cleanup::LayoutMode::Single,
         ..unmatched_options()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -1922,8 +1834,9 @@ fn auto_resolved_bw_writes_bilevel_output_and_reports_recommendation() {
                 "metadataPath": output_metadata,
                 "bilevelOutputPath": bilevel_output,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -2019,12 +1932,8 @@ fn final_render_keeps_hairline_joined_letters_whole_on_the_global_route() {
         match_page_size: false,
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -2033,8 +1942,9 @@ fn final_render_keeps_hairline_joined_letters_whole_on_the_global_route() {
                 "outputPath": output,
                 "metadataPath": output_metadata,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -2220,12 +2130,8 @@ fn final_render_keeps_every_word_stroke_run_within_source_tolerance() {
         match_page_size: false,
         ..CleanupOptions::default()
     };
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": fixture,
             "sourcePageIndex": 0,
             "pageMetadataPath": page_metadata,
@@ -2234,8 +2140,9 @@ fn final_render_keeps_every_word_stroke_run_within_source_tolerance() {
                 "outputPath": output,
                 "metadataPath": output_metadata,
             }],
-        }],
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -2351,13 +2258,8 @@ fn fallback_spread_analysis_matches_canonical_leaf_ink_and_content() {
             page["analysisInputPath"] = serde_json::json!(canonical_path);
             page["analysisDpi"] = serde_json::json!(150);
         }
-        let result = capture_fixture(&serde_json::json!({
-            "version": 3,
-            "operation": "render",
-            "renderMode": "final",
-            "canvasScope": "document",
-            "pages": [page],
-        }));
+        let pages = serde_json::json!([page]);
+        let result = capture_fixture(&final_document(pages));
         assert!(
             result.is_ok(),
             "{label}: {}",
@@ -2578,20 +2480,8 @@ fn batch_spread_png_writes_two_output_images_and_per_half_metadata() {
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        // The document of this spread: each half is 100 x 320 of the rotated
-        // sheet, which is the paper a reader ends up holding.
-        "documentCanvas": {
-            "widthPoints": 48.0,
-            "heightPoints": 153.6,
-            "widthPx": 100,
-            "heightPx": 320
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 7,
             "pageMetadataPath": scratch.path("spread-page.json"),
@@ -2611,8 +2501,11 @@ fn batch_spread_png_writes_two_output_images_and_per_half_metadata() {
                 {"outputPath": output_left, "metadataPath": metadata_left},
                 {"outputPath": output_right, "metadataPath": metadata_right}
             ]
-        }]
-    });
+        }
+    ]);
+    // The document of this spread: each half is 100 x 320 of the rotated
+    // sheet, which is the paper a reader ends up holding.
+    let payload = matched_document((48.0, 153.6), (100, 320), pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -2915,53 +2808,42 @@ fn batch_applies_per_output_placement_over_document_default() {
     }
     fs::write(&input_small, encode_gray(&small).unwrap()).unwrap();
     fs::write(&input_large, encode_gray(&large).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 24.0,
-            "heightPoints": 21.6,
-            "widthPx": 100,
-            "heightPx": 90
-        },
-        "pages": [
-            {
-                "inputPath": input_small,
-                "sourcePageIndex": 0,
-                "pageMetadataPath": scratch.path("uniform-small-page.json"),
-                "options": {
-                    "despeckle": true,
-                    "dpi": 300,
-                    "layout": "force-single",
-                    "normalizeIllumination": false,
-                    "cropContent": false,
-                    "outputMode": "grayscale",
-                    "matchPageSize": true,
-                    "pageAlignment": "top-left",
-                    "placementOverrides": {"full": "bottom-right"}
-                },
-                "outputs": [{"outputPath": output_small, "metadataPath": metadata_small}]
+    let pages = serde_json::json!([
+        {
+            "inputPath": input_small,
+            "sourcePageIndex": 0,
+            "pageMetadataPath": scratch.path("uniform-small-page.json"),
+            "options": {
+                "despeckle": true,
+                "dpi": 300,
+                "layout": "force-single",
+                "normalizeIllumination": false,
+                "cropContent": false,
+                "outputMode": "grayscale",
+                "matchPageSize": true,
+                "pageAlignment": "top-left",
+                "placementOverrides": {"full": "bottom-right"}
             },
-            {
-                "inputPath": input_large,
-                "sourcePageIndex": 1,
-                "pageMetadataPath": scratch.path("uniform-large-page.json"),
-                "options": {
-                    "despeckle": true,
-                    "dpi": 300,
-                    "layout": "force-single",
-                    "normalizeIllumination": false,
-                    "cropContent": false,
-                    "outputMode": "grayscale",
-                    "matchPageSize": true,
-                    "pageAlignment": "top-left"
-                },
-                "outputs": [{"outputPath": output_large, "metadataPath": metadata_large}]
-            }
-        ]
-    });
+            "outputs": [{"outputPath": output_small, "metadataPath": metadata_small}]
+        },
+        {
+            "inputPath": input_large,
+            "sourcePageIndex": 1,
+            "pageMetadataPath": scratch.path("uniform-large-page.json"),
+            "options": {
+                "despeckle": true,
+                "dpi": 300,
+                "layout": "force-single",
+                "normalizeIllumination": false,
+                "cropContent": false,
+                "outputMode": "grayscale",
+                "matchPageSize": true,
+                "pageAlignment": "top-left"
+            },
+            "outputs": [{"outputPath": output_large, "metadataPath": metadata_large}]
+        }
+    ]);
+    let payload = matched_document((24.0, 21.6), (100, 90), pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -3114,19 +2996,7 @@ fn matched_canvas_keeps_native_density_on_one_physical_rectangle() {
         },
         "outputs": [{"outputPath": color_output, "metadataPath": color_metadata}]
     }));
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 200,
-            "heightPx": 200
-        },
-        "pages": pages
-    }));
+    let result = capture_fixture(&matched_document((72.0, 72.0), (200, 200), pages.into()));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -3221,19 +3091,7 @@ fn matched_canvas_fits_an_oversized_page_instead_of_growing_the_document() {
         outputs.push(output);
         metadata_paths.push(metadata);
     }
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 24.0,
-            "heightPoints": 33.6,
-            "widthPx": 100,
-            "heightPx": 140
-        },
-        "pages": pages
-    }));
+    let result = capture_fixture(&matched_document((24.0, 33.6), (100, 140), pages.into()));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -3310,19 +3168,7 @@ fn matched_canvas_keeps_rotation_and_margins_inside_the_document_rectangle() {
         outputs.push(output);
         metadata_paths.push(metadata);
     }
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 57.6,
-            "heightPoints": 76.8,
-            "widthPx": 240,
-            "heightPx": 320
-        },
-        "pages": pages
-    }));
+    let result = capture_fixture(&matched_document((57.6, 76.8), (240, 320), pages.into()));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -3360,18 +3206,8 @@ fn matched_canvas_preview_places_a_page_exactly_where_the_final_run_does() {
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 33.6,
-            "heightPoints": 24.0,
-            "widthPx": 140,
-            "heightPx": 100
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": scratch.path("matched-preview-page.json"),
@@ -3396,8 +3232,9 @@ fn matched_canvas_preview_places_a_page_exactly_where_the_final_run_does() {
                 }
             },
             "outputs": [{"outputPath": output, "metadataPath": metadata_path}]
-        }]
-    });
+        }
+    ]);
+    let payload = matched_document((33.6, 24.0), (140, 100), pages);
     let run = |fixture: &Value| {
         let result = capture_fixture(fixture);
         assert!(
@@ -3476,18 +3313,8 @@ fn matched_canvas_preview_matches_final_placement_for_a_sparse_wide_spread_leaf(
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 86.4,
-            "heightPoints": 144.0,
-            "widthPx": 120,
-            "heightPx": 200
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": scratch.path("matched-sparse-spread-preview-page.json"),
@@ -3531,8 +3358,9 @@ fn matched_canvas_preview_matches_final_placement_for_a_sparse_wide_spread_leaf(
                 {"outputPath": output_left, "metadataPath": metadata_left},
                 {"outputPath": output_right, "metadataPath": metadata_right}
             ]
-        }]
-    });
+        }
+    ]);
+    let payload = matched_document((86.4, 144.0), (120, 200), pages);
     let run = |payload: &Value| {
         let result = capture_fixture(payload);
         assert!(
@@ -3636,18 +3464,8 @@ fn matched_canvas_preview_places_a_spread_at_the_final_shared_vertical_anchor() 
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 57.6,
-            "heightPoints": 480.0,
-            "widthPx": 120,
-            "heightPx": 1000
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": scratch.path("matched-spread-preview-page.json"),
@@ -3666,8 +3484,9 @@ fn matched_canvas_preview_places_a_spread_at_the_final_shared_vertical_anchor() 
                 {"outputPath": output_left, "metadataPath": metadata_left},
                 {"outputPath": output_right, "metadataPath": metadata_right}
             ]
-        }]
-    });
+        }
+    ]);
+    let payload = matched_document((57.6, 480.0), (120, 1000), pages);
     let run = |fixture: &Value| {
         let result = capture_fixture(fixture);
         assert!(
@@ -3765,18 +3584,8 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
         let output = scratch.path(&format!("budget-{label}-output.png"));
         let metadata_path = scratch.path(&format!("budget-{label}-metadata.json"));
         let page_metadata_path = scratch.path(&format!("budget-{label}-page.json"));
-        let result = capture_fixture(&serde_json::json!({
-            "version": 3,
-            "operation": "render",
-            "renderMode": "final",
-            "canvasScope": "document",
-            "documentCanvas": {
-                "widthPoints": 33.6,
-                "heightPoints": 24.0,
-                "widthPx": 140,
-                "heightPx": 100
-            },
-            "pages": [{
+        let pages = serde_json::json!([
+            {
                 "inputPath": input,
                 "sourcePageIndex": 0,
                 "pageMetadataPath": page_metadata_path,
@@ -3792,8 +3601,9 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
                     "maxPixels": max_pixels
                 },
                 "outputs": [{"outputPath": output, "metadataPath": metadata_path, "allowPdfPlacement": place_pdf}]
-            }]
-        }));
+            }
+        ]);
+        let result = capture_fixture(&matched_document((33.6, 24.0), (140, 100), pages));
         (result, output, metadata_path, page_metadata_path)
     };
 
@@ -3866,12 +3676,8 @@ fn batch_preserves_asymmetric_margin_order_in_named_metadata() {
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let payload = serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": scratch.path("asymmetric-margins-page.json"),
@@ -3892,8 +3698,9 @@ fn batch_preserves_asymmetric_margin_order_in_named_metadata() {
                 }
             },
             "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    });
+        }
+    ]);
+    let payload = final_document(pages);
     let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
@@ -3979,46 +3786,35 @@ fn matched_canvas_places_a_spread_half_at_the_same_scale_as_an_unsplit_page() {
             "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0}
         })
     };
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
+    let pages = serde_json::json!([
+        {
+            "inputPath": single_input,
+            "sourcePageIndex": 0,
+            "pageMetadataPath": scratch.path("matched-spread-page-0.json"),
+            "options": page_options("force-single"),
+            "outputs": [{
+                "outputPath": single_output,
+                "metadataPath": scratch.path("matched-spread-single-out.json")
+            }]
         },
-        "pages": [
-            {
-                "inputPath": single_input,
-                "sourcePageIndex": 0,
-                "pageMetadataPath": scratch.path("matched-spread-page-0.json"),
-                "options": page_options("force-single"),
-                "outputs": [{
-                    "outputPath": single_output,
-                    "metadataPath": scratch.path("matched-spread-single-out.json")
-                }]
-            },
-            {
-                "inputPath": spread_input,
-                "sourcePageIndex": 1,
-                "pageMetadataPath": scratch.path("matched-spread-page-1.json"),
-                "options": page_options("force-two-page"),
-                "outputs": [
-                    {
-                        "outputPath": left_output,
-                        "metadataPath": scratch.path("matched-spread-left.json")
-                    },
-                    {
-                        "outputPath": right_output,
-                        "metadataPath": scratch.path("matched-spread-right.json")
-                    }
-                ]
-            }
-        ]
-    }));
+        {
+            "inputPath": spread_input,
+            "sourcePageIndex": 1,
+            "pageMetadataPath": scratch.path("matched-spread-page-1.json"),
+            "options": page_options("force-two-page"),
+            "outputs": [
+                {
+                    "outputPath": left_output,
+                    "metadataPath": scratch.path("matched-spread-left.json")
+                },
+                {
+                    "outputPath": right_output,
+                    "metadataPath": scratch.path("matched-spread-right.json")
+                }
+            ]
+        }
+    ]);
+    let result = capture_fixture(&matched_document((72.0, 72.0), (100, 100), pages));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -4097,40 +3893,29 @@ fn matched_canvas_measures_a_kept_half_by_the_paper_it_kept() {
             "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0}
         })
     };
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
+    let pages = serde_json::json!([
+        {
+            "inputPath": single_input,
+            "sourcePageIndex": 0,
+            "pageMetadataPath": scratch.path("matched-keep-page-0.json"),
+            "options": page_options("force-single"),
+            "outputs": [{
+                "outputPath": single_output,
+                "metadataPath": scratch.path("matched-keep-single-out.json")
+            }]
         },
-        "pages": [
-            {
-                "inputPath": single_input,
-                "sourcePageIndex": 0,
-                "pageMetadataPath": scratch.path("matched-keep-page-0.json"),
-                "options": page_options("force-single"),
-                "outputs": [{
-                    "outputPath": single_output,
-                    "metadataPath": scratch.path("matched-keep-single-out.json")
-                }]
-            },
-            {
-                "inputPath": spread_input,
-                "sourcePageIndex": 1,
-                "pageMetadataPath": scratch.path("matched-keep-page-1.json"),
-                "options": page_options("keep-left"),
-                "outputs": [{
-                    "outputPath": kept_output,
-                    "metadataPath": scratch.path("matched-keep-left-out.json")
-                }]
-            }
-        ]
-    }));
+        {
+            "inputPath": spread_input,
+            "sourcePageIndex": 1,
+            "pageMetadataPath": scratch.path("matched-keep-page-1.json"),
+            "options": page_options("keep-left"),
+            "outputs": [{
+                "outputPath": kept_output,
+                "metadataPath": scratch.path("matched-keep-left-out.json")
+            }]
+        }
+    ]);
+    let result = capture_fixture(&matched_document((72.0, 72.0), (100, 100), pages));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -4164,40 +3949,27 @@ fn matched_canvas_measures_a_kept_half_by_the_paper_it_kept() {
     );
 }
 
-#[test]
-fn matched_canvas_keeps_a_page_that_already_fits_off_the_resampler() {
-    // The canvas grid is rounded up from points the way Poppler rounds a page
-    // into pixels. Native final output owns that target grid, so a source that
-    // is one pixel wider is fitted onto the 100x100 canvas without overflow.
-    let scratch = Scratch::new("matched-tolerance");
-    let input = scratch.path("matched-tolerance-input.png");
-    let output = scratch.path("matched-tolerance-out.png");
-    let metadata = scratch.path("matched-tolerance-out.json");
-    let mut image = GrayImage::new(101, 100, 255);
+fn bar_on_canvas(
+    scratch: &Scratch,
+    source_width: usize,
+    width_points: f64,
+    width_px: usize,
+) -> (Value, PathBuf, PathBuf) {
+    let input = scratch.path("input.png");
+    let output = scratch.path("out.png");
+    let metadata = scratch.path("out.json");
+    let mut image = GrayImage::new(source_width, 100, 255);
     for y in 40..60 {
         for x in 10..90 {
             image.set(x, y, 0);
         }
     }
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        // A grid one pixel narrower than the raster of the page it was
-        // measured from, which is what a fractional page rectangle leaves
-        // behind: the renderer rounds 100.5 points up to 101 pixels.
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
-            "pageMetadataPath": scratch.path("matched-tolerance-page.json"),
+            "pageMetadataPath": scratch.path("page.json"),
             "options": {
                 "despeckle": true,
                 "pageAlignment": "top-center",
@@ -4210,8 +3982,23 @@ fn matched_canvas_keeps_a_page_that_already_fits_off_the_resampler() {
                 "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0}
             },
             "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    }));
+        }
+    ]);
+    let payload = matched_document((width_points, 72.0), (width_px, 100), pages);
+    (payload, output, metadata)
+}
+
+#[test]
+fn matched_canvas_keeps_a_page_that_already_fits_off_the_resampler() {
+    // The canvas grid is rounded up from points the way Poppler rounds a page
+    // into pixels. Native final output owns that target grid, so a source that
+    // is one pixel wider is fitted onto the 100x100 canvas without overflow.
+    let scratch = Scratch::new("matched-tolerance");
+    // A grid one pixel narrower than the raster of the page it was
+    // measured from, which is what a fractional page rectangle leaves
+    // behind: the renderer rounds 100.5 points up to 101 pixels.
+    let (payload, output, metadata) = bar_on_canvas(&scratch, 101, 72.0, 100);
+    let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -4252,18 +4039,8 @@ fn matched_canvas_reserves_requested_output_padding_inside_the_physical_page() {
     // margin could be retained, so placement has to reserve white PDF paper.
     let image = GrayImage::new(100, 100, 40);
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "documentCanvas": {
-            "widthPoints": 72.0,
-            "heightPoints": 72.0,
-            "widthPx": 100,
-            "heightPx": 100
-        },
-        "pages": [{
+    let pages = serde_json::json!([
+        {
             "inputPath": input,
             "sourcePageIndex": 0,
             "pageMetadataPath": scratch.path("matched-overflow-page.json"),
@@ -4290,8 +4067,9 @@ fn matched_canvas_reserves_requested_output_padding_inside_the_physical_page() {
                 }
             },
             "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    }));
+        }
+    ]);
+    let result = capture_fixture(&matched_document((72.0, 72.0), (100, 100), pages));
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -4335,46 +4113,9 @@ fn matched_canvas_reports_a_sheet_larger_than_the_rectangle_it_was_measured_for(
     // letterboxed at half the scale of every page around it, which is only
     // visible if the run says so.
     let scratch = Scratch::new("matched-undersized-paper");
-    let input = scratch.path("matched-undersized-input.png");
-    let output = scratch.path("matched-undersized-out.png");
-    let metadata = scratch.path("matched-undersized-out.json");
-    let mut image = GrayImage::new(100, 100, 255);
-    for y in 40..60 {
-        for x in 10..90 {
-            image.set(x, y, 0);
-        }
-    }
-    fs::write(&input, encode_gray(&image).unwrap()).unwrap();
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        // Half of this page's sheet, at the same 100 DPI grid.
-        "documentCanvas": {
-            "widthPoints": 36.0,
-            "heightPoints": 72.0,
-            "widthPx": 50,
-            "heightPx": 100
-        },
-        "pages": [{
-            "inputPath": input,
-            "sourcePageIndex": 0,
-            "pageMetadataPath": scratch.path("matched-undersized-page.json"),
-            "options": {
-                "despeckle": true,
-                "pageAlignment": "top-center",
-                "dpi": 100,
-                "layout": "force-single",
-                "normalizeIllumination": false,
-                "cropContent": false,
-                "outputMode": "grayscale",
-                "matchPageSize": true,
-                "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0}
-            },
-            "outputs": [{"outputPath": output, "metadataPath": metadata}]
-        }]
-    }));
+    // Half of this page's sheet, at the same 100 DPI grid.
+    let (payload, output, metadata) = bar_on_canvas(&scratch, 100, 36.0, 50);
+    let result = capture_fixture(&payload);
     assert!(
         result.is_ok(),
         "stderr={}",
@@ -4600,13 +4341,7 @@ fn batch_prior_stabilizes_a_cropped_thin_complete_source_mask_without_removing_i
         })
         .collect::<Vec<_>>();
     super::requests::calibrate_ink(&mut pages).unwrap();
-    let result = capture_fixture(&serde_json::json!({
-        "version": 3,
-        "operation": "render",
-        "renderMode": "final",
-        "canvasScope": "document",
-        "pages": pages,
-    }));
+    let result = capture_fixture(&final_document(pages.into()));
     assert!(
         result.is_ok(),
         "{}",
