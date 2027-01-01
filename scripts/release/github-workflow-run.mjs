@@ -17,8 +17,7 @@ const TRANSIENT_GITHUB_CLI_ERROR_PATTERNS = [
 /** @typedef {{createdAt?: string, databaseId?: number, displayTitle?: string, event?: string, headBranch?: string, headSha?: string, status?: string, conclusion?: string | null, url: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: object) => string} TCommandRunner */
 /** @typedef {{write: (chunk: string) => unknown}} IWritable */
-/** @typedef {{createdAfter?: string, displayTitles?: string[], runCommand?: TCommandRunner, targetSha?: string, workflow: string}} IFindWorkflowRunOptions */
-/** @typedef {{createdAfter?: string, displayTitles?: string[], findWorkflowRunFn?: (options: IFindWorkflowRunOptions) => IWorkflowRun | null, label?: string, nowFn?: () => number, readStartTimeoutMsFn?: (env?: NodeJS.ProcessEnv) => number, sleepFn?: (milliseconds: number) => Promise<void>, stderr?: IWritable, targetSha?: string, workflow?: string}} IWaitForWorkflowRunOptions */
+/** @typedef {{findWorkflowRunFn: () => IWorkflowRun | null, label: string, nowFn?: () => number, readStartTimeoutMsFn?: (env?: NodeJS.ProcessEnv) => number, sleepFn?: (milliseconds: number) => Promise<void>, stderr?: IWritable}} IWaitForWorkflowRunOptions */
 
 /** @param {unknown} value @returns {value is IWorkflowRun} */
 function isWorkflowRun(value) {
@@ -89,30 +88,6 @@ export function isAtOrAfterCreatedAfter(runInfo, createdAfter) {
     return createdAtMs >= createdAfterMs - 60_000;
 }
 
-/** @param {IWorkflowRun} runInfo @param {string[]} displayTitles */
-function matchesDisplayTitle(runInfo, displayTitles) {
-    if (displayTitles.length === 0) {
-        return true;
-    }
-
-    return displayTitles.includes(String(runInfo.displayTitle ?? ''));
-}
-
-/** @param {IFindWorkflowRunOptions} options @returns {IWorkflowRun | null} */
-export function findWorkflowRun({ createdAfter = '', displayTitles = [], runCommand = run, targetSha = '', workflow }) {
-    return (
-        listWorkflowRuns(workflow, { runCommand }).find((runInfo) => {
-            if (!runInfo || typeof runInfo !== 'object') {
-                return false;
-            }
-
-            const matchesTarget = !targetSha || !runInfo.headSha || runInfo.headSha === targetSha;
-
-            return matchesDisplayTitle(runInfo, displayTitles) && matchesTarget && isAtOrAfterCreatedAfter(runInfo, createdAfter);
-        }) ?? null
-    );
-}
-
 /** @param {{error: unknown, label: string, stderr: IWritable, transientPollFailures: number}} options */
 function writeTransientPollingFailure({ error, label, stderr, transientPollFailures }) {
     stderr.write(
@@ -121,31 +96,21 @@ function writeTransientPollingFailure({ error, label, stderr, transientPollFailu
     );
 }
 
-/** @param {IWaitForWorkflowRunOptions} [options] @returns {Promise<IWorkflowRun>} */
+/** @param {IWaitForWorkflowRunOptions} options @returns {Promise<IWorkflowRun>} */
 export async function waitForWorkflowRunStart({
-    createdAfter = '',
-    displayTitles = [],
-    findWorkflowRunFn = findWorkflowRun,
-    label = '',
+    findWorkflowRunFn,
+    label,
     nowFn = Date.now,
     readStartTimeoutMsFn = readWorkflowStartTimeoutMs,
     sleepFn = sleep,
     stderr = process.stderr,
-    targetSha = '',
-    workflow,
-} = {}) {
+}) {
     const deadline = nowFn() + readStartTimeoutMsFn();
-    const workflowLabel = label || workflow || 'workflow';
     let transientPollFailures = 0;
 
     while (nowFn() < deadline) {
         try {
-            const runInfo = findWorkflowRunFn({
-                createdAfter,
-                displayTitles,
-                targetSha,
-                workflow: workflow ?? '',
-            });
+            const runInfo = findWorkflowRunFn();
             transientPollFailures = 0;
 
             if (runInfo) {
@@ -159,7 +124,7 @@ export async function waitForWorkflowRunStart({
             transientPollFailures += 1;
             writeTransientPollingFailure({
                 error,
-                label: workflowLabel,
+                label,
                 stderr,
                 transientPollFailures,
             });
@@ -168,7 +133,5 @@ export async function waitForWorkflowRunStart({
         await sleepFn(POLL_INTERVAL_MS);
     }
 
-    throw new Error(
-        `Timed out while locating ${workflowLabel}. ` + 'Set EVB_GITHUB_WORKFLOW_START_TIMEOUT_MS to a larger value if needed.',
-    );
+    throw new Error(`Timed out while locating ${label}. ` + 'Set EVB_GITHUB_WORKFLOW_START_TIMEOUT_MS to a larger value if needed.');
 }

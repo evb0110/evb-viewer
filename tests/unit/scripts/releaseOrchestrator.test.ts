@@ -156,7 +156,6 @@ describe('one-command release orchestrator', () => {
                 lastTag: 'v0.1.600',
                 ciStatus: 'in_progress',
             }),
-            assertNightlyAncestryFn: () => {},
             assertReleaseCandidateFn: () => ({
                 candidateSha,
                 existingTag: false,
@@ -218,7 +217,6 @@ describe('one-command release orchestrator', () => {
                 lastTag: 'v0.1.600',
                 ciStatus: 'success',
             }),
-            assertNightlyAncestryFn: () => {},
             assertReleaseCandidateFn: () => ({
                 candidateSha,
                 existingTag: false,
@@ -295,7 +293,6 @@ describe('one-command release orchestrator', () => {
                 lastTag: 'v0.1.600',
                 ciStatus: 'success',
             }),
-            assertNightlyAncestryFn: () => {},
             assertReleaseCandidateFn: () => ({
                 candidateSha,
                 existingTag: false,
@@ -339,7 +336,6 @@ describe('resuming the web part of a public release', () => {
                 }
             },
             assertNoReleaseInFlightFn: () => {},
-            assertNightlyAncestryFn: () => {},
             assertReleaseCandidateFn: () => ({ candidateSha: 'c'.repeat(40), existingTag: false, tag: 'v0.2.0', version: '0.2.0' }),
             selectOverlappableCandidateFn: () => ({
                 sha: 'c'.repeat(40),

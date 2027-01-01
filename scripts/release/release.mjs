@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileS
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { run as runCaptured } from './command-runner.mjs';
 import {
     assertNoReleaseInFlight,
     assertReleaseCandidate,
@@ -13,9 +14,10 @@ import {
     releaseVersionParts,
     selectOverlappableCandidate,
 } from './cut-release.mjs';
-import { assertNightlyAncestry } from './nightly-releases.mjs';
 import { resumeCommand, TARGET_IDS } from './publish-web-and-extension.mjs';
 import { isReleaseTagForChannel } from './releaseTag.mjs';
+
+export { runCaptured };
 
 /** @typedef {import('./publish-web-and-extension.mjs').TPublishTargetId} TPublishTargetId */
 
@@ -32,22 +34,6 @@ const RELEASE_WORKTREE_KEEP_CONTENT = [
 const SYMLINKED_SECRET_ENTRIES = ['.env.yandex.local', '.vercel'];
 
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
-
-/**
- * @param {string} command
- * @param {string[]} args
- * @param {import('node:child_process').ExecFileSyncOptions} [options]
- * @returns {string}
- */
-export function runCaptured(command, args, options = {}) {
-    return String(
-        execFileSync(command, args, {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            ...options,
-        }),
-    ).trim();
-}
 
 /**
  * @param {string} command
@@ -368,7 +354,6 @@ function resumeWeb({ tag, skippedTargets }, dryRun, { resolvePrimaryCheckoutFn, 
  *   runStreamed?: typeof runInherited,
  *   assertNoReleaseInFlightFn?: typeof assertNoReleaseInFlight,
  *   selectOverlappableCandidateFn?: typeof selectOverlappableCandidate,
- *   assertNightlyAncestryFn?: typeof assertNightlyAncestry,
  *   assertReleaseCandidateFn?: typeof assertReleaseCandidate,
  *   dispatchReleaseWorkflowFn?: typeof dispatchReleaseWorkflow,
  *   resolvePrimaryCheckoutFn?: typeof resolvePrimaryCheckout,
@@ -385,7 +370,6 @@ export async function runRelease(
         runStreamed = runInherited,
         assertNoReleaseInFlightFn = assertNoReleaseInFlight,
         selectOverlappableCandidateFn = selectOverlappableCandidate,
-        assertNightlyAncestryFn = assertNightlyAncestry,
         assertReleaseCandidateFn = assertReleaseCandidate,
         dispatchReleaseWorkflowFn = dispatchReleaseWorkflow,
         resolvePrimaryCheckoutFn = resolvePrimaryCheckout,
@@ -422,7 +406,6 @@ export async function runRelease(
     }
     const current = releaseVersionParts(selected.lastTag);
     const nextVersion = bumpReleaseVersion(current, options.level);
-    assertNightlyAncestryFn(nextVersion, selected.sha, runCommand);
     assertReleaseCandidateFn({ candidateSha: selected.sha, version: nextVersion }, { runCommand });
     const plan = {
         candidateSha: selected.sha,

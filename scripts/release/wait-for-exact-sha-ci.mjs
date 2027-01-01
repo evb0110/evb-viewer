@@ -15,12 +15,14 @@
 // tests/unit/scripts/waitForExactShaCi.test.ts asserts the completion budget
 // stays ahead of the blocking CI job timeouts declared in ci.yml.
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
-import { execFileSync } from 'node:child_process';
+import { run as defaultCommandRunner } from './command-runner.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { getCommitParentSha, isVersionOnlyPackageCommit } from './shared.mjs';
 import { parsePolicyModeFromSource, selectReleaseGateRequirements } from '../ci/lanes.ts';
+
+export { defaultCommandRunner };
 
 /** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_repository?: {full_name?: string}, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
@@ -34,19 +36,6 @@ export const EXACT_SHA_CI_APPEARANCE_TIMEOUT_MS = 60_000;
 // and the gates_ok aggregation tail.
 export const EXACT_SHA_CI_COMPLETION_TIMEOUT_MS = 60 * 60_000;
 export const EXACT_SHA_CI_POLL_INTERVAL_MS = 30_000;
-
-// Exported for its own contract test: every caller in this module invokes
-// the runner as (command, args), so the default adapter must too.
-/** @param {string} command @param {string[]} args @param {import('node:child_process').ExecFileSyncOptions} [options] @returns {string} */
-export function defaultCommandRunner(command, args, options = {}) {
-    const output = execFileSync(command, args, {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        ...options,
-    });
-
-    return output == null ? '' : String(output).trim();
-}
 
 // A pull request can have the same SHA and a reduced lane set. Nightly,
 // Next and version-only parents always need the push on main.
