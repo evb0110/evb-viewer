@@ -1718,8 +1718,9 @@ fn bar_off_sheet(
 
 /// The rows past the leaves' head and tail, through the corridor a zone keeps
 /// clean. The leaves cover the bar down to a slit and past them it shows its
-/// whole width, so their edge is the line that leaves the bar where its width
-/// changes. A printed line cannot change the bar.
+/// whole width to the end of the sheet, so their edge lies where the bar
+/// steps. A printed line or a letter cannot change the bar, and a shadow
+/// widens gradually.
 fn rows_beyond_leaf(
     search: &TrackSearch<'_>,
     scale: &Scale,
@@ -1733,22 +1734,16 @@ fn rows_beyond_leaf(
         let mut widths: Vec<usize> = runs.iter().map(|run| run.width()).collect();
         *widths.select_nth_unstable(runs.len() / 2).1
     };
-    let edge = |i: &usize| {
-        let (run, outward) = (bar[*i], *i < bar.len() / 2);
-        let (before, after) = (width(&bar[i - step..*i]), width(&bar[i + 1..=i + step]));
-        let (outside, inside) = if outward {
-            (before, after)
-        } else {
-            (after, before)
-        };
-        2 * outside >= 3 * inside
-            && run_at(&search.ink.ink, run.y, run.center() as usize)
-                .is_some_and(|line| line.width() > scale.px(MAX_BINDING_RUN_MM))
+    let steps = |outer: &[RowRun], beside: &[RowRun], inner: &[RowRun]| {
+        let (outside, inside) = (width(beside), width(inner));
+        let whole = |run: &&RowRun| 2 * run.width() >= 3 * inside && 2 * run.width() <= 3 * outside;
+        2 * outside >= 3 * inside && 10 * outer.iter().filter(whole).count() >= 9 * outer.len()
     };
-    let head = (step..window).find(edge);
-    let tail = (bar.len() - window..bar.len().saturating_sub(step))
+    let head = (step..window)
         .rev()
-        .find(edge);
+        .find(|&i| steps(&bar[..i], &bar[i - step..i], &bar[i..i + step]));
+    let tail = (bar.len() - window..bar.len().saturating_sub(step))
+        .find(|&i| steps(&bar[i..], &bar[i..i + step], &bar[i - step..i]));
     head.map(|i| (sheet_top, bar[i].y + corridor))
         .into_iter()
         .chain(tail.map(|i| (bar[i].y.saturating_sub(corridor), sheet_bottom + 1)))
