@@ -1383,9 +1383,15 @@ impl WorkspaceWindow {
             .iter()
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
+        let shown_readers: Vec<_> = (visibility_updates.iter().filter(|(_, shown)| *shown))
+            .filter_map(|(viewer, _)| viewer.read(cx).reader_key())
+            .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_visibility(shown, cx);
+                if v.reconcile_visibility(shown, cx) {
+                    let key = v.reader_key();
+                    v.release_later(key.is_some_and(|key| !shown_readers.contains(&key)), cx);
+                }
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
