@@ -45,7 +45,9 @@ if options["op"] == "index":
 if options["query"]["query"] == "slow":
     # The answer is in, but the child has not finished shutting down.
     print(json.dumps({"type":"result","result":{"output":None,"report":{}}}), flush=True)
-    (root / "active").write_text(str(os.getpid()))
+    # The test goes on as soon as it sees "active", so the number is in it by then.
+    (root / "active.new").write_text(str(os.getpid()))
+    (root / "active.new").rename(root / "active")
     time.sleep(3)
     (root / "not-stopped").touch()
     sys.exit(0)

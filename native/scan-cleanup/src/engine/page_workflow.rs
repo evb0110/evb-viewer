@@ -640,22 +640,14 @@ fn finalize_rendered_page(
         cohort_conflict: None,
         suggested_keep_half: None,
         source_cleanup_geometry: result.source_cleanup_geometry,
-        rotated_width: if matches!(
-            options.rotation,
-            OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
-        ) {
-            input_height
-        } else {
-            input_width
-        },
-        rotated_height: if matches!(
-            options.rotation,
-            OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
-        ) {
-            input_width
-        } else {
-            input_height
-        },
+        rotated_width: options
+            .rotation
+            .rotated_dimensions(input_width, input_height)
+            .0,
+        rotated_height: options
+            .rotation
+            .rotated_dimensions(input_width, input_height)
+            .1,
         rotated_dpi: options.placement_dpi(),
         candidate_cutter_ratio: result
             .cutter_x

@@ -158,6 +158,12 @@ function automaticOutputCount(classification: IScanCleanupPreviewMetadata['layou
     return classification === 'two-page-spread' ? 2 : 1;
 }
 
+/**
+ * How many pages a run makes, whether that number is certain, and whether any
+ * sheet is, or may still turn out to be, cut in two. Only then does reading
+ * order have something to order. `scan-output-halves.json` holds the cases the
+ * engine and the desktop app share.
+ */
 export function estimateScanCleanupOutputPages(
     totalPages: number,
     options: Pick<IScanCleanupOptions, 'layoutMode' | 'pageOverrides'> &
@@ -202,7 +208,7 @@ export function estimateScanCleanupOutputPages(
     };
     const defaultResolution = resolveOutput(defaultOverride, undefined);
     let outputPages = defaultResolution.count * pageCount;
-    let exact = options.skipBlankPages !== true;
+    let splits = false;
     const fixedPages = new Set<number>();
     let fixedAutomaticPagesMissingClassification = false;
     for (const pageKey of Object.keys(options.pageOverrides)) {
@@ -219,6 +225,7 @@ export function estimateScanCleanupOutputPages(
         // not have a sparse exception below, so remove that same baseline here
         // before applying the explicit page result.
         outputPages += explicitPage.count - defaultResolution.count;
+        splits ||= explicitPage.count > 1;
         if (explicitPage.automatic && classification === undefined) {
             fixedAutomaticPagesMissingClassification = true;
         }
@@ -231,27 +238,15 @@ export function estimateScanCleanupOutputPages(
         classifiedAutomaticPages += 1;
         if (defaultResolution.automatic) {
             outputPages += automaticOutputCount(classification) - 1;
+            splits ||= classification === 'two-page-spread';
         }
     }
-    if (
-        fixedAutomaticPagesMissingClassification ||
-        (defaultResolution.automatic && classifiedAutomaticPages < pageCount - fixedPages.size)
-    ) {
-        exact = false;
-    }
+    splits ||= defaultResolution.count > 1 && fixedPages.size < pageCount;
+    const unresolved =
+        fixedAutomaticPagesMissingClassification || (defaultResolution.automatic && classifiedAutomaticPages < pageCount - fixedPages.size);
     return {
-        exact,
+        exact: options.skipBlankPages !== true && !unresolved,
+        maySplit: splits || unresolved,
         outputPages,
     };
-}
-
-export function shouldShowScanCleanupOutputEstimate(
-    totalPages: number,
-    options: Pick<IScanCleanupOptions, 'layoutMode' | 'pageOverrides'> & Partial<Pick<IScanCleanupOptions, 'skipBlankPages'>>,
-    classifications: ReadonlyMap<number, IScanCleanupPreviewMetadata['layoutClassification']>,
-) {
-    if (classifications.size > 0 || options.layoutMode !== 'auto') {
-        return true;
-    }
-    return estimateScanCleanupOutputPages(totalPages, options, classifications).exact;
 }

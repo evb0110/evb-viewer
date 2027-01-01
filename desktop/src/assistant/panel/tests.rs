@@ -2001,7 +2001,7 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
         window.focus(&trigger, cx);
         window.draw(cx).clear(cx);
     });
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -2128,7 +2128,7 @@ fn chooser_tab_paints_the_unhighlighted_favorite_button(cx: &mut gpui::TestAppCo
                 .any(|q| q.bounds == rect && q.background.as_solid().is_some_and(|c| c.a > 0.))
         );
     });
-    crate::ui::switch::tests::activate_key(visual, "space");
+    crate::ui::press::activate_key(visual, "space");
     visual.update(|_, cx| assert!(runtime::is_favorite("codex", "second", cx)));
 }
 
@@ -2604,7 +2604,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -2665,7 +2665,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -3022,7 +3022,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("cl1"));
@@ -3979,13 +3979,13 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
         window.focus_prev(cx);
         window.draw(cx).clear(cx);
     });
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     assert!(
         visual.debug_bounds("assistant-waiting-row-0").is_some(),
         "Enter on the waiting-list toggle must flip once and open the list"
     );
-    crate::ui::switch::tests::activate_key(visual, "enter");
+    crate::ui::press::activate_key(visual, "enter");
     visual.run_until_parked();
     assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
     visual.simulate_click(toggle.center(), gpui::Modifiers::none());

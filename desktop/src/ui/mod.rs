@@ -4,7 +4,6 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
-pub mod button;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
@@ -23,23 +22,21 @@ pub mod select;
 pub mod slider;
 #[cfg(test)]
 mod state_tests;
-pub mod switch;
 pub mod toast;
-pub mod tooltip;
 
 pub use evb_ui::{
     Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
     WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
-    swatch, tokens,
+    swatch, tokens, tooltip,
 };
 
-#[allow(unused_imports)]
-pub use button::{Button, ButtonLook};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
+#[allow(unused_imports)]
+pub use evb_ui::button::{Button, ButtonLook};
 #[allow(unused_imports)]
 pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState, tick};
 #[allow(unused_imports)]
@@ -49,6 +46,7 @@ pub use evb_ui::choice::{
 };
 #[allow(unused_imports)]
 pub use evb_ui::disclosure::{CaretSide, Disclosure};
+pub(crate) use evb_ui::press::navigation_cursor;
 #[cfg(test)]
 pub use evb_ui::sash;
 #[allow(unused_imports)]
@@ -56,6 +54,7 @@ pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
 pub use evb_ui::{
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashChange, SashPanel},
+    switch::{Switch, SwitchSize},
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
@@ -85,16 +84,12 @@ pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption,
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
 pub use state::{ControlStates, Held, StateColors};
-pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
     toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};
 
 /// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
 pub trait Heading: StatefulInteractiveElement {
@@ -130,11 +125,6 @@ pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
 /// The scale of [`font_px`], for a part that takes one.
 pub(crate) fn text_scale(cx: &App) -> f32 {
     evb_ui::Look::of(cx).text_scale()
-}
-
-/// Give a control the hand cursor when it navigates to a destination.
-pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
-    element.cursor_pointer()
 }
 
 /// Outward clearance needed inside a clipping or scrolling container so a focused
@@ -618,8 +608,6 @@ fn sync(cx: &mut App) {
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;
-        theme.switch = hsla(palette.bg_accented);
-        theme.switch_thumb = colors.chrome;
         theme.list_hover = colors.raised.hover;
         theme.list_active = colors.raised.on;
         theme.title_bar = colors.tab_bar;
