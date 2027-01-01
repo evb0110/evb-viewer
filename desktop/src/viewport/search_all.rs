@@ -4129,7 +4129,7 @@ mod tests {
         assert_eq!(f32::from(scroll.offset().y), 0.);
         deliver_results(first, hits(20), true, cx);
         let grown = |books: f32| (books * (DOC_ROW + 20. * HIT_ROW)).round();
-        let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
+        let scale = (win.update(cx, |_, window, cx| Look::of(cx).scale(window))).unwrap();
         assert_eq!(f32::from(scroll.offset().y).round(), -grown(scale));
         assert_eq!(cx.read(|cx| view.read(cx).page), 1);
 
