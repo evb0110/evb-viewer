@@ -5637,7 +5637,9 @@ impl Viewer {
             && !pressed
             && self.resize_anchor.is_some()
             && self.page_turn_hold.as_ref().is_some_and(|hold| {
-                hold.zoom_before().is_some() && hold.frame.pages != frame.pages
+                hold.zoom_before().is_some()
+                    && hold.frame.scale_factor == scale_factor
+                    && hold.frame.pages != frame.pages
             });
         let suppress_missing =
             self.gesture.is_none() && self.update_quiet(frame.waiting, holding, now);
