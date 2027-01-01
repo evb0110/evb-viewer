@@ -8,8 +8,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, Context, IntoElement, Modifiers, ParentElement as _, Render, TestAppContext,
-    Window, div,
+    AnyElement, ClickEvent, Context, IntoElement, Modifiers, ParentElement as _, Render,
+    TestAppContext, Window, div,
 };
 
 type Draw = fn(Press) -> AnyElement;
