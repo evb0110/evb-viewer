@@ -2943,8 +2943,13 @@ fn with_written_columns(
     let half_sign = (0.5 * sign) as usize;
     let mut histogram = vec![0usize; content.width()];
     for y in bounds.top..=bounds.bottom {
-        for (x, count) in histogram.iter_mut().enumerate() {
-            *count += usize::from(content.get(x, y));
+        for (index, &word) in content.row_words(y).iter().enumerate() {
+            let mut ink = word;
+            while ink != 0 {
+                let bit = ink.leading_zeros();
+                histogram[index * 32 + bit as usize] += 1;
+                ink &= !(1 << (31 - bit));
+            }
         }
     }
     let mut columns = Vec::new();

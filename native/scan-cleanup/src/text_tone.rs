@@ -425,6 +425,9 @@ pub fn derive_text_tone_diagnostics(
         .saturating_mul(normalized.height())
         .max(1);
     let unprotected_text_mask = text_mask.subtract(picture_mask);
+    // Beside a leaf in columns, a leaf in rows gets an empty mask. A leaf whose
+    // columns all belong to a picture still has columns, and no line of text.
+    let written_columns = written_columns.filter(|columns| columns.count_black() > 0);
     let text_line_count = written_columns.map_or_else(
         || horizontal_band_count(&unprotected_text_mask),
         |columns| {
