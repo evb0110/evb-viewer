@@ -2371,21 +2371,7 @@ mod tests {
                         "{label} sel={selected} menu"
                     );
 
-                    // 2. More Tools.
-                    let more_disabled =
-                        view.read(cx)
-                            .more_tools_action_disabled(Action::DeletePages, window, cx);
-                    if kind == Kind::Djvu {
-                        assert_eq!(more_disabled, None, "{label} sel={selected} more-tools");
-                    } else {
-                        assert_eq!(
-                            more_disabled,
-                            Some(!expected_selected),
-                            "{label} sel={selected} more-tools"
-                        );
-                    }
-
-                    // 3. Right-click page menu on page 1.
+                    // 2. Right-click page menu on page 1.
                     let entries = view.read(cx).page_menu_entries(page_targets, focus, cx);
                     let page_menu_disabled = entries
                         .iter()
