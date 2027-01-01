@@ -4,7 +4,7 @@
 //! The sheet has Stable's own grouping, which is not the application menu's. Each row is a
 //! command of `shell/commands.rs`: availability, checked state and execution path
 //! (`Viewer::chosen`) come from there.
-use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
+use super::{Choice, Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -969,7 +969,7 @@ impl Viewer {
             parts.push(
                 strings
                     .text("status.fileSizeValue")
-                    .replace("{size}", &format_bytes(bytes, strings)),
+                    .replace("{size}", &strings.format_bytes(bytes)),
             );
         }
         let zoom_pct = self.zoom_percent();

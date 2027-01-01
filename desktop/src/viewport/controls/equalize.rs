@@ -554,23 +554,11 @@ fn sample_pages_for_category(
 /// Formats a compact 1-based page list like `1–3, 7, 12–15, …`.
 pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
     let runs = crate::page_range::runs(pages.iter().map(|&p| p.saturating_add(1)));
-    if runs.is_empty() {
-        return String::new();
-    }
-    let truncated = runs.len() > max_runs;
-    let shown = &runs[..runs.len().min(max_runs)];
-    let mut out = shown
-        .iter()
-        .map(|&(a, b)| {
-            if a == b {
-                a.to_string()
-            } else {
-                format!("{a}–{b}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    if truncated {
+    let mut out =
+        crate::page_range::format_runs(runs.iter().take(max_runs).copied(), "–", ", ", |n| {
+            n.to_string()
+        });
+    if runs.len() > max_runs {
         out.push_str(", …");
     }
     out

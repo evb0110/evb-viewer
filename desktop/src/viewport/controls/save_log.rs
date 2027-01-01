@@ -130,7 +130,7 @@ fn period_card(
 
     let mut card = RadioCard::new(period, title).description(description);
     if let Some(summary) = summary {
-        card = card.size_text(strings.format_log_bytes(summary.text.len() as u64));
+        card = card.size_text(strings.format_bytes(summary.text.len() as u64));
     } else if waiting_shown {
         card = card.size_text(strings.text("saveLog.calculatingSize").to_owned());
     }
