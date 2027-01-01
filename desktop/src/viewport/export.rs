@@ -1177,6 +1177,10 @@ impl Viewer {
         self.tab.anchor = Some(anchor);
     }
 
+    fn export_document(&self, cx: &gpui::App) -> Option<(u64, u64)> {
+        Some((self.document.as_ref()?.id, self.shared()?.read(cx).key))
+    }
+
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
     pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {

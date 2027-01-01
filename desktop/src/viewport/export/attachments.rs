@@ -182,6 +182,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
+        let document = self.export_document(cx);
         let folder = output::folder(&source.destination);
         let file = one.map(|_| cx.prompt_for_new_path(&folder, Some(&wanted[0].1)));
         let folder = one.is_none().then(|| {
@@ -216,6 +217,9 @@ impl Viewer {
             let started = viewer.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
                 cx.notify();
+                if viewer.export_document(cx) != document {
+                    return None;
+                }
                 match place {
                     Ok(Ok(Some(place))) if !viewer.exporting() => {
                         let running = Running::Attachments(stop.clone());

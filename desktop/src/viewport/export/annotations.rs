@@ -193,7 +193,7 @@ impl Viewer {
         };
         let (grant, revision) = (document.grant.clone(), document.revision.to_string());
         let owner = shared.read(cx).key;
-        let source_id = document.id;
+        let opened = Some((document.id, owner));
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut notices = Vec::new();
         if let Some(read) = shared.read(cx).inventory().filter(|read| !read.complete) {
@@ -293,16 +293,12 @@ impl Viewer {
                 }
             };
             let stop = Stop::default();
-            let current = move |v: &Viewer, cx: &gpui::App| {
-                v.document.as_ref().is_some_and(|doc| doc.id == source_id)
-                    && v.shared().is_some_and(|doc| doc.read(cx).key == owner)
-            };
             let changed = || {
                 let line = strings.text(FilterGaps::CHANGED);
                 output::OutputNotice::diagnostic(line.to_owned(), "document changed")
             };
             let started = viewer.update(cx, |viewer, cx| {
-                if !current(viewer, cx) {
+                if viewer.export_document(cx) != opened {
                     viewer.annotations_taken_out(Err(changed()), None, cx);
                     return false;
                 }
@@ -366,7 +362,7 @@ impl Viewer {
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
                 cx.notify();
-                let result = if saved.is_none() && !current(viewer, cx) {
+                let result = if saved.is_none() && viewer.export_document(cx) != opened {
                     Err(changed())
                 } else {
                     result

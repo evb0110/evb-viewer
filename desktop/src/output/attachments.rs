@@ -115,8 +115,9 @@ impl Source {
         };
         let mut failed = Vec::new();
         let (mut names, mut whole) = (Vec::new(), Vec::new());
-        for ((_, name), part) in files.iter().zip(parts) {
-            match part {
+        let mut parts = parts.into_iter();
+        for (_, name) in files {
+            match parts.next().flatten() {
                 Some(part) => {
                     names.push(name.as_str());
                     whole.push(part);
