@@ -1747,10 +1747,7 @@ impl Viewer {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
             }
             "enter"
-                if !in_field
-                    && !event.is_held
-                    && row == d.scope
-                    && !matches!(d.target, Target::Split | Target::File(Format::Pdf)) =>
+                if !in_field && !event.is_held && row == d.scope && d.target != Target::Split =>
             {
                 self.choose_row(Row::Apply, 1, window, cx)
             }
@@ -4510,8 +4507,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // DjVu Convert must start on Row::All (not invisible Row::Conversion) and Enter must not
-        // silently cycle conversion presets.
+        // DjVu Convert must start on Row::All (not invisible Row::Conversion) and Enter starts
+        // the conversion like the main Convert button.
         let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         *TEST_DJVU_HOOKS.lock().unwrap() = Some(TestDjvuHooks {
             info_loader: Some(Box::new(|| {
@@ -4549,22 +4546,10 @@ mod tests {
         });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.read(|cx| {
-            let dialog = view
-                .read(cx)
-                .controls
-                .dialog
-                .as_ref()
-                .expect("DjVu Convert stays open on Row::All Enter");
-            let Panel::Output(output) = &dialog.panel else {
-                panic!("expected DjVu Convert dialog");
-            };
-            assert_eq!(
-                output.conversion,
-                Conversion::CompactBalanced,
-                "pressing Enter immediately after opening DjVu Convert must not mutate conversion preset"
-            );
-        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
         *TEST_DJVU_HOOKS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
