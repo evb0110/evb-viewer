@@ -3856,14 +3856,15 @@ impl Viewer {
                 ),
             );
         let controls = column
-            .toolbar(&theme)
+            .toolbar(&theme, |bar| {
+                bar.pt(px(crate::ui::tokens::SPACE_3XL * scale))
+                    .child(display_group)
+                    .child(actions)
+            })
             .id("bookmark-controls")
             .debug_selector(|| "bookmark-controls".into())
             .role(Role::Toolbar)
-            .aria_label(strings.text("bookmarks.controls").to_owned())
-            .pt(px(crate::ui::tokens::SPACE_3XL * scale))
-            .child(display_group)
-            .child(actions);
+            .aria_label(strings.text("bookmarks.controls").to_owned());
 
         let count = shown.len();
         let container = div()

@@ -1068,34 +1068,36 @@ impl Viewer {
             "notes-count"
         };
         let header = column
-            .toolbar(&theme)
-            .pt(px(tokens::SPACE_SM * scale))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .debug_selector(|| "notes-filter-slot".into())
+            .toolbar(&theme, |bar| {
+                bar.pt(px(tokens::SPACE_SM * scale))
                     .child(
-                        ui::search_field(
-                            &field,
-                            "notes-filter",
-                            strings.text("sidebar.searchAnnotations").to_owned(),
-                            strings.text("search.clearSearchLabel").to_owned(),
-                            cx,
-                        )
-                        .icon(None),
-                    ),
-            )
-            .child(
-                div()
-                    .id(count_id)
-                    .message(count_voice, count_text.clone())
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .text_color(theme.muted)
-                    .child(count_text),
-            );
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "notes-filter-slot".into())
+                            .child(
+                                ui::search_field(
+                                    &field,
+                                    "notes-filter",
+                                    strings.text("sidebar.searchAnnotations").to_owned(),
+                                    strings.text("search.clearSearchLabel").to_owned(),
+                                    cx,
+                                )
+                                .icon(None),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(count_id)
+                            .message(count_voice, count_text.clone())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .child(count_text),
+                    )
+            })
+            .debug_selector(|| "notes-toolbar".into());
         let mut panel = div()
             .flex()
             .flex_col()
