@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
+    MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
 };
 
 enum Content {
@@ -38,6 +38,8 @@ pub struct IconButton {
     navigates: bool,
     selected: Option<bool>,
     pressed: Option<bool>,
+    expanded: Option<bool>,
+    window_control_area: Option<WindowControlArea>,
     width: Option<Pixels>,
     height: Option<Pixels>,
     padding_x: Option<Pixels>,
@@ -105,6 +107,8 @@ impl IconButton {
             navigates: false,
             selected: None,
             pressed: None,
+            expanded: None,
+            window_control_area: None,
             width: None,
             height: None,
             padding_x: None,
@@ -156,6 +160,21 @@ impl IconButton {
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = Some(pressed);
         self.selected = Some(pressed);
+        self
+    }
+
+    /// Sets `aria_expanded` for a trigger that opens a popover or menu without
+    /// changing its resting surface fill.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// Marks this button as a native window caption control (minimise, maximise,
+    /// close): occludes the title-bar drag area, stays out of the Tab order, and
+    /// leaves clicks to the OS when no press handler is attached.
+    pub fn window_control_area(mut self, area: WindowControlArea) -> Self {
+        self.window_control_area = Some(area);
         self
     }
 
@@ -333,6 +352,10 @@ impl RenderOnce for IconButton {
             .when_some(self.description.clone(), |el, desc| {
                 el.aria_description(desc)
             })
+            .when_some(self.expanded, |el, open| el.aria_expanded(open))
+            .when_some(self.window_control_area, |el, area| {
+                el.occlude().window_control_area(area)
+            })
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
             })
@@ -398,7 +421,8 @@ impl RenderOnce for IconButton {
         };
 
         let states = self.states.unwrap_or(theme.bar);
-        let focusable = !self.in_list_row || self.focus.is_some();
+        let caption = self.window_control_area.is_some();
+        let focusable = !caption && (!self.in_list_row || self.focus.is_some());
         if disabled {
             // A focused button that turns grey keeps the focus; Tab skips it from then on.
             button = refuse(button)
@@ -411,17 +435,45 @@ impl RenderOnce for IconButton {
                     el.keyboard_control(theme)
                         .when(self.in_list_row, |el| el.tab_stop(false))
                 })
-                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group)
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group);
+            if caption {
+                if let Some(Press::Run(action)) = self.press {
+                    button = button
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |event, window, cx| {
+                            cx.stop_propagation();
+                            action(event, window, cx);
+                        });
+                }
+            } else {
+                button = button.on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
-            if let Some(Press::Run(action)) = self.press {
-                button = button.on_click(move |event, window, cx| action(event, window, cx));
+                if let Some(Press::Run(action)) = self.press {
+                    button = button.on_click(move |event, window, cx| action(event, window, cx));
+                }
             }
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => motion::icon(icon, icon_size, ink).into_any_element(),
+            Content::Icon("ph:circle-notch") => {
+                motion::icon("ph:circle-notch", icon_size, ink).into_any_element()
+            }
+            Content::Icon(icon) => div()
+                .size(icon_size)
+                .flex_none()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size_full()
+                        .when(selected && self.icon_color.is_some(), |el| {
+                            el.text_color(ink)
+                        }),
+                )
+                .into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);
@@ -644,6 +696,111 @@ mod tests {
             assert!(
                 !after.is_focused(window),
                 "ordinary IconButton must remain a Tab stop"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn caption_and_solid_icon_buttons_keep_their_states_and_tab_order(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct CaptionHost {
+            before: FocusHandle,
+            after: FocusHandle,
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for CaptionHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = Look::of(cx).theme();
+                let swatch_fill: Hsla = gpui::rgba(0x7c3aedff).into();
+                let clicks = self.clicks.clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().id("before").track_focus(&self.before).size(px(20.)))
+                    .child(
+                        IconButton::new("caption-close", "ph:x", "Close")
+                            .width(px(46.))
+                            .height(px(36.))
+                            .round_sides(false, false)
+                            .states(StateColors::danger(theme))
+                            .hover_fg(theme.on_error)
+                            .window_control_area(WindowControlArea::Close)
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .child(
+                        IconButton::custom("swatch", "Accent colour", div())
+                            .size(px(28.))
+                            .bg(swatch_fill)
+                            .states(StateColors::solid(swatch_fill))
+                            .expanded(true),
+                    )
+                    .child(div().id("after").track_focus(&self.after).size(px(20.)))
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let (host, cx) = cx.add_window_view(|_, cx| CaptionHost {
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+            clicks: clicks.clone(),
+        });
+        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
+        let (before, after) = cx.read(|cx| {
+            let h = host.read(cx);
+            (h.before.clone(), h.after.clone())
+        });
+
+        cx.update(|window, cx| {
+            window.focus(&before, cx);
+            window.draw(cx).clear(cx);
+            // Tab skips the caption button and lands on the swatch button, then `after`.
+            window.focus_next(cx);
+            assert!(
+                !after.is_focused(window),
+                "swatch button must be a Tab stop"
+            );
+            window.focus_next(cx);
+            assert!(
+                after.is_focused(window),
+                "caption button must stay out of Tab order"
+            );
+        });
+
+        let close_bounds = cx
+            .debug_bounds("icon-button:caption-close")
+            .expect("caption-close bounds");
+        cx.simulate_mouse_move(close_bounds.center(), None, gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scaled = close_bounds.scale(window.scale_factor());
+            let fill: gpui::Background = Theme::new(false).error.into();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.bounds == scaled && q.background == fill),
+                "hovered Close caption button must paint theme.error"
+            );
+        });
+        cx.simulate_click(close_bounds.center(), gpui::Modifiers::none());
+        assert_eq!(clicks.get(), 1);
+
+        let swatch_bounds = cx
+            .debug_bounds("icon-button:swatch")
+            .expect("swatch bounds");
+        cx.simulate_mouse_move(swatch_bounds.center(), None, gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scaled = swatch_bounds.scale(window.scale_factor());
+            let fill: gpui::Background = Hsla::from(gpui::rgba(0x7c3aedff)).into();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.bounds == scaled && q.background == fill),
+                "hovered solid swatch button must keep its accent fill"
             );
         });
     }
