@@ -2755,11 +2755,19 @@ watch(
     }
 }
 
+.preview-error-disclosure {
+    font-size: var(--app-text-size-body-sm);
+}
+
 .preview-error-disclosure > summary {
     display: inline-flex;
     align-items: center;
-    gap: var(--app-space-sm);
+    gap: var(--app-space-3xl);
+    border-radius: var(--app-radius-md);
+    color: var(--app-text-toned);
     cursor: pointer;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-semibold);
     list-style: none;
 }
 
@@ -2767,15 +2775,31 @@ watch(
     display: none;
 }
 
+.preview-error-disclosure > summary:hover {
+    color: var(--app-text);
+}
+
+.preview-error-disclosure > summary:focus-visible {
+    outline: var(--app-hairline-height) solid var(--app-primary);
+    outline-offset: var(--app-space-xs);
+}
+
 .preview-error-disclosure-caret {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex: none;
+    color: var(--app-text-dimmed);
     transition: transform var(--app-transition-standard);
 }
 
 .preview-error-disclosure[open] .preview-error-disclosure-caret {
     transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .preview-error-disclosure-caret {
+        transition: none;
+    }
 }
 
 .preview-surface.is-disabled .preview-result-layer :deep(*),
