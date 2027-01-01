@@ -669,7 +669,6 @@ onBeforeUnmount(() => {
 @media (pointer: coarse) {
     .pdf-image-placement {
         --app-pdf-image-placement-rotate-handle-size: var(--app-space-16xl);
-        --app-pdf-image-placement-rotate-handle-top: calc(-2.4rem - (var(--app-space-16xl) * 0.5));
     }
 }
 
