@@ -2964,9 +2964,12 @@ fn with_written_columns(
                 .map(|pair| pair[1] - pair[0] - 1)
                 .filter(|&gap| gap > 0)
                 .collect();
+            // A solid bar has no gaps, a column has one after most signs.
+            if gaps.len() < 3 || inked.len() < 3 * width {
+                continue;
+            }
             let middle = gaps.len() / 2;
-            let close = gaps.is_empty() || *gaps.select_nth_unstable(middle).1 <= half_sign;
-            if !close || inked.len() < 3 * width {
+            if *gaps.select_nth_unstable(middle).1 > half_sign {
                 continue;
             }
             columns.push((block, column_left, right, inked[0], inked[inked.len() - 1]));
@@ -4454,6 +4457,12 @@ mod tests {
             (1..9).flat_map(|line| (0..2).map(move |sign| (80 + sign * 18, 80 + line * 20))),
         );
         assert!(signs(14, true, heads).written_columns.is_none());
+        // Solid bars, as at the edges of a book.
+        let mut image = GrayImage::new(760, 760, 235);
+        for x in (100..600).filter(|x| x % 100 < 16) {
+            (80..680).for_each(|y| image.set(x, y, 30));
+        }
+        assert!(sheet_evidence(&image).written_columns.is_none());
     }
 
     #[test]
