@@ -87,6 +87,8 @@ pub(crate) enum Activation {
     Reopen,
     #[serde(skip)]
     Handoff(instance::handoff::Request),
+    #[serde(skip)]
+    Forwarded(Box<Activation>, std::sync::mpsc::Sender<bool>),
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -1191,7 +1193,23 @@ pub(crate) fn stay_awake_for_jobs(
 /// front window at once; file requests wait until they settle so an already-open file raises only
 /// its own window, and a failed open raises the window showing its error.
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
+    if let Activation::Open(files) | Activation::Combine { combine: files } = &event
+        && !files.is_empty()
+    {
+        if shutdown::leaving() == Some(true) || session::quit_ended(cx) || !update::accepting(cx) {
+            return false;
+        }
+        if session::is_quitting(cx) {
+            session::cancel_quit(cx);
+            session::call_off_close(None, cx);
+        }
+    }
     let paths = match event {
+        Activation::Forwarded(request, reply) => {
+            let accepted = handle_activation(*request, cx);
+            let _ = reply.send(accepted);
+            return accepted;
+        }
         Activation::Open(paths) => paths,
         Activation::Combine { combine } => {
             submit_to_combine(combine, cx);
