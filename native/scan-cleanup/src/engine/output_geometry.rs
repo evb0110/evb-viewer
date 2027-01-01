@@ -1245,12 +1245,16 @@ pub(crate) fn shared_spread_overflow_fits_for_geometry_outputs(
                     )
                 })
                 .collect::<Vec<_>>();
-            // A half overflowing because of likely size-voting surplus fits on
-            // its own and never shrinks its sound spread neighbour.
+            // A half overflowing because of likely size-voting surplus, or with
+            // no content beside one that has some, fits on its own and never
+            // shrinks its sound spread neighbour.
+            let any_content = pair.iter().any(|output| output.content_detected);
             let shared_fit = pair
                 .iter()
                 .zip(&trims)
-                .filter(|(output, _)| !output.has_size_voting_surplus)
+                .filter(|(output, _)| {
+                    !output.has_size_voting_surplus && output.content_detected == any_content
+                })
                 .map(|(output, trim)| {
                     canvas_fit_for(
                         trim.effective_width(output.width),
