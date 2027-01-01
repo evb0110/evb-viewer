@@ -4,6 +4,7 @@
 
 ## 1. Layering (D32)
 `GPUI` → `gpui-component` → `desktop/src/ui/` → feature code (`shell/`, `workspace/`, `viewport/`).
+- `desktop/clippy.toml` lists what has one owner (scrolling, painted boxes, colours, states, cursors, threads) and names the owner to use. An `#[expect(.., reason = "to move: ..")]` marks a place that still has to go; add none. `reason = "document: .."` is for the content of a document. A new owner adds its line to the list and deletes the copies in the same change.
 - Only files under `desktop/src/ui/` may import `gpui_component`. Feature code imports `crate::ui::…` only (`desktop/src/ui/mod.rs`).
 - Each workspace window is wrapped in `ui::Root` (`ui::root(...)`); discover views through `ui::content::<V>(&root)` (`desktop/src/ui/mod.rs`).
 
