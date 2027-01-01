@@ -4522,9 +4522,12 @@ mod tests {
             estimate_loader: None,
         });
         cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
             view.update(cx, |viewer, cx| {
                 viewer.open_output(Action::ConvertDjvu, window, cx);
             });
+            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
         cx.read(|cx| {
@@ -4537,6 +4540,7 @@ mod tests {
             let Panel::Output(output) = &dialog.panel else {
                 panic!("expected DjVu Convert dialog");
             };
+            assert!(output.djvu_info_ok().is_some());
             assert_eq!(
                 output.rows().get(dialog.selected).copied(),
                 Some(Row::All),
