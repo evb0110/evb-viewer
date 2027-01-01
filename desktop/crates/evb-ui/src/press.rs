@@ -1,0 +1,84 @@
+//! One answer to "may I do this now?". A control holds its action or the refusal of it, never
+//! both, so what looks grey does nothing for the mouse, the keys and a screen reader alike.
+use gpui::{App, ClickEvent, SharedString, Window};
+use std::rc::Rc;
+
+type Action<V> = Rc<dyn Fn(&V, &mut Window, &mut App)>;
+
+/// What a press does. `V` is what the action gets: the click, or the new value of a switch.
+pub enum Press<V = ClickEvent> {
+    Run(Action<V>),
+    /// With the reason, where the reader cannot see it.
+    Refused(Option<SharedString>),
+}
+
+impl<V> Press<V> {
+    pub fn run(action: impl Fn(&V, &mut Window, &mut App) + 'static) -> Self {
+        Self::Run(Rc::new(action))
+    }
+
+    pub fn when(may: bool, action: impl Fn(&V, &mut Window, &mut App) + 'static) -> Self {
+        if may {
+            Self::run(action)
+        } else {
+            Self::Refused(None)
+        }
+    }
+
+    /// [`Self::when`] for an action that does not ask how it was pressed.
+    pub fn task(may: bool, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self::when(may, move |_, window, cx| action(window, cx))
+    }
+
+    pub fn refused(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
+    pub fn go(&self, value: &V, window: &mut Window, cx: &mut App) {
+        if let Self::Run(action) = self {
+            action(value, window, cx);
+        }
+    }
+}
+
+impl Press {
+    /// [`Self::when`] for a button whose row disappears with the press: the rest of a double
+    /// click must not reach the button that moves under the pointer.
+    pub fn once(may: bool, action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self::when(may, move |event, window, cx| {
+            if first_click(event.click_count()) {
+                action(event, window, cx);
+            } else {
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
+/// A replacement under the pointer must not inherit the rest of a multi-click.
+pub fn first_click(count: usize) -> bool {
+    count < 2
+}
+
+impl<V> Clone for Press<V> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Run(action) => Self::Run(action.clone()),
+            Self::Refused(reason) => Self::Refused(reason.clone()),
+        }
+    }
+}
+
+/// Whether a reader may change a field. What is read-only can still be selected and copied.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Access {
+    #[default]
+    Edit,
+    ReadOnly,
+}
+
+impl Access {
+    pub fn when(may: bool) -> Self {
+        if may { Self::Edit } else { Self::ReadOnly }
+    }
+}

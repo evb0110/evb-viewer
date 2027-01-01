@@ -6,7 +6,7 @@ import type { IPdfSearchRequestOptions, ISearchErrorEnvelope } from '@contracts/
 import { isReactive, ref, type Ref } from 'vue';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { SearchRegexError } from '@pdf-core';
 import { usePdfSearch } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
 
@@ -54,12 +54,14 @@ const mockSearch = {
     cancel: vi.fn<(requestId?: string) => Promise<{ canceled: boolean }>>(),
     resetCache: vi.fn<() => Promise<boolean>>(),
 };
-const platformApi = createElectronPlatformApiFixture({
-    search: {
-        onProgress: mockSearch.onProgress as never,
-        run: mockSearch.run as never,
-        cancel: mockSearch.cancel as never,
-        resetCache: mockSearch.resetCache as never,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        search: {
+            onProgress: mockSearch.onProgress as never,
+            run: mockSearch.run as never,
+            cancel: mockSearch.cancel as never,
+            resetCache: mockSearch.resetCache as never,
+        },
     },
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));

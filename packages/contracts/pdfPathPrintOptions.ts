@@ -11,7 +11,3 @@ export interface IPdfPathPrintOptions {
 export interface IPdfDataPrintOptions {
     requestId?: TRequestId;
 }
-
-export interface IPdfNativePrintDialogOpenedEvent {
-    requestId: TRequestId;
-}

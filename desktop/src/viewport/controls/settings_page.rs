@@ -31,6 +31,7 @@ use crate::{
     },
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
@@ -836,7 +837,7 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let dark = settings.dark;
         let theme = Theme::new(dark);
-        let scale = settings.scale();
+        let scale = Look::of(cx).scale(window);
         let viewport_width = self.effective_pane_width(window);
         let layout = self.start_layout(scale, window, cx);
         let page_scrolls = !layout.side_rail
@@ -1205,7 +1206,7 @@ impl Viewer {
     /// Without the side rail the recent files scroll with the page when they are a plain stacked
     /// list or the pane is short. A table with columns scrolls on its own, under its headings.
     pub(super) fn recent_page_scrolls(&self, window: &Window, cx: &App) -> bool {
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = start_layout(self.effective_pane_width(window), scale);
         !layout.side_rail
             && (super::view::recent_table_is_compact(layout.main_width, scale)
@@ -2330,7 +2331,7 @@ impl Viewer {
             );
             if let Some(detail) = status_detail {
                 update_rows.push(
-                    super::view::update_details("settings-updates-details", detail, cx)
+                    super::view::update_details("settings-updates-details", detail, window, cx)
                         .into_any_element(),
                 );
             }
@@ -3096,7 +3097,7 @@ mod tests {
                 .size
                 .width;
             cx.update(|window, cx| {
-                let scale = cx.global::<Settings>().active.scale();
+                let scale = Look::of(cx).text_scale();
                 let style = gpui::TextStyle {
                     font_family: crate::ui::FONT.into(),
                     font_weight: FontWeight::SEMIBOLD,
@@ -3255,7 +3256,7 @@ mod tests {
             .size
             .width;
         cx.update(|window, cx| {
-            let scale = cx.global::<Settings>().active.scale();
+            let scale = Look::of(cx).text_scale();
             let style = gpui::TextStyle {
                 font_family: crate::ui::FONT.into(),
                 font_weight: FontWeight::SEMIBOLD,

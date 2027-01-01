@@ -25,6 +25,7 @@ use crate::{
         session,
     },
 };
+use evb_ui::Look;
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription,
     Window, prelude::*,
@@ -316,7 +317,7 @@ pub(super) struct Controls {
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
     /// Cached shaped widths for the two toolbar task triggers ("Annotate", "Scan & OCR").
-    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, display_scale)`
+    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, scale_factor)`
     /// and cleared by `Controls::clear_caches` on Free Memory.
     pub(super) task_label_widths: std::cell::Cell<Option<TaskLabelWidths>>,
     /// The document whose XFA notice the reader closed: it is told once per open.
@@ -529,8 +530,8 @@ impl Controls {
     }
 
     /// The open menu's layer, above the view.
-    pub(super) fn menu_layer(&self, cx: &App) -> Option<gpui::AnyElement> {
-        ui::menu_layer(&self.menu.as_ref()?.0, cx)
+    pub(super) fn menu_layer(&self, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+        ui::menu_layer(&self.menu.as_ref()?.0, window, cx)
     }
 
     /// The open menu's row for `action`, as a click on it would choose it.
@@ -2015,8 +2016,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, "annotations.page");
         let compact = f32::from(window.viewport_size().width) <= 520.0;
         let align = if compact {
@@ -2134,7 +2134,7 @@ impl Viewer {
         }
         self.close_menu(window, cx);
         self.commit_inline_editors(window, cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, "zoom.custom");
         let percent = self.zoom_percent().to_string();
         let field = cx.new(|cx| Field::inline_zoom(percent.clone(), label, scale, cx));

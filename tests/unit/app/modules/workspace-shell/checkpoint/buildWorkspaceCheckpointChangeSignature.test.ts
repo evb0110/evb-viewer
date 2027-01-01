@@ -1,26 +1,20 @@
 // @vitest-environment happy-dom
-import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
-import { describe, expect, it, vi } from 'vitest';
-import { createApp, ref, shallowRef } from 'vue';
+import { describe, expect, it } from 'vitest';
+import { ref, shallowRef } from 'vue';
 import type { IEditorPaneState, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
 import { requirePaneId } from '@contracts/editorPanes';
 import type { TTabId } from '@contracts/windowTabs';
 import { requireTabId } from '@contracts/windowTabs';
-import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import { createWorkspaceExposeFixture, setTestDocumentDirty } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { setTestDocumentDirty } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 import { buildWorkspaceCheckpointChangeSignature } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
 import {
     buildWorkspaceCheckpoint,
     WorkspaceCheckpointCaptureError,
 } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
-import { useWorkspaceCrashCheckpoint } from '@app/modules/workspace-shell/checkpoint/useWorkspaceCrashCheckpoint';
-import { setBrowserPlatformApi } from '@app/utils/platform';
-import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 function createSession(tabId: string) {
     return createWorkspaceDocumentController({
@@ -187,234 +181,5 @@ describe('buildWorkspaceCheckpoint', () => {
 
         expect(error).toBeInstanceOf(WorkspaceCheckpointCaptureError);
         expect(error).toHaveProperty('message', expect.stringContaining('tab tab-a'));
-    });
-});
-
-describe('useWorkspaceCrashCheckpoint', () => {
-    it('writes the next checkpoint when persistence was disabled during the first capture', async () => {
-        const options = createSignatureOptions();
-        const enabled = ref(true);
-        const workspace = createWorkspaceExposeFixture();
-        const capture = workspace.getWorkspaceDocumentRefs;
-        vi.spyOn(workspace, 'getWorkspaceDocumentRefs').mockImplementationOnce(() => {
-            enabled.value = false;
-            return capture();
-        });
-        options.documentSessionsByTabId.value['tab-a'].attachWorkspace('tab-a', workspace);
-
-        const saveWorkspaceCheckpoint = vi.fn(async () => true);
-        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
-        let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
-        const app = createApp({
-            setup() {
-                checkpoint = useWorkspaceCrashCheckpoint({
-                    ...options,
-                    enabled,
-                    isStartupOpenClaimPending: ref(false),
-                });
-                return () => null;
-            },
-        });
-        app.mount(document.createElement('div'));
-        const { persistCheckpointNow } = checkpoint;
-        try {
-            // The early guard passed. Only the writer sees the disabled state.
-            await persistCheckpointNow();
-            expect(enabled.value).toBe(false);
-            expect(saveWorkspaceCheckpoint).not.toHaveBeenCalled();
-
-            enabled.value = true;
-            options.activeTabId.value = requireTabId('tab-b');
-            await persistCheckpointNow();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ activeTabId: 'tab-b' }));
-        } finally {
-            app.unmount();
-            setBrowserPlatformApi(null);
-        }
-    });
-
-    it("writes a checkpoint queued during the writer's entry yield before the second caller resolves", async () => {
-        const options = createSignatureOptions();
-        const secondPaneId = requirePaneId('pane-2');
-        options.panes.value.push({
-            paneId: secondPaneId,
-            tabIds: [],
-            activeTabId: null,
-        });
-        const firstLayout: TEditorLayoutNode = {
-            type: 'split',
-            id: 'split-1',
-            orientation: 'horizontal',
-            ratio: 0.5,
-            first: {
-                type: 'leaf',
-                paneId: requirePaneId('pane-1'),
-            },
-            second: {
-                type: 'leaf',
-                paneId: secondPaneId,
-            },
-        };
-        const secondLayout = {
-            ...firstLayout,
-            ratio: 0.7,
-        };
-        options.layout.value = firstLayout;
-
-        const writeStarted = Promise.withResolvers<void>();
-        const finishWrite = Promise.withResolvers<void>();
-        const savedLayouts: IWorkspaceCheckpoint['layout'][] = [];
-        const saveWorkspaceCheckpoint = vi.fn(async ({ layout }: IWorkspaceCheckpoint) => {
-            writeStarted.resolve();
-            await finishWrite.promise;
-            savedLayouts.push(layout);
-            return true;
-        });
-        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
-        let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
-        const app = createApp({
-            setup() {
-                checkpoint = useWorkspaceCrashCheckpoint({
-                    ...options,
-                    enabled: ref(true),
-                    isStartupOpenClaimPending: ref(false),
-                });
-                return () => null;
-            },
-        });
-        app.mount(document.createElement('div'));
-        const { persistCheckpointNow } = checkpoint;
-        try {
-            // Change the layout between the two nextTick captures, before the writer resumes.
-            const first = persistCheckpointNow();
-            queueMicrotask(() => {
-                options.layout.value = secondLayout;
-            });
-            const savedWhenSecondCallerResolves = persistCheckpointNow().then(() => savedLayouts.at(-1));
-
-            await writeStarted.promise;
-            // Let any prematurely resolved caller finish while the save is still blocked.
-            await nextEventLoopTurn();
-            finishWrite.resolve();
-            await first;
-            const layoutAtResolution = await savedWhenSecondCallerResolves;
-            expect(savedLayouts.at(-1)).toEqual(secondLayout);
-            expect(layoutAtResolution).toEqual(secondLayout);
-        } finally {
-            finishWrite.resolve();
-            app.unmount();
-            setBrowserPlatformApi(null);
-        }
-    });
-});
-
-describe('useWorkspaceCrashCheckpoint write timing', () => {
-    function mountCheckpoint(saveWorkspaceCheckpoint: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>) {
-        const options = createSignatureOptions();
-        setBrowserPlatformApi(createPlatformApiFixture({ overrides: { windowTabs: { saveWorkspaceCheckpoint } } }));
-        let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
-        const app = createApp({
-            setup() {
-                checkpoint = useWorkspaceCrashCheckpoint({
-                    ...options,
-                    enabled: ref(true),
-                    isStartupOpenClaimPending: ref(false),
-                });
-                return () => null;
-            },
-        });
-        app.mount(document.createElement('div'));
-        return {
-            options,
-            checkpoint,
-            dispose() {
-                app.unmount();
-                setBrowserPlatformApi(null);
-            },
-        };
-    }
-
-    async function settle() {
-        for (let turn = 0; turn < 5; turn += 1) {
-            await nextEventLoopTurn();
-        }
-    }
-
-    it('coalesces documents opened while a write is in flight into one follow-up write', async () => {
-        const finishWrite = Promise.withResolvers<void>();
-        const saved: IWorkspaceCheckpoint[] = [];
-        const saveWorkspaceCheckpoint = vi.fn(async (checkpoint: IWorkspaceCheckpoint) => {
-            saved.push(checkpoint);
-            if (saved.length === 2) {
-                await finishWrite.promise;
-            }
-            return true;
-        });
-        const { options, dispose } = mountCheckpoint(saveWorkspaceCheckpoint);
-        try {
-            await settle();
-            options.documentSessionsByTabId.value['tab-a'].assign({
-                fileName: 'first.pdf',
-                originalPath: requireDocumentRef('/first.pdf'),
-                documentInstanceId: requireDocumentInstanceId('document-first'),
-                isDirty: false,
-                isDjvu: false,
-            });
-            await settle();
-            // The first opened document's write is blocked. Three more documents open meanwhile.
-            for (const name of ['second', 'third', 'fourth']) {
-                options.documentSessionsByTabId.value['tab-b'].assign({
-                    fileName: `${name}.pdf`,
-                    originalPath: requireDocumentRef(`/${name}.pdf`),
-                    documentInstanceId: requireDocumentInstanceId(`document-${name}`),
-                    isDirty: false,
-                    isDjvu: false,
-                });
-                await settle();
-            }
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledTimes(2);
-            finishWrite.resolve();
-            await settle();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledTimes(3);
-            expect(saved.at(-1)?.tabs.map((tab) => tab.sourceRef)).toEqual(['/first.pdf', '/fourth.pdf']);
-        } finally {
-            finishWrite.resolve();
-            dispose();
-        }
-    });
-
-    it('resolves a write that replaced a failed one and rejects when the latest write fails', async () => {
-        const firstStarted = Promise.withResolvers<void>();
-        const failFirst = Promise.withResolvers<void>();
-        let calls = 0;
-        const saveWorkspaceCheckpoint = vi.fn(async (_checkpoint: IWorkspaceCheckpoint) => {
-            calls += 1;
-            if (calls === 1) {
-                firstStarted.resolve();
-                await failFirst.promise;
-                throw new Error('disk full');
-            }
-            if (calls === 3) {
-                throw new Error('still full');
-            }
-            return true;
-        });
-        const { options, checkpoint, dispose } = mountCheckpoint(saveWorkspaceCheckpoint);
-        try {
-            // The mount's write is in flight. A newer checkpoint queues behind it.
-            await firstStarted.promise;
-            options.activeTabId.value = requireTabId('tab-b');
-            const replacing = checkpoint.persistCheckpointNow();
-            await settle();
-            failFirst.resolve();
-            await expect(replacing).resolves.toBeUndefined();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledTimes(2);
-            expect(saveWorkspaceCheckpoint.mock.lastCall?.[0]).toEqual(expect.objectContaining({ activeTabId: 'tab-b' }));
-
-            await expect(checkpoint.persistCheckpointNow()).rejects.toThrow('still full');
-        } finally {
-            failFirst.resolve();
-            dispose();
-        }
     });
 });

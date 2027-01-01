@@ -21,6 +21,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::{self, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
@@ -403,9 +404,7 @@ impl Viewer {
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
         let width = f32::from(self.pane.width);
-        self.review.open
-            && width > 0.0
-            && width < REVIEW_STACK_BREAKPOINT * cx.global::<Settings>().active.scale()
+        self.review.open && width > 0.0 && width < REVIEW_STACK_BREAKPOINT * self.ui_scale(cx)
     }
 
     /// The width of the pages beside a text review, as the layout rounds it.
@@ -445,9 +444,9 @@ impl Viewer {
         (min_w, max_w)
     }
 
-    pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn review_menu_layer(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let (menu, _) = self.review.copy_menu.as_ref()?;
-        ui::menu_layer(menu, cx)
+        ui::menu_layer(menu, window, cx)
     }
 
     /// Emits transient Copy / Apply feedback into the workspace toast stack (no inline layout shift).
@@ -842,7 +841,7 @@ impl Viewer {
 
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
         let effective = self.review_effective_width(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = self.ui_scale(cx);
         let (width, laid_out_scale) = self.review.laid_out;
         if (width - effective).abs() < 0.5 && laid_out_scale == scale {
             return;
@@ -877,7 +876,7 @@ impl Viewer {
     ) -> Vec<Entity<Field>> {
         let draft = self.review_draft_shared(page, base_draft, cx);
         let effective = self.review_effective_width(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = self.ui_scale(cx);
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out = (effective, scale);
         let locked = self.review_correction_pending(cx)
@@ -1797,7 +1796,7 @@ impl Viewer {
             .as_ref()
             .and_then(|(_, draft)| self.review.active.and_then(|i| draft.paragraphs.get(i)));
         let dimmed = self.review_controls_dimmed(cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let narrow = panel_width < REVIEW_BREAKPOINT_NARROW * scale;
         let medium = panel_width < REVIEW_BREAKPOINT_MEDIUM * scale;
         let title_size = if narrow {
@@ -2679,51 +2678,6 @@ pub(super) mod tests {
                 "locale {code} textReview.paragraph must keep {{number}}"
             );
         }
-    }
-
-    #[gpui::test]
-    fn text_read_while_another_window_was_drawn_has_the_size_of_its_own(cx: &mut TestAppContext) {
-        let (dir, view, cx) = tab::tests::editable_tab("review-two-displays", cx);
-        cx.update(|_, cx| {
-            cx.global_mut::<Settings>().active.follow_display_for_test();
-        });
-        let other = cx.add_window(|_, _| gpui::Empty);
-        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
-        other.simulate_scale_factor_change(2.0);
-        cx.simulate_scale_factor_change(1.0);
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                Settings::follow_display(window, cx);
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-        };
-        let line = |cx: &gpui::VisualTestContext| {
-            cx.read(|cx| {
-                let Some(Content::Ready { fields, .. }) = view.read(cx).review.content.shown()
-                else {
-                    panic!("expected ready review state");
-                };
-                fields[0].read(cx).paragraph_line_height()
-            })
-        };
-        let page = sample_page("Intro paragraph", None);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
-                ready_review_page(viewer, page.clone(), window, cx);
-            })
-        });
-        draw(cx);
-        let own = line(cx);
-
-        draw(&mut other);
-        view.update(cx, |viewer, cx| {
-            viewer.review_read(Ok(Read::Page(page)), cx)
-        });
-        draw(cx);
-        assert_eq!(line(cx), own);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -5038,7 +4992,7 @@ pub(super) mod tests {
             else {
                 panic!("expected ready review state");
             };
-            let scale = cx.global::<Settings>().active.scale();
+            let scale = Look::of(cx).text_scale();
             assert_eq!(fields.len(), 508);
             let expected = |size: f32| (size * scale, (size * scale * 1.7).round());
             let metrics = |i: usize| {

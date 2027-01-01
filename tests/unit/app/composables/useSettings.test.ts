@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Ref } from 'vue';
 import type { ISettingsData } from '@contracts/shared';
 import { DEFAULT_SETTINGS, type TSettingsSavePatch } from '@contracts/settings';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
 
 const mockGet = vi.fn<() => Promise<ISettingsData>>();
@@ -15,11 +15,13 @@ const mockOnChanged = vi.fn((listener: (settings: ISettingsData) => void) => {
 });
 const cookieStore = new Map<string, Ref<unknown>>();
 const stateStore = new Map<string, Ref<unknown>>();
-const mockPlatformApi = createElectronPlatformApiFixture({
-    settings: {
-        get: mockGet,
-        onChanged: mockOnChanged,
-        save: mockSave,
+const mockPlatformApi = createPlatformApiFixture({
+    overrides: {
+        settings: {
+            get: mockGet,
+            onChanged: mockOnChanged,
+            save: mockSave,
+        },
     },
 });
 

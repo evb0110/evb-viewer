@@ -1,6 +1,6 @@
 //! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
 //! parts — tools (with active-mode chips only when a mode is on), the
-//! `Viewer::notes_element(column, cx)` list, and the inline style inspector below it.
+//! `Viewer::notes_element(column, window, cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
 //! editors are shared directly with `viewport/styles.rs` (single owner).
@@ -23,6 +23,7 @@ use crate::{
     },
     ui::{self, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
@@ -204,13 +205,13 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let labels = active.strings.clone();
 
         let column = ui::panel::Column::new(sidebar_width, scale);
         let sidebar_width = column.inner;
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
-        let list = self.notes_element(column, cx);
+        let list = self.notes_element(column, window, cx);
         let inspector =
             self.annotations_inspector_section(column, scale, theme, &labels, window, cx);
 

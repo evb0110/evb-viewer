@@ -14,6 +14,7 @@ use crate::{
     },
     ui::Button,
 };
+use evb_ui::Look;
 use gpui::{
     Bounds, Context, Div, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
     Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, size,
@@ -233,7 +234,12 @@ impl Viewer {
         true
     }
 
-    pub(super) fn capture_controls(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn capture_controls(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let confirming = matches!(self.capture, Capture::Confirm(_));
         let hint = matches!(
             self.capture,
@@ -246,7 +252,7 @@ impl Viewer {
             return None;
         }
         let settings = &cx.global::<Settings>().active;
-        let scale = settings.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = &settings.strings;
         let cancel = strings.text("common.cancel").to_owned();
         let confirm = strings.text("toolbar.captureConfirm").to_owned();

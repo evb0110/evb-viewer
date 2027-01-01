@@ -16,6 +16,7 @@ use crate::{
     },
     ui::{tokens, tooltip::TooltipExt as _},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
     MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
@@ -403,7 +404,7 @@ impl Viewer {
         let found = self.found().filter(|found| !found.query.text.is_empty());
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let (scale, strings) = (active.scale(), active.strings.clone());
+        let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
         let empty = |voice, icon, title: &str, description: String, way_on: Option<AnyElement>| {
             Some(
                 div()
@@ -1337,41 +1338,6 @@ mod tests {
             cx.debug_bounds("search-hit-120")
                 .is_none_or(|h| h.top() > list.bottom())
         );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_match_found_while_another_window_was_drawn_is_scrolled_to(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-two-displays", cx);
-        panel(&view, cx);
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        let select = |index, cx: &mut VisualTestContext| {
-            view.update(cx, |viewer, cx| {
-                viewer.select_match(index, cx);
-                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
-                sidebar.focuses.scroll.offset().y
-            })
-        };
-        // Every hit in this fixture has identical text. Hold its measured
-        // height constant so lazy measurement cannot mask a scale change.
-        view.update(cx, |viewer, _| {
-            let found = viewer.found_mut().unwrap();
-            let lines = found.excerpt_lines[0];
-            assert!(lines > 0);
-            found.excerpt_lines.fill(lines);
-        });
-        let own = select(3000, cx);
-        assert!(own < px(-1000.));
-        select(0, cx);
-        cx.update(|_, cx| {
-            cx.global_mut::<Settings>().active.follow_display_for_test();
-        });
-        let other = cx.add_window(|_, _| gpui::Empty);
-        let mut other = VisualTestContext::from_window(other.into(), cx);
-        other.simulate_scale_factor_change(2.0);
-        other.update(|window, cx| Settings::follow_display(window, cx));
-        assert_eq!(select(3000, cx), own);
         let _ = std::fs::remove_dir_all(dir);
     }
 

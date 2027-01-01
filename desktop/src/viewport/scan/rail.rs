@@ -9,6 +9,7 @@ use crate::{
     tiles::TileKey,
     ui::{self, scrollbar::Press, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
@@ -140,7 +141,7 @@ impl Viewer {
         self.scan.rail.shown = Some(bounds);
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).clamp(1.0, 240.0);
-        self.scan.rail.label_height = 26. * cx.global::<Settings>().active.scale();
+        self.scan.rail.label_height = 26. * Look::of(cx).scale_at(scale_factor);
         let total = self.scan_page_count();
 
         let visible = f64::from(f32::from(bounds.size.height));
@@ -454,11 +455,16 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn scan_page_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_page_list(
+        &mut self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
-        let scale = settings.scale();
+        let scale = Look::of(cx).scale(window);
         let s = move |v: f32| px(v * scale);
 
         let total = self.scan_page_count();
