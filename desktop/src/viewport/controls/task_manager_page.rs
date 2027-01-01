@@ -1,4 +1,4 @@
-//! Task Manager tab-like page (`Help > Task Manager` and More tools search).
+//! Task Manager tab-like page (`Window > Task Manager` and More tools search).
 //!
 //! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
 //! a hidden tab or a window that draws no frames therefore samples nothing.

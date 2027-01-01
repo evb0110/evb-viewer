@@ -518,6 +518,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                 .disabled(!can_target_other)
                 .items(ctx.merge_targets),
         ),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.taskManager"), commands::TaskManager)
+            .disabled(!enabled(Action::TaskManager)),
     ];
     if ctx.is_mac {
         window_items.insert(
@@ -543,14 +546,10 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
         MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
         MenuItem::separator(),
-        MenuItem::submenu(
-            Menu::new(label("menu.troubleshooting")).items([
-                MenuItem::action(label("menu.taskManager"), commands::TaskManager)
-                    .disabled(!enabled(Action::TaskManager)),
-                MenuItem::action(label("menu.showLog"), commands::ShowLog),
-                MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
-            ]),
-        ),
+        MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
+            MenuItem::action(label("menu.showLog"), commands::ShowLog),
+            MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
+        ])),
         MenuItem::separator(),
     ];
     if ctx.updates_supported && !ctx.is_mac {
@@ -1410,7 +1409,6 @@ mod tests {
             "Report a Problem…",
             "-",
             "Troubleshooting >",
-            "Task Manager",
             "Show Log",
             "Save Log…",
             "<",
@@ -1440,6 +1438,23 @@ mod tests {
                 .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::SearchCommands))
                 .expect("Search Commands in Help menu");
             assert_eq!(row.2, expected_disabled, "has_window={has_window}");
+        }
+    }
+
+    #[test]
+    fn task_manager_stands_once_near_the_end_of_window() {
+        for (is_mac, end) in [
+            (true, &["-", "Task Manager", "-", "Bring All to Front"][..]),
+            (false, &["-", "Task Manager"][..]),
+        ] {
+            let menus = build(pdf_context(is_mac), &Strings::default());
+            let window = menus.iter().find(|menu| menu.name == "Window").unwrap();
+            assert!(
+                rows(&window.items)
+                    .ends_with(&end.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            );
+            let all = menus.iter().flat_map(|menu| rows(&menu.items));
+            assert_eq!(all.filter(|row| row == "Task Manager").count(), 1);
         }
     }
 
