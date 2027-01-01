@@ -12,16 +12,6 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
         &input_path,
         &output_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
             page_labels: Some(PageLabelsMutation {
                 total_pages: 1,
                 ranges: vec![PageLabelRange {
@@ -48,12 +38,7 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
                     items: Vec::new(),
                 }],
             }),
-            opening_page: None,
-            shapes: None,
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -613,16 +598,6 @@ fn appends_metadata_removal_as_incremental_revision() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            geometry_updates: Vec::new(),
-            notes: Vec::new(),
-            free_text_notes: Vec::new(),
-            text_boxes: Vec::new(),
-            deletes: Vec::new(),
-            page_rotations: Vec::new(),
-            ocr_correction: None,
-            page_crops: Vec::new(),
-            page_crop_removals: Vec::new(),
             page_labels: Some(PageLabelsMutation {
                 total_pages: 1,
                 ranges: vec![PageLabelRange {
@@ -637,12 +612,7 @@ fn appends_metadata_removal_as_incremental_revision() {
                 untitled_label: "Untitled".to_string(),
                 items: Vec::new(),
             }),
-            opening_page: None,
-            shapes: None,
-            markup: None,
-            placed_images: Vec::new(),
-            placed_image_geometry_updates: Vec::new(),
-            continuation: None,
+            ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
     )
@@ -796,6 +766,19 @@ fn create_sparse_million_page_document() -> (Document, ObjectId, ObjectId) {
     );
     document.trailer.set("Root", catalog_id);
     (document, first_page_id, last_page_id)
+}
+
+fn overlay_page(source_page_index: usize, output_page_index: usize) -> TextLayerInstruction {
+    TextLayerInstruction {
+        source_page_index,
+        output_page_index,
+        matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        filter_to_output_page: false,
+        normalize_greek_micro_sign: false,
+        link_only: false,
+        unmapped_geometry: false,
+        source_region: None,
+    }
 }
 
 fn create_overlay_source_document() -> Document {
@@ -1136,16 +1119,7 @@ fn overlays_high_index_pages_in_million_page_batches_without_a_full_page_walk() 
         let mut incremental = IncrementalDocument::from_document(target, 0, None);
         let instructions = TextLayerFile {
             provenance_stamp_hex: None,
-            pages: vec![TextLayerInstruction {
-                source_page_index,
-                output_page_index,
-                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                filter_to_output_page: false,
-                normalize_greek_micro_sign: false,
-                link_only: false,
-                unmapped_geometry: false,
-                source_region: None,
-            }],
+            pages: vec![overlay_page(source_page_index, output_page_index)],
         };
 
         reset_page_tree_node_read_count();
@@ -1215,25 +1189,10 @@ fn overlays_multiple_instructions_for_one_target_page_without_resetting_contents
     let instructions = TextLayerFile {
         provenance_stamp_hex: None,
         pages: vec![
+            overlay_page(0, 0),
             TextLayerInstruction {
-                source_page_index: 0,
-                output_page_index: 0,
-                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                filter_to_output_page: false,
-                normalize_greek_micro_sign: false,
-                link_only: false,
-                unmapped_geometry: false,
-                source_region: None,
-            },
-            TextLayerInstruction {
-                source_page_index: 1,
-                output_page_index: 1,
                 matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 0.0],
-                filter_to_output_page: false,
-                normalize_greek_micro_sign: false,
-                link_only: false,
-                unmapped_geometry: false,
-                source_region: None,
+                ..overlay_page(1, 1)
             },
         ],
     };
@@ -1256,16 +1215,7 @@ fn overlays_source_batches_for_one_target_page_without_resetting_prior_batch() {
     let mut incremental = IncrementalDocument::from_document(target, 0, None);
     let instruction = |source_page_index, output_page_index| TextLayerFile {
         provenance_stamp_hex: None,
-        pages: vec![TextLayerInstruction {
-            source_page_index,
-            output_page_index,
-            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
-            link_only: false,
-            unmapped_geometry: false,
-            source_region: None,
-        }],
+        pages: vec![overlay_page(source_page_index, output_page_index)],
     };
 
     overlay_text_layers_incremental(&mut incremental, &source, &instruction(0, 0)).unwrap();
@@ -1354,14 +1304,8 @@ fn check_attachment_budget(attachment_bytes: u64) {
     let instructions = TextLayerFile {
         provenance_stamp_hex: None,
         pages: vec![TextLayerInstruction {
-            source_page_index: 0,
-            output_page_index: 0,
-            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
             link_only: true,
-            unmapped_geometry: false,
-            source_region: None,
+            ..overlay_page(0, 0)
         }],
     };
 
@@ -1395,14 +1339,8 @@ fn final_overlay_records_the_run_provenance_stamp_and_keeps_other_info() {
     let instructions = TextLayerFile {
         provenance_stamp_hex: Some("72756e".to_owned()),
         pages: vec![TextLayerInstruction {
-            source_page_index: 0,
-            output_page_index: 0,
-            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
             link_only: true,
-            unmapped_geometry: false,
-            source_region: None,
+            ..overlay_page(0, 0)
         }],
     };
     finalize_cleanup_copy(&mut target, &source, &instructions);
@@ -1435,14 +1373,8 @@ fn final_overlay_preserves_source_title_and_author_without_copying_other_info() 
     let instructions = TextLayerFile {
         provenance_stamp_hex: Some("72756e".to_owned()),
         pages: vec![TextLayerInstruction {
-            source_page_index: 0,
-            output_page_index: 0,
-            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
             link_only: true,
-            unmapped_geometry: false,
-            source_region: None,
+            ..overlay_page(0, 0)
         }],
     };
     finalize_cleanup_copy(&mut target, &source, &instructions);
@@ -1475,14 +1407,8 @@ fn final_overlay_preserves_local_open_action_and_skips_arbitrary_actions() {
         provenance_stamp_hex: None,
         pages: (0..2)
             .map(|index| TextLayerInstruction {
-                source_page_index: index,
-                output_page_index: index,
-                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                filter_to_output_page: false,
-                normalize_greek_micro_sign: false,
                 link_only: true,
-                unmapped_geometry: false,
-                source_region: None,
+                ..overlay_page(index, index)
             })
             .collect(),
     };
@@ -1543,14 +1469,8 @@ fn final_overlay_preserves_local_open_action_and_skips_arbitrary_actions() {
     let one_page_instructions = TextLayerFile {
         provenance_stamp_hex: None,
         pages: vec![TextLayerInstruction {
-            source_page_index: 0,
-            output_page_index: 0,
-            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
             link_only: true,
-            unmapped_geometry: false,
-            source_region: None,
+            ..overlay_page(0, 0)
         }],
     };
     let mut pruned_target = create_overlay_source_document();
@@ -1635,14 +1555,8 @@ fn cleanup_overlay_preserves_notes_replies_and_markup_at_affine_positions() {
     let instructions = TextLayerFile {
         provenance_stamp_hex: None,
         pages: vec![TextLayerInstruction {
-            source_page_index: 0,
-            output_page_index: 1,
             matrix: [0.0, 2.0, -3.0, 0.0, 180.0, -10.0],
-            filter_to_output_page: false,
-            normalize_greek_micro_sign: false,
-            link_only: false,
-            unmapped_geometry: false,
-            source_region: None,
+            ..overlay_page(0, 1)
         }],
     };
     for append in [false, true] {
@@ -1817,14 +1731,9 @@ fn cleanup_split_keeps_notes_with_their_owner_and_markup_on_both_halves() {
             provenance_stamp_hex: None,
             pages: (0..2)
                 .map(|output_page_index| TextLayerInstruction {
-                    source_page_index: 0,
-                    output_page_index,
                     matrix: [1.0, 0.0, 0.0, 1.0, -(output_page_index as f64) * 200.0, 0.0],
                     filter_to_output_page: true,
-                    normalize_greek_micro_sign: false,
-                    link_only: false,
-                    unmapped_geometry: false,
-                    source_region: None,
+                    ..overlay_page(0, output_page_index)
                 })
                 .collect(),
         };
