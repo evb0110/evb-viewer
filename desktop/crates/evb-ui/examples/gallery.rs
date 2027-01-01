@@ -226,7 +226,7 @@ impl Gallery {
             });
             Checkbox::new(("box", at), state).label("Box").press(press)
         });
-        let switches = (0..2).map(|at| {
+        let switches = (0..2_usize).map(|at| {
             let choose = choose(true);
             let press = Press::when(at < 1, move |&on: &bool, window, cx| {
                 choose.go(&usize::from(on), window, cx);
