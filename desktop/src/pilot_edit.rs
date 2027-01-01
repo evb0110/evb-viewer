@@ -4866,15 +4866,16 @@ fn publish(
             kept_originals,
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
-            (
-                Outcome::Published(bindings, Receipt::default()),
-                Ok(if save_as.is_some() {
-                    Saved::Unadopted
-                } else {
-                    Saved::Unacknowledged
-                }),
-                kept_originals,
-            )
+            // Only the copy was written. The tab still owes its edits to the original.
+            if save_as.is_some() {
+                (unsaved(bindings), Ok(Saved::Unadopted), kept_originals)
+            } else {
+                (
+                    Outcome::Published(bindings, Receipt::default()),
+                    Ok(Saved::Unacknowledged),
+                    kept_originals,
+                )
+            }
         }
         Err(error) => {
             let baseline = if save_as.is_none() {
