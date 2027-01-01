@@ -172,15 +172,7 @@ describe('release workflow channel boundaries', () => {
         expect(workflow.jobs.deploy_web_nightly).toBeUndefined();
         expect(workflow.jobs.finalize?.steps.some((item) => item.run?.includes('retention-apply'))).toBe(false);
     });
-    it('pins every dependent shared archive to the actual upload, including retries', () => {
-        expect(workflow.jobs.prepare_shared?.outputs?.artifact_id).toBe('${{ steps.upload_shared.outputs.artifact-id }}');
-        for (const [job, name] of [
-            ['package_android', 'Download canonical shared build'],
-            ['finalize', 'Download shared Store inputs'],
-        ] as const) {
-            expect(step(job, name).with?.['artifact-ids']).toBe('${{ needs.prepare_shared.outputs.artifact_id }}');
-            expect(step(job, name).with?.name).toBeUndefined();
-        }
+    it('takes the signed Android files by the ID of their own upload, including retries', () => {
         expect(step('finalize', 'Download package matrix').with?.['artifact-ids']).toContain('needs.package_android.outputs.artifact_id');
         expect(step('finalize', 'Download the verified Android CAS blobs').with?.['artifact-ids']).toContain(
             'needs.package_android.outputs.cas_id',

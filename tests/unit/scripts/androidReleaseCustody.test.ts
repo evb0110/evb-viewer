@@ -10,15 +10,15 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
 interface IJob {
-    environment: string;
+    environment?: string;
     if?: string;
     steps: Array<{ id?: string; if?: string; run?: string; env?: Record<string, string> }>;
 }
 
-const workflow = cast<{ env: Record<string, string>; jobs: { gate: IJob; package_android: IJob; finalize: IJob } }>(
+const workflow = cast<{ env: Record<string, string>; jobs: { gate: IJob; build_android: IJob; package_android: IJob; finalize: IJob } }>(
     parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')),
 );
-const { gate, package_android: android, finalize } = workflow.jobs;
+const { gate, build_android: build, package_android: android, finalize } = workflow.jobs;
 const selection = gate.steps.find((step) => step.id === 'android');
 const packaging = android.steps.find((step) => step.id === 'android_package');
 const candidate = {
@@ -83,9 +83,10 @@ describe('Android release custody', () => {
         expect(android.environment).toBe('android-release');
         expect(android.if).toContain("needs.gate.outputs.public_release != 'true'");
         expect(android.if).toContain("needs.gate.outputs.android == 'true'");
+        expect(build.environment).toBeUndefined();
         const unsigned = { ...android, steps: android.steps.filter((step) => step.id !== 'android_package') };
         for (const inputs of [
-            JSON.stringify([workflow.env, unsigned]),
+            JSON.stringify([workflow.env, build, unsigned]),
             readFileSync('.github/actions/setup-android/action.yml', 'utf8'),
             readFileSync('.github/actions/setup-ci-env/action.yml', 'utf8'),
         ]) {
@@ -111,6 +112,17 @@ describe('Android release custody', () => {
         expect(JSON.stringify(android)).not.toContain('NIGHTLY_ANDROID_');
         expect(JSON.stringify(android)).not.toContain('MIRROR_S3_');
         expect(JSON.stringify(finalize)).not.toContain('EVB_ANDROID_NIGHTLY_TRUSTED_OTA_KEYS');
+    });
+    it('signs only the APK whose digest the build or the attested rehearsal names', () => {
+        const source = 'inputs.promote_run && needs.promote_native.outputs.android_';
+        expect(build.if).toContain("inputs.promote_run == ''");
+        expect(build.if).toContain("needs.gate.outputs.channel == 'stable'");
+        expect(android.if).toContain("(inputs.promote_run && needs.promote_native.result || needs.build_android.result) == 'success'");
+        expect(JSON.stringify(android.steps)).toContain(source + 'id || needs.build_android.outputs.artifact_id }}');
+        expect(packaging?.env?.UNSIGNED_SHA256).toBe('${{ ' + source + 'sha256 || needs.build_android.outputs.sha256 }}');
+        const script = readFileSync('scripts/android/package-release.sh', 'utf8');
+        expect(script).toContain('echo "$UNSIGNED_SHA256  $unsigned" | sha256sum --check --strict -\napksigner sign ');
+        expect(script).not.toMatch(/gradlew|build-android-web/u);
     });
     it('uses the existing app package, APK certificate, OTA key and shell floor in both public channels', () => {
         const pin = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');

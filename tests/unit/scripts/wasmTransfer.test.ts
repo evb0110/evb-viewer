@@ -10,10 +10,9 @@ import { assertTransferredWasm, restoreWasmTransfer, TRANSFER_REPOSITORY } from 
 
 const { buildExpectedRestoreTransfer } = (await import(pathToFileURL(path.resolve('scripts/run-wasm-transfer.mjs')).href)) as {
     buildExpectedRestoreTransfer: (options: {
-        kind: 'browser' | 'release';
+        kind: 'browser';
         commit: string;
         tree: string;
-        tag: string | null;
         env?: Record<string, string | undefined>;
     }) => IExpectedTransfer;
 };
@@ -33,13 +32,9 @@ const evbMlSimdOraclePath = '.tmp/wasm-tests/evb-ml-simd-oracle.wasm';
 const simdOracleFixtureBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const commit = 'a'.repeat(40);
 const tree = 'b'.repeat(40);
-const tag = 'v1.2.3';
 const producer = { repository: TRANSFER_REPOSITORY, workflow: 'ci.yml', runId: '123', attempt: '2' };
-const expected: IExpectedTransfer = { kind: 'browser', commits: [commit], tree, tag: null, runId: '123', attempt: '2' };
-const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
-const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
-// Installers ship no OCR model; a release transfer carrying one is rejected.
-const ocrModelPath = 'resources/tesseract/tessdata/eng.traineddata';
+const expected: IExpectedTransfer = { kind: 'browser', commits: [commit], tree, runId: '123', attempt: '2' };
+const browserPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath, simdOraclePath, evbMlSimdOraclePath];
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-transfer-test-'));
 const source = path.join(scratch, 'source');
 
@@ -74,15 +69,15 @@ function readFileMetadata(relative: string) {
     return cached;
 }
 
-function manifest(kind: 'browser' | 'release', relativePaths: string[]) {
+function manifest(relativePaths: string[]) {
     return {
         schemaVersion: 1,
-        kind,
+        kind: 'browser',
         commit,
         tree,
-        tag: kind === 'release' ? tag : null,
-        version: kind === 'release' ? tag.slice(1) : null,
-        producer: { ...producer, workflow: kind === 'release' ? 'release.yml' : 'ci.yml' },
+        tag: null,
+        version: null,
+        producer,
         toolchain: { rustc: 'rustc test', cargo: 'cargo test' },
         recipe: WASM_ARTIFACTS,
         abi: REQUIRED_WEB_WASM_ASSETS,
@@ -123,7 +118,6 @@ function attest(file: string, digest = cachedArchiveSha256(file), invocation = {
                 signature: {
                     certificate: {
                         sourceRepositoryDigest: commit,
-                        sourceRepositoryRef: `refs/tags/${tag}`,
                         runInvocationURI: `https://github.com/${TRANSFER_REPOSITORY}/actions/runs/${invocation.runId}/attempts/${invocation.attempt}`,
                     },
                 },
@@ -141,8 +135,6 @@ function destination(name: string) {
 
 let sharedBrowserArchive = '';
 let sharedBrowserDigest = '';
-let sharedReleaseArchive = '';
-let sharedReleaseManifestOnlyArchive = '';
 
 beforeAll(() => {
     const existingBuildIds = existsSync(buildIdsPath)
@@ -175,13 +167,8 @@ beforeAll(() => {
     write(source, buildIdsPath, `${JSON.stringify(buildIds, null, 2)}\n`);
     write(source, simdOraclePath, simdOracleFixtureBytes);
     write(source, evbMlSimdOraclePath, simdOracleFixtureBytes);
-    sharedBrowserArchive = archive('browser-shared', manifest('browser', browserPaths));
+    sharedBrowserArchive = archive('browser-shared', manifest(browserPaths));
     sharedBrowserDigest = cachedArchiveSha256(sharedBrowserArchive);
-    const releaseTransferManifest = manifest('release', sharedWasmPaths);
-    sharedReleaseArchive = archive('release-shared', releaseTransferManifest);
-    cachedArchiveSha256(sharedReleaseArchive);
-    sharedReleaseManifestOnlyArchive = archive('release-manifest-only', releaseTransferManifest, { manifestOnly: true });
-    cachedArchiveSha256(sharedReleaseManifestOnlyArchive);
 });
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -222,86 +209,23 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'public'))).toBe(false);
     });
 
-    it('stages required Rust WASM release assets without renderer outputs or OCR models, and rejects extra members', async () => {
-        const releasePaths = sharedWasmPaths;
-        const root = destination('release-out');
-        const release: IExpectedTransfer = { kind: 'release', commits: [commit], tree, tag };
-        const manifestOnlyOptions = {
-            archive: sharedReleaseManifestOnlyArchive,
-            destination: root,
-            verify: (subject: string) => attest(subject),
-        };
-        await expect(restoreWasmTransfer({ ...manifestOnlyOptions, expected: { ...release, tag: 'v1.2.4' } })).rejects.toThrow(
-            /release tag/u,
-        );
-        await expect(restoreWasmTransfer({ ...manifestOnlyOptions, expected: { ...release, commits: ['0'.repeat(40)] } })).rejects.toThrow(
-            /checkout/u,
-        );
-        await restoreWasmTransfer({
-            archive: sharedReleaseArchive,
-            destination: root,
-            expected: release,
-            verify: (subject: string) => attest(subject),
-        });
-        expect(() => assertTransferredWasm(root)).not.toThrow();
-        expect(existsSync(path.join(root, 'nuxt-output'))).toBe(false);
-        expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
-        expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(false);
-        expect(existsSync(path.join(root, 'resources/tesseract'))).toBe(false);
-
+    it('rejects a missing and an extra member', async () => {
         const missingPath = 'public/wasm/evb-pdf-tile.wasm';
-        const incompleteArchive = archive(
-            'release-missing-tile',
-            manifest(
-                'release',
-                releasePaths.filter((entry) => entry !== missingPath),
-            ),
-            { manifestOnly: true },
-        );
-        await expect(
-            restoreWasmTransfer({
-                archive: incompleteArchive,
-                destination: destination('release-missing-tile-out'),
-                expected: release,
-                verify: (subject: string) => attest(subject),
-            }),
-        ).rejects.toThrow(`Transfer is missing required members: ${missingPath}`);
-
-        for (const forbiddenReleasePath of [
-            'nuxt-output/public/index.html',
-            'nuxt-output/public/wasm/evb-engine.wasm',
-            'nuxt-output/public/pdf/assets.json',
-            'nuxt-output/public/pdfjs/web/viewer.mjs',
-            ocrModelPath,
-        ]) {
-            write(source, forbiddenReleasePath, 'forbidden release member');
-            const forbiddenArchive = archive(
-                `release-forbidden-${path.basename(forbiddenReleasePath)}`,
-                manifest('release', [...releasePaths, forbiddenReleasePath]),
-                { manifestOnly: true },
-            );
+        const extraPath = 'nuxt-output/public/index.html';
+        write(source, extraPath, 'forbidden member');
+        for (const [name, paths, message] of [
+            ['missing', browserPaths.filter((entry) => entry !== missingPath), `Transfer is missing required members: ${missingPath}`],
+            ['extra', [...browserPaths, extraPath], `Invalid or duplicate transfer member: ${extraPath}`],
+        ] as const) {
             await expect(
                 restoreWasmTransfer({
-                    archive: forbiddenArchive,
-                    destination: destination(`release-forbidden-${path.basename(forbiddenReleasePath)}-out`),
-                    expected: release,
+                    archive: archive(name, manifest([...paths]), { manifestOnly: true }),
+                    destination: destination(name + '-out'),
+                    expected,
                     verify: (subject: string) => attest(subject),
                 }),
-            ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenReleasePath}`);
+            ).rejects.toThrow(message);
         }
-
-        const pollutedRelease = archive('release-polluted', manifest('release', browserPaths), {
-            manifestOnly: true,
-        });
-        const pollutedRoot = destination('release-polluted-out');
-        await expect(
-            restoreWasmTransfer({
-                archive: pollutedRelease,
-                destination: pollutedRoot,
-                expected: release,
-                verify: (subject: string) => attest(subject),
-            }),
-        ).rejects.toThrow(/Invalid or duplicate transfer member/u);
     });
 
     it('restores a cross-run same-tree browser transfer and rejects tree or producer run mismatches', async () => {
@@ -311,7 +235,6 @@ describe('WASM transfer verification', () => {
             kind: 'browser',
             commit: headCommit,
             tree,
-            tag: null,
             env: {
                 GITHUB_RUN_ID: '999',
                 GITHUB_RUN_ATTEMPT: '1',
@@ -324,7 +247,6 @@ describe('WASM transfer verification', () => {
             kind: 'browser',
             commits: [headCommit, commit],
             tree,
-            tag: null,
             runId: '123',
             attempt: '2',
         });
@@ -361,7 +283,6 @@ describe('WASM transfer verification', () => {
                 kind: 'browser',
                 commit: headCommit,
                 tree,
-                tag: null,
                 env: {
                     GITHUB_RUN_ID: '999',
                     GITHUB_RUN_ATTEMPT: '3',
@@ -373,7 +294,6 @@ describe('WASM transfer verification', () => {
             kind: 'browser',
             commits: [headCommit],
             tree,
-            tag: null,
             runId: '123',
             attempt: '',
         });
@@ -383,7 +303,6 @@ describe('WASM transfer verification', () => {
                 kind: 'browser',
                 commit: headCommit,
                 tree,
-                tag: null,
                 env: { EVB_WASM_PRODUCER_COMMIT: 'not-a-sha' },
             }),
         ).toThrow(/Invalid EVB_WASM_PRODUCER_COMMIT/u);
@@ -397,7 +316,6 @@ describe('WASM transfer verification', () => {
             kind: 'browser',
             commit,
             tree,
-            tag: null,
             env: { ...sameRun, EVB_WASM_PRODUCER_RUN_ID: '123', EVB_WASM_ARCHIVE_SHA256: ` ${digest.toUpperCase()} ` },
         });
         expect(pinned).toEqual({ ...expected, archiveSha256: digest });
@@ -417,11 +335,7 @@ describe('WASM transfer verification', () => {
             expect(existsSync(path.join(rejected, 'public'))).toBe(false);
         }
 
-        const tampered = archive(
-            'digest-pinned-bad-manifest',
-            { ...manifest('browser', browserPaths), tree: 'e'.repeat(40) },
-            { manifestOnly: true },
-        );
+        const tampered = archive('digest-pinned-bad-manifest', { ...manifest(browserPaths), tree: 'e'.repeat(40) }, { manifestOnly: true });
         await expect(
             restoreWasmTransfer({
                 archive: tampered,
@@ -432,7 +346,7 @@ describe('WASM transfer verification', () => {
         ).rejects.toThrow(/expected checkout/u);
 
         expect(
-            buildExpectedRestoreTransfer({ kind: 'browser', commit, tree, tag: null, env: { ...sameRun, EVB_WASM_ARCHIVE_SHA256: '' } }),
+            buildExpectedRestoreTransfer({ kind: 'browser', commit, tree, env: { ...sameRun, EVB_WASM_ARCHIVE_SHA256: '' } }),
         ).not.toHaveProperty('archiveSha256');
         for (const env of [
             { ...sameRun, EVB_WASM_PRODUCER_RUN_ID: '456' },
@@ -448,7 +362,6 @@ describe('WASM transfer verification', () => {
                     kind: 'browser',
                     commit,
                     tree,
-                    tag: null,
                     env: { ...env, EVB_WASM_ARCHIVE_SHA256: digest },
                 }),
             ).toThrow(/same-run transfer/u);
@@ -466,7 +379,6 @@ describe('WASM transfer verification', () => {
                 kind: 'browser',
                 commit,
                 tree,
-                tag: null,
                 env: { ...sameRun, EVB_WASM_ARCHIVE_SHA256: 'f'.repeat(63) },
             }),
         ).toThrow(/Invalid EVB_WASM_ARCHIVE_SHA256/u);
@@ -492,31 +404,6 @@ describe('WASM transfer verification', () => {
         ] as const) {
             await expect(restore(name, invocation), name).rejects.toThrow(/producer invocation/u);
         }
-    });
-
-    it('verifies a published Store input attested by a later finalize attempt', async () => {
-        const store: IExpectedTransfer = {
-            kind: 'release',
-            commits: [commit],
-            tree,
-            tag,
-            sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main'],
-        };
-        const restore = (name: string, attempt: string, archivePath = sharedReleaseArchive) => {
-            const root = destination(name);
-            return restoreWasmTransfer({
-                archive: archivePath,
-                destination: root,
-                expected: store,
-                verify: (subject: string, workflow: string) => {
-                    expect(workflow).toBe('release.yml');
-                    return attest(subject, undefined, { runId: '123', attempt });
-                },
-            });
-        };
-        await restore('store-same-attempt', '2');
-        await restore('store-later-attempt', '4');
-        await expect(restore('store-earlier-attempt', '1', sharedReleaseManifestOnlyArchive)).rejects.toThrow(/producer invocation/u);
     });
 
     it('restores archives with trailing tar zero-block padding without EPIPE', async () => {

@@ -111,7 +111,7 @@ it('verifies only an explicitly ordered Mac set and keeps the complete gate inta
 
 describe('final release files', () => {
     it('accepts a complete Stable release', async () => {
-        const files = release(stable).set('release-shared-build.tar', 'tar').set('SHA256SUMS', 'sums');
+        const files = release(stable).set('SHA256SUMS', 'sums');
         expect(await check(files)).toEqual({ status: 0, stderr: '' });
     });
 
