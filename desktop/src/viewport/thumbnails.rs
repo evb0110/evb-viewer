@@ -1646,6 +1646,8 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Files dropped, let go of or carried out of the window end without another move.
+        self.rail.files_over = self.rail.files_over.filter(|_| cx.has_active_drag());
         self.sync_rail_sections();
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
@@ -2041,7 +2043,6 @@ impl Viewer {
             .on_drop(
                 cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
                     cx.stop_propagation();
-                    viewer.rail.files_over = None;
                     let slot = viewer.rail.drop_target(window.mouse_position()).slot;
                     viewer.insert_files_at(
                         slot,
