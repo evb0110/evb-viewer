@@ -1964,7 +1964,7 @@ mod tests {
         assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
 
         // At 760 px (half-screen @ 1x), Annotate, Scan & OCR and Save stay on the toolbar,
-        // while Print, Undo/Redo, Settings and Fullscreen fold into the `…` menu.
+        // while Print, Settings and Fullscreen fold into the `…` menu.
         cx.simulate_resize(gpui::size(px(760.), px(900.)));
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1989,10 +1989,14 @@ mod tests {
                 !labels.iter().any(|l| l == "Scan & OCR >"),
                 "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
             );
-            assert!(
-                labels.iter().any(|l| l == "Edit >"),
-                "collapsed Edit must appear in ... menu: {labels:?}"
-            );
+            let edit = labels.iter().any(|l| l == "Edit >");
+            for command in ["undo", "redo"] {
+                assert_ne!(
+                    viewer.buttons.iter().any(|(id, _)| *id == command),
+                    edit,
+                    "{command} must be on the bar or in Edit exactly once: {labels:?}"
+                );
+            }
             assert!(
                 labels.iter().any(|l| l == "Settings"),
                 "collapsed Settings must appear in ... menu: {labels:?}"
