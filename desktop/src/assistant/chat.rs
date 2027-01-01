@@ -29,6 +29,7 @@ use super::{
 };
 use crate::worker;
 use futures::channel::mpsc::UnboundedSender;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
@@ -50,7 +51,7 @@ pub struct Key {
     pub owner: DocumentTab,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     User,
     Assistant,
@@ -58,13 +59,35 @@ pub enum Role {
 }
 
 /// A localized transcript status or a provider's own error message.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Notice {
     Localized {
         key: &'static str,
         params: Vec<(&'static str, String)>,
     },
     ProviderError(String),
+}
+
+impl<'de> Deserialize<'de> for Notice {
+    fn deserialize<D: serde::Deserializer<'de>>(stored: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        enum Stored {
+            Localized {
+                key: String,
+                params: Vec<(String, String)>,
+            },
+            ProviderError(String),
+        }
+        // Catalog keys live as long as the app. One start reads only the few it restores.
+        let word = |word: String| -> &'static str { Box::leak(word.into_boxed_str()) };
+        Ok(match Stored::deserialize(stored)? {
+            Stored::Localized { key, params } => Self::Localized {
+                key: word(key),
+                params: params.into_iter().map(|(k, v)| (word(k), v)).collect(),
+            },
+            Stored::ProviderError(detail) => Self::ProviderError(detail),
+        })
+    }
 }
 
 impl From<String> for Notice {
@@ -141,14 +164,14 @@ impl Notice {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkItemKind {
     Tool,
     #[allow(dead_code)] // Constructed once Track A adds reasoning events and in unit tests.
     Reasoning,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkItemStatus {
     Streaming,
     Unconfirmed,
@@ -157,7 +180,7 @@ pub enum WorkItemStatus {
     Interrupted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkItem {
     pub id: u64,
     pub turn: u64,
@@ -175,7 +198,7 @@ pub struct WorkItem {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub text: String,
@@ -193,16 +216,22 @@ pub struct Message {
     pub turn: Option<u64>,
     /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
     /// streaming deltas and repaints never recopy earlier paragraphs.
+    #[serde(skip)]
     committed_blocks: Vec<Arc<str>>,
     /// Byte offset in `text` already sealed into `committed_blocks`.
+    #[serde(skip)]
     committed_len: usize,
     /// Byte offset in `text` already scanned for line/fence boundaries.
+    #[serde(skip)]
     scanned_len: usize,
     /// Open fenced code block marker `(char, run_len)` if the active tail is fenced.
+    #[serde(skip)]
     open_fence: Option<(char, usize)>,
     /// Cached `Arc<str>` for the active streaming tail (invalidated only when `text` grows).
+    #[serde(skip)]
     tail_cache: std::cell::OnceCell<Arc<str>>,
     /// Cached `Arc<str>` for plain text (user messages), allocated at most once.
+    #[serde(skip)]
     shared_cache: std::cell::OnceCell<Arc<str>>,
 }
 
@@ -449,6 +478,30 @@ impl Outgoing {
     }
 }
 
+/// A finished chat in the checkpoint of its tab, which brings it back after an update restart.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub instance: String,
+    driver: Driver,
+    messages: Vec<Message>,
+    tool_history: Vec<String>,
+    work_items: Vec<WorkItem>,
+    turn_outcomes: HashMap<u64, WorkItemStatus>,
+    resumable: Option<String>,
+    completed_answer: Option<usize>,
+    pub choice: Option<super::models::Choice>,
+    /// The tab showed this one of its chats.
+    pub shown: bool,
+}
+
+/// What people wrote stays out of every log.
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Kept({} messages)", self.messages.len())
+    }
+}
+
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
 pub(super) struct Queued {
     id: u64,
@@ -570,6 +623,16 @@ impl Conversation {
         told
     }
 
+    /// The provider knows nothing of the messages above.
+    fn starts_afresh(&mut self) {
+        if self.messages.iter().any(|m| m.role == Role::Assistant) {
+            self.messages.push(Message::notice(Notice::new(
+                "dialogs.agentAssistant.freshContext",
+                &[("provider", self.driver.label())],
+            )));
+        }
+    }
+
     pub fn active_turn(&self) -> Option<u64> {
         self.turn
     }
@@ -663,6 +726,51 @@ impl Chats {
             environment,
             events,
             stop_limit: STOP_LIMIT,
+        }
+    }
+
+    /// The finished chats of one tab. A running answer holds the restart.
+    pub fn kept(&self, owner: &DocumentTab) -> Vec<Kept> {
+        let of_tab = self
+            .conversations
+            .iter()
+            .filter(|(k, c)| k.owner == *owner && !c.busy() && !c.messages.is_empty());
+        of_tab
+            .map(|(key, chat)| Kept {
+                instance: key.instance.clone(),
+                driver: chat.driver,
+                messages: chat.messages.clone(),
+                tool_history: chat.tool_history.clone(),
+                work_items: chat.work_items.clone(),
+                turn_outcomes: chat.turn_outcomes.clone(),
+                resumable: chat.resumable.clone(),
+                completed_answer: chat.completed_answer,
+                choice: None,
+                shown: false,
+            })
+            .collect()
+    }
+
+    pub fn restore(&mut self, owner: DocumentTab, kept: Kept) {
+        // Steps and messages belong together by their turn, so no later turn may repeat one.
+        let turns = kept.messages.iter().filter_map(|m| m.turn);
+        let last = turns.chain(kept.work_items.iter().map(|i| i.turn)).max();
+        self.scopes.skip_turns(last.unwrap_or(0));
+        let instance = kept.instance;
+        let chat = self.open(&Key { instance, owner }, kept.driver);
+        chat.messages = kept.messages;
+        for message in &mut chat.messages {
+            message.scan_completed_blocks();
+            message.finalize();
+        }
+        chat.tool_history = kept.tool_history;
+        chat.next_work_id = 1 + kept.work_items.iter().map(|i| i.id).max().unwrap_or(0);
+        chat.work_items = kept.work_items;
+        chat.turn_outcomes = kept.turn_outcomes;
+        chat.completed_answer = kept.completed_answer;
+        chat.resumable = kept.resumable;
+        if chat.resumable.is_none() {
+            chat.starts_afresh();
         }
     }
 
@@ -1253,14 +1361,6 @@ impl Chats {
         if !started && !matches!(&tagged.event, Ok(Event::SessionLost)) {
             conversation.resuming = None;
         }
-        let fresh = |c: &mut Conversation| {
-            if c.messages.iter().any(|m| m.role == Role::Assistant) {
-                c.messages.push(Message::notice(Notice::new(
-                    "dialogs.agentAssistant.freshContext",
-                    &[("provider", provider)],
-                )));
-            }
-        };
         match tagged.event {
             Err(notice) => {
                 self.scopes.revoke_session(&conversation.session_key);
@@ -1269,7 +1369,7 @@ impl Chats {
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
-            Ok(Event::FreshContext) => fresh(conversation),
+            Ok(Event::FreshContext) => conversation.starts_afresh(),
             Ok(Event::SessionLost) => {
                 let stopped = conversation.status == Status::Stopping;
                 let waited = conversation.turn.is_some();
@@ -1282,7 +1382,7 @@ impl Chats {
                         .messages
                         .push(Message::notice(Notice::new("assistant.interrupted", &[])));
                 }
-                fresh(conversation);
+                conversation.starts_afresh();
                 // Nobody has read the message: it opens the new session, and nothing older goes along.
                 if let Some(message) = conversation.resuming.take()
                     && waited
@@ -1429,7 +1529,7 @@ impl Chats {
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
                 if retire && conversation.resumable.is_none() {
-                    fresh(conversation);
+                    conversation.starts_afresh();
                 }
             }
             Ok(Event::Failed(detail)) => {
@@ -1444,7 +1544,7 @@ impl Chats {
                     .messages
                     .push(Message::notice(Notice::ProviderError(detail)));
                 if conversation.driver != Driver::Pi && conversation.resumable.is_none() {
-                    fresh(conversation);
+                    conversation.starts_afresh();
                 }
             }
             Ok(Event::Exited(reason)) => {

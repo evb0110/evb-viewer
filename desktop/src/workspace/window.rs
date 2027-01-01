@@ -747,6 +747,8 @@ fn window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(target_os = "macos")]
+            focus: !_restoring || !gpui_platform_macos::restore_in_background(),
             #[cfg(windows)]
             focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
@@ -5710,6 +5712,11 @@ impl WorkspaceWindow {
                     continue;
                 };
                 let mut state = viewer.read(cx).checkpoint_tab(tab, &pane.id, cx);
+                if session::restarting_for_update(cx) {
+                    let owner =
+                        crate::assistant::chat::DocumentTab::of(tab.clone(), viewer.read(cx), cx);
+                    state.chats = crate::assistant::runtime::kept_chats(&owner, cx).or(state.chats);
+                }
                 if let Some(shared) = viewer.read(cx).owner() {
                     let shared = shared.read(cx);
                     if let Some(directory) = shared.directory() {
@@ -5797,9 +5804,13 @@ impl WorkspaceWindow {
         }
         self.last_written = Some(bytes);
         if session::logging(cx) {
+            key.workspace.captured_at = stored.workspace.captured_at;
+            for tab in &mut key.workspace.tabs {
+                tab.chats = None;
+            }
             session::log(
                 json!({"event": "checkpoint", "window": self.id, "tag": tag,
-                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}),
+                "checkpoint": serde_json::from_slice::<serde_json::Value>(&key.encode()).unwrap_or_default()}),
                 cx,
             );
         }
