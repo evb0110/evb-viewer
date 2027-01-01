@@ -123,7 +123,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                                 provisional: true,
                             },
                             controller.getView(port.tabId)?.captureReadingAnchor() ?? port.view.currentPage.value,
-                            null,
                         );
                     }
                 });
@@ -485,7 +484,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             imageTarget: computed(() => driver.activeDocumentDriver.value?.operations.export.imageTarget ?? null),
             multiPageTiffTarget: computed(() => driver.activeDocumentDriver.value?.operations.export.multiPageTiffTarget ?? null),
         },
-        documentRevisionToken: file.documentRevisionToken,
         totalPages,
         hasUnsavedChanges: hasPendingUnsavedChanges,
         ensureWorkingCopyFreshForRead: saveService.saveForExternalRead,

@@ -7,17 +7,16 @@
 
 use super::{
     Press,
+    press::refuse,
     tokens::{
         CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, FOCUS_RING_WIDTH, FONT_SIZE_SM,
         FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_XS,
         SPACE_3XL, SPACE_3XS,
     },
 };
-use crate::shell::{
-    settings::Settings,
-    theme::{KeyboardControl as _, Theme},
-};
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use accesskit::Toggled;
+use evb_ui::Look;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -157,11 +156,8 @@ impl Checkbox {
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
@@ -240,10 +236,7 @@ impl RenderOnce for Checkbox {
             .flex()
             .items_start()
             .min_w_0()
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 if disabled {
@@ -290,6 +283,7 @@ impl RenderOnce for Checkbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct CheckboxHarness {

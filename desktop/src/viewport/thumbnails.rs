@@ -8,8 +8,7 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
-    stretched::StretchedPictures,
+    Placed, Source, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -18,8 +17,13 @@ use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{self, TooltipExt as _, scrollbar, tokens},
+    ui::{
+        self, TooltipExt as _,
+        drag::{self, Moved},
+        scrollbar, tokens,
+    },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window,
@@ -50,8 +54,6 @@ const ROW_MIN_HEIGHT: f32 = 84.0;
 const CHECKBOX_TARGET_SIZE: f32 = 32.0;
 /// Width/height of the visible tick-box square.
 const CHECKBOX_BOX_SIZE: f32 = 16.0;
-/// Thickness of the drop bar showing where dragged pages land.
-const DROP_BAR_THICKNESS: f32 = 3.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
 const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
@@ -59,9 +61,6 @@ const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const MIN_ASPECT_RATIO: f64 = 0.5;
-/// How far a press moves before it is a drag, logical pixels.
-const DRAG_START: f32 = 6.0;
-const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
 /// Maximum single-tile thumbnail raster width (covers wide sidebars up to `PANEL_WIDTH_MAX` at 2x DPR).
@@ -73,10 +72,6 @@ pub(super) const AUTO_FOLLOW_COOLDOWN: Duration = Duration::from_millis(700);
 pub(super) const PROGRAMMATIC_SCROLL_GUARD: Duration = Duration::from_millis(160);
 const COMFORT_PADDING_MIN_PX: f64 = 16.0;
 const COMFORT_PADDING_MAX_PX: f64 = 48.0;
-/// Edge auto-scroll constants during thumbnail reorder drag (`usePageDragDrop.ts:82-85`, ED-30).
-pub(super) const AUTO_SCROLL_ZONE_PX: f32 = 40.0;
-pub(super) const AUTO_SCROLL_STEP_PX: f32 = 6.0;
-const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 /// Poll interval while waiting for A1 wheel motion to quiet so auto-follow wakes after a fast fling.
 const AUTO_FOLLOW_SETTLE_POLL: Duration = Duration::from_millis(50);
 /// Maximum hold window when opening a thumbnail rail so a fast-finishing screen
@@ -311,20 +306,6 @@ pub(super) fn drag_content_y(pointer_y: f32, top: f32, scroll: f32, limit: f32) 
     pointer_y - top + scroll.clamp(0.0, limit)
 }
 
-/// Edge auto-scroll delta per 16 ms tick during thumbnail reorder drag (ED-30, SB-T8).
-pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -> f32 {
-    if rail_height <= 0.0 {
-        return 0.0;
-    }
-    if pointer_y < rail_top + AUTO_SCROLL_ZONE_PX {
-        -AUTO_SCROLL_STEP_PX
-    } else if pointer_y > rail_top + rail_height - AUTO_SCROLL_ZONE_PX {
-        AUTO_SCROLL_STEP_PX
-    } else {
-        0.0
-    }
-}
-
 /// Reserve the scrollbar even without overflow. Showing the footer must not reflow the list.
 #[derive(Clone, Copy, Default)]
 struct RowLayout {
@@ -491,7 +472,7 @@ pub(super) struct Rail {
     wanted_overscan: Vec<TileKey>,
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
-    pub(super) selection: Selection,
+    pub(super) selection: ui::Selection<usize>,
     /// Uniform single-column row geometry (R07.5): one sampled aspect ratio sets the
     /// card size for every page in O(1).
     layout_key: Option<RailLayoutKey>,
@@ -499,20 +480,16 @@ pub(super) struct Rail {
     layout: RowLayout,
     content_height: f64,
     resize_anchor: Option<ResizeAnchor>,
-    /// A press on a thumbnail: its page and where it started, window logical.
-    press: Option<(usize, Point<Pixels>)>,
+    /// The page being moved. The bar and the slot follow from its pointer and the scroll offset.
+    drag: ui::RowDrag<usize>,
+    /// Where files from outside would go in, while they are held over the list.
+    files_over: Option<Point<Pixels>>,
     /// The card under the pointer.
     hovered: Option<usize>,
-    /// Resolve both the bar and the insertion slot from this pointer and the live scroll offset.
-    drag_pointer: Option<Point<Pixels>>,
-    /// 16 ms timer driving edge auto-scroll during reorder drag (ED-30).
-    auto_scroll_task: Option<Task<()>>,
     /// One-shot timer waking the rail once A1 wheel motion quiets after a fast viewport fling.
     follow_settle_task: Option<Task<()>>,
     /// Active drag on the rail scrollbar thumb (grab offset inside thumb, SB-T8).
     pub(super) grip: Option<ui::scrollbar::Grip>,
-    /// The press that ended a drag also ends in a click: that click does nothing.
-    dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
     shown: Option<Bounds<Pixels>>,
     /// The raster width asked for now, for every card.
@@ -567,7 +544,8 @@ impl Rail {
     }
 
     pub(super) fn dropping_slot(&self) -> Option<u32> {
-        self.drag_pointer
+        self.drag
+            .pointer()
             .map(|pointer| self.drop_target(pointer).slot)
     }
 
@@ -593,13 +571,8 @@ impl Rail {
     }
 
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
-        self.auto_scroll_task = None;
-        let press = self.press.take();
-        let pointer = self.drag_pointer.take();
-        let (page, _) = press?;
-        let target = self.drop_target(pointer?);
-        self.dragged = true;
-        Some((page, target.slot))
+        let (page, pointer) = self.drag.end()?;
+        Some((page, self.drop_target(pointer).slot))
     }
 
     /// Ends a held reorder or scrollbar drag; no page moves.
@@ -625,7 +598,7 @@ impl Rail {
 
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
     fn settle_footer(&mut self, height: f32, full_height: f64, previous: Option<f32>) {
-        let bar = !self.selection.pages.is_empty();
+        let bar = !self.selection.is_empty();
         let ticked = self.ticked.take();
         if bar == self.bar_shown {
             if previous.is_some_and(|previous| previous != height) {
@@ -671,6 +644,12 @@ impl Rail {
             .max(1)
     }
 
+    /// The line where the carried page or files would land.
+    pub(super) fn drop_line(&self) -> Option<Bounds<Pixels>> {
+        let over = self.drag.over(self.shown?).or(self.files_over)?;
+        Some(self.drop_target(over).bar)
+    }
+
     fn bar(&self) -> Option<ui::Scrollbar> {
         let shown = self.shown?;
         ui::Scrollbar::vertical(
@@ -690,7 +669,7 @@ impl Rail {
         let scroll = self.scroll.clamp(0., limit);
         let local = pointer - self.origin;
         let y = f64::from(f32::from(local.y)) + scroll - f64::from(RAIL_PADDING);
-        let thickness = f64::from(DROP_BAR_THICKNESS);
+        let thickness = f64::from(drag::LINE);
         let offset = (layout.gap + thickness) / 2.;
         let slot = (((y + layout.gap / 2.) / self.stride()).round() as usize).min(self.page_count);
         let bar_y = self.row_top(slot) - offset - scroll;
@@ -929,7 +908,7 @@ impl Viewer {
             self.sidebar_place(self.pane, 1, window, cx).width - rail_inset(window) * 2.,
         ));
         let height = f64::from(f32::from(self.pane.height));
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = RowLayout::compute(width, height, self.sample_rail_aspect_ratio(), scale);
         let bucket = raster_width_bucket(layout.slot_thumb_w, f64::from(self.scale_factor));
         let rail = Rail {
@@ -987,7 +966,7 @@ impl Viewer {
         let rail_h = f64::from(f32::from(bounds.size.height));
         // The selection footer takes space from the rail without changing row height.
         let full_h = slot_height.unwrap_or(rail_h).max(rail_h);
-        let ui_scale = cx.global::<Settings>().active.scale();
+        let ui_scale = Look::of(cx).scale_at(scale_factor);
         let aspect = self.sample_rail_aspect_ratio();
         let layout = RowLayout::compute(rail_w, full_h, aspect, ui_scale);
         let prev_layout_key = self.rail.layout_key;
@@ -1282,56 +1261,26 @@ impl Viewer {
         }));
     }
 
-    fn sync_rail_auto_scroll(&mut self, cx: &mut Context<Self>) {
-        let active_step = self
-            .rail
-            .drag_pointer
-            .zip(self.rail.shown)
-            .map(|(pointer, shown)| {
-                drag_edge_delta(
-                    f32::from(pointer.y),
-                    f32::from(shown.origin.y),
-                    f32::from(shown.size.height),
-                )
-            })
-            .unwrap_or(0.0);
-        if active_step == 0.0 {
-            self.rail.auto_scroll_task = None;
+    fn carry_page(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.rail.drag.moved(event) == Moved::Nothing {
             return;
         }
-        if self.rail.auto_scroll_task.is_some() {
-            return;
+        if let Some(shown) = self.rail.shown {
+            let tick = Self::scroll_dragged_page;
+            self.rail.drag.follow_edge(shown, cx, tick);
         }
-        self.rail.auto_scroll_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(AUTO_SCROLL_INTERVAL).await;
-                let keep = this
-                    .update(cx, |viewer, cx| viewer.tick_rail_auto_scroll(cx))
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        }));
+        cx.notify();
     }
 
-    fn tick_rail_auto_scroll(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(pointer), Some(shown)) = (self.rail.drag_pointer, self.rail.shown) else {
-            self.rail.auto_scroll_task = None;
+    fn scroll_dragged_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.rail.shown else {
             return false;
         };
-        let step = drag_edge_delta(
-            f32::from(pointer.y),
-            f32::from(shown.origin.y),
-            f32::from(shown.size.height),
-        );
-        if step == 0.0 {
-            self.rail.auto_scroll_task = None;
+        let end = (self.rail.content_height - f64::from(f32::from(shown.size.height))).max(0.0);
+        let to = (self.rail.scroll + f64::from(self.rail.drag.edge_step(shown))).clamp(0.0, end);
+        if std::mem::replace(&mut self.rail.scroll, to) == to {
             return false;
         }
-        let visible = f64::from(f32::from(shown.size.height));
-        let max_scroll = (self.rail.content_height - visible).max(0.0);
-        self.rail.scroll = (self.rail.scroll + f64::from(step)).clamp(0.0, max_scroll);
         self.rail
             .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
@@ -1371,7 +1320,7 @@ impl Viewer {
         }
         // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
         if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
-            self.rail.selection.select_all(count);
+            pages::select(&mut self.rail.selection, 1..=count);
             self.rail.ticked = Some(self.page);
             self.rested = false;
             cx.notify();
@@ -1380,7 +1329,7 @@ impl Viewer {
         }
         if key == "escape"
             && !m.modified()
-            && (self.rail.drag_pointer.is_some() || !self.rail.selection.pages.is_empty())
+            && (self.rail.drag.row().is_some() || !self.rail.selection.is_empty())
         {
             if self.rail.finish_reorder().is_none() {
                 self.rail.selection.clear();
@@ -1414,7 +1363,7 @@ impl Viewer {
             Some(First) => 1,
             Some(Last) => count,
             Some(Extend(forward)) => {
-                let end = self.rail.selection.extend(page, forward, count);
+                let end = pages::extend(&mut self.rail.selection, page, forward, count);
                 self.rail.ticked = Some(end);
                 self.rested = false;
                 self.sidebar_jump(end, cx);
@@ -1431,7 +1380,7 @@ impl Viewer {
             }
             None => return,
         };
-        self.rail.selection.move_cursor(target);
+        self.rail.selection.move_to(Some(target));
         self.sidebar_jump(target, cx);
         cx.stop_propagation();
     }
@@ -1474,7 +1423,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected_count = self.rail.selection.pages.len();
+        let selected_count = self.rail.selection.len();
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let selected_label = strings.count("pageOps.pagesSelected", selected_count);
@@ -1488,7 +1437,7 @@ impl Viewer {
         }
         let dark = active.dark;
         let theme = Theme::new(dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let focus = self.visual_focus_state(window, cx);
 
         let deselect_label = strings.text("pageOps.deselect").to_owned();
@@ -1697,6 +1646,8 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Files dropped, let go of or carried out of the window end without another move.
+        self.rail.files_over = self.rail.files_over.filter(|_| cx.has_active_drag());
         self.sync_rail_sections();
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
@@ -1706,7 +1657,7 @@ impl Viewer {
         let dark = active.dark;
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
-        let ui_scale = active.scale();
+        let ui_scale = Look::of(cx).scale(window);
         let primary_fg: Hsla = theme.on_primary;
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
@@ -1726,9 +1677,9 @@ impl Viewer {
         // Only the mounted cards need a drag style, even with the entire book selected.
         let drag = self
             .rail
-            .drag_pointer
-            .and(self.rail.press)
-            .map(|(page, _)| (page, self.rail.selection.pages.contains(&page)));
+            .drag
+            .row()
+            .map(|page| (*page, self.rail.selection.contains(page)));
         let dragged = move |page, selected| {
             drag.is_some_and(|(source, group)| source == page || (group && selected))
         };
@@ -1742,7 +1693,7 @@ impl Viewer {
                 return Vec::new();
             };
             let layout = viewer.rail.layout;
-            let any_selected = !viewer.rail.selection.pages.is_empty();
+            let any_selected = !viewer.rail.selection.is_empty();
             let rail_focused = row_focus.is_focused(window);
             viewer
                 .rail
@@ -1750,7 +1701,7 @@ impl Viewer {
                 .iter()
                 .map(|item| {
                     let page = item.page;
-                    let is_selected = viewer.rail.selection.pages.contains(&page);
+                    let is_selected = viewer.rail.selection.contains(&page);
                     let is_current = page == viewer.page;
                     let is_opening = opening_page == Some(page);
                     let printed_label = document
@@ -1824,9 +1775,7 @@ impl Viewer {
                         .items_center()
                         .gap(px(layout.gap as f32 / 2.))
                         .map(crate::ui::navigation_cursor)
-                        .when(dragged(page, is_selected), |row| {
-                            row.opacity(DRAG_SOURCE_OPACITY)
-                        })
+                        .when(dragged(page, is_selected), |row| row.opacity(drag::CARRIED))
                         .when(drag.is_none(), |row| {
                             // Drawn under the picture, with the rest of the card's fill; also
                             // gate hover and card tooltip so drags never flash tick boxes.
@@ -1847,8 +1796,7 @@ impl Viewer {
                             let row_focus = row_focus.clone();
                             cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                                 window.focus(&row_focus, cx);
-                                viewer.rail.press = Some((page, event.position));
-                                viewer.rail.dragged = false;
+                                viewer.rail.drag.press(page, event.position);
                             })
                         })
                         // T1: the command list, its page commands on this page or the selection holding it.
@@ -1861,11 +1809,11 @@ impl Viewer {
                             }),
                         )
                         .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                            if std::mem::take(&mut viewer.rail.dragged) {
+                            if viewer.rail.drag.takes_click() {
                                 return;
                             }
                             let modifiers = event.modifiers();
-                            viewer.rail.selection.click(page, modifiers);
+                            pages::click(&mut viewer.rail.selection, page, viewer.page, modifiers);
                             viewer.rail.ticked = Some(page);
                             // The selection shows: the next settled frame is a new rest.
                             viewer.rested = false;
@@ -2103,6 +2051,14 @@ impl Viewer {
                     );
                 }),
             )
+            .on_drag_move(cx.listener(
+                |viewer, drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                    let at = drag.event.position;
+                    let lands = drag.bounds.contains(&at) && viewer.insert_refusal(cx).is_none();
+                    viewer.rail.files_over = lands.then_some(at);
+                    cx.notify();
+                },
+            ))
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
                 viewer.scroll_rail_wheel(event.delta, cx);
                 cx.notify();
@@ -2152,27 +2108,9 @@ impl Viewer {
                         viewer.rested = false;
                         cx.notify();
                     }
-                    return;
                 }
-                let Some((_, start)) = viewer.rail.press else {
-                    return;
-                };
-                if !event.dragging() {
-                    if viewer.rail.finish_reorder().is_some() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                let moved = event.position - start;
-                if viewer.rail.drag_pointer.is_none()
-                    && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START
-                {
-                    return;
-                }
-                viewer.rail.drag_pointer = Some(event.position);
-                viewer.sync_rail_auto_scroll(cx);
-                cx.notify();
             }))
+            .child(drag::pointer(cx.entity(), Self::carry_page))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, window, cx| {
@@ -2285,7 +2223,7 @@ impl Viewer {
                         let Some(document) = &viewer.document else {
                             return;
                         };
-                        let dropping = viewer.rail.drag_pointer;
+                        let dropping = viewer.rail.drag.pointer();
                         let page_shadow = [BoxShadow {
                             #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                             color: hsla(0.0, 0.0, 0.0, 0.14),
@@ -2301,7 +2239,7 @@ impl Viewer {
                                 continue;
                             }
                             let is_current = item.page == viewer.page;
-                            let is_selected = viewer.rail.selection.pages.contains(&item.page);
+                            let is_selected = viewer.rail.selection.contains(&item.page);
                             let hovered =
                                 viewer.rail.hovered == Some(item.page) && dropping.is_none();
                             // Current page carries the soft "on" fill; selected pages carry a
@@ -2380,7 +2318,7 @@ impl Viewer {
                                 #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_quad(fill(
                                     item.row_bounds,
-                                    theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
+                                    theme.chrome.opacity(1.0 - drag::CARRIED),
                                 ));
                             }
                         }
@@ -2388,7 +2326,7 @@ impl Viewer {
                             let held = viewer.rail.grip.is_some();
                             bar.paint(held, &theme, window.scale_factor(), window);
                         }
-                        let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
+                        let drop_line = viewer.rail.drop_line();
                         for mut picture in fading {
                             picture.paint(window, cx);
                         }
@@ -2397,11 +2335,8 @@ impl Viewer {
                             viewer.rail.blank_rows = blank_rows;
                         });
                         rows.paint(window, cx);
-                        if let Some(bar) = drop_bar {
-                            #[expect(clippy::disallowed_methods, reason = "to move: paint")]
-                            window.paint_quad(
-                                fill(bar, theme.primary).corner_radii(px(DROP_BAR_THICKNESS / 2.0)),
-                            );
+                        if let Some(bar) = drop_line {
+                            drag::paint_line(bar, &theme, window);
                         }
                     },
                 )
@@ -2532,20 +2467,6 @@ mod tests {
 
     /// ED-30 / SB-T8: drag auto-scroll activates in the 40 px top/bottom edge zone
     /// at a constant 6 px per tick and stays 0 in the interior.
-    #[test]
-    fn drag_edge_auto_scroll_uses_40_px_zone_and_6_px_step() {
-        assert_eq!(drag_edge_delta(110.0, 100.0, 500.0), -6.0);
-        assert_eq!(drag_edge_delta(139.5, 100.0, 500.0), -6.0);
-        assert_eq!(drag_edge_delta(140.0, 100.0, 500.0), 0.0);
-        assert_eq!(drag_edge_delta(350.0, 100.0, 500.0), 0.0);
-        assert_eq!(drag_edge_delta(560.0, 100.0, 500.0), 0.0);
-        assert_eq!(drag_edge_delta(560.5, 100.0, 500.0), 6.0);
-        assert_eq!(drag_edge_delta(599.0, 100.0, 500.0), 6.0);
-    }
-
-    /// SB-T4 / SB-T5 / SB-T6: on a 21,601-page document, `prepare_rail` mounts only a
-    /// bounded virtualized window, emits 32 px bucketed keys with visible rows before
-    /// render overscan, and respects the 700 ms manual auto-follow cooldown.
     #[gpui::test]
     fn rail_virtualizes_21601_pages_with_32px_buckets_and_manual_cooldown(
         cx: &mut gpui::TestAppContext,
@@ -2687,7 +2608,7 @@ mod tests {
             let count = viewer.pages().len();
             assert!(count > 0);
             viewer.platform(Action::SelectAll, window, cx);
-            assert_eq!(viewer.rail.selection.pages.len(), count);
+            assert_eq!(viewer.rail.selection.len(), count);
         });
     }
 
@@ -2710,7 +2631,6 @@ mod tests {
                     viewer
                         .rail
                         .selection
-                        .pages
                         .iter()
                         .copied()
                         .eq(pages.iter().copied())
@@ -2787,7 +2707,7 @@ mod tests {
             cx.simulate_keystrokes(key);
             settle(cx);
             let shown: Vec<usize> =
-                cx.update(|_, cx| view.read(cx).rail.selection.pages.iter().copied().collect());
+                cx.update(|_, cx| view.read(cx).rail.selection.iter().copied().collect());
             assert_eq!(shown, pages, "{key}");
         }
         assert_eq!(
@@ -3176,7 +3096,8 @@ mod tests {
                 rail.row_top(rail.page_count - 1) + rail.layout.row_h + f64::from(RAIL_PADDING);
             rail.shown = Some(Bounds::new(rail.origin, size(px(256.), px(300.))));
             let pointer = point(rail.origin.x + px(40.), rail.origin.y + px(50.));
-            rail.drag_pointer = Some(pointer);
+            rail.drag.press(1, rail.origin);
+            rail.drag.carry_to(pointer);
             viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), cx);
             assert_eq!(viewer.rail.dropping_slot(), Some(9));
         });
@@ -3819,7 +3740,7 @@ mod tests {
                 .find(|index| {
                     cx.update(|_, cx| {
                         Settings::set_preference(PreferenceEdit::UiScale(*index), cx);
-                        cx.global::<Settings>().active.scale() == scale
+                        Look::of(cx).text_scale() == scale
                     })
                 })
                 .unwrap();
@@ -3855,7 +3776,7 @@ mod tests {
             cx.simulate_click(check_after.center(), gpui::Modifiers::none());
             settle(cx);
             let (unticked, whole) = last(cx);
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.is_empty()));
             assert_eq!(whole.size.height, list.size.height, "{scale}");
             assert_eq!(
                 unticked.origin, ticked.origin,
@@ -3890,7 +3811,7 @@ mod tests {
                 selected.bottom() <= shorter.bottom() + px(1.),
                 "{scale}: keyboard"
             );
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 10));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.len() == 10));
             assert!(selected.origin.y < row.origin.y, "{scale}: keyboard");
             cx.simulate_keystrokes("escape");
             settle(cx);
@@ -4450,13 +4371,7 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, page, "{key}");
                 assert_eq!(
-                    viewer
-                        .rail
-                        .selection
-                        .pages
-                        .iter()
-                        .copied()
-                        .collect::<Vec<_>>(),
+                    viewer.rail.selection.iter().copied().collect::<Vec<_>>(),
                     selected,
                     "{key}"
                 );
@@ -4586,7 +4501,7 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let viewer = view.read(cx);
                 assert_eq!(viewer.page, 1);
-                assert!(viewer.rail.selection.pages.contains(&2));
+                assert!(viewer.rail.selection.contains(&2));
                 assert!(
                     viewer
                         .tab
@@ -4615,7 +4530,7 @@ mod tests {
             cx.read(|cx| {
                 let first = &view.read(cx).rail.items[0];
                 let second = &view.read(cx).rail.items[1];
-                assert_eq!(cx.global::<Settings>().active.scale(), 1.25);
+                assert_eq!(Look::of(cx).text_scale(), 1.25);
                 assert_eq!(second.row_bounds.left(), first.row_bounds.left());
                 assert!(second.row_bounds.top() > first.row_bounds.bottom());
                 assert!(label.top() >= first.bounds.bottom());
@@ -4997,7 +4912,7 @@ mod tests {
             settle(cx);
             let narrow_selected_h = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 rail.shown.unwrap().size.height
             });
             let narrow_footer_h = narrow_open_h - narrow_selected_h;
@@ -5007,7 +4922,7 @@ mod tests {
             settle(cx);
             let (wide_selected_h, wide_selected_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.contains(&1));
+                assert!(rail.selection.contains(&1));
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,
@@ -5019,7 +4934,7 @@ mod tests {
             settle(cx);
             let (wide_cleared_h, wide_cleared_row_h) = cx.read(|cx| {
                 let rail = &view.read(cx).rail;
-                assert!(rail.selection.pages.is_empty());
+                assert!(rail.selection.is_empty());
                 (
                     rail.shown.unwrap().size.height,
                     rail.items[0].row_bounds.size.height,

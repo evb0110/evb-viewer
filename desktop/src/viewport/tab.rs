@@ -31,6 +31,7 @@ use crate::{
         session,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, AppContext, Axis, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, IntoElement, KeyDownEvent, ParentElement, Pixels, Role, Styled,
@@ -598,7 +599,7 @@ struct ColdTab {
     /// tab has not opened it yet.
     revision: Option<std::sync::Arc<str>>,
     view: ViewState,
-    selection: super::pages::Selection,
+    selection: crate::ui::Selection<usize>,
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
@@ -2172,7 +2173,7 @@ impl Viewer {
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, &mut self.tab.history, map);
-                        cold.selection.follow(map);
+                        super::pages::follow(&mut cold.selection, map);
                     }
                     Ok(None) => {}
                     Err(document::Forgotten) => {
@@ -2316,7 +2317,7 @@ impl Viewer {
                     let mut selection = std::mem::take(&mut viewer.rail.selection);
                     match &moved {
                         Ok(Some(map)) => {
-                            selection.follow(map);
+                            super::pages::follow(&mut selection, map);
                             Self::follow(&mut view, &mut viewer.tab.history, map);
                             if let Some(anchor) = append {
                                 view.go_to(anchor);
@@ -2395,7 +2396,7 @@ impl Viewer {
                     viewer.scan_follow_pages(&moved, new_pages, cx);
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
-                        "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
+                        "pageSelection": viewer.rail.selection.iter().collect::<Vec<_>>()}));
                     if let Some(repeat) = repeat {
                         viewer.repeat_search(repeat, cx);
                     }
@@ -2956,7 +2957,7 @@ impl Viewer {
         };
         let kept = (active.sidebar_width as f32)
             .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
-            * active.scale();
+            * Look::of(cx).scale(window);
         let live = ui::Sash::live_size(self.sidebar_sash_id(), cx).filter(|_| !overlay);
         SidebarPlace {
             width: window.pixel_snap(px(live.unwrap_or_else(|| kept.min(limit)))),
@@ -3007,6 +3008,7 @@ impl Viewer {
         &self,
         open: bool,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
@@ -3017,7 +3019,7 @@ impl Viewer {
         let open = open && editable;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let metadata = doc.edits.as_ref().map(PilotEdit::metadata);
         let opening_page = metadata
@@ -3025,7 +3027,7 @@ impl Viewer {
             .map(|zero_based| zero_based + 1);
         let can_number = metadata.is_some_and(|m| m.labels.is_some());
         let (inline_form, apply) = open
-            .then(|| self.render_sidebar_numbering(can_number, cx))
+            .then(|| self.render_sidebar_numbering(can_number, window, cx))
             .flatten()
             .unzip();
         let opening_field = self
@@ -3208,10 +3210,15 @@ impl Viewer {
     }
 
     /// The grip on a docked sidebar's edge, drawn over the half beside it.
-    pub(super) fn sidebar_grip(&self, place: SidebarPlace, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn sidebar_grip(
+        &self,
+        place: SidebarPlace,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let width = f32::from(place.width);
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale().max(0.5);
+        let scale = Look::of(cx).scale(window).max(0.5);
         let min_px = SIDEBAR_WIDTH_MIN as f32 * scale;
         let max_px = place.limit.clamp(min_px, SIDEBAR_WIDTH_MAX as f32 * scale);
         let default_px =
@@ -3255,11 +3262,11 @@ impl Viewer {
         // The inspector's groups add only this frame's controls.
         self.style_buttons.clear();
         if self.document.is_none() || self.without_sidebar(cx) {
-            return self.grey_sidebar(f32::from(place.width), cx);
+            return self.grey_sidebar(f32::from(place.width), window, cx);
         }
         // Keep `self.page` current before the lists read it, in fullscreen too, where no toolbar runs.
         self.fit_before_toolbar(window, cx);
-        let has_attachments = self.has_attachments();
+        let has_attachments = self.has_attachments(cx);
         let sidebar = self.sidebar_mut(cx);
         if !has_attachments && sidebar.panel == Panel::Attachments {
             sidebar.panel = Panel::Pages;
@@ -3272,19 +3279,19 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let effective_width = f32::from(place.width);
         let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let query = self.query_field(cx);
         let tabs = self.sidebar_tabs(Some(panel), compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
-        let header = self.sidebar_header(panel, summary, theme, &strings, cx);
+        let header = self.sidebar_header(panel, summary, theme, &strings, window, cx);
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
                 self.rail_element(column, window, cx),
-                self.number_pages_footer(numbering_open, column, cx),
+                self.number_pages_footer(numbering_open, column, window, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -3306,11 +3313,11 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(column, cx)
+            self.bookmarks_element(column, window, cx)
         });
         let attachments = (panel == Panel::Attachments).then(|| {
             self.rail.hide();
-            self.attachments_element(cx)
+            self.attachments_element(window, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -3485,9 +3492,9 @@ impl Viewer {
     }
 
     /// The sidebar beside a half without a document: in its place, with nothing to press.
-    fn grey_sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn grey_sidebar(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let muted = Theme::new(active.dark).muted;
         let text = if self.scan_open() {
             "scanCleanup.button"
@@ -4946,7 +4953,9 @@ pub(super) mod tests {
         cx.run_until_parked();
         let viewer = cx.update(|_, cx| host.read(cx).viewer.clone());
         assert!(
-            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
+            cx.update(
+                |window, cx| viewer.update(cx, |v, cx| v.opening_indicator(window, cx).is_none())
+            ),
             "fast open (< 300 ms) must not flash the opening indicator"
         );
 
@@ -4958,7 +4967,9 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(
-            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_some())),
+            cx.update(
+                |window, cx| viewer.update(cx, |v, cx| v.opening_indicator(window, cx).is_some())
+            ),
             "slow open (>= 300 ms) must show the opening indicator while tiles are missing"
         );
 
@@ -4989,7 +5000,9 @@ pub(super) mod tests {
             "the ready page frame must paint immediately"
         );
         assert!(
-            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
+            cx.update(
+                |window, cx| viewer.update(cx, |v, cx| v.opening_indicator(window, cx).is_none())
+            ),
             "opening indicator must be dismissed on the exact frame the page paints"
         );
         assert!(
@@ -5096,31 +5109,8 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn toggle() -> gpui::Modifiers {
-        if cfg!(target_os = "macos") {
-            gpui::Modifiers {
-                platform: true,
-                ..Default::default()
-            }
-        } else {
-            gpui::Modifiers {
-                control: true,
-                ..Default::default()
-            }
-        }
-    }
-
     fn selected(viewer: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Vec<usize> {
-        cx.update(|_, cx| {
-            viewer
-                .read(cx)
-                .rail
-                .selection
-                .pages
-                .iter()
-                .copied()
-                .collect()
-        })
+        cx.update(|_, cx| viewer.read(cx).rail.selection.iter().copied().collect())
     }
 
     /// T2: pages 2 and 3 dragged to the end of four stay selected where they land, so Delete removes
@@ -5136,8 +5126,8 @@ pub(super) mod tests {
         });
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.rail.selection.click(2, toggle());
-                viewer.rail.selection.click(3, toggle());
+                viewer.rail.selection.toggle(2);
+                viewer.rail.selection.toggle(3);
                 let targets = viewer.page_targets_at(2);
                 viewer.drop_pages(targets, 4, window, cx);
             })
@@ -5494,7 +5484,7 @@ pub(super) mod tests {
             let linked = linked.read(cx);
             (linked.shared.clone(), linked.b.clone(), linked.log.clone())
         });
-        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(2, toggle())));
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.toggle(2)));
         let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         // B still shows the old bytes: its page 2 is now page 4, and page 3 sits at 2.
@@ -5568,8 +5558,8 @@ pub(super) mod tests {
         // A selected page takes the selection; another page only itself.
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.rail.selection.click(1, toggle());
-                viewer.rail.selection.click(3, toggle());
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
                 assert_eq!(viewer.page_targets_at(3).pages, [0, 2]);
                 assert_eq!(viewer.page_targets_at(4).pages, [3]);
                 viewer.page_menu(Some(4), gpui::point(px(10.), px(10.)), window, cx);
@@ -5835,7 +5825,7 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.page = 4;
-                viewer.rail.selection.click(2, toggle());
+                viewer.rail.selection.toggle(2);
                 let id = "page_ops.rotate_ccw_selected";
                 let input = json!({"range":"1,3"});
                 let input = input.as_object().unwrap();
@@ -5970,7 +5960,7 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
-                viewer.rail.selection.click(2, toggle());
+                viewer.rail.selection.toggle(2);
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
                     Action::InsertPagesAfter,
@@ -6234,7 +6224,7 @@ pub(super) mod tests {
         });
         let path = dir.join("pages.pdf");
         let away = dir.join("away.pdf");
-        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(1, toggle())));
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.toggle(1)));
         // The bytes cannot be read: B's reopen fails and it keeps showing page 1 first.
         fs::rename(&path, &away).unwrap();
         let moved = PageMap::move_pages(4, &[0], 2).unwrap();

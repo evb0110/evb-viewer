@@ -533,10 +533,11 @@ export default {
             menuScanOcr: 'Scan et OCR',
             menuScanOcrActions: 'Nettoyer le scan, Reconnaître le texte (OCR), Réviser le texte',
             menuWindow: 'Fenêtre',
-            menuWindowActions: 'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres',
+            menuWindowActions:
+                'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres, et ouvrir le Gestionnaire de tâches',
             menuHelp: 'Aide',
             menuHelpActions:
-                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (Gestionnaire de tâches et journaux), Remerciements, ainsi que Rechercher des mises à jour et À propos d’EVB Viewer (Windows/Linux)',
+                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (journaux), Remerciements, ainsi que Rechercher des mises à jour et À propos d’EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Ouvrir un fichier',
             shortcutSave: 'Enregistrer',
             shortcutSaveAs: 'Enregistrer sous',

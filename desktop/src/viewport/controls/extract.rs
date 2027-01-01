@@ -8,6 +8,7 @@ use crate::{
     shell::settings::Settings,
     ui::{Checkbox, Dialog as ModalDialog, DialogButton, tokens},
 };
+use evb_ui::Look;
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -141,7 +142,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let entity = cx.entity();
         let dismiss = {
             let entity = entity.clone();
@@ -329,7 +330,7 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.rail.selection.select_all(1);
+                crate::viewport::pages::select(&mut viewer.rail.selection, 1..=1);
                 set_catalog_extras(viewer, true, true);
                 viewer.run_action(Action::ExtractPages, Origin::Menu, window, cx);
             });

@@ -31,9 +31,9 @@ import { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composa
 import type { IPdfPage, IPdfTextContent } from '@app/types/pdfDocument';
 import type { IPdfLinkService } from '@app/types/pdfLinkService';
 import { cast } from '@tests/helpers/cast';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
-const platformApi = createElectronPlatformApiFixture();
+const platformApi = createPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({

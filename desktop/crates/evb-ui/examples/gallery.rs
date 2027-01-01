@@ -2,11 +2,17 @@
 //! `cargo run -p evb-ui --example gallery`, from `desktop/`.
 use evb_ui::{
     ControlStates as _, Held, KeyboardControl as _, Look, StateColors, Theme, contrast, handle,
-    list_bar, motion, panel, scroll_x, scroll_y, swatch::swatch, tokens,
+    list_bar, motion, panel,
+    progress_bar::{ProgressBar, ProgressBarVariant},
+    sash::{Sash, SashAdjacent, SashPanel},
+    scroll_x, scroll_y,
+    swatch::swatch,
+    tokens,
 };
 use gpui::{
-    App, AssetSource, Context, CursorStyle, Div, Hsla, KeyDownEvent, Pixels, Render, SharedString,
-    UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, svg, uniform_list,
+    App, AssetSource, Axis, Context, CursorStyle, Div, Hsla, KeyDownEvent, Pixels, Render,
+    SharedString, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, svg,
+    uniform_list,
 };
 use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
@@ -36,6 +42,7 @@ struct Gallery {
     chosen: usize,
     open: bool,
     height: Rc<Cell<Pixels>>,
+    edge: f32,
 }
 
 fn line(name: &'static str) -> Div {
@@ -91,6 +98,18 @@ fn form(theme: Theme) -> Div {
     line("panel").child(form.child(row(false)).child(row(true)))
 }
 
+fn progress() -> Div {
+    use ProgressBarVariant::{Edge, Inline, Wide};
+    let bar = |at, variant, value| {
+        let bar = ProgressBar::new(("progress", at), "Progress").variant(variant);
+        div().w(px(90.)).child(bar.value(value))
+    };
+    let bars = [Inline, Wide, Edge].into_iter().enumerate();
+    line("progress").children(
+        bars.flat_map(|(at, kind)| [bar(2 * at, kind, None), bar(2 * at + 1, kind, Some(0.4))]),
+    )
+}
+
 fn frame(theme: Theme, part: impl IntoElement) -> Div {
     let frame = div().relative().w(px(170.)).h(px(120.)).border_1();
     frame.border_color(theme.border).child(part)
@@ -107,6 +126,7 @@ impl Gallery {
             chosen: 0,
             open: false,
             height,
+            edge: 80.,
         }
     }
 
@@ -114,7 +134,10 @@ impl Gallery {
         match event.keystroke.key.as_str() {
             "d" => {
                 let dark = !Look::of(cx).dark;
-                cx.set_global(Look { dark });
+                cx.set_global(Look {
+                    dark,
+                    ..Look::of(cx)
+                });
             }
             "c" => {
                 contrast::set((!contrast::active()).then_some(contrast::AQUATIC));
@@ -142,6 +165,26 @@ impl Gallery {
                 self.open
                     .then(|| motion::expand(body(), "opened", self.height.clone())),
             )
+    }
+
+    fn edge(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let this = cx.entity();
+        let sash = Sash::new(
+            "edge",
+            "Resize the panel",
+            Axis::Horizontal,
+            self.edge,
+            SashPanel::Before,
+            [SashAdjacent::Panel; 2],
+            self.edge,
+            30.0..=140.0,
+            80.,
+            move |size, _, _, cx| this.update(cx, |this, _| this.edge = size),
+        );
+        let panel = div().w(px(self.edge)).h_full().child("Panel");
+        let panels = div().flex().size_full().child(panel);
+        let panels = panels.child(Sash::placeholder(Axis::Horizontal));
+        line("edge").child(frame(theme, panels).child(sash))
     }
 
     fn scrolling(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -207,7 +250,9 @@ impl Render for Gallery {
             .child(swatches(theme))
             .child(handles(theme))
             .child(self.motion(theme, cx))
+            .child(progress())
             .child(form(theme))
+            .child(self.edge(theme, cx))
             .child(self.scrolling(theme, cx))
     }
 }

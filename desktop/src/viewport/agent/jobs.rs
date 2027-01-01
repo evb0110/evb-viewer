@@ -1142,7 +1142,7 @@ mod tests {
                         v.zoom = Zoom::Manual(1.75);
                         v.scroll.left = 17.;
                         v.scroll.top = 93.;
-                        v.rail.selection.pages.insert(3);
+                        v.rail.selection.set([3]);
                         let input = object(json!({"page":2,"region":region}));
                         let Run::Wait(wait) = v
                             .agent_action("document.capture_page_image", &input, false, window, cx)

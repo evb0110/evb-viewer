@@ -5,15 +5,16 @@
 //! subscribes to [`SelectChanged<T>`]. Pure GPUI + `ui::tokens` (no
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
-use super::Access;
 use super::tokens::{
     CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
     FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
     SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
     TEXT_SIZE_BODY_SM,
 };
-use crate::shell::{settings::Settings, theme::Theme};
+use super::{Access, press::refuse};
+use crate::shell::theme::Theme;
 use crate::ui::{ControlStates as _, Held};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -321,11 +322,8 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+        let look = Look::of(cx);
+        let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
 
         let read = self.entity.read(cx);
@@ -425,10 +423,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         .when(!disabled, |el| el.control_states(theme.raised, held))
                 },
             )
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             // Stable's select opens on the press, before the release.
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if disabled {
@@ -1066,6 +1061,7 @@ fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::settings::Settings;
     use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 

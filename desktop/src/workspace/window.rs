@@ -62,6 +62,7 @@ use crate::{
         losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
 };
+use evb_ui::Look;
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
@@ -717,7 +718,7 @@ fn lower_strip_height(window: &Window, cx: &App) -> Pixels {
     if shell::fullscreen(window) {
         return px(0.);
     }
-    let scale = cx.global::<Settings>().active.scale();
+    let scale = Look::of(cx).scale(window);
     window.pixel_snap(px((chrome::ROW * scale).round()))
 }
 
@@ -941,7 +942,6 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::app_log::log_graphics_adapter(window);
-        Settings::follow_display(window, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -4008,7 +4008,7 @@ impl WorkspaceWindow {
             );
         }
 
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let anchor = self
             .active_viewer()
             .and_then(|viewer| viewer.read(cx).split_menu_anchor_bounds(window, cx))
@@ -5843,7 +5843,7 @@ impl WorkspaceWindow {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
         let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
         let strip_scope = top.then(|| {
@@ -6832,24 +6832,15 @@ impl WorkspaceWindow {
     }
 }
 
-/// Another window may have been drawn since this one was. What handles the mouse here reads the size
-/// too, so the first listener takes this window's. It also keeps each scroll with what it began on.
-fn display_follower() -> impl IntoElement {
+/// Keeps each scroll with what it began on.
+fn scroll_keeper() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, (), window, _| {
-            window.on_mouse_event(|_: &gpui::MouseMoveEvent, _, window, cx| {
-                Settings::follow_display(window, cx);
-            });
-            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, _, _| {
                 evb_pointer::SCROLL_ENDED.set(true);
-                Settings::follow_display(window, cx);
-            });
-            window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
-                Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|event: &gpui::ScrollEvent, phase, window, cx| {
-                Settings::follow_display(window, cx);
                 if phase.capture() {
                     crate::viewport::wheel::route(event, window, cx);
                 }
@@ -6875,8 +6866,6 @@ pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut A
 
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Before anything of this window reads its size.
-        Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
         self.redraw_after_focus(window, cx);
@@ -6984,7 +6973,7 @@ impl Render for WorkspaceWindow {
         }
         let active_settings = &cx.global::<Settings>().active;
         let theme = Theme::new(active_settings.dark);
-        let scale = active_settings.scale();
+        let scale = Look::of(cx).scale(window);
         let zen = shell::fullscreen(window);
         let layout = self.shown_layout(window);
         // The assistant sits beside the panes below the shared toolbar; Row 0
@@ -7378,7 +7367,6 @@ impl Render for WorkspaceWindow {
             }),
         )
         .capture_key_down(cx.listener(|w, _, window, cx| {
-            Settings::follow_display(window, cx);
             if !w.opening.is_empty()
                 && field::focused_edit_state(window, cx).is_some_and(|f| f.can_paste)
             {
@@ -7387,7 +7375,7 @@ impl Render for WorkspaceWindow {
                 }
             }
         }))
-        .child(display_follower())
+        .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)
         .child(
@@ -7400,7 +7388,7 @@ impl Render for WorkspaceWindow {
         )
         .children(shared_status_bar)
         .children(overlays)
-        .children(ui::menu_layer(&self.split_menu, cx))
+        .children(ui::menu_layer(&self.split_menu, window, cx))
         .child(ui::toast_layer(&self.toasts, cx))
         .when(sealed, |root| {
             let can_cancel = can_cancel_seal;

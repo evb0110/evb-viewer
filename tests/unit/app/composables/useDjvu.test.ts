@@ -12,7 +12,7 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TJobId, TRequestId } from '@contracts/shared';
 import { requireJobId, requireRequestId } from '@contracts/shared';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { toastDescription } from '@tests/helpers/toastDescription';
 
 vi.mock('vue', async (importOriginal) => {
@@ -31,24 +31,26 @@ const mockConvertJobResult = vi.hoisted(() =>
 );
 const openCompleteListeners = new Set<(result: IDjvuOpenResult) => void>();
 const convertCompleteListeners = new Set<(result: IDjvuConvertResult) => void>();
-const mockElectronAPI = createElectronPlatformApiFixture({
-    djvu: {
-        startOpenForViewing: vi.fn(),
-        onProgress: vi.fn((_callback: (progress: IDjvuProgress) => void) => vi.fn()),
-        onOpenComplete: vi.fn((listener: (result: IDjvuOpenResult) => void) => {
-            openCompleteListeners.add(listener);
-            return () => openCompleteListeners.delete(listener);
-        }),
-        releaseViewingPath: vi.fn(),
-        startConvertToPdf: vi.fn(),
-        onConvertComplete: vi.fn((listener: (result: IDjvuConvertResult) => void) => {
-            convertCompleteListeners.add(listener);
-            return () => convertCompleteListeners.delete(listener);
-        }),
-        cancel: vi.fn(),
+const mockElectronAPI = createPlatformApiFixture({
+    overrides: {
+        djvu: {
+            startOpenForViewing: vi.fn(),
+            onProgress: vi.fn((_callback: (progress: IDjvuProgress) => void) => vi.fn()),
+            onOpenComplete: vi.fn((listener: (result: IDjvuOpenResult) => void) => {
+                openCompleteListeners.add(listener);
+                return () => openCompleteListeners.delete(listener);
+            }),
+            releaseViewingPath: vi.fn(),
+            startConvertToPdf: vi.fn(),
+            onConvertComplete: vi.fn((listener: (result: IDjvuConvertResult) => void) => {
+                convertCompleteListeners.add(listener);
+                return () => convertCompleteListeners.delete(listener);
+            }),
+            cancel: vi.fn(),
+        },
+        documentFiles: mockDocumentFilesCapability,
+        documentWorkingCopy: mockDocumentWorkingCopyCapability,
     },
-    documentFiles: mockDocumentFilesCapability,
-    documentWorkingCopy: mockDocumentWorkingCopyCapability,
 });
 const toastAddMock = vi.hoisted(() => vi.fn());
 const browserLoggerMock = vi.hoisted(() => ({

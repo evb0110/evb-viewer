@@ -22,6 +22,7 @@ use crate::{
         SelectOption, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role,
     SharedString, Window, div, prelude::*, px,
@@ -581,7 +582,7 @@ impl OutputDialog {
         let active = &cx.global::<Settings>().active;
         let s = &active.strings;
         let theme = Theme::new(active.dark);
-        let pad = |value: f32| px(value * active.scale());
+        let pad = |value: f32| px(value * Look::of(cx).scale(window));
         let wide = window.viewport_size().width >= px(40. * tokens::FONT_SIZE_BASE);
         let group = |id: &'static str, key: &'static str, choices: gpui::Div| {
             let label = s.text(key).to_owned();
@@ -1801,7 +1802,7 @@ impl Viewer {
                         || d.range_touched
                         || !d.field.focus_handle(cx).is_focused(window))));
 
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let mut body = div()
             .id("output-rows")
@@ -3170,7 +3171,7 @@ mod tests {
                 view.update(cx, |v, cx| {
                     v.view_mode = ViewMode::FacingFirstSingle;
                     v.right_to_left = Some(true);
-                    v.rail.selection.pages = [1].into();
+                    v.rail.selection.set([1]);
                     v.open_output(action, w, cx);
                     let d = v.output_dialog_mut().unwrap();
                     let order = d.selects.iter().find(|f| f.row == Row::Order).unwrap();
@@ -3196,7 +3197,7 @@ mod tests {
                 let d = v.output_dialog_mut().unwrap();
                 assert!(d.layout.print.layout == ViewMode::Facing);
                 v.dismiss(w, cx);
-                v.rail.selection.pages = [1, 3].into();
+                v.rail.selection.set([1, 3]);
                 v.open_output(action, w, cx);
                 assert!(v.output_dialog_mut().unwrap().scope == Row::Selected);
             });
@@ -3215,7 +3216,7 @@ mod tests {
             for page in [0, 3] {
                 pages[page].view_box = [0., 0., 200., 300.];
             }
-            v.rail.selection.pages = [1].into();
+            v.rail.selection.set([1]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
@@ -3228,7 +3229,7 @@ mod tests {
             assert!(d.scope == Row::All);
             assert_eq!(d.pages(cx), Some(vec![2]));
             v.dismiss(w, cx);
-            v.rail.selection.pages = [1, 3].into();
+            v.rail.selection.set([1, 3]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert!(d.scope == Row::Selected);
@@ -3618,7 +3619,7 @@ mod tests {
     fn the_page_menu_exports_its_own_page(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             assert_eq!(viewer.page, 1);
-            assert!(viewer.rail.selection.pages.is_empty());
+            assert!(viewer.rail.selection.is_empty());
             let targets = Targets {
                 pages: vec![2],
                 generation: viewer.shown_generation(),
@@ -4207,8 +4208,8 @@ mod tests {
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
-            assert!((cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-4);
         });
+        assert!((cx.read(|cx| Look::of(cx).text_scale()) - 1.25).abs() < 1e-4);
         cx.simulate_resize(size(px(480.), px(640.)));
         for locale_idx in 0..9 {
             cx.update(|_, cx| {
@@ -4565,7 +4566,7 @@ mod tests {
                 ];
 
                 for &(sel_name, sel_one_based, sel_zero) in selections {
-                    viewer.rail.selection.pages = sel_one_based.iter().copied().collect();
+                    viewer.rail.selection.set(sel_one_based.iter().copied());
                     let sel_or_cur: &[u32] = if sel_zero.is_empty() { &[1] } else { sel_zero };
                     let page_menu_4: &[u32] = if sel_one_based.contains(&4) {
                         sel_zero

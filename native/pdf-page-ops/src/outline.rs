@@ -175,6 +175,13 @@ struct Pairing {
     changes: Vec<(&'static [u8], Option<Object>)>,
 }
 
+/// Whether a stored branch is shown unfolded. One without a count is folded.
+pub(crate) fn is_open(document: &impl PdfObjectSource, item: &Dictionary) -> bool {
+    item.get(b"Count")
+        .and_then(|count| document.resolved(count).unwrap_or(count).as_i64())
+        .is_ok_and(|count| count > 0)
+}
+
 /// Lists `items` with parents before children and returns the siblings of
 /// this level. `id` is the object of the first one, if they are in the file.
 fn collect_outline<'a>(
@@ -195,12 +202,7 @@ fn collect_outline<'a>(
             entry,
             children: Vec::new(),
             id: stored.and(id),
-            // A branch without a count is shown folded.
-            open: stored.is_none_or(|item| {
-                item.get(b"Count")
-                    .and_then(|count| document.resolved(count).unwrap_or(count).as_i64())
-                    .is_ok_and(|count| count > 0)
-            }),
+            open: stored.is_none_or(|item| is_open(document, item)),
         });
         output[index].children = collect_outline(document, &entry.items, link(b"First"), output);
         id = link(b"Next");

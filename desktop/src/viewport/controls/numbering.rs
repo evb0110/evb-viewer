@@ -22,6 +22,7 @@ use crate::{
         Select, SelectChanged, SelectOption,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
@@ -397,7 +398,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|s| s.numbering.is_some());
         if !has_state {
-            let created = SidebarNumbering::new(&self.rail.selection.pages, cx);
+            let created = SidebarNumbering::new(&self.rail.selection, cx);
             if let Some(sidebar) = self.tab.sidebar.as_mut() {
                 sidebar.numbering = Some(created);
             }
@@ -451,7 +452,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         doc.edits.as_ref()?.metadata().labels.as_ref()?;
         let total = doc.pages.len() as u32;
-        let selected = &self.rail.selection.pages;
+        let selected = &self.rail.selection;
         let mut numbering = Numbering {
             scope: state.scope(selected),
             selection: contiguous_selection(selected),
@@ -547,9 +548,10 @@ impl Viewer {
         range: Option<String>,
         pages: Option<(u32, u32)>,
     ) {
-        self.rail.selection.set_range(pages);
+        let pages = pages.into_iter().flat_map(|(a, b)| a as usize..=b as usize);
+        crate::viewport::pages::select(&mut self.rail.selection, pages);
         self.rested = false;
-        let selection = self.rail.selection.pages.clone();
+        let selection = BTreeSet::clone(&self.rail.selection);
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             state.typed = Some(Typed {
                 selection,
@@ -562,7 +564,7 @@ impl Viewer {
     /// The range field's input: every valid range is selected as it is typed.
     fn type_page_range(&mut self, text: String) {
         let total = self.pages().len() as u32;
-        let selected = &self.rail.selection.pages;
+        let selected = &self.rail.selection;
         let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
             return;
         };
@@ -576,7 +578,7 @@ impl Viewer {
         } else if let Some(range) = page_range::span(&text, total) {
             (Scope::Range, Some(range))
         } else {
-            let selection = selected.clone();
+            let selection = BTreeSet::clone(selected);
             if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
                 state.typed = Some(Typed {
                     selection,
@@ -629,13 +631,13 @@ impl Viewer {
     }
 
     fn choose_numbering_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        let selected = &self.rail.selection.pages;
+        let selected = &self.rail.selection;
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             let range = state
                 .typed_for(selected)
                 .and_then(|typed| typed.range.clone());
             state.typed = Some(Typed {
-                selection: selected.clone(),
+                selection: BTreeSet::clone(selected),
                 scope,
                 range,
             });
@@ -663,7 +665,7 @@ impl Viewer {
             return;
         }
         self.ensure_sidebar_numbering(cx);
-        let selected = &self.rail.selection.pages;
+        let selected = &self.rail.selection;
         let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) else {
             return;
         };
@@ -705,6 +707,7 @@ impl Viewer {
     pub(in crate::viewport) fn render_sidebar_numbering(
         &self,
         can_number: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, AnyElement)> {
         if !can_number {
@@ -718,9 +721,9 @@ impl Viewer {
         let numbering = self.numbering_snapshot(state, cx)?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let total = numbering.total;
-        let selected_empty = self.rail.selection.pages.is_empty();
+        let selected_empty = self.rail.selection.is_empty();
         let target_valid = numbering.ready().is_some();
         let prefix_only = STYLES[state.style].0.is_none();
         let summary = numbering.summary(state.prefix.read(cx).text(), selected_empty, cx);
@@ -986,8 +989,8 @@ mod tests {
         });
         settle(cx);
         assert_eq!(target(cx), (Some((2, 3)), "2-3".to_owned()));
-        let selected = cx.update(|_, cx| view.read(cx).rail.selection.pages.clone());
-        assert_eq!(selected.into_iter().collect::<Vec<_>>(), [2, 3]);
+        let selected = cx.update(|_, cx| view.read(cx).rail.selection.clone());
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), [2, 3]);
 
         // Selecting another page drops the typed range.
         view.update(cx, |viewer, cx| {
@@ -1006,7 +1009,7 @@ mod tests {
         settle(cx);
         assert_eq!(labels(cx), numbered);
         assert_eq!(target(cx), (Some((1, 8)), String::new()));
-        assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+        assert!(cx.update(|_, cx| view.read(cx).rail.selection.is_empty()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1299,12 +1302,12 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
                 assert_eq!(
-                    state.unwrap().scope(&viewer.rail.selection.pages),
+                    state.unwrap().scope(&viewer.rail.selection),
                     Scope::Range,
                     "typing a range must switch numbering scope to Range"
                 );
                 assert!(
-                    viewer.render_sidebar_numbering(true, cx).is_some(),
+                    viewer.render_sidebar_numbering(true, window, cx).is_some(),
                     "inline numbering controls must render inside the Pages sidebar"
                 );
 

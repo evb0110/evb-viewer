@@ -180,7 +180,7 @@ pub struct Assistant {
     #[cfg(test)]
     reserved_listener: Arc<Mutex<Option<std::net::TcpListener>>>,
     #[cfg(test)]
-    opened_ports: Arc<Mutex<Vec<u16>>>,
+    opened_servers: Arc<Mutex<Vec<super::http::ServerState>>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -569,11 +569,11 @@ fn install_inner(
     start_keyring(keyring_jobs, cx);
     let (servers, server_jobs) = mpsc::unbounded();
     #[cfg(test)]
-    let opened_ports = Arc::new(Mutex::new(Vec::new()));
+    let opened_servers = Arc::new(Mutex::new(Vec::new()));
     start_servers(
         server_jobs,
         #[cfg(test)]
-        opened_ports.clone(),
+        opened_servers.clone(),
         cx,
     );
     super::panel::bind(cx);
@@ -621,7 +621,7 @@ fn install_inner(
         #[cfg(test)]
         reserved_listener: Arc::new(Mutex::new(reserved)),
         #[cfg(test)]
-        opened_ports,
+        opened_servers,
         panels: HashMap::new(),
         applied: (false, false),
         registering: false,
@@ -678,7 +678,7 @@ fn apply(cx: &mut App) {
 
 fn start_servers(
     mut jobs: mpsc::UnboundedReceiver<ServerJob>,
-    #[cfg(test)] opened_ports: Arc<Mutex<Vec<u16>>>,
+    #[cfg(test)] opened_servers: Arc<Mutex<Vec<super::http::ServerState>>>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -697,7 +697,7 @@ fn start_servers(
             };
             let previously_closed = last_closed;
             #[cfg(test)]
-            let opened_log = opened_ports.clone();
+            let opened_log = opened_servers.clone();
             let (closed, opened) = cx
                 .background_executor()
                 .spawn(async move {
@@ -715,7 +715,7 @@ fn start_servers(
                             opened_log
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .push(running.server.port());
+                                .push(running.server.state());
                         }
                         running
                     });
@@ -1196,7 +1196,7 @@ pub fn trace(cx: &App) {
 }
 
 impl DocumentTab {
-    pub(super) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
+    pub(crate) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
         Self {
             tab,
             document: viewer.owner().map(|s| s.read(cx).key),
@@ -1273,6 +1273,12 @@ fn retire_documents(cx: &mut App) {
             cx.refresh_windows();
         }
     }
+}
+
+/// Whether any chat has messages. They end with the process.
+pub fn has_conversation(cx: &App) -> bool {
+    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
+    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
 }
 
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {

@@ -11,7 +11,7 @@ import { createStaleRevisionError, isStaleRevisionError } from '@contracts/docum
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import type { IPdfRenderTask } from '@app/types/pdfDocument';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { createMockBrowserPdfLoader, createMockRustPdfDocuments } from './pdfDocumentSessionTestHarness';
 
 const loggerError = vi.fn();
@@ -42,11 +42,13 @@ vi.mock('@app/platform/browser-api/public', () => ({
     loadBrowserPdfDocument: browserPdfLoader.loadBrowserPdfDocument,
 }));
 
-const electronApi = createElectronPlatformApiFixture({
-    documentFiles: {
-        getDocumentRevision: rustDocuments.getDocumentRevision,
-        getPdfViewerData: rustDocuments.getPdfViewerData,
-        getPdfPageImage: rustDocuments.getPdfPageImage,
+const electronApi = createPlatformApiFixture({
+    overrides: {
+        documentFiles: {
+            getDocumentRevision: rustDocuments.getDocumentRevision,
+            getPdfViewerData: rustDocuments.getPdfViewerData,
+            getPdfPageImage: rustDocuments.getPdfPageImage,
+        },
     },
 });
 

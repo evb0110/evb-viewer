@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { delay } from 'es-toolkit/promise';
 import { useExternalFileDrop } from '@app/modules/workspace-shell/composables/useExternalFileDrop';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture, type TPlatformApiFixtureOverrides } from '@tests/helpers/createPlatformApiFixture';
 import { readToastDescription, toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 type TCapturedListener = (event: DragEvent) => void;
@@ -21,12 +21,14 @@ const browserDocumentStoreMock = vi.hoisted(() => ({
 const cleanupFileMock = vi.hoisted(() => vi.fn(async (_path: string) => {}));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({ browserDocumentStore: browserDocumentStoreMock }));
-function createTestElectronApi(overrides: Parameters<typeof createElectronPlatformApiFixture>[0] = {}) {
-    return createElectronPlatformApiFixture({
-        ...overrides,
-        documentWorkingCopy: {
-            ...overrides.documentWorkingCopy,
-            cleanupFile: cleanupFileMock,
+function createTestElectronApi(overrides: TPlatformApiFixtureOverrides = {}) {
+    return createPlatformApiFixture({
+        overrides: {
+            ...overrides,
+            documentWorkingCopy: {
+                ...overrides.documentWorkingCopy,
+                cleanupFile: cleanupFileMock,
+            },
         },
     });
 }

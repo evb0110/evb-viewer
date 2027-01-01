@@ -4225,6 +4225,12 @@ impl Viewer {
         )
     }
 
+    /// The size of the controls where no window is at hand, for the display the pages were laid
+    /// out for.
+    fn ui_scale(&self, cx: &gpui::App) -> f32 {
+        evb_ui::Look::of(cx).scale_at(self.scale_factor)
+    }
+
     /// Lays out the page area, plans and requests tiles, and returns what
     /// to paint. Runs in the canvas prepaint with the area's real bounds.
     fn prepare(
@@ -5286,6 +5292,7 @@ impl Viewer {
             self.retry_base_after_idle(cx);
         } else if asks.speculative && !started_text {
             self.measure_margins();
+            self.link_attachments(cx);
         }
     }
 
@@ -6098,7 +6105,7 @@ impl Viewer {
             "prepareMs": (self.last_prepare_ms * 1000.0).round() / 1000.0,
             "notice": self.editor.notice_json(),
             // M18: the page list's selection and the open dialog.
-            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageSelection": self.rail.selection.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
             // M18: the document's metadata as this view shows it.
             "metadata": document.edits.as_ref().map(|edits| {
@@ -6604,7 +6611,7 @@ impl Render for Viewer {
             };
             Some(settings.strings.text(key).to_owned())
         });
-        let opening = self.opening_indicator(cx);
+        let opening = self.opening_indicator(window, cx);
         let showing_opening = opening.is_some();
         // Note windows contribute only the current frame's controls.
         self.edit_buttons.clear();
@@ -6662,7 +6669,7 @@ impl Render for Viewer {
         )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
-        let conversion = self.conversion_dialog(cx);
+        let conversion = self.conversion_dialog(window, cx);
         #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
@@ -7053,14 +7060,14 @@ impl Render for Viewer {
             )
             .children(opening_in_area)
             .children(djvu_banner)
-            .children(self.scrollbar_page_bubble(theme, cx))
+            .children(self.scrollbar_page_bubble(theme, window, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
             .children(self.link_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
-            .children(self.page_entry_mark(cx))
-            .children(self.capture_controls(theme, cx))
+            .children(self.page_entry_mark(window, cx))
+            .children(self.capture_controls(theme, window, cx))
             .children(self.capture_flash(theme));
         Self::reader_input(div().id("viewer"), cx)
             .when(!reading && conversion.is_none(), |view| {
@@ -7110,9 +7117,9 @@ impl Render for Viewer {
             .children(opening_on_modal)
             .child(crate::ui::stop_place::watch())
             .children(modal)
-            .children(self.crop_hint(theme, cx))
+            .children(self.crop_hint(theme, window, cx))
             .children(conversion)
-            .children(self.review_menu_layer(cx))
+            .children(self.review_menu_layer(window, cx))
     }
 }
 
@@ -7201,7 +7208,7 @@ impl Viewer {
         }
         if self.scan_open() && self.shared().is_some() {
             let bar = self.scan_toolbar_element(toolbar_width, window, cx);
-            let menu = self.controls.menu_layer(cx);
+            let menu = self.controls.menu_layer(window, cx);
             return (bar, None, menu);
         }
         self.fit_before_toolbar(window, cx);
@@ -7214,7 +7221,7 @@ impl Viewer {
         }
         let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
-        let menu = self.controls.menu_layer(cx);
+        let menu = self.controls.menu_layer(window, cx);
         (bar, zoom_popover, menu)
     }
 
@@ -8809,7 +8816,7 @@ mod tests {
                 assert!(split.document.is_some());
                 assert!(matches!(split.status, Status::Open));
                 assert!(
-                    split.opening_indicator(cx).is_none(),
+                    split.opening_indicator(window, cx).is_none(),
                     "split must never show opening indicator"
                 );
                 // Frame 1 at half width (Split Right): stand-ins cover Page 1 immediately.
@@ -8826,7 +8833,7 @@ mod tests {
                         .any(|(_, label)| label.as_ref() == "1"),
                     "Split Right Frame 1 must paint Page 1 from stand-ins, not a blank shell"
                 );
-                assert!(split.opening_indicator(cx).is_none());
+                assert!(split.opening_indicator(window, cx).is_none());
             });
 
             // Tab move (`snapshot`) at same width: exact tiles on Frame 1, zero indicator.
@@ -8837,7 +8844,7 @@ mod tests {
                 cx.new(|cx| Viewer::tab(source.options.clone(), move_seed, window, cx));
             moved_entity.update(cx, |moved, cx| {
                 assert!(matches!(moved.status, Status::Open));
-                assert!(moved.opening_indicator(cx).is_none());
+                assert!(moved.opening_indicator(window, cx).is_none());
                 let frame1 = moved.prepare(bounds, 1.0, false, cx);
                 assert!(
                     !frame1.images.is_empty(),
@@ -9388,7 +9395,7 @@ mod tests {
                         "{label}: no modal overlay"
                     );
                     assert!(
-                        viewer.opening_indicator(cx).is_none(),
+                        viewer.opening_indicator(window, cx).is_none(),
                         "{label}: no opening indicator"
                     );
                     let entity = cx.entity();
@@ -13204,7 +13211,7 @@ mod tests {
     fn an_opening_page_never_swaps_its_number_for_the_opening_indicator(
         cx: &mut gpui::TestAppContext,
     ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
             viewer.status = Status::Presenting;
             viewer.rested = false;
@@ -13219,7 +13226,7 @@ mod tests {
                 .opening_delay
                 .force_elapsed_for_test(LOADING_REVEAL_DELAY);
             assert!(viewer.opening_indicator_shown(cx));
-            assert!(viewer.opening_indicator(cx).is_some());
+            assert!(viewer.opening_indicator(window, cx).is_some());
 
             // Time spent behind another tab does not count.
             viewer.set_pane_visible(false);
