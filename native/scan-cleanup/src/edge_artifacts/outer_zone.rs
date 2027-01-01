@@ -209,12 +209,44 @@ pub(super) fn outer_zone(
         }
     }
     // Text sets its marks side by side on a shared baseline or, in Hebrew, a
-    // shared top line; the fragments of broken or stacked leaf edges stand
-    // alone in their rows or at random offsets. So a thin mark of text height
-    // is text only beside another one aligned with it.
+    // shared top line, fuses adjacent letters into multi-stroke words, or
+    // stacks uniform glyphs in a vertical column. Broken or stacked leaf-edge
+    // fragments stand alone as simple blobs at random rows, so inside a band a
+    // mark counts as text only with an aligned neighbour or multi-stroke word
+    // structure.
     let text_height = |component: &scan_primitives::Component| {
         let height = (component.bottom + 1 - component.top) as f64;
         height >= scale.mm(TEXT_MIN_HEIGHT_MM) && height <= scale.mm(TEXT_MAX_HEIGHT_MM)
+    };
+    let wide = |component: &scan_primitives::Component| {
+        let height = component.bottom + 1 - component.top;
+        let width = component.right + 1 - component.left;
+        text_height(component)
+            && width as f64 > scale.mm(TEXT_MIN_WIDTH_MM)
+            && height <= SLIVER_ASPECT * width
+    };
+    let stroke_rows = |component: &scan_primitives::Component, min_runs: usize| {
+        (component.top..=component.bottom)
+            .filter(|&y| {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                for x in component.left..=component.right {
+                    let hit = components.label_at(x, y) == component.label;
+                    if hit && !in_run {
+                        runs += 1;
+                        if runs == min_runs {
+                            return true;
+                        }
+                    }
+                    in_run = hit;
+                }
+                false
+            })
+            .count()
+    };
+    let fused_word = |component: &scan_primitives::Component| {
+        let height = component.bottom + 1 - component.top;
+        wide(component) && 3 * stroke_rows(component, 3) >= height
     };
     let everywhere: Vec<usize> = (first..=last).collect();
     let nearby: Vec<&scan_primitives::Component> = labels_through(0..=span - 1, &everywhere)
@@ -230,39 +262,36 @@ pub(super) fn outer_zone(
     let mut text = vec![false; components.components().len() + 1];
     for component in &nearby {
         let height = component.bottom + 1 - component.top;
-        let width = component.right + 1 - component.left;
-        text[component.label as usize] = width as f64 > scale.mm(TEXT_MIN_WIDTH_MM)
-            && height <= SLIVER_ASPECT * width
-            || nearby.iter().any(|other| {
-                let tolerance = ((height.min(other.bottom + 1 - other.top) as f64 * LINE_ALIGNMENT)
-                    .round() as usize)
-                    .max(1);
-                other.label != component.label
-                    && (component.top.abs_diff(other.top) <= tolerance
-                        || component.bottom.abs_diff(other.bottom) <= tolerance)
-                    && other.left <= component.right + reach
-                    && component.left <= other.right + reach
-            });
+        let aligned = nearby.iter().any(|other| {
+            let other_h = other.bottom + 1 - other.top;
+            let min_h = height.min(other_h);
+            let max_h = height.max(other_h);
+            let tolerance = ((min_h as f64 * LINE_ALIGNMENT).round() as usize).max(1);
+            other.label != component.label
+                && max_h <= 2 * min_h
+                && (component.top.abs_diff(other.top) <= tolerance
+                    || component.bottom.abs_diff(other.bottom) <= tolerance)
+                && other.left <= component.right + reach
+                && component.left <= other.right + reach
+        });
+        text[component.label as usize] = aligned || fused_word(component);
     }
     let text_shaped = |component: &scan_primitives::Component| text[component.label as usize];
-    // A line of type: three or more text-shaped marks, none of them a sliver,
-    // set side by side. Rules and edges never read that way, so a running
-    // head or a note's line is print whatever ink shares its band.
-    let wide = |component: &scan_primitives::Component| {
-        let height = component.bottom + 1 - component.top;
-        let width = component.right + 1 - component.left;
-        text_shaped(component)
-            && width as f64 > scale.mm(TEXT_MIN_WIDTH_MM)
-            && height <= SLIVER_ASPECT * width
-    };
+    // A line of type: three or more wide marks set side by side, or stacked
+    // vertically at uniform glyph height with internal stroke structure (for
+    // vertical CJK, vertical titles, and margin line numbers). Rules, solid
+    // comb punches, and broken leaf edges never read that way.
     let holds_a_line = |labels: &[u32]| {
         let mut marks: Vec<&scan_primitives::Component> = labels
             .iter()
             .map(|&label| &components.components()[label as usize - 1])
             .filter(|component| wide(component))
             .collect();
+        if marks.len() < LINE_MIN_MARKS {
+            return false;
+        }
         marks.sort_by_key(|component| component.left);
-        marks.iter().enumerate().any(|(index, mark)| {
+        if marks.iter().enumerate().any(|(index, mark)| {
             let mut chain = vec![*mark];
             for other in &marks[index + 1..] {
                 let last = chain[chain.len() - 1];
@@ -273,6 +302,33 @@ pub(super) fn outer_zone(
                     break;
                 }
                 if 2 * overlap >= height as isize {
+                    chain.push(*other);
+                }
+            }
+            chain.len() >= LINE_MIN_MARKS
+        }) {
+            return true;
+        }
+        marks.retain(|component| {
+            let height = component.bottom + 1 - component.top;
+            4 * height >= 3 * reach && 4 * stroke_rows(component, 2) >= height
+        });
+        marks.sort_by_key(|component| component.top);
+        marks.iter().enumerate().any(|(index, mark)| {
+            let mut chain = vec![*mark];
+            for other in &marks[index + 1..] {
+                let last = chain[chain.len() - 1];
+                let last_h = last.bottom + 1 - last.top;
+                let other_h = other.bottom + 1 - other.top;
+                let min_h = last_h.min(other_h);
+                if other.top > last.bottom + min_h.max(reach) {
+                    break;
+                }
+                let overlap =
+                    last.right.min(other.right) as isize - last.left.max(other.left) as isize + 1;
+                let width = (last.right + 1 - last.left).min(other.right + 1 - other.left);
+                let tolerance = ((min_h as f64 * LINE_ALIGNMENT).round() as usize).max(1);
+                if 2 * overlap >= width as isize && last_h.abs_diff(other_h) <= tolerance {
                     chain.push(*other);
                 }
             }
@@ -360,7 +416,7 @@ pub(super) fn outer_zone(
         cored |= coverage[start..=band_end]
             .iter()
             .any(|&share| share >= BAND_MIN_COVERAGE);
-        structures.push((start.saturating_sub(gap), band_end + gap));
+        structures.push((start, band_end));
         let clear_to = band_end + corridor;
         if cored
             && clear_to < span
@@ -424,10 +480,10 @@ pub(super) fn outer_zone(
             if joins_print {
                 return None;
             }
-        } else if text_shaped(component)
-            && !structures
-                .iter()
-                .any(|&(low, high)| low <= near && far <= high)
+        } else if (wide(component) || text_shaped(component))
+            && !structures.iter().any(|&(start, band_end)| {
+                far <= band_end + gap && (start <= far || start.saturating_sub(gap) <= near)
+            })
         {
             // A text-shaped mark outside every structure is print, such as a
             // marginal note cut by a tight scan.
@@ -442,4 +498,153 @@ pub(super) fn outer_zone(
         return None;
     }
     Some((x0, x1, y0, y1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edge_artifacts::vertical_tracks::local_ink;
+    use scan_primitives::GrayImage;
+
+    const WIDTH: usize = 800;
+    const HEIGHT: usize = 1200;
+    const DPI: f64 = 150.0;
+
+    fn blank_page_with_body_text() -> GrayImage {
+        let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+        for row in 0..32 {
+            let y = 120 + row * 28;
+            for glyph in 0..40 {
+                fill(&mut image, 120 + glyph * 12, y, 7, 12, 0);
+            }
+        }
+        image
+    }
+
+    fn fill(image: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8) {
+        for y in y0..(y0 + h).min(image.height()) {
+            for x in x0..(x0 + w).min(image.width()) {
+                image.set(x, y, value);
+            }
+        }
+    }
+
+    fn run_outer_zone(image: &GrayImage, side: Side) -> Option<(usize, usize, usize, usize)> {
+        let ink = local_ink(image, DPI);
+        let components = ComponentMap::from_binary(&ink.ink);
+        let search = TrackSearch {
+            raw: image,
+            color: None,
+            ink: &ink,
+            dpi: DPI,
+            binding_hints: &[],
+            allow_divider: false,
+            seam_supported: false,
+            outer_sides: [true, true],
+            manual_protected: None,
+            x_height_px: Some(12.0),
+        };
+        let scale = Scale {
+            px_per_mm: DPI / 25.4,
+        };
+        outer_zone(
+            &search,
+            &scale,
+            &components,
+            (0, WIDTH - 1, 0, HEIGHT - 1),
+            side,
+            &[],
+        )
+    }
+
+    #[test]
+    fn broken_wide_edge_dirt_and_overlapping_tear_are_owned() {
+        let mut image = blank_page_with_body_text();
+        // Scattered wide dark edge chunks along the right sheet edge, plus a
+        // wider torn flap that reaches outward toward the raster edge.
+        for &(y, w, h, inset) in &[
+            (180usize, 10usize, 16usize, 10usize),
+            (310, 12, 18, 12),
+            (460, 9, 15, 11),
+            (620, 14, 22, 10),
+            (790, 11, 17, 13),
+            (940, 10, 19, 11),
+        ] {
+            fill(&mut image, WIDTH - inset - w, y, w, h, 0);
+        }
+        // Edge tear extending from depth 2 to depth 20 (overlapping band 10..24).
+        fill(&mut image, WIDTH - 20, 1050, 18, 22, 0);
+
+        let zone = run_outer_zone(&image, Side::Right);
+        let (x0, x1, y0, y1) = zone.expect("broken edge dirt band should be owned");
+        assert_eq!((x1, y0, y1), (WIDTH, 0, HEIGHT));
+        assert!(x0 <= WIDTH - 24, "zone must cover the dirt band: x0={x0}");
+        assert!(x0 > 620, "zone must stay clear of body text: x0={x0}");
+    }
+
+    #[test]
+    fn fused_multi_stroke_word_near_edge_stays_authored() {
+        let mut image = blank_page_with_body_text();
+        // Single connected component shaped like a fused word (4 vertical
+        // strokes joined by a baseline bar, >3 horizontal runs on most rows).
+        for &(y, x) in &[(260usize, 24usize), (420, 24), (580, 24), (740, 24)] {
+            for stem in 0..4 {
+                fill(&mut image, x + stem * 7, y, 3, 14, 0);
+            }
+            fill(&mut image, x, y + 11, 24, 3, 0);
+        }
+
+        assert_eq!(run_outer_zone(&image, Side::Left), None);
+    }
+
+    #[test]
+    fn vertical_text_column_near_edge_stays_authored() {
+        let mut image = blank_page_with_body_text();
+        // Vertical stack of structured glyphs (hollow frames with >=2
+        // horizontal runs per row) standing in the outer corridor.
+        for row in 0..6 {
+            let y = 200 + row * 24;
+            fill(&mut image, 20, y, 14, 2, 0);
+            fill(&mut image, 20, y + 12, 14, 2, 0);
+            fill(&mut image, 20, y, 2, 14, 0);
+            fill(&mut image, 32, y, 2, 14, 0);
+        }
+
+        assert_eq!(run_outer_zone(&image, Side::Left), None);
+    }
+
+    #[test]
+    fn solid_vertical_edge_punches_without_internal_strokes_are_owned() {
+        let mut image = blank_page_with_body_text();
+        // Solid uniform comb-like punches along the edge have only 1 run per
+        // row and must not be mistaken for a vertical column of glyphs.
+        for row in 0..10 {
+            let y = 180 + row * 32;
+            fill(&mut image, 12, y, 10, 14, 0);
+        }
+
+        let zone = run_outer_zone(&image, Side::Left);
+        let (x0, x1, _, _) = zone.expect("solid edge punches should be owned");
+        assert_eq!(x0, 0);
+        assert!(
+            (22..100).contains(&x1),
+            "unexpected zone right edge x1={x1}"
+        );
+    }
+
+    #[test]
+    fn corner_folio_extending_inward_past_edge_rail_keeps_outer_zone_off() {
+        let mut image = blank_page_with_body_text();
+        // Flush thin rail along the left raster edge (depths 0..4) plus an
+        // inset broken leaf edge at depth 32 so the candidate zone covers 0..38.
+        fill(&mut image, 0, 80, 4, HEIGHT - 160, 0);
+        for y in (100..HEIGHT - 100).step_by(24) {
+            fill(&mut image, 32, y, 2, 12, 0);
+        }
+        // Lone text-sized mark inside the top 6% margin extending inward past
+        // the rail + clustering gap (depth 2..20, gap is 6 px at 150 DPI).
+        fill(&mut image, 2, 24, 18, 14, 0);
+
+        assert_eq!(run_outer_zone(&image, Side::Left), None);
+    }
 }
