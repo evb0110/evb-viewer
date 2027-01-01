@@ -10,6 +10,10 @@ mod tests {
     use jpeg_encoder::{ColorType, Encoder as JpegEncoder, SamplingFactor};
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
+    fn first_output(source: &GrayImage, options: &CleanupOptions) -> CleanupResult {
+        clean_page(source, options, 0).unwrap().outputs.remove(0)
+    }
+
     #[test]
     fn measured_paper_preserves_a_printed_grey_footer_at_the_edge() {
         let mut scan = rotated_text_page(0.);
@@ -814,7 +818,7 @@ mod tests {
     }
 
     fn cleaned_fixture(source: &GrayImage, thickness: i8) -> GrayImage {
-        clean_page(
+        first_output(
             source,
             &CleanupOptions {
                 dpi: 300.0,
@@ -824,11 +828,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
         )
-        .unwrap()
-        .outputs
-        .remove(0)
         .image
         .into_gray()
     }
@@ -993,6 +993,27 @@ mod tests {
         );
     }
 
+    fn partition_text(
+        picture: BinaryImage,
+        text: &BinaryImage,
+        dpi: f64,
+        lines: usize,
+    ) -> Option<BinaryImage> {
+        let mut mask = Some(picture);
+        partition_mixed_picture_mask(
+            &mut mask,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some(text),
+            dpi,
+            lines,
+        );
+        mask
+    }
+
     #[test]
     fn mixed_partition_scales_interline_joining_at_realistic_dpi() {
         let mut picture = BinaryImage::new(3, 36);
@@ -1004,19 +1025,7 @@ mod tests {
         let mut text_vicinity = BinaryImage::new(3, 36);
         text_vicinity.set(1, 5, true);
         text_vicinity.set(1, 28, true);
-        let mut picture_mask = Some(picture);
-
-        partition_mixed_picture_mask(
-            &mut picture_mask,
-            false,
-            None,
-            None,
-            None,
-            None,
-            Some(&text_vicinity),
-            300.0,
-            0,
-        );
+        let picture_mask = partition_text(picture, &text_vicinity, 300.0, 0);
 
         let picture_mask = picture_mask.expect("the surrounding picture field remains");
         assert!(
@@ -1053,19 +1062,7 @@ mod tests {
                 text_vicinity.set(x, y, true);
             }
         }
-        let mut picture_mask = Some(picture);
-
-        partition_mixed_picture_mask(
-            &mut picture_mask,
-            false,
-            None,
-            None,
-            None,
-            None,
-            Some(&text_vicinity),
-            25.4,
-            0,
-        );
+        let picture_mask = partition_text(picture, &text_vicinity, 25.4, 0);
 
         let picture_mask = picture_mask.expect("the surrounding picture field remains");
         assert!(
@@ -1094,19 +1091,7 @@ mod tests {
                 text_vicinity.set(x, y, true);
             }
         }
-        let mut picture_mask = Some(picture);
-
-        partition_mixed_picture_mask(
-            &mut picture_mask,
-            false,
-            None,
-            None,
-            None,
-            None,
-            Some(&text_vicinity),
-            25.4,
-            0,
-        );
+        let picture_mask = partition_text(picture, &text_vicinity, 25.4, 0);
 
         let picture_mask = picture_mask.expect("the surrounding picture field remains");
         assert!(
@@ -1208,19 +1193,7 @@ mod tests {
                 text_vicinity.set(x, y, true);
             }
         }
-        let mut picture_mask = Some(picture);
-
-        partition_mixed_picture_mask(
-            &mut picture_mask,
-            false,
-            None,
-            None,
-            None,
-            None,
-            Some(&text_vicinity),
-            25.4,
-            20,
-        );
+        let picture_mask = partition_text(picture, &text_vicinity, 25.4, 20);
 
         assert!(
             picture_mask.unwrap().get(10, 8),
@@ -1239,19 +1212,7 @@ mod tests {
         let mut text_vicinity = BinaryImage::new(3, 7);
         text_vicinity.set(1, 1, true);
         text_vicinity.set(1, 5, true);
-        let mut picture_mask = Some(picture);
-
-        partition_mixed_picture_mask(
-            &mut picture_mask,
-            false,
-            None,
-            None,
-            None,
-            None,
-            Some(&text_vicinity),
-            25.4,
-            0,
-        );
+        let picture_mask = partition_text(picture, &text_vicinity, 25.4, 0);
 
         let picture_mask = picture_mask.expect("the surrounding picture field remains");
         assert!(
@@ -1381,7 +1342,7 @@ mod tests {
                 source.set(x, y, if (x + y) % 2 == 0 { 175 } else { 205 });
             }
         }
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -1403,11 +1364,7 @@ mod tests {
                 },
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         let CleanupRaster::Bilevel(binary) = &output.image else {
             panic!("a text page renders black and white");
@@ -2228,7 +2185,7 @@ mod tests {
     }
 
     fn crop_planner_boxes(source: &GrayImage) -> (Rect, Rect) {
-        let metadata = clean_page(
+        let metadata = first_output(
             source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -2240,11 +2197,7 @@ mod tests {
                 margins_pixels: Some([0.0; 4]),
                 ..CleanupOptions::default()
             },
-            0,
         )
-        .unwrap()
-        .outputs
-        .remove(0)
         .metadata;
         // The shipped rectangle is what the reader receives, so both tests
         // assert on that. `content_box` is the planner's intermediate finding
@@ -2752,17 +2705,13 @@ mod tests {
             dewarp: Some(dewarp),
             ..CleanupOptions::default()
         };
-        let grayscale = clean_page(
+        let grayscale = first_output(
             &gray,
             &CleanupOptions {
                 output_mode: OutputMode::Grayscale,
                 ..base.clone()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let colored = clean_page_with_color(
             &gray,
             Some(&color),
@@ -2806,7 +2755,7 @@ mod tests {
     #[test]
     fn deskewed_content_crop_keeps_symmetric_margins_without_clipping_ink() {
         let source = rotated_text_page(3.0);
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -2819,11 +2768,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         assert!(
             output.metadata.skew_applied,
             "metadata={:?}",
@@ -2854,7 +2799,7 @@ mod tests {
     #[test]
     fn manual_skew_bypasses_detection_and_is_reported_additively() {
         let source = GrayImage::new(240, 180, 255);
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -2868,11 +2813,7 @@ mod tests {
                 manual_skew_degrees: Some(4.2),
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert_eq!(output.metadata.detected_skew_degrees, 4.2);
         assert!(output.metadata.skew_applied);
@@ -2886,7 +2827,7 @@ mod tests {
     #[test]
     fn no_deskew_evidence_serializes_zeroes_and_omits_manual_skew() {
         let source = GrayImage::new(240, 180, 255);
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -2899,11 +2840,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert_eq!(output.metadata.detected_skew_degrees, 0.0);
         assert_eq!(output.metadata.skew_confidence, 0.0);
@@ -2919,7 +2856,7 @@ mod tests {
     #[test]
     fn deskew_dewarp_and_crop_share_one_composed_mapping() {
         let source = rotated_text_page(3.0);
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -2945,11 +2882,7 @@ mod tests {
                 }),
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert!(output.metadata.detected_skew_degrees.abs() > 2.5);
         assert!(output.metadata.skew_applied);
@@ -3211,7 +3144,7 @@ mod tests {
                 }
             }
         }
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 300.0,
@@ -3221,11 +3154,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert!(output.metadata.despeckle_fallback);
         assert!(serde_json::to_value(&output.metadata).unwrap()["despeckleFallback"] == true);
@@ -3351,7 +3280,7 @@ mod tests {
                 source.set(x, y, 156);
             }
         }
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -3371,11 +3300,7 @@ mod tests {
                 },
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let content = output
             .metadata
             .content_box
@@ -3403,7 +3328,7 @@ mod tests {
     fn normalized_manual_content_has_the_same_physical_rect_at_150_and_600_dpi() {
         let clean_at_dpi = |dpi: f64, width: usize, height: usize| {
             let source = GrayImage::new(width, height, 245);
-            clean_page(
+            first_output(
                 &source,
                 &CleanupOptions {
                     dpi,
@@ -3423,11 +3348,7 @@ mod tests {
                     },
                     ..CleanupOptions::default()
                 },
-                0,
             )
-            .unwrap()
-            .outputs
-            .remove(0)
             .metadata
         };
         let low = clean_at_dpi(150.0, 300, 450);
@@ -3517,7 +3438,7 @@ mod tests {
             .unwrap()
             .outputs
             .remove(0);
-        let replayed = clean_page(
+        let replayed = first_output(
             &final_source,
             &CleanupOptions {
                 automatic_content_boxes: crate::ManualContentBoxes {
@@ -3530,11 +3451,7 @@ mod tests {
                 },
                 ..final_options
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert!(!replayed.metadata.manual_skew);
         assert_eq!(
@@ -3582,7 +3499,7 @@ mod tests {
             OrthogonalRotation::Clockwise180,
             OrthogonalRotation::Clockwise270,
         ] {
-            let output = clean_page(
+            let output = first_output(
                 &source,
                 &CleanupOptions {
                     rotation,
@@ -3591,11 +3508,7 @@ mod tests {
                     crop_content: false,
                     ..CleanupOptions::default()
                 },
-                0,
-            )
-            .unwrap()
-            .outputs
-            .remove(0);
+            );
             let metadata = output.metadata;
             let point = Point::new(
                 metadata.source_region.width * 0.3,
@@ -4124,7 +4037,7 @@ mod tests {
 
     #[test]
     fn pale_photo_plate_emits_source_gray_when_bw_collapses() {
-        let output = clean_page(
+        let output = first_output(
             &pale_photo_plate_fixture(),
             &CleanupOptions {
                 dpi: 150.0,
@@ -4135,11 +4048,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let gray = output.image.to_gray();
         let minimum = gray.data().iter().copied().min().unwrap_or(255);
         assert_eq!(output.metadata.output_mode, OutputMode::Grayscale);
@@ -4165,6 +4074,43 @@ mod tests {
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
     }
 
+    fn plate_options() -> CleanupOptions {
+        CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(150.0),
+            source_has_bilevel_layer: true,
+            output_mode: OutputMode::Bw,
+            normalize_illumination: true,
+            crop_content: false,
+            match_page_size: false,
+            layout: crate::LayoutMode::Single,
+            ..CleanupOptions::default()
+        }
+    }
+
+    fn trusted_output(
+        source: &GrayImage,
+        foreground: &BinaryImage,
+        options: &CleanupOptions,
+    ) -> CleanupResult {
+        clean_page_with_color_and_calibration_config(
+            source,
+            None,
+            None,
+            Some(foreground),
+            None,
+            options,
+            0,
+            CalibrationConfig::default(),
+            None,
+            PageRenderPolicy::COMPLETE,
+            &mut PageStageTimings::default(),
+        )
+        .unwrap()
+        .outputs
+        .remove(0)
+    }
+
     #[test]
     fn pale_photo_plate_bypasses_a_sparse_trusted_foreground() {
         let source = pale_photo_plate_fixture();
@@ -4173,33 +4119,7 @@ mod tests {
         for y in (0..source.height()).step_by(8) {
             trusted_foreground.set(source.width() - 1, y, true);
         }
-        let mut timings = PageStageTimings::default();
-        let output = clean_page_with_color_and_calibration_config(
-            &source,
-            None,
-            None,
-            Some(&trusted_foreground),
-            None,
-            &CleanupOptions {
-                dpi: 150.0,
-                source_dpi: Some(150.0),
-                source_has_bilevel_layer: true,
-                output_mode: OutputMode::Bw,
-                normalize_illumination: true,
-                crop_content: false,
-                match_page_size: false,
-                layout: crate::LayoutMode::Single,
-                ..CleanupOptions::default()
-            },
-            0,
-            CalibrationConfig::default(),
-            None,
-            PageRenderPolicy::COMPLETE,
-            &mut timings,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        let output = trusted_output(&source, &trusted_foreground, &plate_options());
         assert_eq!(output.metadata.output_mode, OutputMode::Grayscale);
         assert!(output
             .metadata
@@ -4236,33 +4156,7 @@ mod tests {
                 trusted_foreground.set(x, y, true);
             }
         }
-        let mut timings = PageStageTimings::default();
-        let output = clean_page_with_color_and_calibration_config(
-            &source,
-            None,
-            None,
-            Some(&trusted_foreground),
-            None,
-            &CleanupOptions {
-                dpi: 150.0,
-                source_dpi: Some(150.0),
-                source_has_bilevel_layer: true,
-                output_mode: OutputMode::Bw,
-                normalize_illumination: true,
-                crop_content: false,
-                match_page_size: false,
-                layout: crate::LayoutMode::Single,
-                ..CleanupOptions::default()
-            },
-            0,
-            CalibrationConfig::default(),
-            None,
-            PageRenderPolicy::COMPLETE,
-            &mut timings,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        let output = trusted_output(&source, &trusted_foreground, &plate_options());
 
         let CleanupRaster::Bilevel(binary) = output.image else {
             panic!("a non-collapsed trusted foreground must stay bilevel");
@@ -4285,7 +4179,7 @@ mod tests {
             }
         }
         let render = |source: &GrayImage| {
-            clean_page(
+            first_output(
                 source,
                 &CleanupOptions {
                     dpi: 150.0,
@@ -4296,11 +4190,7 @@ mod tests {
                     layout: crate::LayoutMode::Single,
                     ..CleanupOptions::default()
                 },
-                0,
             )
-            .unwrap()
-            .outputs
-            .remove(0)
         };
         // A gradient at the crop boundary alone has no measured acquisition
         // support. It must survive without a pale-plate fallback.
@@ -4449,7 +4339,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -4463,11 +4353,7 @@ mod tests {
                 manual_content_boxes,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         assert!(
             output.image.to_gray().data().iter().any(|&v| v < 128),
             "declared manual content box must preserve small marks when despeckle is off"
@@ -4504,7 +4390,7 @@ mod tests {
             }
         }
 
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 150.0,
@@ -4514,11 +4400,7 @@ mod tests {
                 match_page_size: false,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let black_pixels = output
             .image
             .to_gray()
@@ -4984,17 +4866,13 @@ mod tests {
             .outputs
             .remove(0)
             .image;
-        let mixed = clean_page(
+        let mixed = first_output(
             &source,
             &CleanupOptions {
                 output_mode: OutputMode::Mixed,
                 ..base
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         assert_eq!(mixed.image, bw);
         assert!(mixed.color_image.is_none());
         assert!(mixed.mixed_layers.is_none());
@@ -5003,7 +4881,7 @@ mod tests {
     #[test]
     fn binarized_output_keeps_the_packed_bits_and_widens_losslessly() {
         let (source, _) = thin_stroke_fixture();
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 300.0,
@@ -5011,11 +4889,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let CleanupRaster::Bilevel(binary) = &output.image else {
             panic!("a black-and-white render must keep the binarizer's packed bits");
         };
@@ -5374,7 +5248,7 @@ mod tests {
                 source.set(x, y, value);
             }
         }
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 300.0,
@@ -5384,11 +5258,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let output_image = &output.image;
         let retained_tones = (100..420)
             .flat_map(|y| (340..580).map(move |x| output_image.get(x, y)))
@@ -5530,6 +5400,31 @@ mod tests {
         );
     }
 
+    fn compose_gray_plate(
+        gray: &GrayImage,
+        binary: &BinaryImage,
+        picture: &BinaryImage,
+        dpi: f64,
+        preserve_photo: bool,
+    ) -> (GrayImage, Option<RgbImage>, Option<MixedLayers>) {
+        compose_mixed(
+            gray,
+            None,
+            None,
+            binary,
+            picture,
+            None,
+            None,
+            None,
+            None,
+            dpi,
+            preserve_photo,
+            false,
+            true,
+            true,
+        )
+    }
+
     #[test]
     fn mixed_composite_feathers_light_mask_blocks_without_losing_dark_picture_edges() {
         let mut gray = GrayImage::new(120, 80, 255);
@@ -5550,10 +5445,7 @@ mod tests {
             gray.set(x, 24, 54);
         }
 
-        let (mixed, _, layers) = compose_mixed(
-            &gray, None, None, &binary, &mask, None, None, None, None, 300.0, false, false, true,
-            true,
-        );
+        let (mixed, _, layers) = compose_gray_plate(&gray, &binary, &mask, 300.0, false);
         let layers = layers.expect("final mixed render retains separable layers");
 
         assert!(
@@ -5596,22 +5488,7 @@ mod tests {
             }
         }
 
-        let (mixed, _, layers) = compose_mixed(
-            &gray,
-            None,
-            None,
-            &binary,
-            &picture_mask,
-            None,
-            None,
-            None,
-            None,
-            300.0,
-            true,
-            false,
-            true,
-            true,
-        );
+        let (mixed, _, layers) = compose_gray_plate(&gray, &binary, &picture_mask, 300.0, true);
         assert_eq!(mixed.get(80, 50), 170);
         assert_eq!(
             mixed.get(46, 50),
@@ -6291,22 +6168,7 @@ mod tests {
         }
         let source_vignette = (12..27).map(|y| gray.get(80, y)).collect::<Vec<_>>();
 
-        let (mixed, _, layers) = compose_mixed(
-            &gray,
-            None,
-            None,
-            &stencil,
-            &picture_mask,
-            None,
-            None,
-            None,
-            None,
-            300.0,
-            false,
-            false,
-            true,
-            true,
-        );
+        let (mixed, _, layers) = compose_gray_plate(&gray, &stencil, &picture_mask, 300.0, false);
         let rendered_vignette = (12..27).map(|y| mixed.get(80, y)).collect::<Vec<_>>();
 
         assert_eq!(
@@ -6347,22 +6209,7 @@ mod tests {
                     }
                 }
 
-                let (_, _, layers) = compose_mixed(
-                    &gray,
-                    None,
-                    None,
-                    &stencil,
-                    &picture_mask,
-                    None,
-                    None,
-                    None,
-                    None,
-                    DPI,
-                    false,
-                    false,
-                    true,
-                    true,
-                );
+                let (_, _, layers) = compose_gray_plate(&gray, &stencil, &picture_mask, DPI, false);
                 let background = &layers.unwrap().background;
                 assert!(
                     (20..44).all(|y| background.get(text_left, y) == 255),
@@ -6432,22 +6279,7 @@ mod tests {
             None,
             None,
         );
-        let (_, _, layers) = compose_mixed(
-            &gray,
-            None,
-            None,
-            &stencil,
-            &picture_mask,
-            None,
-            None,
-            None,
-            None,
-            options.dpi,
-            false,
-            false,
-            true,
-            true,
-        );
+        let (_, _, layers) = compose_gray_plate(&gray, &stencil, &picture_mask, options.dpi, false);
         let layers = layers.expect("final mixed render retains separable layers");
 
         assert!(
@@ -6832,21 +6664,12 @@ mod tests {
                 stencil.set(x, y, true);
             }
         }
-        let (mixed, _, _) = compose_mixed(
+        let (mixed, _, _) = compose_gray_plate(
             &plate,
-            None,
-            None,
             &stencil,
             owner,
-            None,
-            None,
-            None,
-            None,
             150.0,
             prepared.preserve_confirmed_photo_tones,
-            false,
-            true,
-            true,
         );
         assert_eq!(
             mixed.get(sample_x, sample_y),
@@ -6929,23 +6752,7 @@ mod tests {
             },
             ..CleanupOptions::default()
         };
-        let mut timings = PageStageTimings::default();
-        let output = clean_page_with_color_and_calibration_config(
-            &gray,
-            None,
-            None,
-            Some(&trusted_foreground),
-            None,
-            &options,
-            0,
-            CalibrationConfig::default(),
-            None,
-            PageRenderPolicy::COMPLETE,
-            &mut timings,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        let output = trusted_output(&gray, &trusted_foreground, &options);
         let layers = output
             .mixed_layers
             .as_ref()
@@ -7048,22 +6855,8 @@ mod tests {
 
         let protection_radius = picture_protection_radius(300.0);
         let protected_picture = dilate(&picture_mask, protection_radius, protection_radius);
-        let (mixed, _, layers) = compose_mixed(
-            &gray,
-            None,
-            None,
-            &leaked_binary,
-            &picture_mask,
-            None,
-            None,
-            None,
-            None,
-            300.0,
-            false,
-            false,
-            true,
-            true,
-        );
+        let (mixed, _, layers) =
+            compose_gray_plate(&gray, &leaked_binary, &picture_mask, 300.0, false);
         let layers = layers.expect("Mixed composition retains separate layers");
 
         assert_eq!(
@@ -7238,7 +7031,7 @@ mod tests {
     #[test]
     fn metadata_records_a_guardrail_limited_bw_supersample() {
         let source = GrayImage::new(120, 90, 255);
-        let output = clean_page(
+        let output = first_output(
             &source,
             &CleanupOptions {
                 dpi: 875.0,
@@ -7250,11 +7043,7 @@ mod tests {
                 layout: crate::LayoutMode::Single,
                 ..CleanupOptions::default()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
 
         assert_eq!(output.metadata.source_dpi, 600.0);
         assert_eq!(output.metadata.render_dpi, 875.0);
@@ -7385,17 +7174,13 @@ mod tests {
                 ..CleanupOptions::default()
             };
             let full = clean_page(&source, &base, 0).unwrap().outputs.remove(0);
-            let tile = clean_page(
+            let tile = first_output(
                 &source,
                 &CleanupOptions {
                     render_crop: Some(crop),
                     ..base
                 },
-                0,
-            )
-            .unwrap()
-            .outputs
-            .remove(0);
+            );
             let region = tile.metadata.render_region.unwrap();
 
             assert_eq!(tile.metadata.output_width, full.metadata.output_width);
@@ -7458,17 +7243,13 @@ mod tests {
             .unwrap()
             .outputs
             .remove(0);
-        let tile_bw = clean_page(
+        let tile_bw = first_output(
             &source,
             &CleanupOptions {
                 render_crop: Some(crop),
                 ..bw_options.clone()
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let region = tile_bw.metadata.render_region.unwrap();
         for y in 0..tile_bw.image.height() {
             for x in 0..tile_bw.image.width() {
@@ -7493,17 +7274,13 @@ mod tests {
             .unwrap()
             .outputs
             .remove(0);
-        let tile_affine = clean_page(
+        let tile_affine = first_output(
             &source,
             &CleanupOptions {
                 render_crop: Some(crop),
                 ..affine_options
             },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        );
         let tile_forward = tile_affine.metadata.forward_transform.unwrap();
         let full_forward = full_affine.metadata.forward_transform.unwrap();
         for row in 0..3 {
@@ -8628,17 +8405,13 @@ mod tests {
             "a colour page must not pay for a full-resolution gray render nobody encodes"
         );
 
-        let grayscale = clean_page(
+        let grayscale = first_output(
             &gray,
             &CleanupOptions {
                 output_mode: OutputMode::Grayscale,
                 ..base
             },
-            0,
         )
-        .unwrap()
-        .outputs
-        .remove(0)
         .image
         .into_gray();
         assert_eq!(
@@ -9145,6 +8918,27 @@ mod tests {
         )
     }
 
+    fn filter_unmasked_fold(
+        binary: &BinaryImage,
+        half: PageHalf,
+        split: &SplitResult,
+        region: Rect,
+    ) -> BinaryImage {
+        filter_fold_edge_fragments(
+            binary,
+            None,
+            None,
+            None,
+            half,
+            split,
+            region,
+            &fold_test_plan(region),
+            None,
+            false,
+            300.0,
+        )
+    }
+
     fn fold_test_plan(region: Rect) -> ComposedRenderPlan {
         ComposedRenderPlan::new(
             region,
@@ -9307,26 +9101,13 @@ mod tests {
         let height = 160;
         let split = fold_test_split(800, height);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-        let plan = fold_test_plan(region);
         let mut binary = BinaryImage::new(400, height);
         for y in 50..95 {
             for x in 0..3 {
                 binary.set(x, y, true);
             }
         }
-        let filtered = filter_fold_edge_fragments(
-            &binary,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let filtered = filter_unmasked_fold(&binary, PageHalf::Right, &split, region);
         assert_eq!(filtered.count_black(), binary.count_black());
     }
 
@@ -9337,7 +9118,6 @@ mod tests {
         split.cutter_x = Some(400.0);
         split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-        let plan = fold_test_plan(region);
 
         let mut ragged = BinaryImage::new(400, height);
         for y in 25..145 {
@@ -9349,19 +9129,7 @@ mod tests {
                 }
             }
         }
-        let filtered = filter_fold_edge_fragments(
-            &ragged,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let filtered = filter_unmasked_fold(&ragged, PageHalf::Right, &split, region);
         assert_eq!(filtered.count_black(), 0, "ragged scanner rail survived");
 
         let mut solid = BinaryImage::new(400, height);
@@ -9370,19 +9138,7 @@ mod tests {
                 solid.set(x, y, true);
             }
         }
-        let filtered = filter_fold_edge_fragments(
-            &solid,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let filtered = filter_unmasked_fold(&solid, PageHalf::Right, &split, region);
         assert_eq!(filtered.count_black(), solid.count_black());
     }
 
@@ -9433,7 +9189,6 @@ mod tests {
         let height = 300;
         let split = fold_test_split(400, height);
         let region = Rect::new(0.0, 0.0, 403.0, height as f64);
-        let plan = fold_test_plan(region);
         let mut binary = BinaryImage::new(400, height);
         for y in 100..121 {
             for x in 398..400 {
@@ -9441,19 +9196,7 @@ mod tests {
             }
         }
 
-        let kept = filter_fold_edge_fragments(
-            &binary,
-            None,
-            None,
-            None,
-            PageHalf::Full,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let kept = filter_unmasked_fold(&binary, PageHalf::Full, &split, region);
 
         assert_eq!(
             kept.count_black(),
@@ -9500,19 +9243,7 @@ mod tests {
             "measured blank-leaf corner rail survived",
         );
 
-        let nonblank_filtered = filter_fold_edge_fragments(
-            &corner_rail,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let nonblank_filtered = filter_unmasked_fold(&corner_rail, PageHalf::Right, &split, region);
         assert_eq!(
             nonblank_filtered.count_black(),
             corner_rail.count_black(),
@@ -9527,7 +9258,6 @@ mod tests {
         split.cutter_x = Some(400.0);
         split.diagnostics.fold_band = FoldBand::measured(390.0, 410.0);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
-        let plan = fold_test_plan(region);
         let mut binary = BinaryImage::new(400, height);
         for top in [25, 105, 185, 265] {
             for y in top..top + 20 {
@@ -9536,19 +9266,7 @@ mod tests {
                 }
             }
         }
-        let filtered = filter_fold_edge_fragments(
-            &binary,
-            None,
-            None,
-            None,
-            PageHalf::Right,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let filtered = filter_unmasked_fold(&binary, PageHalf::Right, &split, region);
         assert_eq!(filtered.count_black(), 0, "broken rail chain survived");
     }
 
@@ -10823,7 +10541,6 @@ mod tests {
         // The physical right page edge lies 50 px outside the 400 px cropped raster (~11%),
         // far larger than a deskew/rounding overshoot.
         let region = Rect::new(0.0, 0.0, 450.0, height as f64);
-        let plan = fold_test_plan(region);
         let mut binary = BinaryImage::new(400, height);
         // Six vertically stacked narrow digit `1` stems right beside the cropped right edge.
         for row_idx in 0..6 {
@@ -10838,37 +10555,17 @@ mod tests {
         // Control: when the physical page edge sits at x=400, the rail classifier
         // removes the exact same stems.
         let uncropped_region = Rect::new(0.0, 0.0, 400.0, height as f64);
-        let uncropped_plan = fold_test_plan(uncropped_region);
-        let uncropped_kept = filter_fold_edge_fragments(
+        let uncropped_kept = filter_unmasked_fold(
             &binary,
-            None,
-            None,
-            None,
             PageHalf::Full,
             &fold_test_split(400, height),
             uncropped_region,
-            &uncropped_plan,
-            None,
-            false,
-            300.0,
         );
         assert!(
             uncropped_kept.count_black() < initial_black,
             "control: stems at an uncropped physical edge should trigger rail removal"
         );
-        let kept = filter_fold_edge_fragments(
-            &binary,
-            None,
-            None,
-            None,
-            PageHalf::Full,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let kept = filter_unmasked_fold(&binary, PageHalf::Full, &split, region);
         assert_eq!(
             kept.count_black(),
             initial_black,
@@ -10883,7 +10580,6 @@ mod tests {
         // Even a shallow 6 px crop (1.5% of 400 px) must not snap the physical page
         // edge onto the raster boundary and erase margin digit stems.
         let region = Rect::new(0.0, 0.0, 406.0, height as f64);
-        let plan = fold_test_plan(region);
         let mut binary = BinaryImage::new(400, height);
         for row_idx in 0..6 {
             let y0 = 100 + row_idx * 55;
@@ -10894,19 +10590,7 @@ mod tests {
             }
         }
         let initial_black = binary.count_black();
-        let kept = filter_fold_edge_fragments(
-            &binary,
-            None,
-            None,
-            None,
-            PageHalf::Full,
-            &split,
-            region,
-            &plan,
-            None,
-            false,
-            300.0,
-        );
+        let kept = filter_unmasked_fold(&binary, PageHalf::Full, &split, region);
         assert_eq!(
             kept.count_black(),
             initial_black,
