@@ -2,7 +2,6 @@ import type { ITextExportOptions } from '@app/utils/ocr/loadOcrText';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import { createDocxFromTextChunks } from '@app/utils/docxStreaming';
 import { useOcrErrorLocalizer } from '@app/composables/useOcrErrorLocalizer';
 import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
 import { exportTextAsDocx } from '@app/utils/exportTextAsDocx';
@@ -50,7 +49,10 @@ export const useDocxExport = () => {
                 },
                 hasRtl,
                 ...(params.textOptions ? { textOptions: params.textOptions } : {}),
-                buildDocxChunks: createDocxFromTextChunks,
+                buildDocxChunks: async (...args) => {
+                    const { createDocxFromTextChunks } = await import('@app/utils/docxStreaming');
+                    return createDocxFromTextChunks(...args);
+                },
                 t,
                 toast,
                 setError: (message) => {
