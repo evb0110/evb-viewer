@@ -1338,7 +1338,7 @@ fn moving_the_divider_preserves_uncertain_ink_in_a_fold_shadow_and_replays_ident
         .unwrap();
     assert!(
         darkest_pen < 225,
-        "faint noncompact pen stroke inside fold band was erased (min gray={darkest_pen})"
+        "faint noncompact pen stroke inside the fold shadow was erased (min gray={darkest_pen})"
     );
 
     // Replaying the serialized SourceCleanupGeometry must remove the exact same
@@ -1382,7 +1382,7 @@ fn moving_the_divider_preserves_uncertain_ink_in_a_fold_shadow_and_replays_ident
         .unwrap();
     assert!(
         darkest_sign < 128,
-        "isolated small printed sign inside fold band was erased in B&W (min gray={darkest_sign})"
+        "isolated small printed sign inside the fold shadow was erased in B&W (min gray={darkest_sign})"
     );
     let mut bw_replay_opts = bw_opts;
     bw_replay_opts.source_cleanup_geometry = Some(geometry);

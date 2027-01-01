@@ -601,7 +601,7 @@ fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
 fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
     // The fold strip at x 520..541 sits beside a printed rule at x 503..560.
     // The cohort cut clears the rule, so the planned right leaf must still
-    // begin before it rather than at the far edge of a remeasured fold band.
+    // begin before it, at the cut.
     let (width, height) = (980usize, 684usize);
     let mut gray = GrayImage::new(width, height, 245);
     let mut paint = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, ink: u8| {

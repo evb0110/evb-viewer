@@ -1,11 +1,10 @@
 //! The page-level acquisition and cut decision, made once on the upright
 //! canonical analysis plane before any leaf is measured.
 //!
-//! Order matters and is fixed here: the raw fold band is measured for the
-//! provisional cut, vertical acquisition tracks are owned using the split's
-//! provisional geometry only as search hints, and then the actual cut and the
-//! fold strip it discards are certified against protected source support
-//! minus that ownership. Leaf regions, crops, blankness and landmarks all read
+//! Order matters and is fixed here: vertical acquisition tracks are owned using
+//! the split's provisional geometry only as search hints, and then the actual
+//! cut is certified against protected source support minus that ownership. Both
+//! leaves end at the cut. Leaf regions, crops, blankness and landmarks all read
 //! the result. A pinned certified split replays its sealed boundaries and the
 //! page plan's ownership instead of measuring either again.
 
@@ -32,7 +31,7 @@ pub(super) struct Input<'a> {
     pub color: Option<&'a RgbImage>,
     pub layout_plane: &'a GrayImage,
     pub threshold: Option<u8>,
-    /// The full-resolution upright source, for the raw fold-band measurement.
+    /// The full-resolution upright source, to check a divider at full scale.
     pub raw_source: &'a GrayImage,
     pub effective_dpi: f64,
     pub calibration: PageCalibration,
