@@ -15,7 +15,11 @@ use crate::ui::ControlStates as _;
 use crate::ui::{Button, Press};
 use crate::{
     application::update,
-    shell::{commands::Action, settings::Settings, theme::Theme},
+    shell::{
+        commands::Action,
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     tiles::{self, TileKey},
     ui::{
         self, TooltipExt as _,
@@ -1870,6 +1874,8 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
+                                            .keyboard_control(theme)
+                                            .keeps_press_keys()
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -3851,6 +3857,25 @@ mod tests {
             retry_4.bottom(),
             label_4.origin.y
         );
+        // Tab reaches it from the list, and Space tries again without ticking the page too.
+        let failed = |cx: &gpui::VisualTestContext| {
+            let key = view.read_with(cx, |viewer, _| viewer.rail.items[3].key.clone().unwrap());
+            view.read_with(cx, |v, _| {
+                v.document.as_ref().unwrap().tiles.thumbnail_failed(&key)
+            })
+        };
+        assert!(failed(cx));
+        cx.update(|window, cx| {
+            let list = &view.read(cx).tab.sidebar.as_ref().unwrap().focuses.rail;
+            window.focus(&list.clone(), cx);
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(!failed(cx));
+        assert!(view.read_with(cx, |viewer, _| viewer.rail.selection.is_empty()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
