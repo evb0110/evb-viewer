@@ -343,19 +343,26 @@ pub(crate) fn admit_bilevel_enlargement(
 pub(crate) fn content_result_for_dimensions(
     width: usize,
     height: usize,
-    dpi: f64,
+    options: &crate::CleanupOptions,
     content: Option<Rect>,
-    margins_mm: Option<[f64; 4]>,
-    margins_pixels: Option<[f64; 4]>,
 ) -> Result<ContentResult, String> {
-    checked_content_with_margins_for_dimensions(
+    // The millimetres belong to the output paper, even when we measure
+    // strokes at a higher inferred scan resolution.
+    let dpi = options.placement_dpi();
+    let crop = checked_content_with_margins_for_dimensions(
         width,
         height,
         dpi,
         content,
-        margins_mm,
-        margins_pixels,
-    )
+        options.margins_mm.map(crate::MarginsMm::values),
+        options.margins_pixels,
+    )?;
+    if options.match_page_size {
+        // Validate the request above, but compose matched margins on the final canvas.
+        checked_content_with_margins_for_dimensions(width, height, dpi, content, None, None)
+    } else {
+        Ok(crop)
+    }
 }
 
 pub(crate) fn output_regions(
