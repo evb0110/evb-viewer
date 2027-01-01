@@ -14,7 +14,7 @@ import { getOrCaptureRendererBootstrapFailure } from '@app/utils/getOrCaptureRen
 import { traceRendererStartup } from '@app/utils/traceRendererStartup';
 import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import type { ITabsMenuBindingDeps } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import { isEditingText } from '@app/modules/workspace-shell/composables/usePageShortcuts';
+import { isEditingText, isInDialog } from '@app/modules/workspace-shell/composables/usePageShortcuts';
 import { getDocumentFilesCapability, getDocumentMenuCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
@@ -393,14 +393,16 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         const documentAction = resolveRendererDocumentShortcutAction(event);
         if (documentAction) {
             event.preventDefault();
-            event.stopPropagation();
             event.stopImmediatePropagation();
-            runRendererDocumentShortcutAction(documentAction);
+            // Taken in a dialog too, where the browser would open or save a page of its own.
+            if (!isInDialog(event.target)) {
+                runRendererDocumentShortcutAction(documentAction);
+            }
             return;
         }
 
         const action = resolveTabKeyboardShortcutAction(event);
-        if (!action) {
+        if (!action || isInDialog(event.target)) {
             return;
         }
 

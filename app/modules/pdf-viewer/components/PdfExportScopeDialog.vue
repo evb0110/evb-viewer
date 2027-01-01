@@ -48,7 +48,7 @@
                 color="primary"
                 :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :label="dialogActionLabel"
-                :disabled="totalPages <= 0"
+                :disabled="!canSubmit"
                 @click="handleSubmit"
             />
         </template>
@@ -175,19 +175,11 @@ const exportSummary = computed(() => {
     return t('export.summaryRangeHint');
 });
 
+const canSubmit = computed(() => totalPages > 0 && resolveScopedPageSelection() !== null);
+
 function handleSubmit() {
-    if (totalPages <= 0) {
-        return;
-    }
-
-    if (scope.value === 'range' && !rangeSelection.value) {
-        rangeTouched.value = true;
-        return;
-    }
-
     const pageSelection = resolveScopedPageSelection();
     if (pageSelection === null) {
-        rangeTouched.value = true;
         return;
     }
 
