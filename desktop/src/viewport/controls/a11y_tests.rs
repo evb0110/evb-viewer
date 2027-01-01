@@ -42,10 +42,6 @@ fn unreachable(surface: &str, cx: &mut VisualTestContext) -> Vec<String> {
         "print-orientation-option",
         "print-scale-option",
     ];
-    // `ui::Dialog` cannot give these two the focus of their buttons yet.
-    if ["smaller file", "equal page sizes"].contains(&surface) {
-        return Vec::new();
-    }
     let mut reached = std::collections::BTreeSet::new();
     let mut last = String::new();
     let mut again = 0;
