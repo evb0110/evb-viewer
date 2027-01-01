@@ -680,11 +680,11 @@ fn build_hidden_layer_pdf(layer_name: &str, text: &str, dangling_config: bool) -
     let content = doc.add_object(Stream::new(
         dictionary! {},
         format!(
-            "/OC /L BDC\n1 0 0 rg 0 0 200 100 re f\nBT /F1 11 Tf 10 20 Td ({text}) Tj ET\nEMC\n"
+            "/OC /A BDC\n1 0 0 rg 0 0 200 100 re f\nBT /F1 11 Tf 10 20 Td ({text}) Tj ET\nEMC\n"
         )
         .into_bytes(),
     ));
-    let properties = doc.add_object(dictionary! { "L" => ocg_id });
+    let properties = doc.add_object(dictionary! { "A" => ocg_id });
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page", "Parent" => pages_id,
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],

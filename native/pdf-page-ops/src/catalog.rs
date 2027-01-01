@@ -640,20 +640,20 @@ fn collect_source_resource_ocgs(document: &Document) -> Result<Vec<ObjectId>> {
     let pages =
         crate::pdf_source::collect_document_pages_bounded(document, Some(MAX_OC_GRAPH_NODES))
             .unwrap_or_default();
-    let mut stack: Vec<(&Object, usize)> = Vec::new();
+    let mut stack: Vec<(&Object, usize, &[u8])> = Vec::new();
     for page_id in pages.values() {
         if let Ok(Some(resources)) =
             crate::page_geometry::resolve_inherited_object(document, *page_id, b"Resources")
         {
-            stack.push((resources, 0));
+            stack.push((resources, 0, b"Resources"));
         }
         if let Ok(page) = document.get_dictionary(*page_id) {
             if let Ok(annots) = page.get(b"Annots") {
-                stack.push((annots, 0));
+                stack.push((annots, 0, b"Annots"));
             }
         }
     }
-    while let Some((object, depth)) = stack.pop() {
+    while let Some((object, depth, via)) = stack.pop() {
         if visited_nodes >= MAX_OC_GRAPH_NODES {
             break;
         }
@@ -688,11 +688,13 @@ fn collect_source_resource_ocgs(document: &Document) -> Result<Vec<ObjectId>> {
             Object::Stream(stream) => {
                 for (key, value) in stream.dict.iter() {
                     if matches!(key.as_slice(), b"Resources" | b"OC") {
-                        stack.push((value, depth + 1));
+                        stack.push((value, depth + 1, key));
                     }
                 }
             }
             Object::Dictionary(dict) => {
+                // Only resource and appearance maps have arbitrary keys.
+                // A layer can itself be named /A, /P or /Font.
                 for (key, value) in dict.iter() {
                     if matches!(
                         key.as_slice(),
@@ -706,15 +708,15 @@ fn collect_source_resource_ocgs(document: &Document) -> Result<Vec<ObjectId>> {
                             | b"N"
                             | b"R"
                             | b"D"
-                    ) || depth > 0
+                    ) || matches!(via, b"Properties" | b"XObject" | b"N" | b"R" | b"D")
                     {
-                        stack.push((value, depth + 1));
+                        stack.push((value, depth + 1, key));
                     }
                 }
             }
             Object::Array(items) => {
                 for item in items {
-                    stack.push((item, depth + 1));
+                    stack.push((item, depth + 1, via));
                 }
             }
             _ => {}
