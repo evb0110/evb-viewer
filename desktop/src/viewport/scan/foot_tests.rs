@@ -588,10 +588,12 @@ pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                 options: document.scan.options.clone(),
                 stop: Default::default(),
                 book: None,
+                page: Some((1, None)),
                 shown: Some(Proof {
+                    run: 7,
                     opened,
                     pages: [(1, mapping)].into(),
-                    corrected: None,
+                    alone: None,
                     size_review: None,
                 }),
             });
@@ -670,7 +672,7 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext) {
+fn the_panel_keeps_its_rows_in_place_while_pages_are_measured(cx: &mut TestAppContext) {
     use crate::scan::{
         job::{MatchedSizeReview, matched_size_signature},
         settings::Rect,
@@ -692,8 +694,15 @@ fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext
             );
         });
     };
-    measure(400.0, cx);
+    draw(cx);
     let before = cx.debug_bounds("scan-size-summary").unwrap();
+    let order = cx.debug_bounds("scan-doc-reading-order-2");
+    assert!(order.is_some());
+    checked(&view, &dir, cx, &[]);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("scan-doc-reading-order-2"), order);
+    measure(400.0, cx);
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
     scan(&view, cx, |review, _| {
         review.edit(|options| {
             options.edit_page(1, |page| {

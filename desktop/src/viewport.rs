@@ -6714,10 +6714,11 @@ impl Render for Viewer {
         }
         let page_surface = self.page_surface(window, cx);
         let modal = self.dialog_overlay(window, cx);
-        let (opening_in_area, opening_on_modal) = if page_surface.is_some() && modal.is_none() {
-            (None, opening)
-        } else {
+        let in_area = scan.is_none() && page_surface.is_none() || modal.is_some();
+        let (opening_in_area, opening_on_modal) = if in_area {
             (opening, None)
+        } else {
+            (None, opening)
         };
         let hint = hint_text.map(|hint_text| {
             div()
@@ -7591,8 +7592,10 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
-        self.last_complete_frame.is_some()
+        self.scan_open() || self.last_complete_frame.is_some()
     }
 
     #[cfg(test)]
