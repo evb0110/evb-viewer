@@ -7128,7 +7128,7 @@ impl Render for Viewer {
                         if busy || quiet {
                             window.request_animation_frame();
                         }
-                        if entity.read(cx).wheel.glide.active() {
+                        if entity.update(cx, |viewer, _| viewer.wheel.glide.asks()) {
                             let pages = entity.clone();
                             window.on_next_frame(move |_, cx| {
                                 pages.update(cx, |viewer, cx| viewer.glide(cx));

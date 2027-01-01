@@ -181,12 +181,14 @@ pub(super) struct Glide {
     /// The true position and the shown one, while frames are due.
     places: Option<(Scroll, Scroll)>,
     frame: Option<Instant>,
+    /// The next frame has been asked for. Two paints may come before it.
+    asked: bool,
 }
 
 impl Glide {
-    /// Whether the next frame has to move or settle the view.
-    pub(super) fn active(&self) -> bool {
-        self.places.is_some()
+    /// Whether to ask for a frame that moves or settles the view.
+    pub(super) fn asks(&mut self) -> bool {
+        self.places.is_some() && !std::mem::replace(&mut self.asked, true)
     }
 
     fn way(&self, axis: usize) -> f64 {
@@ -206,7 +208,10 @@ impl Glide {
                 (scroll.top, scroll.slack.y) = (truth.top, truth.slack.y);
             }
         }
-        *self = Self::default();
+        *self = Self {
+            asked: self.asked,
+            ..Self::default()
+        };
     }
 
     /// Before a packet: puts the view at the true position, which the packet moves. The other
@@ -242,6 +247,7 @@ impl Glide {
 
     /// Moves the view to its place at this frame.
     pub(super) fn step(&mut self, now: Instant, geometry: &Geometry, scroll: &mut Scroll) {
+        self.asked = false;
         let (Some((truth, shown)), Some(&(first, _)), Some(&(last, by))) =
             (self.places, self.packets.front(), self.packets.back())
         else {
@@ -665,7 +671,7 @@ mod tests {
             wait(at, cx);
             shown.push(draw(cx) - start);
         }
-        assert!(!cx.read(|cx| view.read(cx).wheel.glide.active()));
+        assert!(cx.read(|cx| view.read(cx).wheel.glide.places.is_none()));
         let _ = std::fs::remove_dir_all(dir);
         shown
     }
