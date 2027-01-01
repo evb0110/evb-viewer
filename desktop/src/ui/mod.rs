@@ -71,7 +71,7 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
-pub use press::Press;
+pub use press::{Access, Press};
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};

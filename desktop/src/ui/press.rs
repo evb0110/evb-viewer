@@ -50,12 +50,26 @@ impl<V> Clone for Press<V> {
     }
 }
 
+/// Whether a reader may change a field. What is read-only can still be selected and copied.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Access {
+    #[default]
+    Edit,
+    ReadOnly,
+}
+
+impl Access {
+    pub fn when(may: bool) -> Self {
+        if may { Self::Edit } else { Self::ReadOnly }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         shell::{settings::Settings, theme::Theme},
-        ui::{Button, switch::tests::activate_key},
+        ui::{Button, IconButton, switch::tests::activate_key},
     };
     use gpui::{
         AnyElement, Context, IntoElement, Modifiers, ParentElement as _, Render, TestAppContext,
@@ -85,11 +99,18 @@ mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
         });
-        let controls: [(&str, Draw); 1] = [("words", |press| {
-            Button::outline("words", "Words", Theme::new(false), 1.)
-                .press(press)
-                .into_any_element()
-        })];
+        let controls: [(&str, Draw); 2] = [
+            ("words", |press| {
+                Button::outline("words", "Words", Theme::new(false), 1.)
+                    .press(press)
+                    .into_any_element()
+            }),
+            ("icon-button:icon", |press| {
+                IconButton::new("icon", "ph:x", "Icon")
+                    .press(press)
+                    .into_any_element()
+            }),
+        ];
         for (name, draw) in controls {
             for may in [true, false] {
                 let (host, cx) = cx.add_window_view(|_, _| Host { draw, may, ran: 0 });

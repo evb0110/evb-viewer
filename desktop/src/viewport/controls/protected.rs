@@ -1074,7 +1074,6 @@ impl Viewer {
                             .mt(pad(tokens::SPACE_SM))
                             .child(
                                 ui::text_field(&password.field, "password-input", "", cx)
-                                    .disabled(password.checking)
                                     .invalid(too_long),
                             ),
                     )
