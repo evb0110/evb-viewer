@@ -33,7 +33,7 @@ on:
         default: native
         options: [native]
       stable_mac_common:
-        description: Common fallback tag for a native Mac-only Stable dry run. Leave empty for all systems.
+        description: Common fallback tag for a native Mac-only Stable release or dry run. Leave empty for all systems.
         type: string
         default: ''
       dry_run:
@@ -186,12 +186,11 @@ jobs:
               exit 1
             fi
           fi
-          # Live activation is locked until real old clients have passed the private drill.
           if [[ -n "${MAC_COMMON:-}" ]]; then
             if [[ "${PAIRED_STABLE:-false}" == true || -n "${PROMOTE_RUN:-}" ||
-                  "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
+                  "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable ||
                   ! "$MAC_COMMON" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo '::error::Mac-only Stable is available for a standalone native dry run with a common fallback tag only.'
+              echo '::error::Mac-only Stable requires a standalone native Stable run with a canonical common fallback tag.'
               exit 1
             fi
           fi
@@ -257,6 +256,10 @@ jobs:
             [[ "$TAG" =~ ^v0\.0\.0-drill\.[0-9]+$ ]]
           else
             [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            if [[ -n "${MAC_COMMON:-}" ]] && ! printf '%s\n%s\n' "$MAC_COMMON" "$TAG" | sort -V -C -u; then
+              echo "::error::Mac-only Stable tag ${TAG} must be newer than common fallback ${MAC_COMMON}."
+              exit 1
+            fi
           fi
           if ! git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/main; then
             echo '::error::Release tag commit is not reachable from protected main.'
@@ -307,6 +310,24 @@ jobs:
             fi
           fi
           echo "public=$public" >> "$GITHUB_OUTPUT"
+      - name: Verify common fallback release for Mac-only Stable
+        id: mac_common
+        if: ${{ inputs.stable_mac_common != '' && steps.resolve.outputs.drill != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/${GH_REPO}/releases/latest")"
+          if ! jq -e --arg common "$MAC_COMMON" '
+            .tag_name == $common and .draft == false and .prerelease == false and
+            ((.assets // []) | any(.name == "evb-viewer-mac-only.json") | not)
+          ' <<< "$latest" >/dev/null; then
+            echo "::error::GitHub latest must be the published all-system Stable ${MAC_COMMON} before publishing a Mac-only Stable."
+            exit 1
+          fi
       - name: Require compatible Mac builders for a new Stable package
         if: ${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}
         env:
@@ -369,6 +390,7 @@ jobs:
         env:
           ANDROID_PUBLIC: ${{ vars.EVB_ANDROID_RELEASE_ENABLED }}
           PUBLIC_RELEASE: ${{ steps.published.outputs.public }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
           TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
@@ -376,7 +398,7 @@ jobs:
         run: |
           set -euo pipefail
           enabled=false
-          if [[ "$ANDROID_PUBLIC" == true && "$PUBLIC_RELEASE" != true ]]; then
+          if [[ "$ANDROID_PUBLIC" == true && "$PUBLIC_RELEASE" != true && -z "${MAC_COMMON:-}" ]]; then
             # Never silently advance stable to a desktop-only build on an
             # Android-enabled channel. Recovery of published assets never signs.
             if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
@@ -937,7 +959,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' &&
           ((inputs.stable_mac_common == '' && needs.package_native.result == 'success') ||
-           (inputs.stable_mac_common != '' && inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.package_native.result == 'skipped')) &&
+           (inputs.stable_mac_common != '' && needs.package_native.result == 'skipped')) &&
           needs.package_mac.result == 'success' && needs.check_mac.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1457,6 +1479,7 @@ jobs:
           EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
           # The recovery of a public release does not say which app it carries.
           EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop || '' }}
+          EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
         run: |
           node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
         shell: bash
@@ -1710,14 +1733,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
         run: |
-          if ! gh release edit "$TAG" --draft=false; then
+          args=(release edit "$TAG" --draft=false)
+          if [ -n "${MAC_COMMON:-}" ]; then
+            args+=(--latest=false)
+          fi
+          if ! gh "${args[@]}"; then
             echo "::error::GitHub did not confirm the promotion of $TAG. Look at the release. If it is still a draft, run the failed job again. If it is public, dispatch release.yml with tag=$TAG."
             exit 1
           fi
       - name: Activate mirror transaction
         id: mirror_stage
-        if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ inputs.stable_mac_common == '' && (needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
           MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
@@ -1735,12 +1763,16 @@ jobs:
           if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
           node scripts/release/publish-release-mirror.mjs "${args[@]}"
       - name: Verify public release and updater mirror
-        if: ${{ steps.mirror_stage.outcome == 'success' && (needs.gate.outputs.public_release == 'true' || steps.promote.outcome == 'success') }}
+        if: >-
+          ${{ ((inputs.stable_mac_common == '' && steps.mirror_stage.outcome == 'success') ||
+               (inputs.stable_mac_common != '' && steps.mirror_stage_wait.outcome == 'success')) &&
+              (needs.gate.outputs.public_release == 'true' || steps.promote.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
           MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
           MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
           MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
@@ -1755,11 +1787,13 @@ jobs:
           fi
           args=("$TAG")
           if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
+          if [ -n "${MAC_COMMON:-}" ]; then args+=(--common "$MAC_COMMON" --checksums artifacts/SHA256SUMS); fi
           "${runner[@]}" scripts/release/verifyReleaseMirror.mjs "${args[@]}"
       - name: Check what installed apps get now
         if: ${{ !cancelled() && (steps.promote.outcome == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
           TAG: ${{ needs.gate.outputs.tag }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1767,7 +1801,9 @@ jobs:
             echo '::notice::This older release has no check of what installed apps download.'
             exit 0
           fi
-          node scripts/release/verify-update-delivery.mjs after "$TAG" artifacts
+          args=(after "$TAG" artifacts)
+          if [ -n "${MAC_COMMON:-}" ]; then args+=(--common "$MAC_COMMON"); fi
+          node scripts/release/verify-update-delivery.mjs "${args[@]}"
 
   # Tag-scoped caches are unreadable by any other tag or branch yet count
   # against the repository's 10 GB cache limit and evict main's caches. Run in
