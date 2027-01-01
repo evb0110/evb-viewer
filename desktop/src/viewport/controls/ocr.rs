@@ -3020,6 +3020,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_finished_recognition_shows_the_range_the_reader_chose_last(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-second-range", cx);
+        let document = cx.read(|cx| view.read(cx).ocr_document().unwrap());
+        let range = |cx: &mut VisualTestContext| {
+            open(&view, cx);
+            cx.read(|cx| {
+                let dialog = view.read(cx).ocr_dialog().unwrap();
+                dialog.custom.read(cx).text().to_owned()
+            })
+        };
+        let mut revision = 1;
+        let mut end = |left: std::ops::Range<u32>, cx: &mut VisualTestContext| {
+            revision += 1;
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                document.update(cx, |document, cx| {
+                    let run = document.admit_ocr_for_test(chooser::Pages::All { count: 40 });
+                    let outline = Outline {
+                        stopped: (!left.is_empty()).then(|| crate::ocr::run::Stopped {
+                            left: left.collect(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                    let adopted = crate::pilot_edit::Adopted { after: revision };
+                    document.ocr_committed(&run, adopted, outline, cx);
+                })
+            });
+        };
+        for (chosen, stopped_at, left) in [("1-10", 5, "5-10"), ("20-30", 24, "24-30")] {
+            range(cx);
+            if chosen == "1-10" {
+                press("enter", cx);
+                press("end enter", cx);
+            }
+            cx.update(|window, cx| {
+                let field = view.read(cx).ocr_dialog().unwrap().custom.clone();
+                field.update(cx, |field, cx| field.clear_text(cx));
+                window.focus(&field.focus_handle(cx), cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_input(chosen);
+            cx.run_until_parked();
+            let last = if chosen == "1-10" { 10 } else { 30 };
+            end(stopped_at..last + 1, cx);
+            assert_eq!(range(cx), left, "Stop leaves the unread pages");
+            end(0..0, cx);
+            assert_eq!(range(cx), chosen, "all of them are read");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn start_is_disabled_and_refused_while_custom_range_is_invalid(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-invalid-custom-range", cx);
         open(&view, cx);

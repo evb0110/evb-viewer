@@ -106,6 +106,8 @@ pub enum Origin {
     Uncertain,
 }
 
+type Choice = (PageRange, String);
+
 /// Dialogs hold the request alive. A linked editor or Start can retire it immediately.
 pub type Request = Arc<std::sync::atomic::AtomicBool>;
 
@@ -114,8 +116,11 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
-    /// The page choice by file revision since a run was stopped, so an Undo brings it back.
-    choices: BTreeMap<u64, (PageRange, String)>,
+    /// The page choice by file revision since a run was stopped, so an Undo brings it back, and the
+    /// reader's own one that returns once its pages are read.
+    choices: BTreeMap<u64, (Choice, Choice)>,
+    /// The current one of these revisions.
+    revision: u64,
     pub sample: Option<[u32; 2]>,
     pub pending: Weak<std::sync::atomic::AtomicBool>,
     pub status: Status,
@@ -146,39 +151,47 @@ impl Session {
     /// A run made file revision `after` of `before`. The next one is to read `left`, or, when that
     /// is empty, again what the reader chose.
     pub fn read(&mut self, before: u64, after: u64, left: BTreeSet<u32>) {
-        let choice = (self.settings.page_range, self.settings.custom.clone());
+        let (shown, own) = self.choice(before);
         if !left.is_empty() {
-            self.choices.entry(before).or_insert(choice);
-        } else if self.choices.get(&before) != Some(&choice) {
-            return;
+            let choice = (PageRange::Custom, chooser::page_list(left));
+            (self.choices.entry(before)).or_insert_with(|| (shown, own.clone()));
+            self.choose(after, choice, own);
+        } else if (self.choices.get(&before)).is_some_and(|(choice, _)| *choice == shown) {
+            self.choose(after, own.clone(), own);
         }
-        self.choose(after, left);
     }
 
     /// `revision` is current now. Its pages went where `map` says.
     pub fn moved(&mut self, revision: u64, map: Option<&PageMap>) {
-        if let Some(choice) = self.choices.get(&revision).cloned() {
-            (self.settings.page_range, self.settings.custom) = choice;
-        } else if let Some(map) = map
-            && !self.choices.is_empty()
-            && self.settings.page_range == PageRange::Custom
-            && let Some(pages) = custom_pages(&self.settings.custom, map.previous_count())
-        {
-            self.choose(revision, map.follow(&pages.numbers().collect()));
-        } else if !self.choices.is_empty() {
-            let choice = (self.settings.page_range, self.settings.custom.clone());
-            self.choices.insert(revision, choice);
+        let (mut shown, mut own) = self.choice(self.revision);
+        if let Some((known, reader)) = self.choices.get(&revision) {
+            (shown, own) = (known.clone(), reader.clone());
+        } else if self.choices.is_empty() {
+            return;
+        } else if let Some(map) = map {
+            let follow = |(range, custom): &Choice| {
+                let pages = custom_pages(custom, map.previous_count())?;
+                let pages = map.follow(&pages.numbers().collect());
+                (*range == PageRange::Custom && !pages.is_empty())
+                    .then(|| (PageRange::Custom, chooser::page_list(pages)))
+            };
+            own = follow(&own).unwrap_or(own);
+            shown = follow(&shown).unwrap_or_else(|| own.clone());
         }
+        self.choose(revision, shown, own);
     }
 
-    fn choose(&mut self, revision: u64, left: BTreeSet<u32>) {
-        let own = self.choices.first_key_value();
-        let choice = match own.filter(|_| left.is_empty()) {
-            Some((_, own)) => own.clone(),
-            None => (PageRange::Custom, chooser::page_list(left)),
-        };
-        self.choices.insert(revision, choice.clone());
-        (self.settings.page_range, self.settings.custom) = choice;
+    /// The page choice shown, and the reader's own one: another if a Stop left this at `revision`.
+    fn choice(&self, revision: u64) -> (Choice, Choice) {
+        let shown = (self.settings.page_range, self.settings.custom.clone());
+        let kept = (self.choices.get(&revision)).filter(|(choice, _)| *choice == shown);
+        kept.cloned().unwrap_or_else(|| (shown.clone(), shown))
+    }
+
+    fn choose(&mut self, revision: u64, shown: Choice, own: Choice) {
+        (self.settings.page_range, self.settings.custom) = shown.clone();
+        self.revision = revision;
+        self.choices.insert(revision, (shown, own));
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
