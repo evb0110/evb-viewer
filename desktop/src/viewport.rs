@@ -4538,18 +4538,46 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.presenting_first_picture() {
+        // What it has may be for another size: the window can have changed since.
+        if self.shows_pages() {
             self.set_pane(pane);
             let (w, h) = self.shown_area(window, cx);
             let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
             self.prepare(bounds, window.scale_factor(), false, cx);
+            // A view that asks for no picture has none to wait for.
+            if (self.document.as_ref()).is_some_and(|doc| doc.tiles.viewport_plan().is_empty()) {
+                return true;
+            }
         }
         self.tab_ready()
     }
 
+    /// Whether choosing this tab shows it whole at once.
     pub(crate) fn tab_ready(&self) -> bool {
         self.silent().is_some()
-            || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
+            || !(self.is_cold()
+                || matches!(self.status, Status::Opening)
+                || self.shows_pages() && self.waits_for_page())
+    }
+
+    /// Whether this tab shows the pages of a document it has read.
+    fn shows_pages(&self) -> bool {
+        self.silent().is_none()
+            && !self.is_cold()
+            && !matches!(self.status, Status::Opening)
+            && !self.scan_open()
+            && !self.is_tool_page()
+            && self.document.is_some()
+    }
+
+    /// Whether the page to show here still lacks a part of its picture, and nothing stands in for it.
+    fn waits_for_page(&self) -> bool {
+        self.health.problem.is_none()
+            && !self.opening_page_ready()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
     }
 
     /// Whether the picture before a change stays until the new one is whole.
@@ -6349,13 +6377,13 @@ impl Viewer {
             .collect()
     }
 
-    /// Whether the visible opening plan already has its complete tiles uploaded
-    /// and ready to paint on this render frame. The page list fills in later.
+    /// Whether every tile of the visible plan is ready to paint on this render frame, or the
+    /// reader refused to draw it. The page list fills in later.
     pub(in crate::viewport) fn opening_page_ready(&self) -> bool {
         let Some(document) = &self.document else {
             return false;
         };
-        document.tiles.viewport_ready()
+        document.tiles.viewport_answered()
     }
 
     /// The one commit of an open, as a browser commits a navigation. Until it
@@ -6435,13 +6463,7 @@ impl Viewer {
     /// document (so an empty white sheet must not replace the prior Start surface
     /// or show a premature page number).
     pub(in crate::viewport) fn presenting_first_picture(&self) -> bool {
-        matches!(self.status, Status::Presenting)
-            && self.health.problem.is_none()
-            && !self.opening_page_ready()
-            && self
-                .document
-                .as_ref()
-                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
+        matches!(self.status, Status::Presenting) && self.waits_for_page()
     }
 
     pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
@@ -7614,7 +7636,12 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
-    /// Whether this view shows something whole that can stay while another tab loads. Scan Cleanup
+    /// Whether this view has something whole that can stay while another tab loads.
+    pub(crate) fn shows_something_whole(&self) -> bool {
+        self.last_complete_frame.is_some() || self.tab_ready()
+    }
+
+    /// Whether this view shows something whole that can stay while a new file loads. Scan Cleanup
     /// draws its own pages and gives up the reader's frame.
     pub(crate) fn has_last_complete_frame(&self) -> bool {
         self.scan_open() || self.last_complete_frame.is_some()

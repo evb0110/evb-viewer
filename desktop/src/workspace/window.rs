@@ -1546,9 +1546,9 @@ impl WorkspaceWindow {
             .pane_of(tab)
             .and_then(|p| p.active.as_deref())
             .is_some_and(|active| {
-                active != tab && self.tabs[active].read(cx).has_last_complete_frame()
+                active != tab && self.tabs[active].read(cx).shows_something_whole()
             })
-            && self.tabs.get(tab).is_some_and(|v| !v.read(cx).tab_ready())
+            && !self.prepare_opening(tab, None, window, cx)
         {
             self.opening
                 .push_front(Opening::new(tab.into(), None, None, cx));
@@ -1561,6 +1561,31 @@ impl WorkspaceWindow {
             return;
         }
         self.show_tab(tab, window, cx);
+    }
+
+    /// Asks for the first view of a tab behind the one that is shown, and says whether it can come
+    /// to the front. A new file opens beside the tab `source`; any other is in the strip already.
+    fn prepare_opening(
+        &self,
+        tab: &str,
+        source: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pane = (self.model.pane_of(source.unwrap_or(tab))).map(|pane| pane.id.as_str());
+        let (Some(viewer), Some((_, shown))) = (self.tabs.get(tab), self.pane_viewer(pane)) else {
+            return true;
+        };
+        let shown = shown.read(cx);
+        let mut pane = shown.pane();
+        if self.sides.sidebar_open() && !shown.sidebar_shown(cx) {
+            // The page in front takes the whole window; the document will stand beside the sidebar.
+            pane.width -= shown.sidebar_place(pane, 1, window, cx).taken(window);
+        }
+        viewer.update(cx, |viewer, cx| {
+            viewer.prepare_opening_tab(pane, window, cx)
+                || source.is_none() && viewer.retry_delayed()
+        })
     }
 
     fn show_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4728,6 +4753,7 @@ impl WorkspaceWindow {
     /// Forgets `tab`, which closes or goes to another window. The layout still names it.
     fn detach(&mut self, tab: &str) -> Option<Entity<Viewer>> {
         let viewer = self.tabs.remove(tab)?;
+        self.opening.retain(|o| o.id != tab);
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
@@ -4743,7 +4769,6 @@ impl WorkspaceWindow {
         let Some(viewer) = self.detach(tab) else {
             return;
         };
-        self.opening.retain(|o| o.id != tab);
         let was_settings = viewer.read(cx).is_settings_page();
         let removed = self.model.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
@@ -6867,18 +6892,11 @@ impl Render for WorkspaceWindow {
                 .model
                 .pane_of(opening.source.as_ref().unwrap_or(&opening.id))
                 .map(|p| p.id.clone());
-            let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
+            let Some((previous, _)) = self.pane_viewer(target.as_deref()) else {
                 break;
             };
-            let source = source.read(cx);
-            let mut pane = source.pane();
-            if self.sides.sidebar_open() && !source.sidebar_shown(cx) {
-                // The page in front takes the whole window; the document will stand beside the sidebar.
-                pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
-            }
             if (opening.hold.is_some() || opening.source.is_none())
-                && !self.tabs[&opening.id]
-                    .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
+                && !self.prepare_opening(&opening.id, opening.source.as_deref(), window, cx)
             {
                 break;
             }
