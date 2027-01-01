@@ -5857,6 +5857,33 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
     }
 }
 
+#[test]
+fn an_unadopted_copy_leaves_the_original_dirty_until_saved() {
+    use crate::store::drill::{Forced, testing};
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let source = root.path().join("source.pdf");
+    let copy = root.path().join("copy.pdf");
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let target = copy.clone();
+    testing::on("commit", move || {
+        if target.exists() {
+            return Err(std::io::Error::other(Forced));
+        }
+        Ok(())
+    });
+    let saved = edits.save(Some(&copy), "", &[]);
+    testing::clear();
+    assert_eq!(saved, Ok(Saved::Unadopted));
+    assert_eq!(std::fs::read(&copy).unwrap(), changed);
+    assert_eq!(std::fs::read(&source).unwrap(), ORIGINAL);
+    assert!(edits.dirty());
+    edits.save(None, "", &[]).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(std::fs::read(source).unwrap(), changed);
+    assert_eq!(std::fs::read(copy).unwrap(), changed);
+}
+
 /// A Save that landed but could not be recorded is the document's own: Undo goes on. Once another program
 /// writes over it, even with the same size and time, Undo is refused.
 #[test]

@@ -364,7 +364,7 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
-pub(super) mod finished;
+pub(crate) mod finished;
 
 pub struct Session {
     finished: finished::Results,
