@@ -281,6 +281,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         borderless: false,
         whole_label: false,
         reserve_label_height: false,
+        active: false,
     }
 }
 
@@ -297,9 +298,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     borderless: bool,
     whole_label: bool,
     reserve_label_height: bool,
+    active: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// The dialog around it keeps the focus and has its keyboard cursor here.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
     /// Wraps a long label in the control and its list instead of cutting it.
     pub fn whole_label(mut self) -> Self {
         self.whole_label = true;
@@ -387,6 +395,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             })
             .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
             .aria_expanded(is_open)
+            .when(self.active && !focused, |el| el.aria_active_descendant())
             .track_focus(&trigger_focus)
             .relative()
             .flex()

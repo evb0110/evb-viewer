@@ -1584,6 +1584,10 @@ impl Viewer {
                 .child(control)
                 .children(help.map(|desc| {
                     div()
+                        .id(SharedString::from(desc.clone()))
+                        .role(Role::Label)
+                        .aria_label(desc.clone())
+                        .aria_value(desc.clone())
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.muted)
                         .whitespace_normal()

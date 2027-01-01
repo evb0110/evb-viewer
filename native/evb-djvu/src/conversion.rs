@@ -16,6 +16,10 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
     io::{BufWriter, Seek, Write},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -112,6 +116,7 @@ pub fn convert_with_resolver(
         },
         None,
         None,
+        None,
         1,
         decoded_batch_budget(None),
     )?;
@@ -147,6 +152,7 @@ pub fn convert_to_file(
         },
         None,
         None,
+        None,
         1,
         decoded_batch_budget(None),
     )
@@ -174,6 +180,7 @@ pub fn convert_part(
         },
         Some(draw),
         None,
+        host.cancel_flag(),
         host.workers(),
         decoded_batch_budget(host.memory_mb()),
     )?;
@@ -209,6 +216,7 @@ pub fn convert_job(
         },
         Some(draw),
         options.resumable.then_some(host as &dyn Host),
+        host.cancel_flag(),
         host.workers(),
         decoded_batch_budget(host.memory_mb()),
     )
@@ -224,6 +232,7 @@ fn run<W: Write>(
     reset: impl Fn(&mut W) -> Result<()>,
     draw: Option<DrawText>,
     scratch: Option<&dyn Host>,
+    cancel: Option<Arc<AtomicBool>>,
     workers: usize,
     budget_bytes: u64,
 ) -> Result<ConversionResult<()>> {
@@ -243,17 +252,28 @@ fn run<W: Write>(
     }
     let total = pages.len() as u32;
     let mut completed = 0;
+    let local_stop = Arc::new(AtomicBool::new(false));
+    let is_cancelled: layers::CancelCheck = {
+        let local_stop = Arc::clone(&local_stop);
+        Arc::new(move || {
+            local_stop.load(Ordering::Relaxed)
+                || cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        })
+    };
     let mut checkpoint = |n: u32| {
         completed = completed.max(n);
-        if progress(completed, total) {
+        if !is_cancelled() && progress(completed, total) {
             Ok(())
         } else {
+            local_stop.store(true, Ordering::Relaxed);
             Err(Error::Cancelled)
         }
     };
     checkpoint(0)?;
     if options.preserve_bookmarks {
-        pdf::check_outline_size(&doc.outline)?;
+        crate::validate_outline(&doc.outline)?;
     }
     let metadata = doc.metadata(&mut read)?;
     let mut attempt = |strategy| {
@@ -276,6 +296,9 @@ fn run<W: Write>(
             workers,
             budget_bytes,
             |(index, number)| -> Result<_> {
+                if is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
                 let key = format!("djvu-layers-{strategy:?}-{number}");
                 if let Some(data) = scratch
                     .map(|host| host.scratch(&key))
@@ -297,7 +320,7 @@ fn run<W: Write>(
                 })
             },
             |(index, number, key, page), _| -> Result<_> {
-                let mut encoded = layers::encode(&page, strategy, subsample)?;
+                let mut encoded = layers::encode(&page, strategy, subsample, &is_cancelled)?;
                 encoded.text = text::read(&page);
                 Ok((index, number, key, Box::new(encoded)))
             },

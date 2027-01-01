@@ -189,13 +189,14 @@
                     </div>
 
                     <div
-                        v-if="documentTab && showReadingOrder"
+                        v-if="documentTab"
                         class="scan-cleanup-field-stack"
                         data-settings-field="reading-order"
                     >
                         <ScanCleanupSettingLabel :label="t('scanCleanup.layout.readingOrder')" />
                         <AppSegmentedControl
                             :model-value="settings.readingOrder"
+                            :disabled="!readingOrderApplies"
                             :items="readingOrderItems"
                             :group-label="t('scanCleanup.layout.readingOrder')"
                             @update:model-value="updateDocument('readingOrder', $event)"
@@ -904,7 +905,7 @@ const {
     selectionRunDisabledReason,
     selectionRunLabel,
     settings,
-    showReadingOrder,
+    readingOrderApplies,
     tab,
     totalPages,
 } = defineProps<{
@@ -963,7 +964,7 @@ const {
     selectionRunLabel: string;
     settings: IScanCleanupOptions;
     /** Reading order only matters once some page is cut into two. */
-    showReadingOrder: boolean;
+    readingOrderApplies: boolean;
     tab: TScanCleanupSettingsTab;
     totalPages: number;
 }>();

@@ -1727,9 +1727,6 @@ fn page_raster_error(number: u32, error: Box<dyn std::error::Error>) -> Box<dyn 
     }
 }
 impl PageRaster {
-    pub fn pixels(self) -> Result<Vec<u8>> {
-        self.pixels_cancellable(None)
-    }
     pub fn pixels_cancellable(
         self,
         cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -2856,7 +2853,7 @@ mod tests {
                 max_pixels: 16_000_000,
             }),
         };
-        let err = raster.pixels().unwrap_err();
+        let err = raster.pixels_cancellable(None).unwrap_err();
         assert_eq!(
             err.downcast_ref::<NativeError>().map(|e| e.code),
             Some(evb_native_support::NativeErrorCode::DamagedImage)

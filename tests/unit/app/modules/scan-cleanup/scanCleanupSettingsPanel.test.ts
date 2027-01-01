@@ -160,7 +160,7 @@ function mountPanel(props: Record<string, unknown>, onInspectPage?: (page: numbe
         selectionRunDisabledReason: '',
         selectionRunLabel: 'Run',
         settings: createSettings(),
-        showReadingOrder: false,
+        readingOrderApplies: false,
         tab: 'document',
         totalPages: 10,
         onInspectPage,

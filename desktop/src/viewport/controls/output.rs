@@ -2259,6 +2259,7 @@ impl Viewer {
                 div()
                     .id("output-format-row")
                     .debug_selector(|| "output-format-row".into())
+                    .control_states(theme.raised, active_row == Some(Row::Format))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2272,12 +2273,12 @@ impl Viewer {
                             .text_color(theme.text)
                             .child(format_label.clone()),
                     )
-                    .child(div().w(pad(140.0)).child(ui::select(
-                        &select.field,
-                        "output-image-format",
-                        format_label,
-                        cx,
-                    ))),
+                    .child(
+                        div().w(pad(140.0)).child(
+                            ui::select(&select.field, "output-image-format", format_label, cx)
+                                .active(active_row == Some(Row::Format)),
+                        ),
+                    ),
             );
         }
         let select_row = |row: Row| {
@@ -2306,6 +2307,7 @@ impl Viewer {
                         div().min_w_0().flex_1().child(
                             ui::select(&select.field, ("pdf-select", row as usize), label, cx)
                                 .whole_label()
+                                .active(active_row == Some(row))
                                 .access(Access::when(row != Row::Marks || !d.layout.imposed())),
                         ),
                     ),
@@ -2346,6 +2348,7 @@ impl Viewer {
                     "ph:caret-right"
                 };
                 ui::IconButton::new(("pdf-nav", row as usize), icon, d.caption(row, &s))
+                    .active(active_row == Some(row))
                     .size(pad(tokens::CONTROL_HEIGHT_SM))
                     .icon_size(pad(tokens::CONTROL_ICON_SM))
                     .bg(if active_row == Some(row) {
@@ -2381,6 +2384,7 @@ impl Viewer {
                             .child(
                                 Checkbox::new(("pdf-extras", row as usize), checked)
                                     .label(d.caption(row, &s))
+                                    .active(active_row == Some(row))
                                     .on_change(move |_, w, cx| {
                                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
                                     }),

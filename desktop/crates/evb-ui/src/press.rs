@@ -100,6 +100,11 @@ impl Access {
     }
 }
 
+/// The hand cursor, for a control that leads to another page or program.
+pub fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
+    element.cursor_pointer()
+}
+
 /// A whole key press: `simulate_keystrokes` never releases the key.
 #[cfg(any(test, feature = "test-support"))]
 pub fn activate_key(cx: &mut gpui::VisualTestContext, key: &str) {

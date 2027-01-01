@@ -30,7 +30,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    fn parse(id: &str) -> Option<Self> {
+    pub(super) fn parse(id: &str) -> Option<Self> {
         Some(match id {
             "single-uncut-page" => Self::Single,
             "page-with-offcut" => Self::Offcut,

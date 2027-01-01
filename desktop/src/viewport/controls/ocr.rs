@@ -1142,7 +1142,6 @@ impl Viewer {
         ocr: &OcrDialog,
         act: Act,
         label: String,
-        value: String,
         help: Option<String>,
         selected: bool,
         theme: Theme,
@@ -1150,18 +1149,19 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
             return div().into_any_element();
+        };
+        let select = ui::select(select, act.id(), label.clone(), cx)
+            .borderless()
+            .active(selected);
+        let select = match &help {
+            Some(help) => select.aria_description(help.clone()),
+            None => select,
         };
         div()
             .id(SharedString::from(format!("ocr-setting-{}", act.id())))
             .debug_selector(|| format!("ocr-setting-{}", act.id()))
-            .role(Role::Group)
-            .aria_label(name.clone())
-            .aria_selected(selected)
-            .when(selected, |s| s.aria_active_descendant())
-            .when_some(help.clone(), |s, h| s.aria_description(h))
             .flex()
             .flex_col()
             .flex_none()
@@ -1190,12 +1190,7 @@ impl Viewer {
                             .whitespace_normal()
                             .child(label),
                     )
-                    .child(
-                        div()
-                            .max_w(relative(0.69))
-                            .min_w_0()
-                            .child(ui::select(select, act.id(), name, cx).borderless()),
-                    ),
+                    .child(div().max_w(relative(0.69)).min_w_0().child(select)),
             )
             .when_some(help, |s, help| {
                 s.child(
@@ -1703,14 +1698,10 @@ impl Viewer {
                     );
                 }
 
-                let range_value = self.ocr_choice_labels(Act::PageRange, cx)
-                    [choice_index(Act::PageRange, form)]
-                .clone();
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
                     t("sidebar.pages"),
-                    range_value,
                     None,
                     active_target == Some(Act::PageRange),
                     theme,
@@ -1795,12 +1786,11 @@ impl Viewer {
                     );
                 }
                 ocr.drawn.replace(ocr.start_state(form));
-                let (policy_val, policy_help) = form.policy.label();
+                let (_, policy_help) = form.policy.label();
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::Policy,
                     t("ocr.supersession.label"),
-                    t(policy_val),
                     Some(t(policy_help)),
                     active_target == Some(Act::Policy),
                     theme,
@@ -2228,7 +2218,7 @@ impl Viewer {
                 }
             }
             (_, Page::Options) => {
-                for (act, label_key, (value_key, help_key)) in [
+                for (act, label_key, (_, help_key)) in [
                     (
                         Act::Quality,
                         "ocr.qualityProfile.label",
@@ -2249,7 +2239,6 @@ impl Viewer {
                         ocr,
                         act,
                         t(label_key),
-                        t(value_key),
                         Some(t(help_key)),
                         active_target == Some(act),
                         theme,
