@@ -9,7 +9,7 @@
 //! kills the provider's process tree and closes its server.
 use super::{
     bridge::{Bridge, Job},
-    chat::{self, Chats, DocumentTab, Environment, Tagged},
+    chat::{self, Chats, DocumentTab, Environment, Kept, Tagged},
     codex_registration::{self as codex, State as Registration},
     http::Cancel,
     models::{self, Choice, Model},
@@ -1297,10 +1297,40 @@ fn retire_documents(cx: &mut App) {
     }
 }
 
-/// Whether any chat has messages. They end with the process.
-pub fn has_conversation(cx: &App) -> bool {
-    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
-    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
+/// The finished chats of one tab, for the checkpoint an update restart comes back from.
+pub(crate) fn kept_chats(owner: &DocumentTab, cx: &App) -> Option<Vec<Kept>> {
+    let assistant = cx.try_global::<Assistant>()?;
+    let mut kept = assistant.chats.as_ref()?.kept(owner);
+    let shown = selected_for(owner, cx);
+    for chat in &mut kept {
+        let choice = (owner.clone(), chat.instance.clone());
+        chat.choice = assistant.tab_choices.get(&choice).cloned();
+        chat.shown = shown.as_ref() == Some(&chat.instance);
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
+pub(crate) fn restore_chats(owner: &DocumentTab, kept: Vec<Kept>, cx: &mut App) {
+    if !cx.has_global::<Assistant>() || chats(cx).is_none() {
+        return;
+    }
+    super::panel::ensure(owner, cx);
+    let assistant = cx.global_mut::<Assistant>();
+    for mut chat in kept {
+        let instance = chat.instance.clone();
+        if let Some(choice) = chat.choice.take() {
+            let tab = (owner.clone(), instance.clone());
+            assistant.tab_choices.insert(tab, choice);
+        }
+        if chat.shown
+            && let Some(panel) = assistant.panels.get_mut(owner)
+        {
+            panel.instance = Some(instance);
+        }
+        if let Some(chats) = &mut assistant.chats {
+            chats.restore(owner.clone(), chat);
+        }
+    }
 }
 
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {

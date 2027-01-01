@@ -142,6 +142,12 @@ impl Scopes {
         state.next_turn
     }
 
+    /// Later turns get higher numbers than `last`, which a restored chat still shows.
+    pub fn skip_turns(&self, last: u64) {
+        let mut state = self.0.lock().unwrap();
+        state.next_turn = state.next_turn.max(last);
+    }
+
     /// A fresh token for one conversation's provider process.
     pub fn issue(&self, session: &str) -> std::io::Result<String> {
         let token = super::token::generate()?;
