@@ -149,10 +149,10 @@ fn trim() {
     }
 }
 
-/// Lets the next tile use the memory of the last one: fresh memory for every tile costs more than
-/// drawing the window does. `trim_allocator` gives it back at rest. All threads share one arena,
-/// because `malloc_trim` leaves the free end of every other arena alone. Larger pictures still go
-/// back to the system at once. Call it before the first thread starts.
+/// Lets the next tile use the memory of the last one: fresh memory for every tile is a quarter to
+/// a half of the app's work while pages move. `trim_allocator` gives it back at rest. All threads
+/// share one arena, because `malloc_trim` leaves the free end of every other arena alone. Larger
+/// pictures still go back to the system at once. Call it before the first thread starts.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn reuse_tile_buffers() {
     // SAFETY: mallopt only changes allocator settings.
