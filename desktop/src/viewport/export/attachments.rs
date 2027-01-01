@@ -84,6 +84,7 @@ impl Viewer {
                 })
                 .into_any_element();
         };
+        let disabled = self.exporting() || sidebar.attachments.controls_dimmed();
         let count = list.files.len();
         let note = list.damaged.then(|| {
             div()
@@ -107,7 +108,7 @@ impl Viewer {
                         scale,
                     )
                     .wide()
-                    .disabled(self.savable_attachments().is_none())
+                    .disabled(disabled)
                     .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx))),
                 )
         });
@@ -115,9 +116,9 @@ impl Viewer {
         let rows = uniform_list(
             "attachments-list",
             count,
-            cx.processor(|viewer, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |viewer, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .filter_map(|at| viewer.attachment_row(at, cx))
+                    .filter_map(|at| viewer.attachment_row(at, disabled, cx))
                     .collect()
             }),
         );
@@ -133,12 +134,16 @@ impl Viewer {
             .into_any_element()
     }
 
-    fn attachment_row(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn attachment_row(
+        &self,
+        at: usize,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
         let (theme, scale) = (Theme::new(active.dark), active.scale());
         let list = self.tab.sidebar.as_ref()?.attachments.shown()?;
         let file = list.files.get(at)?;
-        let disabled = self.savable_attachments().is_none();
         let name = file.name.clone();
         let size = file.size.map(|size| active.strings.format_bytes(size));
         let save = active.strings.text("toolbar.saveAs");
