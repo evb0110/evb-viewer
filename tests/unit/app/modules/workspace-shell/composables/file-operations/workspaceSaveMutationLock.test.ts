@@ -22,13 +22,12 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     }),
     getDocumentWorkingCopyCapability: () => ({
         cleanupFile: async () => undefined,
-        pinDocumentRevision: async () => PINNED,
-        releasePinnedDocumentRevision: async () => undefined,
+        createWorkingCopyFromPath: async () => SNAPSHOT_COPY,
     }),
 }));
 
 const WORKING_COPY = requireDocumentRef('/tmp/work.pdf');
-const PINNED = requireDocumentRef('/tmp/pinned-revisions/pin.pdf');
+const SNAPSHOT_COPY = requireDocumentRef('/tmp/export-copies/copy.pdf');
 
 /** A document with an unsaved edit whose Save writes the working copy and leaves it clean. */
 function createDirtyDocument(overrides: Parameters<typeof createDeps>[0] = {}) {
@@ -92,10 +91,10 @@ describe('the mutation lock at the Save entry', () => {
         expect(saveWorkingCopy).toHaveBeenCalledOnce();
     });
 
-    it('lets a dirty raster export save first, then leaves Save open while the export renders from its pin', async () => {
+    it('lets a dirty raster export save first, then leaves Save open while the export renders from its copy', async () => {
         const controller = createWorkspaceDocumentController({ tabId: 'raster-export' });
         const lease = controller.operationLease;
-        // The document context locks commits for DOCX export's lease only; a raster export pins and lets go.
+        // The document context locks commits for DOCX export's lease only; a raster export copies and lets go.
         const isMutationLocked = computed(() => lease.activeKind.value === 'docx-export');
         const { deps, dirty, saveWorkingCopy } = createDirtyDocument({
             isMutationLocked,
@@ -105,7 +104,7 @@ describe('the mutation lock at the Save entry', () => {
         const exported = createDeferred<{ success: true; outputPaths: string[] }>();
         imageExportMocks.exportPdfToImages.mockImplementation((source: string) => {
             expect(saveWorkingCopy).toHaveBeenCalledOnce();
-            expect(source).toBe(PINNED);
+            expect(source).toBe(SNAPSHOT_COPY);
             return exported.promise;
         });
 
@@ -120,7 +119,6 @@ describe('the mutation lock at the Save entry', () => {
                             imageTarget: ref({ sourceKind: 'pdf', sourcePath: WORKING_COPY, requiresFreshWorkingCopy: true }),
                             multiPageTiffTarget: ref(null),
                         },
-                        documentRevisionToken: deps.documentRevisionToken,
                         totalPages: ref(3),
                         hasUnsavedChanges: dirty,
                         ensureWorkingCopyFreshForRead: service.saveForExternalRead,

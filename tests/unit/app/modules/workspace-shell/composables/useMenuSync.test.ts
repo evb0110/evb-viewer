@@ -9,17 +9,19 @@ import {
     type IWorkspaceToolbarSnapshot,
 } from '@app/types/workspaceExpose';
 import type { ITabContextAvailability } from '@app/types/tabContextMenu';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { cast } from '@tests/helpers/cast';
 
 const mocks = vi.hoisted(() => ({
     setMenuDocumentState: vi.fn(async () => {}),
     setMenuTabCount: vi.fn(async () => {}),
 }));
-const mockPlatformApi = createElectronPlatformApiFixture({
-    documentMenu: {
-        setMenuDocumentState: mocks.setMenuDocumentState,
-        setMenuTabCount: mocks.setMenuTabCount,
+const mockPlatformApi = createPlatformApiFixture({
+    overrides: {
+        documentMenu: {
+            setMenuDocumentState: mocks.setMenuDocumentState,
+            setMenuTabCount: mocks.setMenuTabCount,
+        },
     },
 });
 

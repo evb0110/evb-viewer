@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
 import type { TRefStore } from '@tests/unit/app/composables/installNuxtStateTestStubs';
 import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 /**
  * Windows reports its own display scaling and then scales the app on top of it,
@@ -20,12 +20,14 @@ const mocks = vi.hoisted(() => ({
     warn: vi.fn(),
 }));
 
-const platformApi = createElectronPlatformApiFixture({
-    host: {
-        getEnvironment: mocks.getEnvironment,
-        onEnvironmentChange: (listener: (snapshot: IHostEnvironmentSnapshot) => void) => {
-            mocks.environmentListeners.push(listener);
-            return mocks.stopEnvironmentListener;
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        host: {
+            getEnvironment: mocks.getEnvironment,
+            onEnvironmentChange: (listener: (snapshot: IHostEnvironmentSnapshot) => void) => {
+                mocks.environmentListeners.push(listener);
+                return mocks.stopEnvironmentListener;
+            },
         },
     },
 });

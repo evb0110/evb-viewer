@@ -60,7 +60,6 @@ vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfEmptyState', () => 
                                         originalPath: '/docs/recent.djvu',
                                         fileName: 'recent.djvu',
                                     },
-                                    false,
                                     (opening: Promise<boolean>) => {
                                         recentOpen.followed = opening;
                                     },
