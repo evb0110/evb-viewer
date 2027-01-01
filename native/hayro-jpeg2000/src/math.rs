@@ -1734,14 +1734,12 @@ impl<const N: usize> SimdBuffer<N> {
         self.original_len = original_len;
     }
 
-    /// Drops all samples but those in `range`.
-    pub(crate) fn keep(&mut self, range: core::ops::Range<usize>) {
-        let end = range.end.min(self.original_len);
-        if range.start == 0 && end == self.original_len {
-            return;
-        }
-        self.data.copy_within(range.start..end, 0);
-        self.original_len = end - range.start;
+    /// Drops all samples but those in these rows.
+    pub(crate) fn keep(&mut self, rows: &core::ops::Range<u32>, width: usize) {
+        let end = (rows.end as usize).saturating_mul(width);
+        self.data.truncate(end.min(self.original_len));
+        self.data.drain(..rows.start as usize * width);
+        self.original_len = self.data.len();
         self.data.resize(Self::padded_len(self.original_len), 0.0);
     }
 

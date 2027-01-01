@@ -197,9 +197,8 @@ impl<'a> Image<'a> {
         let plain = size.image_y_offset() == 0
             && (size.component_sizes.iter())
                 .all(|c| (c.horizontal_resolution, c.vertical_resolution) == (1, 1));
-        let all = 0..self.height();
-        if !plain || rows.is_empty() || rows.end > all.end {
-            return all;
+        if !plain {
+            return 0..self.height();
         }
         self.header.rows = rows.clone();
         rows

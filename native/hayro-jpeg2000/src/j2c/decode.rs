@@ -70,9 +70,7 @@ pub(crate) fn decode_raw<'a>(
 
     let width = header.size_data.image_width() as usize;
     for channel in &mut ctx.channel_data {
-        channel.container.keep(
-            header.rows.start as usize * width..(header.rows.end as usize).saturating_mul(width),
-        );
+        channel.container.keep(&header.rows, width);
     }
 
     // Assumes either all tiles or none use MCT.
@@ -458,9 +456,7 @@ fn decode_sub_band_bitplanes(
         }
     }
     if !storage.coefficients_dirty {
-        storage.coefficients_dirty = blocks
-            .iter()
-            .any(|block| block.number_of_coding_passes != 0);
+        storage.coefficients_dirty = blocks.iter().any(|block| block.number_of_coding_passes != 0);
     }
 
     let decode_rows = |tile_ctx: &mut TileDecodeContext,
