@@ -561,12 +561,6 @@ export default {
         moreOptions: 'Дополнительные параметры',
         turnOffMode: 'Отключить: {mode}',
         filteredCount: '{shown} из {total}',
-        removed: plural({
-            one: 'Удалена {count} аннотация',
-            few: 'Удалены {count} аннотации',
-            many: 'Удалено {count} аннотаций',
-            other: 'Удалено аннотаций: {count}',
-        }),
         addWhiteboardPage: 'Добавить страницу',
         penTabletMode: 'Режим графического планшета',
         penTabletModeDescription:
@@ -2203,7 +2197,6 @@ export default {
         deleteNote: 'Удалить заметку',
         placeholder: 'Напишите заметку…',
         emptyHint: 'Пустая заметка не сохранится при закрытии.',
-        deleted: 'Заметка удалена',
         minimizeNote: 'Свернуть заметку',
     },
     mobile: {

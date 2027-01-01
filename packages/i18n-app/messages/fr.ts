@@ -1208,10 +1208,6 @@ export default {
         moreOptions: 'Plus d’options',
         turnOffMode: 'Désactiver {mode}',
         filteredCount: '{shown} sur {total}',
-        removed: plural({
-            one: 'Annotation supprimée',
-            other: '{count} annotations supprimées',
-        }),
         addWhiteboardPage: 'Ajouter une page',
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
@@ -2153,7 +2149,6 @@ export default {
         deleteNote: 'Supprimer la note',
         placeholder: 'Écrire une note…',
         emptyHint: 'Une note vide est supprimée à la fermeture.',
-        deleted: 'Note supprimée',
         minimizeNote: 'Réduire la note',
     },
     mobile: {

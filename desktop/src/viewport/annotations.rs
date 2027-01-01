@@ -1032,28 +1032,14 @@ impl Viewer {
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return false;
         };
-        let before = edits.live().count();
-        let single_note =
-            matches!(ids, [id] if edits.get(id).is_some_and(|e| e.kind == Kind::Note));
         let deleted = match edits
             .change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete)))
         {
             Ok(true) => {
-                let removed = before.saturating_sub(edits.live().count()).max(1);
-                let (key, count) = if single_note {
-                    ("noteWindow.deleted", None)
-                } else {
-                    ("annotations.removed", Some(removed))
-                };
-                let content = edits.content();
-                let can_undo = edits.can_undo();
                 if !self.commit_edits(edits, cx) {
                     return false;
                 }
                 self.editor.select(None);
-                if can_undo {
-                    self.record_undo_notice(content, key, false, count);
-                }
                 self.record(json!({"event":"annotation-deleted"}));
                 true
             }

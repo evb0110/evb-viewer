@@ -2606,7 +2606,7 @@ impl Viewer {
         // A step that runs decides whether this is still so.
         if let Some(notice) = self.controls.undo_notice
             && running.is_none()
-            && (!notice.page_op || !self.keeping_start_while_opening(cx))
+            && !self.keeping_start_while_opening(cx)
             && self.current_undo_notice(notice, cx)
         {
             let clear = move |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
@@ -2619,31 +2619,24 @@ impl Viewer {
                     cx.notify();
                 }
             };
-            let id = if notice.page_op {
-                "page-op"
-            } else {
-                "annotation-removed"
-            };
-            let title = match notice.count {
-                Some(count) => cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .count(notice.key, count),
-                None => text(cx, notice.key),
-            };
+            let title = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .count(notice.key, notice.pages);
             let dismiss = weak.clone();
             let expire = weak.clone();
-            let mut toast = ToastItem::new(format!("viewer-{id}-{tab_id}"), ToastTone::Info, title)
-                .revision(notice.seq)
-                .lifetime(ToastLifetime::SavedFile)
-                .on_dismiss(move |_, cx| {
-                    let _ = dismiss.update(cx, clear);
-                })
-                .on_expire(move |cx| {
-                    let _ = expire.update(cx, clear);
-                });
-            if !notice.page_op || self.page_undo_available(notice, cx) {
+            let mut toast =
+                ToastItem::new(format!("viewer-page-op-{tab_id}"), ToastTone::Info, title)
+                    .revision(notice.seq)
+                    .lifetime(ToastLifetime::SavedFile)
+                    .on_dismiss(move |_, cx| {
+                        let _ = dismiss.update(cx, clear);
+                    })
+                    .on_expire(move |cx| {
+                        let _ = expire.update(cx, clear);
+                    });
+            if self.page_undo_available(notice, cx) {
                 let undo = weak.clone();
                 toast = toast.action(
                     ToastAction::new("undo", text(cx, "menu.undo"), move |window, cx| {
@@ -2652,19 +2645,17 @@ impl Viewer {
                                 clear(viewer, cx);
                                 return;
                             }
-                            if notice.page_op {
-                                if !viewer.page_undo_available(notice, cx) {
-                                    return;
-                                }
-                                viewer.commit_inline_editors(window, cx);
-                                if !viewer.current_undo_notice(notice, cx)
-                                    || !viewer.page_undo_available(notice, cx)
-                                    || !Action::Reader(Command::Undo)
-                                        .state(viewer.focus_state(window, cx))
-                                        .enabled
-                                {
-                                    return;
-                                }
+                            if !viewer.page_undo_available(notice, cx) {
+                                return;
+                            }
+                            viewer.commit_inline_editors(window, cx);
+                            if !viewer.current_undo_notice(notice, cx)
+                                || !viewer.page_undo_available(notice, cx)
+                                || !Action::Reader(Command::Undo)
+                                    .state(viewer.focus_state(window, cx))
+                                    .enabled
+                            {
+                                return;
                             }
                             viewer.history(false, cx);
                             if !viewer.current_undo_notice(notice, cx) {

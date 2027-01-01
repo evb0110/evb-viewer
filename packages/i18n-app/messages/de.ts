@@ -1209,10 +1209,6 @@ export default {
         moreOptions: 'Weitere Optionen',
         turnOffMode: '{mode} ausschalten',
         filteredCount: '{shown} von {total}',
-        removed: plural({
-            one: 'Anmerkung entfernt',
-            other: '{count} Anmerkungen entfernt',
-        }),
         addWhiteboardPage: 'Seite hinzufügen',
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
@@ -2161,7 +2157,6 @@ export default {
         deleteNote: 'Notiz löschen',
         placeholder: 'Notiz schreiben…',
         emptyHint: 'Leere Notizen werden beim Schließen verworfen.',
-        deleted: 'Notiz gelöscht',
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {

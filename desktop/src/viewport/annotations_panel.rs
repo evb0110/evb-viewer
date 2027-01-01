@@ -3053,24 +3053,6 @@ mod tests {
             if *code != "en" {
                 assert_ne!(one, english.count("annotations.copyShown", 1), "{code}");
             }
-            let removed_one = strings.count("annotations.removed", 1);
-            let removed_many = strings.count("annotations.removed", 3);
-            assert!(
-                removed_many.contains('3'),
-                "{code} removed(3): {removed_many}"
-            );
-            if *code != "en" {
-                assert_ne!(
-                    removed_one,
-                    english.count("annotations.removed", 1),
-                    "{code}"
-                );
-                assert_ne!(
-                    removed_many,
-                    english.count("annotations.removed", 3),
-                    "{code}"
-                );
-            }
             assert!(
                 strings
                     .text("annotations.filteredCount")

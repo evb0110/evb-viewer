@@ -1202,10 +1202,6 @@ export default {
         moreOptions: 'Meer opties',
         turnOffMode: '{mode} uitschakelen',
         filteredCount: '{shown} van {total}',
-        removed: plural({
-            one: 'Annotatie verwijderd',
-            other: '{count} annotaties verwijderd',
-        }),
         addWhiteboardPage: 'Pagina toevoegen',
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
@@ -2146,7 +2142,6 @@ export default {
         deleteNote: 'Notitie verwijderen',
         placeholder: 'Schrijf een notitie…',
         emptyHint: 'Een lege notitie vervalt bij het sluiten.',
-        deleted: 'Notitie verwijderd',
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {

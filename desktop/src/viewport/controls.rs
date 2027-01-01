@@ -41,8 +41,7 @@ pub(super) struct UndoNotice {
     pub(super) seq: u64,
     pub(super) content: u64,
     pub(super) key: &'static str,
-    pub(super) page_op: bool,
-    pub(super) count: Option<usize>,
+    pub(super) pages: usize,
 }
 
 #[cfg(test)]
@@ -757,19 +756,12 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
-    pub(super) fn record_undo_notice(
-        &mut self,
-        content: u64,
-        key: &'static str,
-        page_op: bool,
-        count: Option<usize>,
-    ) {
+    pub(super) fn record_undo_notice(&mut self, content: u64, key: &'static str, pages: usize) {
         self.controls.undo_notice = Some(UndoNotice {
             seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
             content,
             key,
-            page_op,
-            count,
+            pages,
         });
     }
 
