@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, FocusHandle, FontWeight, Hsla, Role as A11y, SharedString, Window, div,
-    prelude::*, px, relative, rgba,
+    prelude::*, px, relative,
 };
 
 const COPY_BUTTON_WIDTH: f32 = 116.0;
@@ -106,10 +106,9 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let scale = active.scale();
-    let palette = crate::ui::contrast::palette(dark);
     let theme = Theme::new(dark);
     let mono = crate::ui::mono_font(cx);
-    let warning_color: Hsla = rgba(palette.warning_ink).into();
+    let warning_color: Hsla = theme.warning;
 
     let g = &assistant.guide;
     let t = |key: &'static str| text(cx, key);

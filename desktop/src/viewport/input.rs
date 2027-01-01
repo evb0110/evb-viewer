@@ -642,6 +642,7 @@ impl Viewer {
             return;
         };
         if let Some(cursor) = self.gesture_cursor() {
+            #[expect(clippy::disallowed_methods, reason = "document: cursor")]
             window.set_window_cursor_style(cursor);
         }
         let Some(doc) = &self.document else { return };
@@ -651,6 +652,7 @@ impl Viewer {
         let shown = self.page_cursor.get();
         if held || matches!(self.drag, Some(Drag::HeldPage(_))) {
             if let Some(cursor) = shown {
+                #[expect(clippy::disallowed_methods, reason = "document: cursor")]
                 window.set_cursor_style(cursor, area);
             }
             return;
@@ -666,6 +668,7 @@ impl Viewer {
             cursor = shown.unwrap_or(cursor);
         }
         if self.drag.is_none() {
+            #[expect(clippy::disallowed_methods, reason = "document: cursor")]
             window.set_cursor_style(cursor, area);
             self.page_cursor.set(Some(cursor));
         }

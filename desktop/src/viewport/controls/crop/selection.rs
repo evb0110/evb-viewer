@@ -17,7 +17,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Window,
-    canvas, div, fill, point, prelude::*, px, rgba, size,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -457,6 +457,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: cursor")]
     pub(super) fn crop_selection(
         &self,
         dialog: &Dialog,
@@ -467,9 +468,8 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let pad = |value: f32| px(value * scale);
-        let palette = crate::ui::contrast::palette(active.dark);
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
-        let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
+        let cutout_fill = theme.bg.opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");
         let area = match &crop.stage {
             Stage::Select(selection) => selection.area(),
@@ -531,8 +531,10 @@ impl Viewer {
                         |_, _, _| (),
                         move |bounds, _, window, _| {
                             for band in cutout_bands(bounds, area).into_iter().flatten() {
+                                #[expect(clippy::disallowed_methods, reason = "document: paint")]
                                 window.paint_quad(fill(band, cutout_fill));
                             }
+                            #[expect(clippy::disallowed_methods, reason = "document: paint")]
                             window.paint_quad(
                                 fill(area, gpui::transparent_black())
                                     .border_widths(border_width)

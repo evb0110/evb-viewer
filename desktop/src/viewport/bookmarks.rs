@@ -4023,6 +4023,7 @@ impl Viewer {
         } else {
             let entity = cx.entity();
             let row_height = px(row_height);
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
             let input_bg = color(tokens.bg);
             let grip_color = color(drag_grip_color(active.dark));
@@ -4141,6 +4142,7 @@ impl Viewer {
                                 let pressed = row_target.clone();
                                 let down = entity.clone();
                                 let select = entity.clone();
+                                #[expect(clippy::disallowed_methods, reason = "to move: state")]
                                 return Some(
                                     button
                                         .tab_index(0)
@@ -4421,57 +4423,55 @@ impl Viewer {
                                     is_current || multi_selected || is_renaming || ringed;
                                 if !is_renaming && pending_new.is_none() {
                                     let remove = entity.clone();
-                                    entry = entry.child(
-                                        div()
-                                            .id(("bookmark-delete", index))
-                                            .debug_selector(move || {
-                                                format!("bookmark-delete-{index}")
-                                            })
-                                            .role(Role::Button)
-                                            .aria_label(
-                                                strings.text("bookmarks.removeBookmark").to_owned(),
-                                            )
-                                            .flex_none()
-                                            .size(px(25.6 * scale))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(4. * scale))
-                                            .when(!always_visible, |d| {
-                                                d.opacity(0.).group_hover(row_group.clone(), |s| {
-                                                    s.opacity(1.)
-                                                })
-                                            })
-                                            .control_states(theme.row, false)
-                                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(move |event, _, cx| {
-                                                cx.stop_propagation();
-                                                if !crate::ui::icon_button::first_click(
-                                                    event.click_count(),
-                                                ) {
-                                                    return;
+                                    #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                                    let child = div()
+                                        .id(("bookmark-delete", index))
+                                        .debug_selector(move || format!("bookmark-delete-{index}"))
+                                        .role(Role::Button)
+                                        .aria_label(
+                                            strings.text("bookmarks.removeBookmark").to_owned(),
+                                        )
+                                        .flex_none()
+                                        .size(px(25.6 * scale))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4. * scale))
+                                        .when(!always_visible, |d| {
+                                            d.opacity(0.)
+                                                .group_hover(row_group.clone(), |s| s.opacity(1.))
+                                        })
+                                        .control_states(theme.row, false)
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |event, _, cx| {
+                                            cx.stop_propagation();
+                                            if !crate::ui::icon_button::first_click(
+                                                event.click_count(),
+                                            ) {
+                                                return;
+                                            }
+                                            remove.update(cx, |viewer, cx| {
+                                                if viewer.editable()
+                                                    && let Some(path) =
+                                                        viewer.bookmark_target_path(&row_target, cx)
+                                                {
+                                                    viewer.remove_bookmarks(&[path], cx);
                                                 }
-                                                remove.update(cx, |viewer, cx| {
-                                                    if viewer.editable()
-                                                        && let Some(path) = viewer
-                                                            .bookmark_target_path(&row_target, cx)
-                                                    {
-                                                        viewer.remove_bookmarks(&[path], cx);
-                                                    }
-                                                });
-                                            })
-                                            .child(
-                                                gpui::svg()
-                                                    .path("ph:trash")
-                                                    .size(px(16. * scale))
-                                                    .text_color(theme.muted),
-                                            ),
-                                    );
+                                            });
+                                        })
+                                        .child(
+                                            gpui::svg()
+                                                .path("ph:trash")
+                                                .size(px(16. * scale))
+                                                .text_color(theme.muted),
+                                        );
+                                    entry = entry.child(child);
                                 }
                                 let is_tab_stop = tab_stop_path.as_ref() == Some(&row.path);
+                                #[expect(clippy::disallowed_methods, reason = "to move: state")]
                                 let actions_btn = div()
                                     .id(("bookmark-actions", index))
                                     .debug_selector(move || format!("bookmark-actions-{index}"))

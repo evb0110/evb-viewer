@@ -118,6 +118,7 @@ impl Row {
     }
 
     fn decorate_preview(&self, style: &mut TextStyleRefinement, text_color: gpui::Hsla) {
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let color = self
             .color
             .map(|[r, g, b]| gpui::Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))));
@@ -1328,6 +1329,7 @@ impl Viewer {
             let delete_entity = entity.clone();
             let key_delete_entity = entity.clone();
             let bounds_entity = entity.clone();
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let delete = row.deletable.then(|| {
                 let btn = crate::ui::IconButton::new(
                     (gpui::ElementId::from("note-delete"), id.clone()),
@@ -1355,6 +1357,7 @@ impl Viewer {
                     })
                     .child(btn)
             });
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let chip = row.color.map(|[r, g, b]| {
                 div()
                     .flex_none()
@@ -1428,6 +1431,7 @@ impl Viewer {
                 let style_label = style.label(&strings);
                 heading.push_str(" · ");
                 heading.push_str(&style_label);
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let stroke_bar = div()
                     .flex_none()
                     .w(px(32.))
@@ -1437,6 +1441,7 @@ impl Viewer {
                     .bg(stroke_rgb.map_or(theme.text, |[r, g, b]| {
                         gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
                     }));
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let fill_swatch = style.fill_color.map(|[r, g, b]| {
                     div()
                         .flex_none()

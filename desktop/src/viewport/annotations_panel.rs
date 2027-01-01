@@ -26,7 +26,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
-    prelude::*, px, rgba, svg,
+    prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -204,7 +204,6 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let palette = crate::ui::contrast::palette(active.dark);
         let scale = active.scale();
         let labels = active.strings.clone();
 
@@ -213,7 +212,7 @@ impl Viewer {
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
         let list = self.notes_element(column, cx);
         let inspector =
-            self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
+            self.annotations_inspector_section(column, scale, theme, &labels, window, cx);
 
         crate::ui::focus_ring_column("annotations-panel", scale)
             .debug_selector(|| "annotations-panel".into())
@@ -507,13 +506,11 @@ impl Viewer {
             .into_any_element()
     }
 
-    #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_section(
         &mut self,
         column: ui::panel::Column,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -543,7 +540,6 @@ impl Viewer {
                 column.inner,
                 scale,
                 theme,
-                palette,
                 labels,
                 window,
                 cx,
@@ -641,7 +637,6 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -664,7 +659,7 @@ impl Viewer {
         let decimal_sep = labels.decimal_separator();
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
+        let step_bg: Hsla = theme.bg_muted;
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -699,6 +694,7 @@ impl Viewer {
                     .map_or(color, |key| labels.text(key))
                     .to_owned();
                 let id = SharedString::from(format!("panel-swatch-{color}"));
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let fill = Some(gpui::rgb(rgb).into());
                 let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
                     .when(index == 0, |el| {
@@ -736,6 +732,7 @@ impl Viewer {
             };
             let custom_el = match custom_rgb {
                 Some(rgb) => {
+                    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                     let fill = Some(gpui::rgb(rgb).into());
                     swatch::swatch("style-color-custom", fill, true, px(swatch_size), theme)
                         .debug_selector(|| "panel-swatch-custom-active".into())
@@ -1065,9 +1062,10 @@ impl Viewer {
             };
             let initial_fill = selected.unwrap_or("").to_owned();
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
-            let bg_muted: Hsla = rgba(palette.bg_muted).into();
-            let bg_accented: Hsla = rgba(palette.bg_accented).into();
+            let bg_muted: Hsla = theme.bg_muted;
+            let bg_accented: Hsla = theme.bg_accented;
             let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())

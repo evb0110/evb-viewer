@@ -589,6 +589,7 @@ impl Viewer {
             .focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let list = div()
             .id("scan-pages")
             .track_focus(&focus)
@@ -696,9 +697,17 @@ impl Viewer {
                                             window,
                                         );
                                     }
+                                    #[expect(
+                                        clippy::disallowed_methods,
+                                        reason = "to move: paint"
+                                    )]
                                     window.paint_quad(gpui::PaintQuad {
                                         bounds: item.bounds,
                                         corner_radii: gpui::Corners::all(px(2.0)),
+                                        #[expect(
+                                            clippy::disallowed_methods,
+                                            reason = "to move: colour"
+                                        )]
                                         background: rgb(0xffffff).into(),
                                         border_widths: gpui::Edges::all(px(1.0)),
                                         border_color: theme_copy.border,
@@ -720,6 +729,10 @@ impl Viewer {
                                     if let Some(outline) =
                                         scan_rail_outline_color(&theme_copy, is_leader)
                                     {
+                                        #[expect(
+                                            clippy::disallowed_methods,
+                                            reason = "to move: paint"
+                                        )]
                                         window.paint_quad(gpui::PaintQuad {
                                             bounds: card,
                                             corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),

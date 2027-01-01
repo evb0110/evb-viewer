@@ -1108,6 +1108,7 @@ impl Viewer {
     /// Renders Stable's `OcrSettingRow`: top hairline border, bold label left,
     /// `ui::Select` right, optional muted help text below, inset focus ring (zero shift).
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn ocr_setting_row(
         &self,
         ocr: &OcrDialog,
@@ -2087,47 +2088,47 @@ impl Viewer {
                                             viewer.ocr_activate(toggle_act, window, cx)
                                         });
                                     });
-                            available = available.child(
-                                div()
-                                    .id(SharedString::from(format!("ocr-avail-row-{code}")))
-                                    .debug_selector(|| format!("ocr-avail-row-{code}"))
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .gap(pad(tokens::SPACE_LG))
-                                    .min_h(pad(tokens::CONTROL_HEIGHT_MD + tokens::SPACE_3XS))
-                                    .px(pad(tokens::SPACE_3XL))
-                                    .py(pad(tokens::SPACE_SM))
-                                    .rounded(pad(tokens::RADIUS_XS))
-                                    .when(!item.disabled, |row| {
-                                        row.hover(move |s| s.bg(theme.raised.hover))
-                                    })
-                                    .when(row_selected, |row| {
-                                        row.aria_active_descendant()
-                                            .shadow(ui::state::focus_ring(theme, scale, None))
-                                    })
-                                    .child(div().flex_1().min_w_0().child(checkbox))
-                                    .when_some(state_badge, |row, (st_text, is_error)| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                                .text_color(if is_error {
-                                                    theme.error
-                                                } else {
-                                                    theme.muted
-                                                })
-                                                .child(st_text),
-                                        )
-                                    })
-                                    .child(
+                            #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                            let child = div()
+                                .id(SharedString::from(format!("ocr-avail-row-{code}")))
+                                .debug_selector(|| format!("ocr-avail-row-{code}"))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(pad(tokens::SPACE_LG))
+                                .min_h(pad(tokens::CONTROL_HEIGHT_MD + tokens::SPACE_3XS))
+                                .px(pad(tokens::SPACE_3XL))
+                                .py(pad(tokens::SPACE_SM))
+                                .rounded(pad(tokens::RADIUS_XS))
+                                .when(!item.disabled, |row| {
+                                    row.hover(move |s| s.bg(theme.raised.hover))
+                                })
+                                .when(row_selected, |row| {
+                                    row.aria_active_descendant()
+                                        .shadow(ui::state::focus_ring(theme, scale, None))
+                                })
+                                .child(div().flex_1().min_w_0().child(checkbox))
+                                .when_some(state_badge, |row, (st_text, is_error)| {
+                                    row.child(
                                         div()
                                             .flex_none()
                                             .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                            .text_color(theme.muted)
-                                            .child(code),
-                                    ),
-                            );
+                                            .text_color(if is_error {
+                                                theme.error
+                                            } else {
+                                                theme.muted
+                                            })
+                                            .child(st_text),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                                        .text_color(theme.muted)
+                                        .child(code),
+                                );
+                            available = available.child(child);
                         }
                     }
                     if !any && (states.is_some() || ocr.states.waiting_shown()) {

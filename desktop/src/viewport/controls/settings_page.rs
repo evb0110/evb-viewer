@@ -179,6 +179,7 @@ pub(super) fn start_layout_with_rail(
 }
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
+#[expect(clippy::disallowed_methods, reason = "to move: colour")]
 pub(super) fn start_bg(dark: bool) -> Hsla {
     let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
@@ -555,7 +556,6 @@ fn shortcuts_content(
     matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
     mono_font: &'static str,
     theme: Theme,
-    palette: tokens::Palette,
     scale: f32,
 ) -> AnyElement {
     let list =
@@ -603,7 +603,7 @@ fn shortcuts_content(
                                         .min_w(px(tokens::KBD_MIN_WIDTH_SM * scale))
                                         .px(px(tokens::SPACE_SM * scale))
                                         .rounded(px(tokens::RADIUS_XS))
-                                        .bg(rgba(palette.bg))
+                                        .bg(theme.bg)
                                         .border_1()
                                         .border_color(theme.strong_border)
                                         .font_family(mono_font)
@@ -1250,7 +1250,6 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1326,6 +1325,7 @@ impl Viewer {
             }
         };
 
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let link = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -1884,6 +1884,7 @@ impl Viewer {
                     }
                 };
                 let id = SharedString::from(format!("settings-color-{}", &swatch[1..]));
+                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                 let fill = Some(gpui::rgb(hex_val).into());
                 let size = px(tokens::SPACE_16XL * scale);
                 let theme = crate::shell::theme::Theme::new(settings.active.dark);
@@ -2205,7 +2206,6 @@ impl Viewer {
                 matched_shortcuts,
                 ui::mono_font(cx),
                 theme,
-                palette,
                 scale,
             ));
             // Each section is one child of the scrolled column.

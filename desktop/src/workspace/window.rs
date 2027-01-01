@@ -5884,6 +5884,7 @@ impl WorkspaceWindow {
         let quiet = self.model.panes.len() > 1 && !active_pane;
         let only = pane.tabs.len() == 1;
         let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
+        #[expect(clippy::disallowed_methods, reason = "to move: scroll")]
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
             .debug_selector(|| format!("tab-list-{}", pane.id))
@@ -5950,6 +5951,7 @@ impl WorkspaceWindow {
             // The close button's place: an unsaved tab shows a dot centered in
             // the exact same slot as the close icon so turning the dot into `×`
             // on save or hover never shifts either glyph.
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let mark = if unsaved || busy {
                 Some(
                     div()
@@ -5974,6 +5976,7 @@ impl WorkspaceWindow {
             } else {
                 None
             };
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
             let close_icon = div()
                 .absolute()
                 .inset_0()
@@ -5990,280 +5993,279 @@ impl WorkspaceWindow {
                                 .group_hover(group.clone(), |style| style.visible())
                         }),
                 );
-            list = list.child(
-                div()
-                    .id(group.clone())
-                    .group(group.clone())
-                    .debug_selector(|| format!("tab-{tab}"))
-                    .role(Role::Tab)
-                    .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
-                    .keyboard_control(theme)
-                    .aria_label(if unsaved {
-                        format!("{label}, {}", strings.text("tabs.unsavedChanges"))
-                    } else {
-                        label.clone()
-                    })
-                    .aria_selected(shown)
-                    // Its presses are its own, not the title row's.
-                    .occlude()
-                    .relative()
-                    .flex()
-                    .flex_shrink(1.)
-                    .items_center()
-                    .gap(px(tokens::SPACE_SM * scale))
-                    .min_w(px((tokens::TAB_CLOSE_SIZE
-                        + tokens::SPACE_3XL
-                        + tokens::SPACE_SM)
-                        * 2.
-                        * scale))
-                    .when(only, |tab| {
-                        tab.max_w(px(if title_row { 608. } else { 288. } * scale))
-                    })
-                    .pl(px(tokens::SPACE_9XL * scale))
-                    .pr(px((tokens::TAB_CLOSE_SIZE
-                        + tokens::SPACE_3XL
-                        + tokens::SPACE_SM)
-                        * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.dimmed)
-                    .when(shown, |tab| {
-                        tab.bg(theme.tab_shown)
-                            .text_color(theme.text)
-                            .rounded_t(px(tokens::CONTROL_RADIUS))
-                    })
-                    .when(shown && quiet, |tab| {
-                        // The padding keeps the title on its line.
-                        let gap = px(tokens::SPACE_SM * scale);
-                        tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
-                    })
-                    .when(!shown, |button| {
-                        button.control_states(
-                            theme.strip.lifting(theme.text),
-                            self.switching() == Some(tab),
-                        )
-                    })
-                    .when(moving, |tab| tab.opacity(0.6))
-                    .when(divider, |tab| {
-                        tab.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(relative(0.28))
-                                .bottom(relative(0.28))
-                                .w(px(1.))
-                                .bg(theme.tab_divider),
-                        )
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            workspace.middle_press = Some((middle_down_id.clone(), event.position));
-                        }),
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
+            let child = div()
+                .id(group.clone())
+                .group(group.clone())
+                .debug_selector(|| format!("tab-{tab}"))
+                .role(Role::Tab)
+                .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
+                .keyboard_control(theme)
+                .aria_label(if unsaved {
+                    format!("{label}, {}", strings.text("tabs.unsavedChanges"))
+                } else {
+                    label.clone()
+                })
+                .aria_selected(shown)
+                // Its presses are its own, not the title row's.
+                .occlude()
+                .relative()
+                .flex()
+                .flex_shrink(1.)
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .min_w(px((tokens::TAB_CLOSE_SIZE
+                    + tokens::SPACE_3XL
+                    + tokens::SPACE_SM)
+                    * 2.
+                    * scale))
+                .when(only, |tab| {
+                    tab.max_w(px(if title_row { 608. } else { 288. } * scale))
+                })
+                .pl(px(tokens::SPACE_9XL * scale))
+                .pr(px((tokens::TAB_CLOSE_SIZE
+                    + tokens::SPACE_3XL
+                    + tokens::SPACE_SM)
+                    * scale))
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(theme.dimmed)
+                .when(shown, |tab| {
+                    tab.bg(theme.tab_shown)
+                        .text_color(theme.text)
+                        .rounded_t(px(tokens::CONTROL_RADIUS))
+                })
+                .when(shown && quiet, |tab| {
+                    // The padding keeps the title on its line.
+                    let gap = px(tokens::SPACE_SM * scale);
+                    tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
+                })
+                .when(!shown, |button| {
+                    button.control_states(
+                        theme.strip.lifting(theme.text),
+                        self.switching() == Some(tab),
                     )
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            if workspace.take_middle_click(&middle_up_id, event.position) {
-                                workspace.close_tab(&middle_up_id, window, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            workspace.tab_menu(&menu_id, Some(event.position), window, cx);
-                        }),
-                    )
-                    .when_some(tab_scroll, |el, scroll| {
-                        el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
-                            if scroll_tab_strip(&scroll, event, window.line_height()) {
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }))
-                    })
-                    .on_key_down(
-                        cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
-                            let key = &event.keystroke;
-                            let trigger = !event.is_held
-                                && ((key.key == "f10"
-                                    && key.modifiers.shift
-                                    && !key.modifiers.control
-                                    && !key.modifiers.alt
-                                    && !key.modifiers.platform
-                                    && !key.modifiers.function)
-                                    || ((key.key == "menu" || key.key == "contextmenu")
-                                        && !key.modifiers.modified()));
-                            if trigger {
-                                cx.stop_propagation();
-                                workspace.tab_menu(&keyboard_id, None, window, cx);
-                                return;
-                            }
-                            if key.modifiers.modified() {
-                                return;
-                            }
-                            match key.key.as_str() {
-                                "left" | "right" | "up" | "down" | "home" | "end" => {
-                                    if workspace.move_tab_focus(
-                                        &keyboard_id,
-                                        key.key.as_str(),
-                                        window,
-                                        cx,
-                                    ) {
-                                        cx.stop_propagation();
-                                    }
-                                }
-                                "enter" | "space" if !event.is_held => {
-                                    cx.stop_propagation();
-                                    workspace.activate(&keyboard_id, window, cx);
-                                }
-                                _ => {}
-                            }
-                        }),
-                    )
-                    .on_click(
-                        cx.listener(move |workspace, event: &ClickEvent, window, cx| {
-                            workspace.activate(&id, window, cx);
-                            if event.click_count() == 2
-                                && event.standard_click()
-                                && !cx.has_active_drag()
-                                && workspace.model.panes.len() > 1
-                            {
-                                workspace.run(Action::MaximizePane, window, cx);
-                            }
-                        }),
-                    )
-                    // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
-                    .on_drag(dragged, move |dragged, _, window, cx| {
-                        let _ = workspace
-                            .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
-                        cx.new(|cx| {
-                            // Only the lifted tab's view owns this subscription.
-                            // An external file drag has no such view.
-                            let activation =
-                                cx.observe_window_activation(window, |_, window, cx| {
-                                    if !window.is_window_active() {
-                                        cx.stop_active_drag(window);
-                                    }
-                                });
-                            cx.on_release(move |_, _| drop(activation)).detach();
-                            dragged.clone()
-                        })
-                    })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
-                    .on_drop(cx.listener({
-                        let pane = pane.id.clone();
-                        move |workspace, paths: &gpui::ExternalPaths, window, cx| {
-                            workspace.open_dropped(paths.paths().to_vec(), &pane, window, cx)
-                        }
-                    }))
-                    .on_drop(
-                        cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
-                            workspace.drop_on_tab(
-                                &dragged.tab,
-                                &drop_target,
-                                window.mouse_position(),
-                                window,
-                                cx,
-                            )
-                        }),
-                    )
-                    .child({
-                        let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
-                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
-                        let measured = text.clone();
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(text)
-                            .child(
-                                canvas(
-                                    move |bounds, window, _| {
-                                        let style = window.text_style();
-                                        let size = style.font_size.to_pixels(window.rem_size());
-                                        let run = style.to_run(measured.len());
-                                        let width = window
-                                            .text_system()
-                                            .shape_line(measured, size, &[run], None)
-                                            .width;
-                                        let shortened = width > bounds.size.width + px(0.5);
-                                        if shortened {
-                                            names.borrow_mut().insert(tab);
-                                        } else {
-                                            names.borrow_mut().remove(&tab);
-                                        }
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                    })
-                    .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
-                        // Read after the title above is measured.
-                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
-                        move || names.borrow().contains(&tab)
-                    })
-                    .when(working, |tab| {
-                        tab.child(div().text_color(theme.primary).child("…"))
-                    })
-                    .child(
+                })
+                .when(moving, |tab| tab.opacity(0.6))
+                .when(divider, |tab| {
+                    tab.child(
                         div()
                             .absolute()
-                            .right(px(tokens::SPACE_3XL * scale))
-                            .top(px((row
-                                - tokens::SPACE_3XS * scale
-                                - tokens::TAB_CLOSE_SIZE * scale)
-                                / 2.))
-                            .when(!shown && !unsaved && !busy, |close| {
-                                close
-                                    .invisible()
-                                    .group_hover(group.clone(), |s| s.visible())
-                            })
-                            .child(
-                                ui::IconButton::custom(
-                                    gpui::SharedString::from(format!("close-{close_id}")),
-                                    strings.text("tabs.closeTab").to_owned(),
-                                    div()
-                                        .relative()
-                                        .size_full()
-                                        .children(mark)
-                                        .child(close_icon),
-                                )
-                                .size(close_size)
-                                .radius(px(tokens::RADIUS_XS))
-                                .states(theme.row)
-                                .on_click(cx.listener(
-                                    move |workspace, _: &ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        workspace.close_tab(&close_id, window, cx)
-                                    },
-                                )),
-                            ),
+                            .left_0()
+                            .top(relative(0.28))
+                            .bottom(relative(0.28))
+                            .w(px(1.))
+                            .bg(theme.tab_divider),
                     )
-                    .relative()
-                    .child({
-                        let (workspace, tab) = (cx.entity(), tab.clone());
-                        canvas(
-                            move |bounds, _, cx| {
-                                workspace.update(cx, |workspace, _| {
-                                    workspace.tab_bounds.insert(tab.clone(), bounds);
-                                });
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        workspace.middle_press = Some((middle_down_id.clone(), event.position));
                     }),
-            );
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if workspace.take_middle_click(&middle_up_id, event.position) {
+                            workspace.close_tab(&middle_up_id, window, cx);
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        workspace.tab_menu(&menu_id, Some(event.position), window, cx);
+                    }),
+                )
+                .when_some(tab_scroll, |el, scroll| {
+                    el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                        if scroll_tab_strip(&scroll, event, window.line_height()) {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                })
+                .on_key_down(
+                    cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        let trigger = !event.is_held
+                            && ((key.key == "f10"
+                                && key.modifiers.shift
+                                && !key.modifiers.control
+                                && !key.modifiers.alt
+                                && !key.modifiers.platform
+                                && !key.modifiers.function)
+                                || ((key.key == "menu" || key.key == "contextmenu")
+                                    && !key.modifiers.modified()));
+                        if trigger {
+                            cx.stop_propagation();
+                            workspace.tab_menu(&keyboard_id, None, window, cx);
+                            return;
+                        }
+                        if key.modifiers.modified() {
+                            return;
+                        }
+                        match key.key.as_str() {
+                            "left" | "right" | "up" | "down" | "home" | "end" => {
+                                if workspace.move_tab_focus(
+                                    &keyboard_id,
+                                    key.key.as_str(),
+                                    window,
+                                    cx,
+                                ) {
+                                    cx.stop_propagation();
+                                }
+                            }
+                            "enter" | "space" if !event.is_held => {
+                                cx.stop_propagation();
+                                workspace.activate(&keyboard_id, window, cx);
+                            }
+                            _ => {}
+                        }
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                        workspace.activate(&id, window, cx);
+                        if event.click_count() == 2
+                            && event.standard_click()
+                            && !cx.has_active_drag()
+                            && workspace.model.panes.len() > 1
+                        {
+                            workspace.run(Action::MaximizePane, window, cx);
+                        }
+                    }),
+                )
+                // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
+                .on_drag(dragged, move |dragged, _, window, cx| {
+                    let _ = workspace
+                        .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
+                    cx.new(|cx| {
+                        // Only the lifted tab's view owns this subscription.
+                        // An external file drag has no such view.
+                        let activation = cx.observe_window_activation(window, |_, window, cx| {
+                            if !window.is_window_active() {
+                                cx.stop_active_drag(window);
+                            }
+                        });
+                        cx.on_release(move |_, _| drop(activation)).detach();
+                        dragged.clone()
+                    })
+                })
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
+                .on_drop(cx.listener({
+                    let pane = pane.id.clone();
+                    move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                        workspace.open_dropped(paths.paths().to_vec(), &pane, window, cx)
+                    }
+                }))
+                .on_drop(
+                    cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
+                        workspace.drop_on_tab(
+                            &dragged.tab,
+                            &drop_target,
+                            window.mouse_position(),
+                            window,
+                            cx,
+                        )
+                    }),
+                )
+                .child({
+                    let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
+                    let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                    let measured = text.clone();
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(text)
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let style = window.text_style();
+                                    let size = style.font_size.to_pixels(window.rem_size());
+                                    let run = style.to_run(measured.len());
+                                    let width = window
+                                        .text_system()
+                                        .shape_line(measured, size, &[run], None)
+                                        .width;
+                                    let shortened = width > bounds.size.width + px(0.5);
+                                    if shortened {
+                                        names.borrow_mut().insert(tab);
+                                    } else {
+                                        names.borrow_mut().remove(&tab);
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                })
+                .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
+                    // Read after the title above is measured.
+                    let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                    move || names.borrow().contains(&tab)
+                })
+                .when(working, |tab| {
+                    tab.child(div().text_color(theme.primary).child("…"))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(tokens::SPACE_3XL * scale))
+                        .top(px((row
+                            - tokens::SPACE_3XS * scale
+                            - tokens::TAB_CLOSE_SIZE * scale)
+                            / 2.))
+                        .when(!shown && !unsaved && !busy, |close| {
+                            close
+                                .invisible()
+                                .group_hover(group.clone(), |s| s.visible())
+                        })
+                        .child(
+                            ui::IconButton::custom(
+                                gpui::SharedString::from(format!("close-{close_id}")),
+                                strings.text("tabs.closeTab").to_owned(),
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .children(mark)
+                                    .child(close_icon),
+                            )
+                            .size(close_size)
+                            .radius(px(tokens::RADIUS_XS))
+                            .states(theme.row)
+                            .on_click(cx.listener(
+                                move |workspace, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    workspace.close_tab(&close_id, window, cx)
+                                },
+                            )),
+                        ),
+                )
+                .relative()
+                .child({
+                    let (workspace, tab) = (cx.entity(), tab.clone());
+                    canvas(
+                        move |bounds, _, cx| {
+                            workspace.update(cx, |workspace, _| {
+                                workspace.tab_bounds.insert(tab.clone(), bounds);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                });
+            list = list.child(child);
         }
         if let Some(shown) = pane.active.clone() {
             let room = [width, reserve_start, reserve_end, px(scale)];
