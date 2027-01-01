@@ -3512,11 +3512,40 @@ pub(super) mod tests {
         use crate::workspace::close::{Confirmations, Decision, Scope};
         let (root, view, cx) = tab::tests::editable_tab("review-close", cx);
         let page = seeded_paragraphs_page(&["A word"]);
-        view.update_in(cx, |viewer, window, cx| {
-            open_seeded_review(viewer, page.clone(), cx);
-            viewer.review_edit(&page, cx, |draft| {
-                draft.edit(0, "A correction".into(), Choice::Rtl)
+        cx.simulate_accessibility_activation();
+        let field = view.update(cx, |viewer, cx| {
+            viewer.first_review_field_for_test(page.clone(), cx)
+        });
+        cx.update(|window, cx| {
+            use gpui::EntityInputHandler;
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(2..6), "correction", window, cx);
             });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let nodes = crate::ui::a11y_nodes(window);
+            let button = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "Button"
+                        && [
+                            "status.saveChanges",
+                            "tabs.unsavedChanges",
+                            "status.allSaved",
+                        ]
+                        .iter()
+                        .any(|key| node["aria"]["label"] == strings.text(key))
+                })
+                .expect("save status");
+            use crate::shell::{catalog::Command, commands::Action};
+            let focus = view.read(cx).focus_state(window, cx);
+            assert!(!Action::Reader(Command::Save).state(focus).enabled);
+            assert_eq!(button["aria"]["label"], strings.text("tabs.unsavedChanges"));
+        });
+        view.update_in(cx, |viewer, window, cx| {
             let answers = Confirmations::default();
             assert_eq!(
                 viewer.may_close(Scope::Tab, true, &answers, window, cx),

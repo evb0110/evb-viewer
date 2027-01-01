@@ -7,15 +7,13 @@
 //! `Context<Viewer>`, with no proxy or second command router.
 use super::{
     PilotEdit, Source, Status, Viewer, Zoom,
-    controls::status_bar::{
-        SaveDotState, resolve_save_dot_state, revision_file_bytes, status_save_action,
-    },
+    controls::status_bar::{SaveStatus, revision_file_bytes},
 };
 use crate::{
     field,
     shell::{commands::Focus, settings::Settings, theme::Theme},
     ui::tokens,
-    workspace::{document::SaveFailure, navigation::Step},
+    workspace::navigation::Step,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render,
@@ -149,10 +147,7 @@ struct StatusBarKey {
     title: Option<String>,
     revision_bytes: Option<u64>,
     zoom_percent: i64,
-    save_state: SaveDotState,
-    save_actionable: (bool, bool),
-    failed_save: Option<SaveFailure>,
-    document_id: Option<u64>,
+    save: SaveStatus,
 }
 
 impl Viewer {
@@ -243,6 +238,8 @@ impl Viewer {
             save_failed: self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
+            recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
+            save_needs_name: !kept && self.save_picks_a_file(cx),
             review: self.review_open(),
             scan: self.scan_open(),
             exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
@@ -360,24 +357,6 @@ impl Viewer {
         let docked_widths = self.docked_widths_bits(cx);
         let zoom_percent = self.pending_zoom_percent(page);
         let focus = self.visual_chrome_focus(page, cx);
-        let save_state = resolve_save_dot_state(
-            focus.pdf,
-            visual_pending,
-            focus.saving,
-            focus.save_failed,
-            self.shows_unsaved(cx),
-        );
-        let document_id = self.document.as_ref().map(|doc| doc.id);
-        let failed_save = self.shared().and_then(|shared| shared.read(cx).failed_save);
-        let failure = failed_save
-            .filter(|failed| {
-                failed
-                    .owner
-                    .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
-            })
-            .map(|failed| failed.kind);
-        let save = status_save_action(failure).state(focus);
-        let save_actionable = (save.enabled, save.working);
         if key.pane != self.pane
             || key.viewport != viewport
             || key.docked_widths != docked_widths
@@ -386,10 +365,7 @@ impl Viewer {
             || key.visual_pending != visual_pending
             || key.revision_bytes != revision_bytes
             || key.zoom_percent != zoom_percent
-            || key.save_state != save_state
-            || key.save_actionable != save_actionable
-            || key.failed_save != failed_save
-            || key.document_id != document_id
+            || key.save != self.status_save(viewer_id, focus, visual_pending, cx)
         {
             return false;
         }
@@ -420,24 +396,6 @@ impl Viewer {
         }
         let page = self.page;
         let focus = self.visual_chrome_focus(page, cx);
-        let save_state = resolve_save_dot_state(
-            focus.pdf,
-            visual_pending,
-            focus.saving,
-            focus.save_failed,
-            self.shows_unsaved(cx),
-        );
-        let document_id = self.document.as_ref().map(|doc| doc.id);
-        let failed_save = self.shared().and_then(|shared| shared.read(cx).failed_save);
-        let failure = failed_save
-            .filter(|failed| {
-                failed
-                    .owner
-                    .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
-            })
-            .map(|failed| failed.kind);
-        let save = status_save_action(failure).state(focus);
-        let save_actionable = (save.enabled, save.working);
         let file_path = (!is_start_tool)
             .then(|| self.saved_path(cx))
             .flatten()
@@ -454,10 +412,7 @@ impl Viewer {
             title,
             revision_bytes,
             zoom_percent: self.pending_zoom_percent(page),
-            save_state,
-            save_actionable,
-            failed_save,
-            document_id,
+            save: self.status_save(viewer_id, focus, visual_pending, cx),
         })
     }
 }
