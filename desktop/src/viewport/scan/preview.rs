@@ -774,14 +774,20 @@ impl Viewer {
         let sidebar = f32::from(self.pane.width - area.size.width).max(0.);
         let (entity, backdrop) = (cx.entity(), theme.canvas);
         let picture = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
+            move |bounds, window, cx| {
+                let mut back = div().size_full().bg(backdrop).into_any_element();
+                back.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                back
+            },
+            move |_, mut back, window, cx| {
+                if entity.read(cx).scan.entering.is_some() {
+                    back.paint(window, cx);
+                }
                 let viewer = entity.read(cx);
                 let (Some(_), Some(frame)) = (&viewer.scan.entering, &viewer.last_complete_frame)
                 else {
                     return;
                 };
-                window.paint_quad(gpui::fill(bounds, backdrop));
                 window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
                     for page in &frame.pages {
                         paint_paper(window, *page, frame.zoom);
