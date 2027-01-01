@@ -3632,19 +3632,15 @@ mod tests {
         // 1. Pending probe keeps Scale grey in place; CUPS queues activate it; portal keeps it grey.
         let (tx, _) = open_with_probe(&view, cx);
         assert_eq!(scale_state(&view, cx), (false, false));
-        cx.simulate_click(
-            cx.debug_bounds("print-scale-option-1").unwrap().center(),
-            Modifiers::none(),
-        );
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (false, false));
         tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_click(
-            cx.debug_bounds("print-scale-option-1").unwrap().center(),
-            Modifiers::none(),
-        );
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (true, true));
         cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
@@ -3654,10 +3650,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("print-scale-option-0").is_some());
-        cx.simulate_click(
-            cx.debug_bounds("print-scale-option-1").unwrap().center(),
-            Modifiers::none(),
-        );
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (false, false));
         cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
