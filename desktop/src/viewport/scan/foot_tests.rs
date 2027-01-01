@@ -181,8 +181,8 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-scope", PAGES, cx);
     let scope = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_scope(cx));
     let select = |cx: &mut VisualTestContext, pages: &[u32]| {
-        let pages = pages.iter().copied().collect();
-        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.replace(pages)));
+        let pages = pages.to_vec();
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.set(pages)));
         draw(cx);
     };
     let whole = foot::Scope {
@@ -266,10 +266,7 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
     view.update(cx, |viewer, cx| {
-        let toggle = Modifiers {
-            control: true,
-            ..Modifiers::default()
-        };
+        let toggle = Modifiers::secondary_key(cx);
         viewer.scan_select_page(2, toggle, cx);
         viewer.scan_select_page(2, toggle, cx);
         assert_eq!(viewer.scan.page, 1);
@@ -1935,7 +1932,7 @@ fn scan_one_row_screenshots() {
         // 12. selected-scope: 2 spreads selected -> primary says "Clean up 2 selected pages",
         //     middle says "2 scans become 4 pages" (never the whole book's count).
         viewer.update(&mut cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([2, 4]));
+            v.scan.selected.set([2, 4]);
             v.scan.page = 2;
             v.scan.settings_tab = SettingsTab::Document;
             cx.notify();
@@ -2039,7 +2036,7 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
 
     // Changing to a multi-page selection shapes ONLY the new primary button label (+1).
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        v.scan.selected.set([2, 3, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2205,7 +2202,7 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
 
     // Multi-selecting a subset walks ONLY the selected pages once and leaves doc_summary intact.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
+        v.scan.selected.set([3, 4, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2413,7 +2410,7 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
 
     // Selecting 2 spreads must show "Scans: 2 → pages: 4", never the whole book's count.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 4]));
+        v.scan.selected.set([2, 4]);
         cx.notify();
     });
     draw(cx);
@@ -2614,7 +2611,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     let old_whole =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     view.update(cx, |v, _| {
-        v.scan.selected.replace(BTreeSet::from([2, 4]));
+        v.scan.selected.set([2, 4]);
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_whole, cx)));
@@ -2638,7 +2635,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     let old_selected =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     view.update(cx, |v, _| {
-        v.scan.selected.replace(BTreeSet::from([2]));
+        v.scan.selected.set([2]);
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_selected, cx)));
@@ -2652,7 +2649,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     //    refreshes instead of admitting a stale count, and the next click freezes only the
     //    included pages.
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        v.scan.selected.set([2, 3, 5]);
         cx.notify();
     });
     draw(cx);
@@ -2684,7 +2681,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     click(cx, "scan-stoprun");
     click(cx, "scan-advanced");
     view.update(cx, |v, cx| {
-        v.scan.selected.replace(BTreeSet::from([1]));
+        v.scan.selected.set([1]);
         cx.notify();
     });
     draw(cx);
@@ -2767,13 +2764,13 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
     cx.simulate_accessibility_activation();
 
     // Select 1,250 pages and raise an active failure at the minimum window width and Large UI scale.
-    let selected: BTreeSet<u32> = (1..=1250u32).collect();
+    let selected = 1..=1250;
     cx.update(|window, cx| {
         cx.global_mut::<Settings>()
             .active
             .set_scale_override_for_test(Some(1.25));
         view.update(cx, |v, cx| {
-            v.scan.selected.replace(selected);
+            v.scan.selected.set(selected);
             v.scan_set_refused(Some("scanCleanup.errors.io"));
             cx.notify();
         });

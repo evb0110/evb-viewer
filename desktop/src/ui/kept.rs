@@ -307,7 +307,7 @@ impl<K, T> Kept<K, T> {
 
     /// Debounced / cancellable / staged background read.
     ///
-    /// After optional `delay`, runs `prepare` on the UI thread:
+    /// After optional `delay`, which is no loading yet, runs `prepare` on the UI thread:
     /// - [`Stage::Read`] spawns `read(input)` on the background executor and maps
     ///   its output via `map` (`Some(value)` lands into `shown`; `None` clears
     ///   `wanted` while keeping `shown` untouched, e.g. on cooperative cancel).
@@ -343,15 +343,17 @@ impl<K, T> Kept<K, T> {
         if !self.start_request(key.clone(), cancel, cx) {
             return false;
         }
+        if delay.is_some() {
+            self.loading.clear();
+        }
         let expected = key;
         self.task = Some(cx.spawn(async move |owner, cx| {
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
             }
             let prepared = owner.update(cx, |owner, cx| {
-                if slot(owner).is_none_or(|kept| kept.wanted.as_ref() != Some(&expected)) {
-                    return None;
-                }
+                let kept = slot(owner).filter(|kept| kept.wanted.as_ref() == Some(&expected))?;
+                kept.loading.active(true, cx);
                 match prepare(owner, &expected, cx) {
                     Stage::Read(input) => Some((None, input)),
                     Stage::File(path, input) => Some((Some(path), input)),
