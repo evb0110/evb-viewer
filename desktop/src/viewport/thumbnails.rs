@@ -30,6 +30,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn rail_inset(window: &Window) -> Pixels {
+    window.rem_size() * 0.5
+}
+
 /// Rail content padding at top and bottom of the page list.
 const RAIL_PADDING: f32 = 8.0;
 /// Left inset inside the rail bounds before each page card.
@@ -973,7 +977,7 @@ impl Viewer {
             return;
         }
         let width = f64::from(f32::from(
-            self.sidebar_place(self.pane, 1, window, cx).width,
+            self.sidebar_place(self.pane, 1, window, cx).width - rail_inset(window) * 2.,
         ));
         let height = f64::from(f32::from(self.pane.height));
         let scale = cx.global::<Settings>().active.scale();
@@ -2483,7 +2487,14 @@ impl Viewer {
                 .min_h_0()
                 .w_full()
                 .child(measure_slot)
-                .child(div().flex().flex_col().flex_1().px_2().child(rail))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .px(rail_inset(window))
+                        .child(rail),
+                )
                 .children(selection_bar)
                 .into_any_element(),
         )
@@ -3760,7 +3771,7 @@ mod tests {
             viewer.backdate_last_input_for_test(Duration::from_millis(600));
             viewer.plan_first_screen(window, cx);
             let sent = deliver_rail(viewer, 12);
-            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            let rail_bounds = Bounds::new(point(px(8.), px(100.)), size(px(256.), px(900.)));
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(sent, viewer.rail.wanted_visible);
             assert!(
