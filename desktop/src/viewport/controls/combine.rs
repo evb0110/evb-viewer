@@ -1001,20 +1001,45 @@ impl Viewer {
         );
         let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
         let run = stop.clone();
+        let profile = session::profile(cx);
         worker::run("evb-combine", move |refused| {
+            let id = format!("finished-{}", crate::store::fsio::random_uuid());
+            let name = combine::combined_name(&files);
+            let storage = profile.map_or(jobs::Storage::Scratch, |root| {
+                jobs::Storage::Result(root, json!({"id":id,"kind":"combine","name":name}))
+            });
             let result = refused
                 .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
-                    combine::combine(&supervisor, owner, &files, match_widths, &stop, &mut |at| {
-                        reporter.progress(at)
-                    })
+                    combine::combine(
+                        &supervisor,
+                        owner,
+                        &files,
+                        match_widths,
+                        storage,
+                        &stop,
+                        &mut |at| reporter.progress(at),
+                    )
                 })
-                .and_then(|combined| {
-                    let output = &combined.output;
-                    let name = combine::combined_name(&files);
-                    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path)
-                        .map_err(Some)?;
+                .and_then(|mut combined| {
+                    let output = &mut combined.output;
+                    let edits = PilotEdit::adopt_result(&store, name.clone(), output, id).map_err(
+                        |error| {
+                            if stop.stopped()
+                                && let Some(dir) = output.result_dir()
+                            {
+                                let _ = jobs::checkpoint::waiting::retire(dir);
+                                return None;
+                            }
+                            if let Err(e) = output.validated(json!({"outputPages":combined.pages}))
+                            {
+                                crate::app_log::error(&format!("combine result receipt: {e}"));
+                            }
+                            output.release_waiting();
+                            Some(error)
+                        },
+                    )?;
                     // A Cancel that came while the result was being kept still wins: nothing opens.
                     if stop.stopped() {
                         let _ = edits.retire(true);
@@ -1131,6 +1156,7 @@ impl Viewer {
                     Ok(pending) => self.open_combined_result(pending, cx),
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
+                        session::finished::refresh(cx);
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine failed: {detail}"));
                         let strings = &cx.global::<Settings>().active.strings;
