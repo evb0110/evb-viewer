@@ -591,17 +591,13 @@ impl Viewer {
         self.ledger.set_hidden(true);
         let released = before - self.ledger.cpu();
         drop(images);
-        let trim_ms = if released > 0 {
-            let start = Instant::now();
-            crate::tiles::trim_allocator();
-            Some((start.elapsed().as_secs_f64() * 1e5).round() / 100.0)
-        } else {
-            None
-        };
+        if released > 0 {
+            crate::tiles::trim_allocator(cx);
+        }
         self.planned.clear();
         self.rested = false;
-        let line = json!({"event": "hidden-released", "bytes": released,
-            "trimMs": trim_ms, "ledger": self.ledger_json()});
+        let line =
+            json!({"event": "hidden-released", "bytes": released, "ledger": self.ledger_json()});
         self.record(line);
         cx.refresh_windows();
     }

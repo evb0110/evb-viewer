@@ -11,7 +11,10 @@
 //! Its cursor row is the focused list's active descendant, a match with its
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
-use super::{Source, Viewer, results::Row};
+use super::{
+    Source, Viewer,
+    results::{Drawn, Row},
+};
 use crate::ui::ControlStates as _;
 use crate::ui::{Button, Press};
 use crate::{
@@ -24,6 +27,7 @@ use crate::{
     },
     ui::TooltipExt as _,
 };
+use evb_ui::Look;
 use futures::StreamExt;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -2238,14 +2242,9 @@ pub(super) struct Found {
     pub(super) truncated: bool,
     /// What the index could not take, known once the index answers.
     pub(super) coverage: Option<search::Coverage>,
-    /// Measured line counts in the current result window. Zero means not yet drawn.
-    pub(super) excerpt_lines: Vec<u8>,
-    /// First visible row, its content position and the scroll offset at layout.
-    pub(super) top_row: Cell<Option<(Row, f32, f32)>>,
-    /// Offset requested by a match jump, until the destination has been measured.
-    pub(super) match_offset: Cell<Option<f32>>,
-    /// The texts that are painted cut short: hovering one shows it whole.
-    pub(super) cut: std::collections::HashSet<String>,
+    /// Lines of the text of each match. Zero means not yet drawn.
+    pub(super) lines: Vec<u8>,
+    pub(super) drawn: Drawn<Row>,
     /// Known once a non-provisional window reaches the end. Keep the count
     /// when navigating back to earlier windows of the same query.
     pub(super) total: Option<usize>,
@@ -2763,10 +2762,8 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
-            excerpt_lines: Vec::new(),
-            top_row: Cell::default(),
-            match_offset: Cell::default(),
-            cut: Default::default(),
+            lines: Vec::new(),
+            drawn: Drawn::default(),
             total: None,
             current: None,
             want: ordinal.map_or(Want::First, Want::Ordinal),
@@ -2864,9 +2861,8 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
-                found.excerpt_lines.clear();
-                found.top_row.set(None);
-                found.match_offset.set(None);
+                found.lines.clear();
+                found.drawn = Drawn::default();
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -2981,7 +2977,7 @@ impl Viewer {
         found.folded.set(hit_page, false);
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(|row, _| row == Row::Hit(index));
+        self.reveal_rows(true, |row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -3096,10 +3092,8 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
-            excerpt_lines: Vec::new(),
-            top_row: Cell::default(),
-            match_offset: Cell::default(),
-            cut: Default::default(),
+            lines: Vec::new(),
+            drawn: Drawn::default(),
             total: None,
             current: None,
             want: Want::First,
@@ -3229,7 +3223,7 @@ impl Viewer {
         // The list has document-wide ends. Unlike Next/Previous, arrows
         // stop there, but the engine's window boundary is not an end.
         let earlier = !found.cancelled && found.results[0].match_index > 0;
-        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.excerpt_lines);
+        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.lines);
         let at = rows.iter().position(|&(row, _)| match (found.header, row) {
             (Some(page), Row::Page { page: p, .. }) => p == page,
             (None, Row::Hit(i)) => i == index,
@@ -3295,7 +3289,10 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
+                self.reveal_rows(
+                    false,
+                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
+                );
                 cx.notify();
             }
         }
@@ -3402,7 +3399,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let focuses = &sidebar.focuses;
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
@@ -3542,7 +3539,7 @@ impl Viewer {
             });
         let scope = self.search_scope_control(cx);
         let body = if in_all {
-            self.all_search_results(ring, column, cx)
+            self.all_search_results(ring, column, window, cx)
         } else {
             self.search_results(ring, column, window, cx)
         };

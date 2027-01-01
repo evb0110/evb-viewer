@@ -464,14 +464,25 @@ const matches = computed(() => {
             t('settings.performanceMode'),
             t('settings.performanceDescription'),
             t('settings.performanceModeDescription'),
+            t('settings.performanceModeAuto'),
+            t('settings.performanceModeLow'),
+            t('settings.performanceModeMedium'),
+            t('settings.performanceModeHigh'),
         ),
-        privacy: includes(t('settings.privacy'), t('settings.clientDiagnostics'), t('settings.clientDiagnosticsDescription')),
+        privacy: includes(
+            t('settings.privacy'),
+            t('settings.clientDiagnostics'),
+            t('settings.clientDiagnosticsDescription'),
+            t('settings.clientDiagnosticsPrivacyNotice'),
+        ),
         shortcuts: includes(
             t('settings.shortcuts'),
             shortcutsDescription.value,
             ...shortcutItems.value.flatMap(({ label, keys }) => [label, ...keys]),
         ),
-        updates: isUpdateSupported.value && includes(t('settings.updates'), t('settings.checkForUpdates'), t('updates.channel')),
+        updates:
+            isUpdateSupported.value &&
+            includes(t('settings.updates'), t('settings.checkForUpdates'), t('updates.channel'), t('updates.stable'), t('updates.nightly')),
         about: includes(t('settings.aboutTitle'), t('settings.aboutDescription'), t('settings.openAbout'), appVersion),
     };
 });

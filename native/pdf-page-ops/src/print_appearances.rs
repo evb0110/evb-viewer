@@ -23,22 +23,34 @@ const FIELD_FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FIELD_FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 const MAX_FIELD_PARENT_DEPTH: usize = 64;
 
+/// The box and matrix an appearance stream is drawn with, if they are usable.
+pub(super) fn appearance_geometry(
+    document: &impl PdfObjectSource,
+    stream: &Stream,
+) -> Option<(PdfRect, Vec<f64>)> {
+    let bbox = read_appearance_bbox(document, stream)?;
+    let matrix = match stream.dict.get(b"Matrix") {
+        Ok(matrix) => numbers(document, matrix, 6)?,
+        Err(_) => vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    };
+    (matrix.iter().all(|v| v.is_finite()) && matrix[0] * matrix[3] - matrix[1] * matrix[2] != 0.0)
+        .then_some((bbox, matrix))
+}
+
+/// Whether the annotation stores a normal appearance with a usable box and
+/// matrix, which an edit keeps and a merged form can rely on.
+pub(crate) fn has_valid_normal_appearance(
+    document: &impl PdfObjectSource,
+    annotation: &Dictionary,
+) -> bool {
+    normal_appearance_object(document, annotation)
+        .and_then(|object| document.resolved(object).ok()?.as_stream().ok())
+        .is_some_and(|stream| appearance_geometry(document, stream).is_some())
+}
+
+/// An empty stream needs no geometry: it draws nothing.
 fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
-    if stream.content.is_empty() {
-        return true;
-    }
-    if read_appearance_bbox(document, stream).is_none() {
-        return false;
-    }
-    if let Ok(matrix) = stream.dict.get(b"Matrix") {
-        let Some(m) = numbers(document, matrix, 6) else {
-            return false;
-        };
-        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
-            return false;
-        }
-    }
-    true
+    stream.content.is_empty() || appearance_geometry(document, stream).is_some()
 }
 
 /// The stored normal appearance print draws. Structural sources keep stream

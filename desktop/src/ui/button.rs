@@ -2,7 +2,10 @@
 //! the caller says what it is for and gives the theme and the scale.
 //!
 //! The dialog's footer buttons are the model, since readers meet them most.
-use super::{ControlStates as _, Held, Press, TooltipExt as _, motion, state::focus_ring, tokens};
+use super::{
+    ControlStates as _, Held, Press, TooltipExt as _, motion, press::refuse, state::focus_ring,
+    tokens,
+};
 use crate::shell::theme::{KeyboardControl as _, Theme};
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
@@ -332,9 +335,7 @@ impl RenderOnce for Button {
                 .focus_visible(move |style| style.shadow(ring)),
         };
         let Press::Run(action) = self.press else {
-            return el
-                .opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+            return refuse(el.opacity(tokens::OPACITY_DISABLED));
         };
         match self.look {
             ButtonLook::Outline | ButtonLook::Quiet => el.control_states(theme.row, held),

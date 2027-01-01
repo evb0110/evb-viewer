@@ -14,6 +14,7 @@ import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { type IExpectedOutcome, type TExpectedOutcomeCode, getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { BrowserFileWriteOutcomeError, writeBytesToHandle } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { DjvuCanceledError, renderDjvuPage } from '@app/platform/browser-api/browserDjvuRasterizer';
 import { runBrowserEngine } from './runBrowserEngine';
 
@@ -74,24 +75,21 @@ async function publishPdf(outputPath: TDocumentRef, token: TDocumentRevisionToke
         return;
     }
     await browserDocumentStore.assertDocumentRevisionCurrent(outputPath, token);
-    const writable = await saveHandle.createWritable();
-    try {
-        signal.throwIfAborted();
-        await writable.write(pdf);
-        signal.throwIfAborted();
-        await browserDocumentStore.assertDocumentRevisionCurrent(outputPath, token);
-        await writable.close();
-    } catch (error) {
-        await writable.abort().catch(() => undefined);
-        throw error;
-    }
+    await writeBytesToHandle(saveHandle, pdf, signal, {
+        beforeCommit: () => browserDocumentStore.assertDocumentRevisionCurrent(outputPath, token),
+    });
     // Attaching a durable entry persists its handle before the first reopen.
-    await browserDocumentStore.setRetention(outputPath, 'durable');
     try {
+        await browserDocumentStore.setRetention(outputPath, 'durable');
         await browserDocumentStore.replaceWithHandleBackedDocument(outputPath, { fileSize: pdf.size, saveHandle, saveName });
     } catch (error) {
         await browserDocumentStore.setRetention(outputPath, 'transient').catch(() => undefined);
-        throw error;
+        throw new BrowserFileWriteOutcomeError(
+            new Error(`Saved copy "${saveName}" was written, but browser document adoption failed: ${getErrorMessage(error)}`, {
+                cause: error,
+            }),
+            true,
+        );
     }
     browserDocumentStore.unload(outputPath);
 }

@@ -27,7 +27,7 @@ mod viewer_flatten;
 use evb_native_support::output::AtomicOutput;
 use print_annotations::*;
 pub(crate) use print_annotations::{
-    annotation_normal_appearance, write_print_appearances_to_source,
+    annotation_normal_appearance, has_valid_normal_appearance, write_print_appearances_to_source,
 };
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 

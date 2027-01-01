@@ -1,8 +1,7 @@
 //! The state colours on real parts of the app.
 use super::{
-    IconButton, StateColors,
-    choice::{Badge, BadgeTone, BadgeVariant},
-    contrast::{THEMES, over, ratio, set},
+    IconButton, Press, StateColors,
+    contrast::{THEMES, ratio, set},
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -19,40 +18,6 @@ fn fills(states: StateColors) -> [(&'static str, Hsla); 4] {
     ]
 }
 
-#[gpui::test]
-fn a_badge_reads_on_every_raised_state_in_every_theme(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        for colors in [None].into_iter().chain(THEMES.map(Some)) {
-            set(colors, cx);
-            for dark in [false, true] {
-                let theme = Theme::new(dark);
-                let badges = [
-                    Badge::new("Default").colors(dark),
-                    Badge::new("Default")
-                        .variant(BadgeVariant::Soft)
-                        .colors(dark),
-                    Badge::new("Size").tone(BadgeTone::Neutral).colors(dark),
-                ];
-                for (state, fill) in [("rest", theme.overlay)]
-                    .into_iter()
-                    .chain(fills(theme.raised))
-                {
-                    let surface = theme.overlay.blend(fill);
-                    for (tint, ink, _) in &badges {
-                        let bg = surface.blend(*tint);
-                        let found = ratio(over(*ink, bg), over(bg, theme.overlay));
-                        assert!(
-                            found >= 4.5,
-                            "{state}: {found:.3}, dark: {dark}, {colors:x?}"
-                        );
-                    }
-                }
-            }
-        }
-        set(None, cx);
-    });
-}
-
 struct Host {
     on: bool,
     open: bool,
@@ -66,7 +31,7 @@ impl Render for Host {
             IconButton::new("state", "ph:hand", "Hand")
                 .pressed(self.on)
                 .open(self.open)
-                .disabled(self.disabled)
+                .press(Press::when(!self.disabled, |_, _, _| {}))
                 .focus_handle(self.focus.clone()),
         )
     }

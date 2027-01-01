@@ -300,6 +300,7 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
 /// One flick moved the pages, then the page list under the pointer, then the pages again.
 #[gpui::test]
 fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppContext) {
+    use gpui::ScrollSource::{Pointer, Touch};
     use gpui::TouchPhase::{self, Ended, Moved, Started};
     let mut rig = Rig::new("scroll-owner", vec![PAGE; 60], cx);
     let pane = rig.front();
@@ -330,19 +331,22 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
             rig.view.read(|cx| viewer.read(cx).rail_scroll_for_test()),
         )
     };
-    let send = |rig: &mut Rig, at, phase: TouchPhase, dy: f32| {
+    let packet = |rig: &mut Rig, at, phase: TouchPhase, dy: f32, source| {
         rig.view
             .simulate_mouse_move(at, None, gpui::Modifiers::default());
         rig.view.simulate_event(gpui::ScrollEvent {
             position: at,
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
             touch_phase: phase,
+            source,
             ..Default::default()
         });
         assert_eq!(rig.view.update(|window, _| window.mouse_position()), at);
         rig.draw();
         places(rig)
     };
+    let send = |rig: &mut Rig, at, phase, dy| packet(rig, at, phase, dy, Pointer);
+    let coast = |rig: &mut Rig, at| packet(rig, at, Moved, -60., Touch);
 
     let before = places(&mut rig).0;
     let begun = send(&mut rig, pages, Started, -60.).0;
@@ -364,7 +368,7 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
     assert!(open(&rig));
     let rest = places(&mut rig);
     for at in [list, pages] {
-        assert_eq!(send(&mut rig, at, Moved, -60.), rest, "after the click");
+        assert_eq!(coast(&mut rig, at), rest, "after the click");
     }
 
     let listed = send(&mut rig, list, Started, -60.);
@@ -383,7 +387,11 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
     let on = send(&mut rig, pages, Moved, -10.);
     assert!(on.1 > listed.1 + 60., "a modifier alone ends nothing");
     rig.view.simulate_keystrokes("f7");
-    assert_eq!(send(&mut rig, list, Moved, -60.), on, "after a key");
+    let more = send(&mut rig, list, Moved, -10.);
+    assert!(more.0 == on.0 && more.1 > on.1, "the finger scrolls on");
+    rig.view.simulate_keystrokes("f7");
+    let on = places(&mut rig);
+    assert_eq!(coast(&mut rig, list), on, "after a key");
     send(&mut rig, list, Ended, 0.);
 
     // A wheel without phases: a pause begins the next scroll.

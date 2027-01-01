@@ -114,7 +114,6 @@ fn filter_fold_edge_fragments_with_source(
     region: Rect,
     render_plan: &ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    blank_leaf: bool,
     dpi: f64,
 ) -> BinaryImage {
     super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
@@ -130,7 +129,6 @@ fn filter_fold_edge_fragments_with_source(
         region,
         render_plan,
         source_content_box,
-        blank_leaf,
         dpi,
         canonical_dpi: dpi,
     })
@@ -148,7 +146,6 @@ fn filter_fold_edge_fragments(
     region: Rect,
     render_plan: &ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    blank_leaf: bool,
     dpi: f64,
 ) -> BinaryImage {
     filter_fold_edge_fragments_with_source(
@@ -162,7 +159,6 @@ fn filter_fold_edge_fragments(
         region,
         render_plan,
         source_content_box,
-        blank_leaf,
         dpi,
     )
 }
@@ -179,7 +175,6 @@ fn filter_fold_edge_fragments_with_removed_and_source(
     region: Rect,
     render_plan: &ComposedRenderPlan,
     source_content_box: Option<Rect>,
-    blank_leaf: bool,
     dpi: f64,
 ) -> (BinaryImage, BinaryImage) {
     let output = super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
@@ -195,7 +190,6 @@ fn filter_fold_edge_fragments_with_removed_and_source(
         region,
         render_plan,
         source_content_box,
-        blank_leaf,
         dpi,
         canonical_dpi: dpi,
     });

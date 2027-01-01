@@ -20,7 +20,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1506,62 +1506,81 @@ fn offer_text_in(running: Identity, key: &'static str, version: &str, strings: &
 
 const OCCUPIED: &str = "EVB Viewer is running";
 
-fn event_failure_info(
+/// What failed, for the log and for the reader.
+fn event_failure(
     event: &Event,
     state: &StateSummary,
-    was_download: bool,
-    was_installing: bool,
-    offered_version: Option<&str>,
-) -> Option<(UpdateStep, Option<String>, String)> {
-    let offered = || {
-        offered_version.map(str::to_owned).or_else(|| match state {
-            StateSummary::Available { version }
-            | StateSummary::Downloading { version, .. }
-            | StateSummary::Ready { version }
-            | StateSummary::Preserving { version }
-            | StateSummary::Held { version, .. }
-            | StateSummary::Rechecking { version }
-            | StateSummary::Exiting { version } => Some(version.clone()),
-            _ => None,
-        })
-    };
-    match event {
-        Event::NoFeed(tag) => Some((
-            UpdateStep::Check,
-            Some(tag.version().to_owned()),
-            format!("no update feed published for release {}", tag.version()),
-        )),
-        Event::Suppressed => {
-            let version = offered();
-            let reason = match &version {
-                Some(v) => {
-                    format!("release {v} is suppressed after previous failed update attempts")
-                }
-                None => "release is suppressed after previous failed update attempts".to_owned(),
+    download: bool,
+    installing: bool,
+    mut version: Option<String>,
+) -> Option<LastError> {
+    let (key, reason, step, retry) = match event {
+        Event::NoFeed(tag) => {
+            version = Some(tag.version().to_owned());
+            (
+                "updates.feedUnavailable",
+                format!("no update feed published for release {}", tag.version()),
+                UpdateStep::Check,
+                None,
+            )
+        }
+        Event::Suppressed => (
+            "updates.installSuppressed",
+            "release suppressed after failed update attempts".into(),
+            UpdateStep::Install,
+            None,
+        ),
+        Event::CopyKept(path) => (
+            "updates.copyKept",
+            path.display().to_string(),
+            UpdateStep::Install,
+            None,
+        ),
+        Event::InstallFailed(reason) | Event::Unsettled(reason) => (
+            "updates.installFailed",
+            reason.clone(),
+            UpdateStep::Install,
+            Some(Command::Check),
+        ),
+        Event::Occupied => (
+            "updates.successorOccupied",
+            OCCUPIED.into(),
+            UpdateStep::Install,
+            Some(Command::Install),
+        ),
+        Event::InstallBlocked(problem, reason) => {
+            let (key, retry) = blocked_install(*problem);
+            (key, reason.clone(), UpdateStep::Install, Some(retry))
+        }
+        Event::Refused(refusal) => {
+            let retry = match state {
+                StateSummary::Available { .. } => Some(Command::Download),
+                StateSummary::Ready { .. } => Some(Command::Install),
+                StateSummary::Idle => Some(Command::Check),
+                _ => None,
             };
-            Some((UpdateStep::Install, version, reason))
+            let key = match Problem::from(refusal) {
+                problem @ (Problem::Network | Problem::Busy) => blocked_install(problem).0,
+                problem @ (Problem::NoSpace | Problem::Unverified) if download || installing => {
+                    blocked_install(problem).0
+                }
+                _ if installing => "updates.installPreparationFailed",
+                _ if download => "updates.downloadFailed",
+                _ => "updates.checkFailed",
+            };
+            let step = refusal_step(refusal, download, installing);
+            (key, refusal.to_string(), step, retry)
         }
-        Event::CopyKept(copy) => Some((
-            UpdateStep::Install,
-            offered(),
-            format!("a copy of EVB Viewer is kept at {}", copy.display()),
-        )),
-        Event::InstallFailed(reason) | Event::Unsettled(reason) => {
-            Some((UpdateStep::Install, offered(), reason.clone()))
-        }
-        Event::Occupied => Some((UpdateStep::Install, offered(), OCCUPIED.to_owned())),
-        Event::InstallBlocked(problem, reason) => Some((
-            UpdateStep::Install,
-            offered(),
-            format!("{problem:?}: {reason}"),
-        )),
-        Event::Refused(refusal) => Some((
-            refusal_step(refusal, was_download, was_installing),
-            offered(),
-            refusal.to_string(),
-        )),
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(LastError {
+        key,
+        reason,
+        step,
+        retry,
+        version,
+        occurred_at: local_time_now(),
+    })
 }
 
 fn handle_event(
@@ -1573,6 +1592,16 @@ fn handle_event(
     version: Option<String>,
     cx: &mut App,
 ) {
+    let state = cx.global::<Owner>().summary();
+    let failure = event_failure(&event, &state, download, installing, version.clone());
+    if let Some(failure) = &failure {
+        let line = format_failure_log_line(origin, failure);
+        if origin == Origin::Auto {
+            crate::app_log::warn(&line);
+        } else {
+            crate::app_log::error(&line);
+        }
+    }
     let retry = cx.global_mut::<Owner>().quota_until.take().is_some();
     if !retry
         && !download
@@ -1625,21 +1654,12 @@ fn handle_event(
     } else if owner.notice == Notice::Off && matches!(event, Event::Available | Event::Ready) {
         owner.notice = Notice::Pending;
     }
-    let state = owner.summary();
     if !owner.unread_failure
         && matches!(event, Event::Available | Event::Ready | Event::UpToDate(_))
     {
         owner.last_error = None;
         owner.details_open = false;
     }
-    let failure = |key, reason, step, retry| LastError {
-        key,
-        reason,
-        step,
-        retry,
-        version: version.clone(),
-        occurred_at: local_time_now(),
-    };
     match event {
         Event::Stale | Event::Exit => return,
         Event::Available | Event::Ready if skipped && origin != Origin::Manual => {
@@ -1683,11 +1703,12 @@ fn handle_event(
             {
                 owner.notice = Notice::Off;
                 let wait = cx.spawn(async move |cx| {
+                    let mut refused = None;
                     loop {
                         cx.background_executor()
                             .timer(Duration::from_secs(60))
                             .await;
-                        cx.update(restart_when_idle);
+                        cx.update(|cx| restart_when_idle(&mut refused, cx));
                     }
                 });
                 cx.global_mut::<Owner>().waiting = Some(wait);
@@ -1704,62 +1725,10 @@ fn handle_event(
         Event::NoFeed(_) if download || installing => {
             owner.last_up_to_date = Some(UpToDateStatus::NoPublished)
         }
-        Event::NoFeed(tag) => owner.failed(failure(
-            "updates.feedUnavailable",
-            format!("no update feed published for release {}", tag.version()),
-            UpdateStep::Check,
-            None,
-        )),
-        Event::Suppressed => owner.failed(failure(
-            "updates.installSuppressed",
-            "release suppressed after failed update attempts".into(),
-            UpdateStep::Install,
-            None,
-        )),
-        Event::CopyKept(path) => owner.failed(failure(
-            "updates.copyKept",
-            path.display().to_string(),
-            UpdateStep::Install,
-            None,
-        )),
-        Event::InstallFailed(reason) | Event::Unsettled(reason) => owner.failed(failure(
-            "updates.installFailed",
-            reason,
-            UpdateStep::Install,
-            Some(Command::Check),
-        )),
-        Event::Occupied => owner.failed(failure(
-            "updates.successorOccupied",
-            OCCUPIED.into(),
-            UpdateStep::Install,
-            Some(Command::Install),
-        )),
-        Event::InstallBlocked(problem, reason) => {
-            let (key, retry) = blocked_install(problem);
-            owner.failed(failure(key, reason, UpdateStep::Install, Some(retry)));
-        }
-        Event::Refused(refusal) => {
-            let retry = match state {
-                StateSummary::Available { .. } => Some(Command::Download),
-                StateSummary::Ready { .. } => Some(Command::Install),
-                StateSummary::Idle => Some(Command::Check),
-                _ => None,
-            };
-            let key = match Problem::from(&refusal) {
-                problem @ (Problem::Network | Problem::Busy) => blocked_install(problem).0,
-                problem @ (Problem::NoSpace | Problem::Unverified) if download || installing => {
-                    blocked_install(problem).0
-                }
-                _ if installing => "updates.installPreparationFailed",
-                _ if download => "updates.downloadFailed",
-                _ => "updates.checkFailed",
-            };
-            owner.failed(failure(
-                key,
-                refusal.to_string(),
-                refusal_step(&refusal, download, installing),
-                retry,
-            ));
+        _ => {
+            if let Some(failure) = failure {
+                owner.failed(failure);
+            }
         }
     }
     cx.refresh_windows();
@@ -2241,15 +2210,21 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
-fn restart_when_idle(cx: &mut App) {
+/// `refused`: when the reader last had something to lose. The quiet time counts from there.
+fn restart_when_idle(refused: &mut Option<Instant>, cx: &mut App) {
     const QUIET_SECONDS: f64 = 300.;
+    let now = cx.background_executor().now();
+    let Some(background) = session::idle_restart_background(cx) else {
+        *refused = Some(now);
+        return;
+    };
     let owner = cx.global::<Owner>();
     if owner.health == LaunchHealth::Page
         && matches!(owner.summary(), StateSummary::Ready { .. })
         && Command::Install.enabled(cx)
         && owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS)
+        && refused.is_none_or(|at| (now - at).as_secs_f64() >= QUIET_SECONDS)
         && workspace_settled(cx)
-        && let Some(background) = session::idle_restart_background(cx)
     {
         perform(Command::Install, cx);
         let owner = cx.global_mut::<Owner>();
@@ -2339,21 +2314,17 @@ fn finish_preservation(
     cx.refresh_windows();
 }
 
-fn format_failure_log_line(
-    origin: Origin,
-    step: UpdateStep,
-    version: Option<&str>,
-    reason: &str,
-) -> String {
+fn format_failure_log_line(origin: Origin, failure: &LastError) -> String {
     let origin_label = match origin {
         Origin::Auto => "auto",
         Origin::Manual | Origin::Continue => "manual",
     };
-    let offered_label = version.unwrap_or("none");
-    let safe_reason = crate::app_log::redact_private_paths(reason.trim());
+    let offered_label = failure.version.as_deref().unwrap_or("none");
+    let safe_reason = crate::app_log::redact_private_paths(failure.reason.trim());
     format!(
-        "update {origin_label} {} failed (running={APP_VERSION}, offered={offered_label}): {safe_reason}",
-        step.as_str()
+        "update {origin_label} {} failed (running={APP_VERSION}, offered={offered_label}): {}: {safe_reason}",
+        failure.step.as_str(),
+        failure.key,
     )
 }
 
@@ -2466,20 +2437,6 @@ fn run(job: Job, cx: &mut App) {
             }
             if let Some(cohort) = cohort {
                 Settings::remember_cohort(&cohort, cx);
-            }
-            if let Some((step, version, reason)) = event_failure_info(
-                &event,
-                &state_summary,
-                download,
-                installing,
-                offered_version.as_deref(),
-            ) {
-                let line = format_failure_log_line(origin, step, version.as_deref(), &reason);
-                if origin == Origin::Auto {
-                    crate::app_log::warn(&line);
-                } else {
-                    crate::app_log::error(&line);
-                }
             }
             handle_event(
                 event,
@@ -2777,6 +2734,19 @@ mod tests {
                 cx,
             );
             assert!(panel_status(cx).unwrap().text.contains("0.2.7"));
+
+            set_state(StateSummary::Idle, cx);
+            simulate_event(
+                Event::NoFeed(candidate.tag.clone()),
+                StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false,
+                cx,
+            );
+            let text = panel_status(cx).unwrap().text;
+            assert!(text.contains("0.2.7"), "{text}");
         });
         assert_eq!(
             server

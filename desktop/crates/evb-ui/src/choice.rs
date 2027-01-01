@@ -5,22 +5,18 @@
 //!   radio cards with title, description, optional [`Badge`], trailing size/metadata text in
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
-use super::{Press, tokens};
-use crate::shell::theme::Theme;
-use crate::ui::ControlStates as _;
-use accesskit::Toggled;
-use evb_ui::Look;
+use crate::{
+    ControlStates as _, Look, Press, Theme, contrast, press::refuse, segmented, state, tokens,
+};
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, font, prelude::FluentBuilder, px, relative,
-    rgba, svg,
+    StatefulInteractiveElement, Styled, Toggled, Window, div, font, prelude::FluentBuilder, px,
+    relative, rgba, svg,
 };
-use gpui_component::{ActiveTheme, h_flex, v_flex};
 use std::rc::Rc;
 
 /// Colour tone matching Stable's `AppBadge`.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeTone {
     #[default]
@@ -33,7 +29,6 @@ pub enum BadgeTone {
 }
 
 /// Visual treatment matching Stable's `AppBadge`.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeVariant {
     #[default]
@@ -44,7 +39,6 @@ pub enum BadgeVariant {
 }
 
 /// Compactness matching Stable's `AppBadge` (`xs`, `sm`, `md`).
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeSize {
     #[default]
@@ -54,7 +48,6 @@ pub enum BadgeSize {
 }
 
 /// Stable's `AppBadge`: compact pill/tag for radio cards, disclosures, and status rows.
-#[allow(dead_code)]
 #[derive(Clone, Debug, IntoElement)]
 pub struct Badge {
     label: SharedString,
@@ -63,7 +56,6 @@ pub struct Badge {
     size: BadgeSize,
 }
 
-#[allow(dead_code)]
 impl Badge {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
@@ -89,9 +81,9 @@ impl Badge {
         self
     }
 
-    pub(super) fn colors(&self, dark: bool) -> (Hsla, Hsla, Hsla) {
+    fn colors(&self, dark: bool) -> (Hsla, Hsla, Hsla) {
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = contrast::palette(dark);
 
         let tone_color: Hsla = match self.tone {
             BadgeTone::Primary => theme.primary,
@@ -102,7 +94,7 @@ impl Badge {
             BadgeTone::Error => theme.error,
         };
 
-        let high_contrast = crate::ui::contrast::active();
+        let high_contrast = contrast::active();
         if self.tone == BadgeTone::Neutral {
             match self.variant {
                 BadgeVariant::Solid => (
@@ -224,7 +216,6 @@ impl RenderOnce for Badge {
 }
 
 /// Visual layout for [`RadioCardGroup`], matching Stable's `AppRadioGroup` variants.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RadioCardVariant {
     /// Separate rounded cards with spacing between options (`variant="card"`).
@@ -235,7 +226,6 @@ pub enum RadioCardVariant {
 }
 
 /// Flow direction for [`RadioGroup`] and [`RadioCardGroup`] (`AppRadioGroup orientation`).
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RadioOrientation {
     #[default]
@@ -244,7 +234,6 @@ pub enum RadioOrientation {
 }
 
 /// Whether each [`RadioCard`] renders a leading radio circle.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RadioIndicator {
     #[default]
@@ -253,7 +242,6 @@ pub enum RadioIndicator {
 }
 
 /// One option inside [`RadioCardGroup<T>`].
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct RadioCard<T> {
     pub value: T,
@@ -270,7 +258,6 @@ pub struct RadioCard<T> {
     pub reason: Option<SharedString>,
 }
 
-#[allow(dead_code)]
 impl<T> RadioCard<T> {
     pub fn new(value: T, title: impl Into<SharedString>) -> Self {
         Self {
@@ -328,7 +315,6 @@ impl<T> RadioCard<T> {
 ///
 /// Stateless `RenderOnce` control with roving focus, Up/Down/Left/Right/Home/End/Space/Enter
 /// navigation, permanent 1 px borders, inset focus rings, and fixed-width trailing size text.
-#[allow(dead_code)]
 #[derive(IntoElement)]
 pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     id: ElementId,
@@ -346,7 +332,6 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     press: Press<T>,
 }
 
-#[allow(dead_code)]
 impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
     pub fn new(
         id: impl Into<ElementId>,
@@ -440,7 +425,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         let look = Look::of(cx);
         let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
@@ -597,9 +582,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
                 .when(active_descendant, |el| el.aria_active_descendant())
-                .when(item_disabled, |el| {
-                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .when(item_disabled, refuse)
                 .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
@@ -642,7 +625,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         .text_color(theme.text)
                 })
                 .when(focused && !item_disabled, |el| {
-                    el.shadow(super::state::focus_ring(theme, scale, None))
+                    el.shadow(state::focus_ring(theme, scale, None))
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
@@ -675,7 +658,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                                 }
                                 return;
                             }
-                            let target = super::segmented::key_target(key, ix, &refused);
+                            let target = segmented::key_target(key, ix, &refused);
                             if let Some(next_ix) = target {
                                 cx.stop_propagation();
                                 window.focus(&nav_handles[next_ix], cx);
@@ -856,9 +839,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
-            .when(group_refused, |el| {
-                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(group_refused, refuse)
             .flex()
             .flex_col()
             .w_full()
@@ -912,7 +893,9 @@ impl ChoiceRow {
     }
 
     fn control(self, role: Role) -> Stateful<Div> {
-        h_flex()
+        div()
+            .flex()
+            .items_center()
             .debug_selector(|| self.id.to_string())
             .id(self.id)
             .role(role)
@@ -926,8 +909,7 @@ impl ChoiceRow {
             .min_w_0()
             .map(|row| {
                 if self.press.refused() {
-                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .opacity(tokens::OPACITY_DISABLED)
+                    refuse(row).opacity(tokens::OPACITY_DISABLED)
                 } else {
                     row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |event, window, cx| self.press.go(event, window, cx))
@@ -940,8 +922,7 @@ impl RenderOnce for ChoiceRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
-        let theme = cx.theme();
-        let states = Theme::new(theme.is_dark()).raised;
+        let theme = Look::of(cx).theme();
         let label = self.label.clone();
         let (selected, disabled) = (self.selected, self.press.refused());
         let active = self.keyboard_focus;
@@ -953,9 +934,9 @@ impl RenderOnce for ChoiceRow {
             .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
             .line_height(relative(tokens::LINE_HEIGHT_SM))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.foreground)
+            .text_color(theme.text)
             .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
-            .when(!disabled, |row| row.control_states(states, selected))
+            .when(!disabled, |row| row.control_states(theme.raised, selected))
             .when(active, |row| row.aria_active_descendant())
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
@@ -996,19 +977,16 @@ impl RadioGroup {
         }
     }
 
-    #[allow(dead_code)]
     pub fn orientation(mut self, orientation: RadioOrientation) -> Self {
         self.orientation = orientation;
         self
     }
 
-    #[allow(dead_code)]
     pub fn horizontal(mut self) -> Self {
         self.orientation = RadioOrientation::Horizontal;
         self
     }
 
-    #[allow(dead_code)]
     pub fn hide_legend(mut self, hide: bool) -> Self {
         self.hide_legend = hide;
         self
@@ -1024,14 +1002,16 @@ impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = Look::of(cx).scale(window);
         let pad = |size: f32| px(size * scale);
-        let theme = cx.theme();
-        let colors = crate::ui::contrast::palette(theme.is_dark());
+        let theme = Look::of(cx).theme();
+        let colors = contrast::palette(Look::of(cx).dark);
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let keyboard_ring = window.last_input_was_keyboard();
         let items = self.options.into_iter().enumerate().map(|(index, option)| {
             let active = !option.press.refused() && self.active == Some(index);
             let label = option.label.clone();
-            let circle = h_flex()
+            let circle = div()
+                .flex()
+                .items_center()
                 .debug_selector(|| format!("{}-indicator", option.id))
                 .flex_none()
                 .justify_center()
@@ -1051,7 +1031,7 @@ impl RenderOnce for RadioGroup {
                         circle
                             .bg(rgba(colors.surface_overlay))
                             .border_1()
-                            .border_color(theme.input)
+                            .border_color(theme.strong_border)
                     },
                 )
                 .when(active && keyboard_ring, |circle| {
@@ -1073,24 +1053,31 @@ impl RenderOnce for RadioGroup {
         });
 
         let options_container = if is_horizontal {
-            h_flex()
+            div()
+                .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_x(pad(tokens::SPACE_9XL))
                 .gap_y(pad(tokens::SPACE_SM))
                 .children(items)
         } else {
-            v_flex().gap(pad(tokens::SPACE_3XL)).children(items)
+            div()
+                .flex()
+                .flex_col()
+                .gap(pad(tokens::SPACE_3XL))
+                .children(items)
         };
 
-        v_flex()
+        div()
+            .flex()
+            .flex_col()
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
             .flex_none()
             .gap(pad(tokens::SPACE_3XL))
             .text_size(pad(tokens::TEXT_SIZE_BODY))
-            .text_color(theme.foreground)
+            .text_color(theme.text)
             .line_height(pad(tokens::CONTROL_LINE_HEIGHT_SM))
             .when(!self.hide_legend, |el| {
                 el.child(
@@ -1107,9 +1094,11 @@ impl RenderOnce for RadioGroup {
 
 #[cfg(test)]
 mod tests {
+    use super::{Badge, BadgeTone, BadgeVariant, ChoiceRow, RadioGroup};
     use crate::{
-        shell::settings::Settings,
-        ui::{self, ChoiceRow, Press, RadioGroup},
+        Look, Press, Theme,
+        contrast::{THEMES, over, ratio, set},
+        look::Size,
     };
     use gpui::{
         App, Context, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
@@ -1147,14 +1136,8 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_outline_is_opt_in_and_click_clears_it(cx: &mut TestAppContext) {
-        use crate::shell::theme::Theme;
         use gpui::{Background, Edges, ScaledPixels, VisualTestContext};
-        use gpui_component::ActiveTheme;
 
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            ui::install(cx);
-        });
         let (_, cx) = cx.add_window_view(|_, _| Host::default());
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -1167,7 +1150,8 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
                 let width = ScaledPixels(2. * scale);
-                let states = Theme::new(cx.theme().is_dark()).raised;
+                let theme = Look::of(cx).theme();
+                let states = theme.raised;
                 let active_fill: Background =
                     if keyboard { states.on } else { states.on_hover }.into();
                 let other_fill: Background = states.on.into();
@@ -1189,7 +1173,7 @@ mod tests {
                     });
                     if outlined {
                         let quad = border_quad.expect("missing keyboard outline quad");
-                        assert_eq!(quad.border_color, cx.theme().primary);
+                        assert_eq!(quad.border_color, theme.primary);
                         assert_eq!(quad.border_widths, Edges::all(width));
                     } else {
                         assert!(
@@ -1208,10 +1192,6 @@ mod tests {
 
     #[gpui::test]
     fn radio_dots_labels_and_choice_rows_dispatch_one_press_each(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            ui::install(cx);
-        });
         let (host, cx) = cx.add_window_view(|_, _| Host::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let dot = cx.debug_bounds("choice-0-indicator").unwrap();
@@ -1231,7 +1211,7 @@ mod tests {
 
     #[gpui::test]
     fn radio_card_group_navigates_with_keys_and_never_shifts_bounds(cx: &mut TestAppContext) {
-        use super::{Badge, BadgeTone, RadioCard, RadioCardGroup, RadioCardVariant};
+        use super::{RadioCard, RadioCardGroup, RadioCardVariant};
         use gpui::VisualTestContext;
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1278,10 +1258,6 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            ui::install(cx);
-        });
         let handle = cx.open_window(size(px(400.), px(320.)), |_, _| CardHost {
             selected: Preset::Balanced,
         });
@@ -1341,10 +1317,6 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            ui::install(cx);
-        });
         let handle = cx.open_window(size(px(360.), px(120.)), |_, _| UnitHost { unit: 0 });
         let view = handle.entity(cx).unwrap();
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
@@ -1367,9 +1339,8 @@ mod tests {
 
     #[gpui::test]
     fn spaced_radio_card_table_matches_stable_height_and_scales_at_125(cx: &mut TestAppContext) {
-        use super::{Badge, BadgeSize, RadioCard, RadioCardGroup, RadioCardVariant};
-        use crate::shell::settings::PreferenceEdit;
-        use crate::ui::tokens;
+        use super::{BadgeSize, RadioCard, RadioCardGroup, RadioCardVariant};
+        use crate::tokens;
         use gpui::VisualTestContext;
 
         struct SpacedHost;
@@ -1398,10 +1369,6 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            ui::install(cx);
-        });
         let handle = cx.open_window(size(px(440.), px(320.)), |_, _| SpacedHost);
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.refresh().unwrap();
@@ -1421,7 +1388,10 @@ mod tests {
         );
 
         cx.update(|window, cx| {
-            Settings::set_preference(PreferenceEdit::UiScale(4), cx);
+            cx.set_global(Look {
+                size: Size::Fixed(1.25),
+                ..Look::default()
+            });
             window.refresh();
             window.draw(cx).clear(cx);
         });
@@ -1430,8 +1400,41 @@ mod tests {
             first_125.size.height > first_100.size.height + px(8.),
             "RadioCardGroup must scale at 125% ({first_100:?} -> {first_125:?})"
         );
-        cx.update(|_, cx| {
-            Settings::set_preference(PreferenceEdit::UiScale(2), cx);
-        });
+    }
+
+    #[test]
+    fn a_badge_reads_on_every_raised_state_in_every_theme() {
+        for colors in [None].into_iter().chain(THEMES.map(Some)) {
+            set(colors);
+            for dark in [false, true] {
+                let theme = Theme::new(dark);
+                let badges = [
+                    Badge::new("Default").colors(dark),
+                    Badge::new("Default")
+                        .variant(BadgeVariant::Soft)
+                        .colors(dark),
+                    Badge::new("Size").tone(BadgeTone::Neutral).colors(dark),
+                ];
+                let states = theme.raised;
+                for (state, fill) in [
+                    ("rest", theme.overlay),
+                    ("hover", states.hover),
+                    ("pressed", states.pressed),
+                    ("on", states.on),
+                    ("on, hover", states.on_hover),
+                ] {
+                    let surface = theme.overlay.blend(fill);
+                    for (tint, ink, _) in &badges {
+                        let bg = surface.blend(*tint);
+                        let found = ratio(over(*ink, bg), over(bg, theme.overlay));
+                        assert!(
+                            found >= 4.5,
+                            "{state}: {found:.3}, dark: {dark}, {colors:x?}"
+                        );
+                    }
+                }
+            }
+        }
+        set(None);
     }
 }

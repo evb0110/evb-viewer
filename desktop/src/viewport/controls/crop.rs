@@ -20,6 +20,7 @@ use crate::{
     },
     viewport::unit::Unit,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, MouseButton, Pixels, Role, SharedString, Subscription, Window, canvas, div, fill,
@@ -974,9 +975,9 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         if !matches!(crop.stage, Stage::Edit) {
-            return self.crop_selection(dialog, crop, theme, cx);
+            return self.crop_selection(dialog, crop, theme, window, cx);
         }
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
@@ -1731,7 +1732,7 @@ mod tests {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.page = 2;
-                    viewer.rail.selection.pages = ticked.into_iter().collect();
+                    viewer.rail.selection.set(ticked);
                     let target = viewer.document.as_ref().map(|doc| doc.id);
                     viewer.dispatch(
                         Action::Reader(Command::Crop),

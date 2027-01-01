@@ -92,10 +92,12 @@ thread_local! {
     static RESENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Where a packet belongs, or None when a press or a command ended its gesture. Fingers begin the
-/// next one; without phases a pause or the other direction does.
-fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Option<Point<Pixels>> {
+/// Where a packet belongs, or None when a press or a command ended its gesture. Fingers that move
+/// begin the next one; without phases a pause or the other direction does.
+fn place(event: &ScrollEvent, window: u64, now: Instant) -> Option<Point<Pixels>> {
     let mut gesture = GESTURE.get();
+    // The vendored Mac and Windows backends send Touch for a scroll that coasts.
+    let momentum = event.source == ScrollSource::Touch;
     let delta = pixel_delta(event.delta);
     let moves = delta != Point::default();
     let along = |of: fn(&Point<Pixels>) -> f32| of(&delta) * of(&gesture.delta);
@@ -103,13 +105,14 @@ fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Opti
     let quiet = (gesture.last).is_none_or(|last| now.duration_since(last) >= QUIET);
     let started = event.touch_phase == TouchPhase::Started;
     let wheel = moves && !gesture.contact && (gesture.coasting || quiet);
-    if !momentum && (started || wheel || reversed && SCROLL_ENDED.get()) {
+    let finger = moves && gesture.contact;
+    if !momentum && (started || wheel || (finger || reversed) && SCROLL_ENDED.get()) {
         SCROLL_ENDED.set(false);
         gesture = Gesture {
             id: gesture.id + 1,
             window,
             start: event.position,
-            contact: started,
+            contact: started || finger,
             ..Gesture::default()
         };
     }
@@ -132,13 +135,11 @@ fn place(event: &ScrollEvent, momentum: bool, window: u64, now: Instant) -> Opti
 /// The window's first listener. GPUI gives a scroll to what lies under it, so a packet whose
 /// pointer has moved on is sent again where its gesture began.
 pub(crate) fn route(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
-    // On a Mac the vendored backend keeps Touch for AppKit's momentum; elsewhere it is a finger.
-    let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
     let id = window.window_handle().window_id().as_u64();
     let place = if RESENDING.get() {
         (pixel_delta(event.delta) != Point::default()).then_some(event.position)
     } else {
-        place(event, momentum, id, cx.background_executor().now())
+        place(event, id, cx.background_executor().now())
     };
     if place == Some(event.position) {
         return;
@@ -342,8 +343,7 @@ pub(super) fn pinch_factor(delta: f32) -> Option<f64> {
 #[cfg(test)]
 impl super::Viewer {
     pub(super) fn hear(&mut self, event: &ScrollEvent, cx: &mut gpui::Context<Self>) {
-        let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
-        if place(event, momentum, 0, cx.background_executor().now()).is_some() {
+        if place(event, 0, cx.background_executor().now()).is_some() {
             self.on_wheel(event, cx);
         }
     }
@@ -366,9 +366,10 @@ mod tests {
             let event = ScrollEvent {
                 delta: ScrollDelta::Pixels(point(px(delta.0 as f32), px(delta.1 as f32))),
                 touch_phase: phase,
+                source: [ScrollSource::Pointer, ScrollSource::Touch][usize::from(momentum)],
                 ..Default::default()
             };
-            place(&event, momentum, 0, now).is_some() && self.observe(delta, zoom, now)
+            place(&event, 0, now).is_some() && self.observe(delta, zoom, now)
         }
     }
 
@@ -477,13 +478,17 @@ mod tests {
             viewer.hear(&packet(-35., Started), cx);
             viewer.jump(2);
             let landing = viewer.scroll;
-            viewer.hear(&packet(-30., Moved), cx);
+            let coast = |y| ScrollEvent {
+                source: ScrollSource::Touch,
+                ..packet(y, Moved)
+            };
+            viewer.hear(&coast(-30.), cx);
             assert_eq!(viewer.scroll, landing);
             viewer.hear(&packet(-20., Started), cx);
             assert!(viewer.scroll.top > landing.top);
             viewer.follow_link(1, cx);
             let landing = viewer.scroll;
-            viewer.hear(&packet(-16., Moved), cx);
+            viewer.hear(&coast(-16.), cx);
             assert_eq!(viewer.scroll, landing);
             viewer.turn(true);
             viewer.turn(true);
@@ -662,10 +667,7 @@ mod tests {
         };
         assert!(scroll(&mut stream, Started, 30., 0));
         stream.fence();
-        assert!(
-            !scroll(&mut stream, Moved, 15., 400),
-            "Direct Manipulation is still open"
-        );
+        assert!(scroll(&mut stream, Moved, 15., 400));
         assert!(!scroll(&mut stream, Ended, 0., 420));
         assert!(scroll(&mut stream, Started, 12., 425));
         assert!(!scroll(&mut stream, Ended, 0., 450));
@@ -725,14 +727,77 @@ mod tests {
         assert!(!stream.motion(start + Duration::from_millis(381)).coasting);
     }
 
+    /// What AppKit sends, as `MacPlatform::scroll_phase` hands it on, and a wheel without phases.
     #[test]
-    fn a_zero_delta_beginning_releases_a_fence_on_the_first_move() {
-        let now = Instant::now();
-        let mut stream = Stream::default();
-        assert!(stream.hear(TouchPhase::Started, false, (0., 3.), false, now));
-        stream.fence();
-        assert!(!stream.hear(TouchPhase::Started, false, (0., 0.), false, now));
-        assert!(stream.hear(TouchPhase::Moved, false, (0., 3.), false, now));
+    fn after_a_press_the_coasting_is_dead_and_the_finger_scrolls_on() {
+        use TouchPhase::{Ended, Moved, Started};
+        const FINGER: bool = false;
+        const COAST: bool = true;
+        // (ms, phase, momentum, pixels) up to the press, then the same and whether it scrolls.
+        let cases = [
+            (
+                "coasting after a flick",
+                &[
+                    (0, Started, FINGER, 18.),
+                    (16, Ended, FINGER, 0.),
+                    (24, Started, COAST, 15.),
+                ][..],
+                &[
+                    (400, Moved, COAST, 13., false),
+                    (416, Ended, COAST, 0., false),
+                ][..],
+            ),
+            (
+                "fingers rest, then lift",
+                &[(0, Started, FINGER, 0.), (16, Started, FINGER, 18.)],
+                &[
+                    (900, Moved, FINGER, 0., false),
+                    (916, Ended, FINGER, 0., false),
+                    (924, Started, COAST, 9., false),
+                ],
+            ),
+            (
+                "fingers rest, scroll on and flick",
+                &[(0, Started, FINGER, 0.), (16, Started, FINGER, 18.)],
+                &[
+                    (900, Moved, FINGER, 6., true),
+                    (916, Ended, FINGER, 0., false),
+                    (924, Started, COAST, 9., true),
+                ],
+            ),
+            (
+                "Magic Mouse, no rest announced and no pause",
+                &[(0, Started, FINGER, 18.)],
+                &[
+                    (16, Moved, FINGER, 6., true),
+                    (32, Moved, FINGER, 6., true),
+                    (48, Ended, FINGER, 0., false),
+                ],
+            ),
+            (
+                "a wheel that spins on, then a new turn",
+                &[(0, Moved, FINGER, 40.)],
+                &[
+                    (50, Moved, FINGER, 40., false),
+                    (300, Moved, FINGER, 40., true),
+                ],
+            ),
+        ];
+        for (at, (name, before, after)) in cases.into_iter().enumerate() {
+            let start = Instant::now() + Duration::from_secs(10 * at as u64);
+            let mut stream = Stream::default();
+            let mut hear = |ms, phase, momentum, dy| {
+                let now = start + Duration::from_millis(ms);
+                stream.hear(phase, momentum, (0., dy), false, now)
+            };
+            for &(ms, phase, momentum, dy) in before {
+                assert_eq!(hear(ms, phase, momentum, dy), dy != 0., "{name}, {ms} ms");
+            }
+            SCROLL_ENDED.set(true);
+            for &(ms, phase, momentum, dy, scrolls) in after {
+                assert_eq!(hear(ms, phase, momentum, dy), scrolls, "{name}, {ms} ms");
+            }
+        }
     }
 
     const BOUNDS: [f32; 2] = [1200., 800.];

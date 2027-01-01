@@ -109,7 +109,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     let currentMetadata: (field: TMetadataField) => unknown = () => undefined;
     /** The field's value as written to the working bytes, or as read from them when `written` is absent. */
     function acknowledgeWorkingMetadata<T>(field: TMetadataField, written?: T) {
-        const value = written ?? currentMetadata(field);
+        const value = written !== undefined ? written : currentMetadata(field);
         if (value !== undefined) {
             workingMetadata[field] = structuredClone(toRaw(value));
         }

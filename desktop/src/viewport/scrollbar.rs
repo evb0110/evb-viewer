@@ -10,6 +10,7 @@ use crate::{
         tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Axis, BoxShadow, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, Styled, Window, div, point, px, rgba,
@@ -186,15 +187,20 @@ impl Viewer {
             .text("scanCleanup.preview.page")
             .replace("{page}", &self.page_text())
             .replace("{total}", &total.to_string());
-        let scale = active.scale();
+        let scale = self.ui_scale(cx);
         let top = bubble_top(bar, self.page_area(), f64::from(BUBBLE_HEIGHT * scale)) as f32;
         Some((label, top))
     }
 
-    pub(super) fn scrollbar_page_bubble(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
+    pub(super) fn scrollbar_page_bubble(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let (label, top) = self.scrollbar_bubble(cx)?;
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let palette = crate::ui::contrast::palette(active.dark);
         #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let shadows: Vec<BoxShadow> = palette

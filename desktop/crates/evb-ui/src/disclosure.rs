@@ -6,16 +6,16 @@
 //! Uses a permanent 1 px transparent border and inset focus ring so hover,
 //! focus, and toggling never shift adjacent controls.
 
-use super::{
-    Press,
+use crate::{
+    KeyboardControl as _, Look, Press, Theme,
     choice::Badge,
+    motion,
+    press::refuse,
     tokens::{
         CONTROL_HEIGHT_XS, DROP_INDICATOR_HEIGHT, ICON_SIZE_XS, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
         RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
     },
 };
-use crate::shell::theme::{KeyboardControl as _, Theme};
-use evb_ui::Look;
 use gpui::{
     AnyElement, App, BoxShadow, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
@@ -139,7 +139,7 @@ impl RenderOnce for Disclosure {
         let click_focus = handle.clone();
         let hover_fg = theme.strong;
 
-        let caret = super::motion::caret(
+        let caret = motion::caret(
             svg()
                 .size(s(ICON_SIZE_XS))
                 .flex_none()
@@ -186,15 +186,12 @@ impl RenderOnce for Disclosure {
             .font_weight(FontWeight::MEDIUM)
             .when_some(self.heading_font, |el, font| {
                 el.font_family(font)
-                    .text_size(s(super::tokens::TEXT_SIZE_TITLE_LG))
-                    .line_height(relative(super::tokens::LINE_HEIGHT_SNUG))
+                    .text_size(s(crate::tokens::TEXT_SIZE_TITLE_LG))
+                    .line_height(relative(crate::tokens::LINE_HEIGHT_SNUG))
                     .font_weight(FontWeight::NORMAL)
             })
             .text_color(if disabled { theme.muted } else { theme.text })
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .when(!disabled, |el| el.hover(move |st| st.text_color(hover_fg)))
             .when(focused && !disabled, |el| {
                 el.shadow(vec![
@@ -239,7 +236,7 @@ impl RenderOnce for Disclosure {
                 .gap(s(SPACE_3XL))
                 .children(self.body);
             container = container.child(if unfold.get() {
-                super::motion::expand(body, "unfold", height).into_any_element()
+                motion::expand(body, "unfold", height).into_any_element()
             } else {
                 body.into_any_element()
             });
@@ -252,8 +249,10 @@ impl RenderOnce for Disclosure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
-    use crate::ui::choice::{BadgeTone, BadgeVariant};
+    use crate::{
+        choice::{BadgeTone, BadgeVariant},
+        press::activate_key,
+    };
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct DisclosureHarness {
@@ -288,10 +287,6 @@ mod tests {
 
     #[gpui::test]
     fn disclosure_toggles_by_click_and_keyboard_without_shifting_trigger(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let handle = cx.open_window(size(px(340.), px(160.)), |_, _| DisclosureHarness {
             open: false,
         });
@@ -328,7 +323,7 @@ mod tests {
         assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
         for (key, open) in [("space", false), ("enter", true), ("enter", false)] {
-            crate::ui::switch::tests::activate_key(&mut cx, key);
+            activate_key(&mut cx, key);
             cx.run_until_parked();
             assert_eq!(view.read_with(&cx, |h, _| h.open), open, "{key}");
             cx.update(|window, cx| window.draw(cx).clear(cx));

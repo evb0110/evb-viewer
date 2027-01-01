@@ -14,6 +14,7 @@ use crate::{
         unit::Unit,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Window,
@@ -463,10 +464,11 @@ impl Viewer {
         dialog: &Dialog,
         crop: &CropDialog,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
         let cutout_fill = theme.bg.opacity(if active.dark { 0.48 } else { 0.55 });
@@ -586,6 +588,7 @@ impl Viewer {
     pub(in crate::viewport) fn crop_hint(
         &self,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let Panel::Crop(crop) = &self.controls.dialog.as_ref()?.panel else {
@@ -595,7 +598,7 @@ impl Viewer {
             return None;
         };
         let dragging = selection.area().is_some();
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |value: f32| px(value * scale);
         let hint = text(cx, "toolbar.cropHint");
         let cancel = text(cx, "common.cancel");
