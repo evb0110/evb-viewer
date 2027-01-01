@@ -1,7 +1,5 @@
 use super::*;
-use crate::annotation_parse::{
-    annotation_subtype_name, for_each_tolerant_page, TolerantPageSlot,
-};
+use crate::annotation_parse::{annotation_subtype_name, for_each_tolerant_page, TolerantPageSlot};
 use crate::internal_destinations::walk_name_tree;
 use crate::terminal_xref::ByteSourceReadSeek;
 use std::io::{self, Read};
