@@ -18,8 +18,6 @@ use serde::Serialize;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-#[cfg(test)]
-use std::path::{Path, PathBuf};
 
 #[path = "ocr_correction.rs"]
 pub(crate) mod correction;
@@ -497,19 +495,6 @@ pub(crate) fn ocr_page_layer_length_error(
             "OCR page layer must be between 1 and {MAX_OCR_PAGE_LAYER_BYTES} bytes ({length} bytes): {source}"
         ),
     )
-}
-
-#[cfg(test)]
-fn load_ocr_page_layer(path: &Path) -> Result<OcrStructuredPageLayer> {
-    let length = fs::metadata(path)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
-        .len();
-    if length == 0 || length > MAX_OCR_PAGE_LAYER_BYTES {
-        return Err(ocr_page_layer_length_error(length, path.display()));
-    }
-    let bytes =
-        fs::read(path).map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-    parse_ocr_page_layer(&bytes, &path.display().to_string())
 }
 
 /// Tesseract 5.5.3's glyphless `pdf.ttf`, the font its own page PDFs embed:
@@ -2552,165 +2537,6 @@ fn apply_ocr_text_layer_with_lookup<S>(
     Ok(())
 }
 
-/// Appends the text layer `instructions` describe to the PDF at
-/// `input_path`, whose pages it reads through the file's index, and replaces
-/// `output_path` with the result once it is verified. Large documents stream in
-/// bounded batches onto the single staged output file, retaining the parsed
-/// base xref and page-tree state in memory across batches while sharing one
-/// deduplicated OCR font.
-#[cfg(test)]
-pub(crate) fn write_ocr_text_layer_path(
-    input_path: &Path,
-    output_path: &Path,
-    instructions: &OcrTextLayerFile<PathBuf>,
-) -> Result<()> {
-    // The staged copy must hold the revision the layer was built on.
-    let source_witness = evb_native_support::output::PathRevisionWitness::capture(input_path)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-    let mut batches = instructions.pages.chunks(OCR_STREAMING_BATCH_PAGES);
-    let first_batch = batches
-        .next()
-        .ok_or("ocr-text-layer requires at least one page")?;
-    let mut font_cache = OcrFontCache::default();
-    let page_numbers: Vec<u32> = instructions.pages.iter().map(|p| p.page_number).collect();
-    let (file, len) = open_source_file(input_path)?;
-    let (source_pdf, mut incremental, _page_count, page_lookup) =
-        open_ocr_append_base(file, len, &page_numbers)?;
-    let mut xref_budget = source_pdf.xref_budget();
-    let strip_mode = instructions.strip_hidden_text;
-    apply_ocr_text_layer_with_lookup(
-        &mut incremental,
-        Some(&source_pdf as StructuralSource),
-        &page_lookup,
-        first_batch,
-        &mut font_cache,
-        strip_mode,
-        |path: &PathBuf| load_ocr_page_layer(path),
-    )?;
-    let first_revision_bytes = build_incremental_revision(&mut incremental)?;
-    let first_expected_object_ids = collect_incremental_append_object_ids(&incremental);
-    let mut first_next_budget = xref_budget;
-    incremental.check_xref_budget(
-        &mut first_next_budget,
-        &first_revision_bytes,
-        &first_expected_object_ids,
-    )?;
-    let mut first_pending = Some((
-        first_revision_bytes,
-        first_expected_object_ids,
-        first_next_budget,
-    ));
-    with_staged_incremental_output_for_revision(
-        input_path,
-        output_path,
-        Some(&source_witness),
-        move |staged_output_path| {
-            // Rebind stream range reads to the private staged snapshot so later
-            // batches never read from `input_path` after staging and no handle
-            // to `input_path` remains open across atomic publication.
-            let staged_file = File::open(staged_output_path).map_err(io_domain_error)?;
-            let source_pdf = source_pdf.with_byte_source(staged_file);
-            if let Some((revision_bytes, expected_object_ids, next_budget)) = first_pending.take() {
-                write_incremental_revision(
-                    staged_output_path,
-                    &incremental,
-                    &revision_bytes,
-                    &expected_object_ids,
-                )?;
-                incremental.advance_verified_revision_bytes(&revision_bytes)?;
-                xref_budget = next_budget;
-            }
-            for batch in batches {
-                apply_ocr_text_layer_with_lookup(
-                    &mut incremental,
-                    Some(&source_pdf as StructuralSource),
-                    &page_lookup,
-                    batch,
-                    &mut font_cache,
-                    strip_mode,
-                    |path: &PathBuf| load_ocr_page_layer(path),
-                )?;
-                let revision_bytes = build_incremental_revision(&mut incremental)?;
-                let expected_object_ids = collect_incremental_append_object_ids(&incremental);
-                let mut next_budget = xref_budget;
-                incremental.check_xref_budget(
-                    &mut next_budget,
-                    &revision_bytes,
-                    &expected_object_ids,
-                )?;
-                write_incremental_revision(
-                    staged_output_path,
-                    &incremental,
-                    &revision_bytes,
-                    &expected_object_ids,
-                )?;
-                incremental.advance_verified_revision_bytes(&revision_bytes)?;
-                xref_budget = next_budget;
-            }
-            Ok(())
-        },
-    )
-}
-
-/// The append base `source` holds, with the text layer `pages` write
-/// into it, and the document's page count.
-fn ocr_text_layer_base<S: ByteSource, P>(
-    source: S,
-    len: u64,
-    pages: &[OcrTextLayerPage<P>],
-    font_cache: &mut OcrFontCache,
-    strip_mode: StripHiddenText,
-    load_layer: impl FnMut(&P) -> Result<OcrStructuredPageLayer>,
-) -> Result<(IncrementalDocument, u32)> {
-    let page_numbers: Vec<u32> = pages.iter().map(|p| p.page_number).collect();
-    let (source, mut incremental, page_count, page_lookup) =
-        open_ocr_append_base(source, len, &page_numbers)?;
-    apply_ocr_text_layer_with_lookup(
-        &mut incremental,
-        Some(&source as StructuralSource),
-        &page_lookup,
-        pages,
-        font_cache,
-        strip_mode,
-        load_layer,
-    )?;
-    Ok((incremental, page_count))
-}
-
-/// The browser's `ocrTextLayer` operation: appends the text layer to the
-/// document `source` holds, through `write` as a save appends its revision.
-/// Instructions name serialized page layers by the index `page_layer` reads
-/// them at. Returns the document's page count.
-pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
-    source: S,
-    len: u64,
-    instructions: &[u8],
-    page_layer: impl Fn(usize) -> Result<Vec<u8>>,
-    write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
-) -> Result<u32> {
-    let instructions: OcrTextLayerFile<usize> =
-        parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
-    validate_ocr_text_layer(&instructions)?;
-    let strip_mode = instructions.strip_hidden_text;
-    let mut font_cache = OcrFontCache::default();
-    let (mut incremental, page_count) = ocr_text_layer_base(
-        source,
-        len,
-        &instructions.pages,
-        &mut font_cache,
-        strip_mode,
-        |&index| parse_ocr_page_layer(&page_layer(index)?, &format!("{index}")),
-    )?;
-    let revision = appended_revision_bytes(&mut incremental)?;
-    validate_incremental_append_bytes(
-        &write(&revision)?,
-        len,
-        incremental.previous_xref_start(),
-        &collect_incremental_append_object_ids(&incremental),
-    )?;
-    Ok(page_count)
-}
-
 /// Desktop host-file `ocr-text-layer`: streams `OCR_STREAMING_BATCH_PAGES`
 /// (64-page) batches onto the sink file with one shared `OcrFontCache` and one
 /// retained append base, advancing `/Prev`, the object allocator, and visible
@@ -3700,12 +3526,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         }))
         .unwrap();
         let mut rewritten = nested_pdf.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             nested_pdf.as_slice(),
             nested_pdf.len() as u64,
             br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
             |_| Ok(layer.clone()),
-            |revision| {
+            |_, revision| {
                 rewritten.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -4145,12 +3971,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let mut combined = base.clone();
         let chunk1_instructions = r#"{"pages":[{"pageNumber":1,"source":0},{"pageNumber":2,"source":1},{"pageNumber":3,"source":2}]}"#;
         let chunk1_base = combined.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             chunk1_base.as_slice(),
             chunk1_base.len() as u64,
             chunk1_instructions.as_bytes(),
             |index| Ok(page_layers[index].clone()),
-            |revision| {
+            |_, revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -4159,12 +3985,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
 
         let chunk2_instructions = r#"{"pages":[{"pageNumber":4,"source":0},{"pageNumber":5,"source":1},{"pageNumber":6,"source":2}]}"#;
         let chunk2_base = combined.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             chunk2_base.as_slice(),
             chunk2_base.len() as u64,
             chunk2_instructions.as_bytes(),
             |index| Ok(page_layers[index + 3].clone()),
-            |revision| {
+            |_, revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -4206,40 +4032,33 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
 
     #[test]
     fn ocr_text_layer_streams_multi_batch_desktop_output_with_one_font() {
-        // Verify desktop write_ocr_text_layer_path streams cleanly across > OCR_STREAMING_BATCH_PAGES.
+        // Verify desktop ocr_text_layer_to_source_batched streams cleanly across > OCR_STREAMING_BATCH_PAGES.
         let batch_pages = OCR_STREAMING_BATCH_PAGES + 4;
-        let temp_dir = std::env::temp_dir().join(format!(
-            "evb-ocr-dedup-batch-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp_dir).unwrap();
-        let input_path = temp_dir.join("input.pdf");
-        let output_path = temp_dir.join("output.pdf");
-        fs::write(&input_path, blank_target_pdf(batch_pages)).unwrap();
-        let mut page_instructions = Vec::with_capacity(batch_pages);
-        for page_number in 1..=batch_pages {
-            let source_path = temp_dir.join(format!("p-{page_number}.json"));
-            fs::write(&source_path, word_layer(&format!("BatchPage{page_number}"))).unwrap();
-            page_instructions.push(OcrTextLayerPage {
-                page_number: page_number as u32,
-                source: source_path,
-            });
-        }
-        write_ocr_text_layer_path(
-            &input_path,
-            &output_path,
-            &OcrTextLayerFile {
-                pages: page_instructions,
-                strip_hidden_text: StripHiddenText::All,
+        let base = blank_target_pdf(batch_pages);
+        let layers: Vec<Vec<u8>> = (1..=batch_pages)
+            .map(|page_number| word_layer(&format!("BatchPage{page_number}")))
+            .collect();
+        let instructions = serde_json::to_vec(&serde_json::json!({
+            "pages": (1..=batch_pages)
+                .map(|page_number| serde_json::json!({"pageNumber": page_number, "source": page_number - 1}))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let mut streamed_bytes = base.clone();
+        ocr_text_layer_to_source_batched(
+            base.as_slice(),
+            base.len() as u64,
+            &instructions,
+            |index| Ok(layers[index].clone()),
+            |offset, revision| {
+                assert_eq!(offset as usize, streamed_bytes.len());
+                streamed_bytes.extend_from_slice(revision);
+                Ok(revision.to_vec())
             },
         )
         .unwrap();
-        let streamed = Document::load(&output_path).unwrap();
+        let streamed = Document::load_mem(&streamed_bytes).unwrap();
         assert_eq!(count_font_objects(&streamed), (1, 1, 1));
-        let streamed_bytes = fs::read(&output_path).unwrap();
         let report: serde_json::Value = serde_json::from_slice(
             &ocr_text_visibility_from_source(
                 streamed_bytes.as_slice(),
@@ -4259,7 +4078,6 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             report["pages"][2]["evbOcrLines"][0]["text"],
             format!("BatchPage{batch_pages}")
         );
-        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -4285,24 +4103,24 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let page3 = word_layer("Third");
         let page6 = word_layer("Sixth");
         let mut combined = base.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             base.as_slice(),
             base.len() as u64,
             br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
             |_| Ok(page3.clone()),
-            |revision| {
+            |_, revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
         )
         .unwrap();
         let after_chunk1 = combined.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             after_chunk1.as_slice(),
             after_chunk1.len() as u64,
             br#"{"pages":[{"pageNumber":6,"source":0}]}"#,
             |_| Ok(page6.clone()),
-            |revision| {
+            |_, revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -4333,12 +4151,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             word_layer("WindowThree"),
             word_layer("WindowFour"),
         ];
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             base.as_slice(),
             base.len() as u64,
             pages_payload.as_bytes(),
             |index| Ok(sources[index].clone()),
-            |revision| {
+            |_, revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -4763,12 +4581,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         })
         .to_string();
         let mut saved = base.to_vec();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             base,
             base.len() as u64,
             instructions.as_bytes(),
             |index| Ok(layers[index].1.clone()),
-            |revision| {
+            |_, revision| {
                 saved.extend_from_slice(revision);
                 Ok(revision.to_vec())
             },
@@ -5858,12 +5676,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         });
         let base = blank_page_pdf(600, 400);
         let mut written = false;
-        let error = ocr_text_layer_to_source(
+        let error = ocr_text_layer_to_source_batched(
             base.as_slice(),
             base.len() as u64,
             br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
             |_| Ok(bytes_of(&layer)),
-            |revision| {
+            |_, revision| {
                 written = true;
                 Ok(revision.to_vec())
             },
@@ -7320,32 +7138,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let expected =
             write_layer_full_reference(&base, &[(1, layer_p1.clone())], StripHiddenText::All);
 
-        crate::pdf_source::reset_source_pdf_loaded_object_count();
-        let mut sparse_out = base.clone();
-        let page_count = ocr_text_layer_to_source(
-            base.as_slice(),
-            base.len() as u64,
-            br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
-            |_| Ok(layer_p1.clone()),
-            |rev| {
-                sparse_out.extend_from_slice(rev);
-                Ok(rev.to_vec())
-            },
-        )
-        .unwrap();
-        let loaded_one_shot = crate::pdf_source::source_pdf_loaded_object_count();
-        assert_eq!(page_count, 300);
-        assert!(
-            loaded_one_shot < 40,
-            "sparse ocr_text_layer_to_source loaded {loaded_one_shot} objects for 1 of 300 pages + 200 annots"
-        );
-        assert_eq!(
-            normalize_pdf_ids_for_parity(&sparse_out),
-            normalize_pdf_ids_for_parity(&expected),
-            "sparse ocr_text_layer_to_source must match full load byte-for-byte (mod /ID)"
-        );
-
-        // Batched writer must also stay sparse and byte-equal.
+        // Batched writer must stay sparse and byte-equal.
         crate::pdf_source::reset_source_pdf_loaded_object_count();
         let mut batched_out = base.clone();
         let batched_pages = ocr_text_layer_to_source_batched(
@@ -7376,18 +7169,18 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         // pre-existing BMP font from page 1 while still loading < 60 objects.
         let layer_p200 = word_layer("SparsePageTwoHundred");
         let expected_rev2 = write_layer_full_reference(
-            &sparse_out,
+            &batched_out,
             &[(200, layer_p200.clone())],
             StripHiddenText::All,
         );
         crate::pdf_source::reset_source_pdf_loaded_object_count();
-        let mut rev2_out = sparse_out.clone();
-        ocr_text_layer_to_source(
-            sparse_out.as_slice(),
-            sparse_out.len() as u64,
+        let mut rev2_out = batched_out.clone();
+        ocr_text_layer_to_source_batched(
+            batched_out.as_slice(),
+            batched_out.len() as u64,
             br#"{"pages":[{"pageNumber":200,"source":0}]}"#,
             |_| Ok(layer_p200.clone()),
-            |rev| {
+            |_, rev| {
                 rev2_out.extend_from_slice(rev);
                 Ok(rev.to_vec())
             },
@@ -7474,12 +7267,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let expected_xref =
             write_layer_full_reference(&xref_rev1, &[(5, layer_p5.clone())], StripHiddenText::All);
         let mut actual_xref = xref_rev1.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             xref_rev1.as_slice(),
             xref_rev1.len() as u64,
             br#"{"pages":[{"pageNumber":5,"source":0}]}"#,
             |_| Ok(layer_p5.clone()),
-            |rev| {
+            |_, rev| {
                 actual_xref.extend_from_slice(rev);
                 Ok(rev.to_vec())
             },
@@ -7622,12 +7415,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let expected =
             write_layer_full_reference(&base, &[(3, layer_p3.clone())], StripHiddenText::All);
         let mut actual = base.clone();
-        ocr_text_layer_to_source(
+        ocr_text_layer_to_source_batched(
             base.as_slice(),
             base.len() as u64,
             br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
             |_| Ok(layer_p3.clone()),
-            |rev| {
+            |_, rev| {
                 actual.extend_from_slice(rev);
                 Ok(rev.to_vec())
             },
@@ -7756,14 +7549,14 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let mut encrypted = Vec::new();
             doc.save_to(&mut encrypted).unwrap();
 
-            let write_err = ocr_text_layer_to_source(
+            let write_err = ocr_text_layer_to_source_batched(
                 encrypted.as_slice(),
                 encrypted.len() as u64,
                 br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
                 |_| Ok(word_layer("Secret")),
-                |rev| Ok(rev.to_vec()),
+                |_, rev| Ok(rev.to_vec()),
             )
-            .expect_err("encrypted PDF must be rejected by ocr_text_layer_to_source");
+            .expect_err("encrypted PDF must be rejected by ocr_text_layer_to_source_batched");
             assert_eq!(
                 write_err
                     .downcast_ref::<evb_native_support::NativeError>()
@@ -7794,12 +7587,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let valid = blank_target_pdf(2);
             let mut garbage_prefix = b"JUNK".to_vec();
             garbage_prefix.extend_from_slice(&valid);
-            assert!(ocr_text_layer_to_source(
+            assert!(ocr_text_layer_to_source_batched(
                 garbage_prefix.as_slice(),
                 garbage_prefix.len() as u64,
                 br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
                 |_| Ok(word_layer("Prefix")),
-                |rev| Ok(rev.to_vec()),
+                |_, rev| Ok(rev.to_vec()),
             )
             .is_err());
 
@@ -7808,12 +7601,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 damaged_xref.truncate(pos + 10);
                 damaged_xref.extend_from_slice(b"99999999\n%%EOF\n");
             }
-            assert!(ocr_text_layer_to_source(
+            assert!(ocr_text_layer_to_source_batched(
                 damaged_xref.as_slice(),
                 damaged_xref.len() as u64,
                 br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
                 |_| Ok(word_layer("Corrupt")),
-                |rev| Ok(rev.to_vec()),
+                |_, rev| Ok(rev.to_vec()),
             )
             .is_err());
         }
@@ -7837,12 +7630,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 StripHiddenText::All,
             );
             let mut actual = objstm_pdf.clone();
-            ocr_text_layer_to_source(
+            ocr_text_layer_to_source_batched(
                 objstm_pdf.as_slice(),
                 objstm_pdf.len() as u64,
                 br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
                 |_| Ok(layer_p3.clone()),
-                |rev| {
+                |_, rev| {
                     actual.extend_from_slice(rev);
                     Ok(rev.to_vec())
                 },
@@ -7867,12 +7660,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let expected_rev2 =
                 write_layer_full_reference(&rev1, &[(3, astral.clone())], StripHiddenText::All);
             let mut actual_rev2 = rev1.clone();
-            ocr_text_layer_to_source(
+            ocr_text_layer_to_source_batched(
                 rev1.as_slice(),
                 rev1.len() as u64,
                 br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
                 |_| Ok(astral.clone()),
-                |rev| {
+                |_, rev| {
                     actual_rev2.extend_from_slice(rev);
                     Ok(rev.to_vec())
                 },
@@ -7990,12 +7783,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let expected =
                 write_layer_full_reference(&base, &[(1, layer_p1.clone())], StripHiddenText::All);
             let mut actual = base.clone();
-            ocr_text_layer_to_source(
+            ocr_text_layer_to_source_batched(
                 base.as_slice(),
                 base.len() as u64,
                 br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
                 |_| Ok(layer_p1.clone()),
-                |rev| {
+                |_, rev| {
                     actual.extend_from_slice(rev);
                     Ok(rev.to_vec())
                 },

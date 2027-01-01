@@ -826,13 +826,10 @@ fn targeted_rotate_and_crop_preserve_indirect_trailer_id_and_indirect_first_elem
     let old_id1 = vec![0x98, 0x76, 0x54];
     let rotate_90 =
         read_native_mutations_bytes(br#"{"pageRotations":[{"pageIndex":0,"angle":90}]}"#).unwrap();
-    let margins = CropMargins {
-        top: 10.0,
-        bottom: 10.0,
-        left: 10.0,
-        right: 10.0,
-        physical: false,
-    };
+    let crop_10 = read_native_mutations_bytes(
+        br#"{"pageCrops":[{"pageIndex":0,"top":10.0,"bottom":10.0,"left":10.0,"right":10.0,"physical":false}]}"#,
+    )
+    .unwrap();
 
     for (label, indirect_element) in [("indirect-array", false), ("indirect-first-element", true)] {
         let mut doc = Document::with_version("1.4");
@@ -895,21 +892,11 @@ fn targeted_rotate_and_crop_preserve_indirect_trailer_id_and_indirect_first_elem
             90
         );
 
-        // Targeted crop_pages_to_source preserves indirect ID[0] and refreshes ID[1].
-        let mut cropped = input.clone();
-        crop_pages_to_source(
-            input.as_slice(),
-            input.len() as u64,
-            &[1],
-            margins,
-            |revision| {
-                cropped.extend_from_slice(revision);
-                Ok(revision.to_vec())
-            },
-        )
-        .unwrap();
-        assert!(cropped.starts_with(&input), "{label}: crop prefix");
-        let cropped_doc = Document::load_mem(&cropped).unwrap();
+        // Targeted page-crop save preserves indirect ID[0] and refreshes ID[1].
+        let cropped =
+            append_native_mutations_to_bytes(&input, &crop_10, "D:20261203000000Z").unwrap();
+        assert!(cropped.data.starts_with(&input), "{label}: crop prefix");
+        let cropped_doc = Document::load_mem(&cropped.data).unwrap();
         let (crop_id0, crop_id1) = assert_hex_trailer_id_pair(&cropped_doc);
         assert_eq!(crop_id0, expected_id0, "{label}: crop preserves ID[0]");
         assert_ne!(crop_id1, old_id1, "{label}: crop refreshes ID[1]");
@@ -946,9 +933,15 @@ fn overlay_text_commit_preserves_permanent_id_and_refreshes_changing_id_without_
     let output_path = temp_pdf_path("overlay-id-output");
     write(&target_path, &target_bytes).unwrap();
     write(&source_path, &source_bytes).unwrap();
-    let parsed: TextLayerFile =
-        parse_json_sidecar_bytes(instructions_json, "text-layer instructions").unwrap();
-    write_overlay_text_layers_path(&target_path, &source_path, &output_path, &parsed).unwrap();
+    crate::test_requests::execute(
+        Op::OverlayTextFile,
+        &[&target_path, &source_path],
+        Some(&output_path),
+        0,
+        &[],
+        instructions_json,
+    )
+    .unwrap();
     let native_doc = Document::load_mem(&read(&output_path).unwrap()).unwrap();
     let (native_id0, native_id1) = assert_hex_trailer_id_pair(&native_doc);
     assert_eq!(native_id0, expected_id0);

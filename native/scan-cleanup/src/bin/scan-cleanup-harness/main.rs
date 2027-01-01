@@ -12,7 +12,6 @@ use std::{env, path::PathBuf, process::ExitCode, thread};
 struct Arguments {
     out: PathBuf,
     baseline: Option<PathBuf>,
-    calibration: CalibrationConfig,
     book_inputs: bool,
 }
 
@@ -77,7 +76,8 @@ fn run(arguments: Arguments) -> Result<Vec<String>, String> {
         .num_threads(threads)
         .build()
         .map_err(|error| format!("failed to build fixed-size thread pool: {error}"))?;
-    let report = pool.install(|| evaluate_corpus(&corpus, threads, arguments.calibration))?;
+    let report =
+        pool.install(|| evaluate_corpus(&corpus, threads, CalibrationConfig::default()))?;
     write_reports(&arguments.out, &report)?;
 
     println!(
@@ -100,7 +100,6 @@ fn run(arguments: Arguments) -> Result<Vec<String>, String> {
 fn parse_arguments() -> Result<Option<Arguments>, String> {
     let mut out = default_output_directory();
     let mut baseline = None;
-    let mut calibration = CalibrationConfig::default();
     let mut book_inputs = false;
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -119,11 +118,10 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
                         "--baseline requires a JSON path".to_string()
                     })?));
             }
-            "--legacy-calibration" => calibration = CalibrationConfig::legacy(),
             "--book-inputs" => book_inputs = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--legacy-calibration] [--book-inputs]\n\
+                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--book-inputs]\n\
                      Default output: <repository>/.devkit/scratch/scan-cleanup-harness/"
                 );
                 return Ok(None);
@@ -134,7 +132,6 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
     Ok(Some(Arguments {
         out,
         baseline,
-        calibration,
         book_inputs,
     }))
 }

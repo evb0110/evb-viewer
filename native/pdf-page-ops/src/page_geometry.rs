@@ -1,22 +1,6 @@
 use super::*;
 pub(crate) use evb_pdf_reader::page_geometry::*;
 
-#[cfg(test)]
-pub(crate) fn write_page_geometry(
-    input_path: &Path,
-    page_number: u32,
-    output: &mut impl Write,
-) -> Result<()> {
-    // A read appends nothing, so any terminal revision the index reads will
-    // do; encryption is refused from the index, before any decryption.
-    let (file, len) = open_source_file(input_path)?;
-    let document = load_page_geometry_source(file, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let geometry = get_page_geometry(&document, page_number)?;
-    serde_json::to_writer(output, &geometry)?;
-    Ok(())
-}
-
 fn apply_crop_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -43,23 +27,6 @@ fn apply_crop_to_source<S: ByteSource>(
     Ok(page_count)
 }
 
-pub(crate) fn crop_pages_to_source<S: ByteSource>(
-    source: S,
-    len: u64,
-    pages: &[u32],
-    margins: CropMargins,
-    write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
-) -> Result<u32> {
-    apply_crop_to_source(
-        source,
-        len,
-        pages,
-        CropRevisionExpectation::Margins(margins),
-        |incremental| crop_pages_incremental(incremental, pages, margins),
-        write,
-    )
-}
-
 pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -76,70 +43,10 @@ pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     )
 }
 
-#[cfg(test)]
-fn write_crop_path(
-    input_path: &Path,
-    output_path: &Path,
-    pages: &[u32],
-    expectation: CropRevisionExpectation,
-    mutate: impl FnOnce(&mut IncrementalDocument) -> Result<()>,
-) -> Result<()> {
-    let (file, len) = open_source_file(input_path)?;
-    let (_, mut incremental, _) = SourcePdf::open_page_geometry_append_base(file, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    mutate(&mut incremental)?;
-    append_incremental_page_revision(
-        input_path,
-        output_path,
-        &mut incremental,
-        pages,
-        expectation,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn write_crop_pages_path(
-    input_path: &Path,
-    output_path: &Path,
-    pages: &[u32],
-    margins: CropMargins,
-) -> Result<()> {
-    write_crop_path(
-        input_path,
-        output_path,
-        pages,
-        CropRevisionExpectation::Margins(margins),
-        |doc| crop_pages_incremental(doc, pages, margins),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum CropRevisionExpectation {
     Margins(CropMargins),
     RestoreMediaBox,
-}
-
-#[cfg(test)]
-pub(crate) fn append_incremental_page_revision(
-    input_path: &Path,
-    output_path: &Path,
-    incremental: &mut IncrementalDocument,
-    pages: &[u32],
-    expectation: CropRevisionExpectation,
-) -> Result<()> {
-    incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    with_staged_incremental_output(input_path, output_path, |staged_output_path| {
-        assert_append_output_length(staged_output_path, incremental.previous_len())?;
-        let revision_bytes = build_incremental_revision(incremental)?;
-        let expected_object_ids = collect_incremental_append_object_ids(incremental);
-        write_incremental_revision(
-            staged_output_path,
-            incremental,
-            &revision_bytes,
-            &expected_object_ids,
-        )?;
-        validate_crop_revision_postconditions(incremental, pages, expectation)
-    })
 }
 
 pub(crate) fn validate_page_crop_box_postcondition(
@@ -296,25 +203,6 @@ pub(crate) fn apply_page_crop_removals(
         })
         .collect::<Result<Vec<_>>>()?;
     restore_page_crop_ids(document, &page_ids)
-}
-
-pub(crate) fn crop_pages_incremental(
-    incremental: &mut IncrementalDocument,
-    pages: &[u32],
-    margins: CropMargins,
-) -> Result<()> {
-    validate_crop_margins(margins)?;
-    let selected_pages = resolve_selected_page_ids(&*incremental, pages)?;
-    let preflighted = selected_pages
-        .into_iter()
-        .map(|(page_number, page_id)| {
-            preflight_page_crop(&*incremental, page_number, page_id, margins)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    for (page_id, crop_box, needs_letter) in preflighted {
-        set_page_crop_box_on_store(incremental, page_id, crop_box, needs_letter)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_crop_margins(margins: CropMargins) -> Result<()> {

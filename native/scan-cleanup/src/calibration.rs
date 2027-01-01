@@ -42,23 +42,6 @@ pub struct CalibrationConfig {
     pub lattice_scale: LatticeScale,
 }
 
-impl CalibrationConfig {
-    pub const fn legacy() -> Self {
-        Self {
-            content_neighborhood: false,
-            content_dilation: false,
-            content_block_gaps: false,
-            content_min_block_area: false,
-            content_dirt_radius: false,
-            despeckle_substantial_area: false,
-            despeckle_analysis_scale: false,
-            local_threshold_radius: false,
-            multiscale_local_threshold: false,
-            lattice_scale: LatticeScale(1.0),
-        }
-    }
-}
-
 impl Default for CalibrationConfig {
     fn default() -> Self {
         Self {

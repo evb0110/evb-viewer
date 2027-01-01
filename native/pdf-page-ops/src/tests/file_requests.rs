@@ -127,7 +127,7 @@ fn test_pdf_bytes() -> Vec<u8> {
 
 fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) -> Result<Vec<u8>> {
     let mut saved = base.to_vec();
-    crate::ocr_text_layer_to_source(
+    crate::ocr_text_layer_to_source_batched(
         base,
         base.len() as u64,
         instructions.as_bytes(),
@@ -139,7 +139,7 @@ fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) 
                     "ocr-text-layer names an OCR page layer the request does not carry".into()
                 })
         },
-        |revision| {
+        |_, revision| {
             saved.extend_from_slice(revision);
             Ok(revision.to_vec())
         },

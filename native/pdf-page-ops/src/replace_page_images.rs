@@ -300,58 +300,6 @@ fn classify_page_images_in(
     })
 }
 
-/// The browser's `replacePageImages`: the revision
-/// `write_replace_page_images_path` appends, empty when no page was replaced,
-/// and the report it prints. Instructions name replacement PDFs by their index
-/// in `replacements`.
-#[cfg(test)]
-pub(crate) fn replace_page_images_bytes(
-    data: &[u8],
-    instructions: &[u8],
-    replacements: &[&[u8]],
-) -> Result<ReportedBytes> {
-    let instructions: ReplacePageImagesFile<usize> = validate_replace_page_images(
-        parse_json_sidecar_bytes(instructions, "replace-page-images instructions")?,
-    )?;
-    if instructions
-        .pages
-        .iter()
-        .any(|page| page.replacement >= replacements.len())
-    {
-        return Err(domain_error(
-            NativeErrorCode::InvalidRequest,
-            "replace-page-images names a replacement PDF the request does not carry",
-        ));
-    }
-    if data.len() > PAGE_OP_MAX_BUFFER_BYTES {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "Page-op input exceeds the input admission ceiling",
-        ));
-    }
-    let page_numbers: Vec<u32> = instructions
-        .pages
-        .iter()
-        .map(|page| page.page_number)
-        .collect();
-    let (source, mut incremental) =
-        SourcePdf::open_page_content_append_base(data, u64::try_from(data.len())?, &page_numbers)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let structural = Some(&source as StructuralSource);
-    let report = replace_page_images_in(&mut incremental, structural, &instructions, |&index| {
-        load_pdf_bytes(replacements[index])
-    })?;
-    Ok(ReportedBytes {
-        page_count: page_count(&incremental.previous_document),
-        data: if report.changed {
-            appended_revision_bytes(&mut incremental)?
-        } else {
-            Vec::new()
-        },
-        report: serde_json::to_vec(&report.json)?,
-    })
-}
-
 /// Streaming host-file `replace-page-images`: opens `source` by range, reads
 /// replacement PDFs on demand via `load_replacement`, appends the revision via
 /// `write` when any page was replaced, and returns `(page_count, report_json)`.

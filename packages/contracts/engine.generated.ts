@@ -30,15 +30,9 @@ export type DjvuPageTextReport = { text: string, pageWidth: number, pageHeight: 
 
 export type DjvuReadOptions = { task: DjvuReadTask, components?: Array<string>, };
 
-export type DjvuReadReport = { "op": "doc-info", "value": DjvuDocInfoReport } | { "op": "page-info", "value": DjvuPageInfoReport } | { "op": "page-sizes", "value": Array<DjvuPageSizeReport> } | { "op": "outline", "value": DjvuOutlineReport } | { "op": "metadata", "value": { [key in string]: string } } | { "op": "has-text", "value": boolean } | { "op": "page-text", "value": DjvuPageTextReport } | { "op": "render-page", "value": DjvuRenderPageReport };
+export type DjvuReadReport = { "op": "doc-info", "value": DjvuDocInfoReport } | { "op": "page-info", "value": DjvuPageInfoReport } | { "op": "page-sizes", "value": Array<DjvuPageSizeReport> } | { "op": "outline", "value": DjvuOutlineReport } | { "op": "page-text", "value": DjvuPageTextReport };
 
-export type DjvuReadTask = { "op": "doc-info" } | { "op": "page-info", pageNumber: number, } | { "op": "page-sizes", pageNumbers?: Array<number>, } | { "op": "outline" } | { "op": "metadata" } | { "op": "has-text" } | { "op": "page-text", pageNumber: number, includeZones: boolean, } | { "op": "render-page", pageNumber: number, format: DjvuRenderFormat, mode?: DjvuRenderMode, subsample?: number, targetWidthPx?: number, targetHeightPx?: number, };
-
-export type DjvuRenderFormat = "png" | "ppm" | "pgm" | "pbm";
-
-export type DjvuRenderMode = "color" | "black" | "mask" | "background" | "foreground";
-
-export type DjvuRenderPageReport = { width: number, height: number, present: boolean, };
+export type DjvuReadTask = { "op": "doc-info" } | { "op": "page-info", pageNumber: number, } | { "op": "page-sizes", pageNumbers?: Array<number>, } | { "op": "outline" } | { "op": "page-text", pageNumber: number, includeZones: boolean, };
 
 export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean,
 /**
@@ -72,7 +66,7 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "attachedFiles" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "placedImageSource" | "cropFile" | "equalizePageSizes" | "splitPagesInTwo" | "repairPageTreeFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "inspectPdfOptimize" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "attachedFiles" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "placedImageSource" | "equalizePageSizes" | "splitPagesInTwo" | "repairPageTreeFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "inspectPdfOptimize" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
@@ -200,7 +194,7 @@ export type SearchResponse = { results: Array<SearchMatch>, truncated: boolean, 
 
 export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, pageCount: number | null, } | { "op": "lookup", revision: string, query: WireSearchQuery | null, } | { "op": "pages", revision: string, offset: number, length: number, query: WireSearchQuery, } | { "op": "text", purpose: TextPurpose, pages: Array<number>, };
 
-export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, };
+export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" };
 
 export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 

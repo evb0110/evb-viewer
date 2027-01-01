@@ -794,21 +794,7 @@ fn complete_user_pdf_with_foreign_evb_partial_exports_prints_ocrs_and_scans_norm
         "print tile must ignore foreign /EVBPartial: {print_tile}"
     );
 
-    // 4. Direct scan raster (op 48, used by OCR and Scan Cleanup) succeeds.
-    let scan_raster = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderScanCleanupRasterFile",
-        "payload": {
-            "pageNumber": 1, "dpi": 72, "renderBox": "mediaBox",
-            "preferNativeSamples": true, "maxPixels": 1_000_000,
-            "maxSourceImagePixels": 1_000_000,
-        },
-    }}));
-    assert_eq!(
-        scan_raster["type"], "result",
-        "scan raster must ignore foreign /EVBPartial: {scan_raster}"
-    );
-
-    // 5. Scan Cleanup succeeds.
+    // 4. Scan Cleanup succeeds.
     let settings = json!({
         "layoutMode": "force-single", "outputMode": "grayscale", "preserveOriginalQuality": true,
         "crop": false, "matchPageSize": false, "pageOverrides": {},

@@ -958,31 +958,6 @@ pub(crate) fn recompress_admits_image(document: &Document, dict: &Dictionary) ->
     jpeg_admission(document, dict).is_some() || flate_admission(document, dict).is_some()
 }
 
-/// The browser's `recompressImages`: the revision `write_recompress_images_path`
-/// appends, empty when no image got smaller, and the report it prints.
-#[cfg(test)]
-pub(crate) fn recompress_images_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
-    let instructions = validate_recompress_images(parse_json_sidecar_bytes(
-        instructions,
-        "recompress-images instructions",
-    )?)?;
-    let (source, mut incremental) = incremental_from_bytes(data)?;
-    let report = recompress_images_in(
-        &mut incremental,
-        Some(&source as StructuralSource),
-        &instructions,
-    )?;
-    Ok(ReportedBytes {
-        page_count: page_count(&incremental.previous_document),
-        data: if report.changed {
-            appended_revision_bytes(&mut incremental)?
-        } else {
-            Vec::new()
-        },
-        report: serde_json::to_vec(&report.json)?,
-    })
-}
-
 /// Streaming host-file `recompress-images`: opens `source` by range, appends
 /// the revision via `write` when any image got smaller, and returns `(page_count, report_json)`.
 pub(crate) fn recompress_images_to_source<S: ByteSource>(
@@ -2706,14 +2681,20 @@ mod tests {
         assert!(!unchanged_report.changed);
 
         // With stripPdfa, the pass writes an incremental update clearing PDF/A.
-        let result = recompress_images_bytes(
-            &bytes,
+        let mut appended = Vec::new();
+        recompress_images_to_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
             br#"{"maxByteRatio": 1, "losslessOnly": true, "skipPages": [1], "stripPdfa": true}"#,
+            |revision| {
+                appended = revision.to_vec();
+                Ok(revision.to_vec())
+            },
         )
         .unwrap();
-        assert!(!result.data.is_empty());
+        assert!(!appended.is_empty());
         let mut updated = bytes.clone();
-        updated.extend_from_slice(&result.data);
+        updated.extend_from_slice(&appended);
 
         let after = crate::conformance::pdf_conformance_facts_from_source(
             &updated.as_slice(),

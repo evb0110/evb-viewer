@@ -5,15 +5,10 @@
 //! read only authorized sibling inputs passed by the host.
 
 use crate::Result;
-use evb_djvu::{
-    DjVuBookmark, DjVuPage, Document, Error as DjvuError, Mode, PixelFormat, RenderOptions,
-};
+use evb_djvu::{DjVuBookmark, DjVuPage, Document, Error as DjvuError, Mode};
 use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashMap},
-    io::{BufWriter, Write},
-};
+use std::collections::{BTreeMap, HashMap};
 
 const IFF_MAGIC: &[u8; 4] = b"AT&T";
 const FILE_HEADER_BYTES: u64 = 16;
@@ -40,16 +35,6 @@ pub struct DjvuReadOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub components: Option<Vec<String>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "lowercase")]
-pub enum DjvuRenderFormat {
-    Png,
-    Ppm,
-    Pgm,
-    Pbm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,30 +75,11 @@ pub enum DjvuReadTask {
         page_numbers: Option<Vec<u32>>,
     },
     Outline,
-    Metadata,
-    HasText,
     PageText {
         #[serde(rename = "pageNumber")]
         page_number: u32,
         #[serde(rename = "includeZones")]
         include_zones: bool,
-    },
-    RenderPage {
-        #[serde(rename = "pageNumber")]
-        page_number: u32,
-        format: DjvuRenderFormat,
-        #[serde(default)]
-        #[cfg_attr(test, ts(optional))]
-        mode: Option<DjvuRenderMode>,
-        #[serde(default)]
-        #[cfg_attr(test, ts(optional))]
-        subsample: Option<u32>,
-        #[serde(default, rename = "targetWidthPx")]
-        #[cfg_attr(test, ts(optional))]
-        target_width_px: Option<u32>,
-        #[serde(default, rename = "targetHeightPx")]
-        #[cfg_attr(test, ts(optional))]
-        target_height_px: Option<u32>,
     },
 }
 
@@ -218,25 +184,13 @@ pub struct DjvuPageTextReport {
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct DjvuRenderPageReport {
-    pub width: u32,
-    pub height: u32,
-    pub present: bool,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "op", content = "value", rename_all = "kebab-case")]
 pub enum DjvuReadReport {
     DocInfo(DjvuDocInfoReport),
     PageInfo(DjvuPageInfoReport),
     PageSizes(Vec<DjvuPageSizeReport>),
     Outline(DjvuOutlineReport),
-    Metadata(BTreeMap<String, String>),
-    HasText(bool),
     PageText(DjvuPageTextReport),
-    RenderPage(DjvuRenderPageReport),
 }
 
 enum SourceLayout {
@@ -758,82 +712,6 @@ fn build_page_components(doc: &Document) -> Result<BTreeMap<String, u32>> {
     Ok(map)
 }
 
-fn write_fill(writer: &mut impl Write, total_bytes: usize, byte: u8) -> std::io::Result<()> {
-    let chunk_size = total_bytes.clamp(1, 1 << 20);
-    let fill = vec![byte; chunk_size];
-    let mut remaining = total_bytes;
-    while remaining > 0 {
-        let count = remaining.min(chunk_size);
-        writer.write_all(&fill[..count])?;
-        remaining -= count;
-    }
-    Ok(())
-}
-
-fn write_rendered_output(
-    host: &impl Host,
-    format: DjvuRenderFormat,
-    width: usize,
-    height: usize,
-    present: bool,
-    bytes: &[u8],
-) -> Result<()> {
-    let mut out = BufWriter::new(host.create("output")?);
-    match format {
-        DjvuRenderFormat::Pbm => {
-            write!(out, "P4\n{width} {height}\n")?;
-            if present && !bytes.is_empty() {
-                out.write_all(bytes)?;
-            } else {
-                write_fill(&mut out, width.div_ceil(8) * height, 0)?;
-            }
-        }
-        DjvuRenderFormat::Pgm => {
-            write!(out, "P5\n{width} {height}\n255\n")?;
-            if present && !bytes.is_empty() {
-                let mut row_gray = Vec::with_capacity(width);
-                for row in bytes.chunks_exact(width * 3) {
-                    row_gray.clear();
-                    for rgb in row.chunks_exact(3) {
-                        let r = u32::from(rgb[0]);
-                        let g = u32::from(rgb[1]);
-                        let b = u32::from(rgb[2]);
-                        row_gray.push(((5 * r + 9 * g + 2 * b) >> 4) as u8);
-                    }
-                    out.write_all(&row_gray)?;
-                }
-            } else {
-                write_fill(&mut out, width * height, 255)?;
-            }
-        }
-        DjvuRenderFormat::Ppm => {
-            write!(out, "P6\n{width} {height}\n255\n")?;
-            if present && !bytes.is_empty() {
-                out.write_all(bytes)?;
-            } else {
-                write_fill(&mut out, width * height * 3, 255)?;
-            }
-        }
-        DjvuRenderFormat::Png => {
-            let mut encoder =
-                png::Encoder::new(&mut out, u32::try_from(width)?, u32::try_from(height)?);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_filter(png::Filter::Up);
-            let mut writer = encoder.write_header()?;
-            if present && !bytes.is_empty() {
-                writer.write_image_data(bytes)?;
-            } else {
-                let white = vec![255u8; width * height * 3];
-                writer.write_image_data(&white)?;
-            }
-            writer.finish()?;
-        }
-    }
-    out.flush()?;
-    Ok(())
-}
-
 pub fn run(host: &impl Host, options: &DjvuReadOptions, inputs: usize) -> Result<DjvuReadReport> {
     let components = options.components.as_deref().unwrap_or_default();
     if components.len() + 1 != inputs {
@@ -923,24 +801,6 @@ impl DjvuSource {
                     page_count: u32::try_from(self.doc.page_count)?,
                 }))
             }
-            DjvuReadTask::Metadata => {
-                let (layout, reads) = (&self.layout, &mut self.component_reads);
-                let metadata = self.doc.metadata(|id| {
-                    read_component_with(host, components, layout, id).inspect(|_| *reads += 1)
-                })?;
-                Ok(DjvuReadReport::Metadata(metadata))
-            }
-            DjvuReadTask::HasText => {
-                let total = self.doc.page_count;
-                for page_number in 1..=total {
-                    host.progress((page_number - 1) as u32, total as u32)?;
-                    let page = self.page(host, components, page_number)?;
-                    if evb_djvu::page_has_text(page)? {
-                        return Ok(DjvuReadReport::HasText(true));
-                    }
-                }
-                Ok(DjvuReadReport::HasText(false))
-            }
             DjvuReadTask::PageText {
                 page_number,
                 include_zones,
@@ -968,59 +828,6 @@ impl DjvuSource {
                     page_width: u32::from(extracted.page_width),
                     page_height: u32::from(extracted.page_height),
                     zones,
-                }))
-            }
-            DjvuReadTask::RenderPage {
-                page_number,
-                format,
-                mode,
-                subsample,
-                target_width_px,
-                target_height_px,
-            } => {
-                let page = self.page(host, components, *page_number as usize)?;
-                let (native_w, native_h, _) = evb_djvu::dimensions(page);
-                let (target_width, target_height) = match (*target_width_px, *target_height_px) {
-                    (Some(w), Some(h)) => (Some(w as usize), Some(h as usize)),
-                    _ => match subsample.filter(|&s| s > 1) {
-                        Some(s) => {
-                            let sub = s as usize;
-                            (
-                                Some(native_w.div_ceil(sub).max(1)),
-                                Some(native_h.div_ceil(sub).max(1)),
-                            )
-                        }
-                        None => (None, None),
-                    },
-                };
-                let pixel_format = match format {
-                    DjvuRenderFormat::Pbm => PixelFormat::Pbm,
-                    DjvuRenderFormat::Pgm | DjvuRenderFormat::Ppm | DjvuRenderFormat::Png => {
-                        PixelFormat::Rgb
-                    }
-                };
-                let render_options = RenderOptions {
-                    mode: mode.map_or(Mode::Color, Mode::from),
-                    pixel_format,
-                    target_width,
-                    target_height,
-                    rect: None,
-                };
-                let (width, height, present, bytes) = match evb_djvu::render(page, &render_options)?
-                {
-                    Some(raster) => (raster.width, raster.height, true, raster.bytes),
-                    None => (
-                        target_width.unwrap_or(native_w),
-                        target_height.unwrap_or(native_h),
-                        false,
-                        Vec::new(),
-                    ),
-                };
-                write_rendered_output(host, *format, width, height, present, &bytes)?;
-                Ok(DjvuReadReport::RenderPage(DjvuRenderPageReport {
-                    width: u32::try_from(width)?,
-                    height: u32::try_from(height)?,
-                    present,
                 }))
             }
         }
@@ -1064,13 +871,6 @@ mod tests {
         assert_eq!(doc_info["type"], "result", "{doc_info}");
         assert_eq!(doc_info["result"]["report"]["value"]["pageCount"], 2);
         assert_eq!(doc_info["result"]["report"]["value"]["docType"], "bundled");
-
-        let has_text = run_read(
-            &[&searchable],
-            &scratch,
-            json!({ "task": { "op": "has-text" } }),
-        );
-        assert_eq!(has_text["result"]["report"]["value"], true);
 
         let text = run_read(
             &[&searchable],
@@ -1118,58 +918,6 @@ mod tests {
                 { "width": 640, "height": 480, "dpi": 72 },
                 { "width": 512, "height": 512, "dpi": 300 }
             ])
-        );
-
-        // Render PNG and PPM to staged file
-        let layered = root.join("tests/fixtures/djvu/sources/layered.djvu");
-        let rendered_png = run_read(
-            &[&layered],
-            &scratch,
-            json!({
-                "task": {
-                    "op": "render-page",
-                    "pageNumber": 1,
-                    "format": "png",
-                    "targetWidthPx": 13,
-                    "targetHeightPx": 7
-                }
-            }),
-        );
-        assert_eq!(rendered_png["type"], "result", "{rendered_png}");
-        assert_eq!(
-            rendered_png["result"]["report"]["value"],
-            json!({ "width": 13, "height": 7, "present": true })
-        );
-        let png_bytes =
-            fs::read(scratch.join(rendered_png["result"]["output"].as_str().unwrap())).unwrap();
-        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-
-        // Missing mask renders white fill with present = false
-        let photo = root.join("tests/fixtures/djvu/sources/photo-art.djvu");
-        let missing_pbm = run_read(
-            &[&photo],
-            &scratch,
-            json!({
-                "task": {
-                    "op": "render-page",
-                    "pageNumber": 1,
-                    "format": "pbm",
-                    "mode": "mask",
-                    "targetWidthPx": 13,
-                    "targetHeightPx": 7
-                }
-            }),
-        );
-        assert_eq!(missing_pbm["type"], "result", "{missing_pbm}");
-        assert_eq!(
-            missing_pbm["result"]["report"]["value"],
-            json!({ "width": 13, "height": 7, "present": false })
-        );
-        let pbm_bytes =
-            fs::read(scratch.join(missing_pbm["result"]["output"].as_str().unwrap())).unwrap();
-        assert_eq!(
-            pbm_bytes,
-            [b"P4\n13 7\n".as_slice(), &[0u8; 2 * 7]].concat()
         );
 
         fs::remove_dir_all(&scratch).unwrap();

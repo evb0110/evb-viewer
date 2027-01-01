@@ -310,11 +310,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             .unwrap_or_else(|| panic!("{op:?}: expected NativeError, got {err}"));
         assert_eq!(native.code, NativeErrorCode::TooLarge, "{op:?}");
     }
-    for op in [
-        Operation::Rewrite,
-        Operation::LosslessRewrite,
-        Operation::OptimizeRewrite { recompress: true },
-    ] {
+    for op in [Operation::Rewrite, Operation::LosslessRewrite] {
         let source = (evb_pdf_page_ops::job_source(&guarded, 0), layout.total_len);
         let err = execute_sources(&op, &[source], &mut io::sink()).unwrap_err();
         let native = err
@@ -359,7 +355,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         assert_eq!(ev["result"]["report"]["warnings"], json!([]));
     }
 
-    // 5. Oversize rewrite/repair/lossless/optimize-rewrite raise typed 'too-large'
+    // 5. Oversize rewrite/repair/lossless raise typed 'too-large'
     //    and leave no output file in scratch.
     for (label, inputs, job) in [
         (
@@ -376,11 +372,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             "lossless-rewrite",
             vec![pdf_path.as_path()],
             json!({ "kind": "pdf-structure", "options": { "kind": "lossless-rewrite" } }),
-        ),
-        (
-            "optimize-rewrite",
-            vec![pdf_path.as_path()],
-            json!({ "kind": "pdf-structure", "options": { "kind": "optimize-rewrite", "recompress": true } }),
         ),
     ] {
         let s = dir.path().join(format!("scratch-{label}"));

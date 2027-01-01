@@ -201,17 +201,6 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 "oracle.pdf",
             ],
         ),
-        (
-            OptimizeRewrite { recompress: true },
-            &[
-                "--stream-data=compress",
-                "--recompress-flate",
-                "--compression-level=9",
-                "--object-streams=generate",
-                "in.pdf",
-                "oracle.pdf",
-            ],
-        ),
     ];
     let mut outputs = 0;
     for (i, path) in files.iter().enumerate() {
@@ -367,7 +356,7 @@ fn controls(oracle: &Oracle) {
         assert_eq!(bytes.windows(6).any(|w| w == b"orphan"), keep);
     }
     let modern = oracle.compare(
-        Operation::OptimizeRewrite { recompress: false },
+        Operation::LosslessRewrite,
         &[&damaged],
         &[
             "--stream-data=preserve",
@@ -519,14 +508,55 @@ fn optimize_strips_ascii85_flate_wrapper_when_smaller_and_preserves_pixels_and_t
     let mut source = Vec::new();
     doc.save_to(&mut source).unwrap();
 
-    let mut optimized = Vec::new();
-    let report = execute(
-        &Operation::OptimizeRewrite { recompress: true },
-        &[&source],
-        &mut optimized,
+    let oracle = Oracle::new();
+    struct DirHost<'a> {
+        bytes: &'a [u8],
+        root: &'a Path,
+    }
+    impl evb_native_support::job::Host for DirHost<'_> {
+        fn input_len(&self, _: usize) -> std::io::Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+        fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            let start = offset as usize;
+            buffer.copy_from_slice(&self.bytes[start..start + buffer.len()]);
+            Ok(())
+        }
+        fn create(&self, name: &str) -> std::io::Result<Box<dyn std::io::Write + '_>> {
+            Ok(Box::new(fs::File::create(self.root.join(name))?))
+        }
+        fn scratch(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+            let path = self.root.join(name);
+            path.exists().then(|| fs::read(path)).transpose()
+        }
+        fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+            fs::rename(self.root.join(from), self.root.join(to))
+        }
+        fn remove(&self, name: &str) -> std::io::Result<()> {
+            fs::remove_file(self.root.join(name))
+        }
+        fn progress(&self, _: u32, _: u32) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+    let options = serde_json::from_value(serde_json::json!({"preset": "lossless"})).unwrap();
+    let report = evb_pdf_page_ops::optimization::optimize(
+        &DirHost {
+            bytes: &source,
+            root: &oracle.dir,
+        },
+        &options,
     )
     .unwrap();
     assert_eq!(report.page_count, 1);
+    assert_eq!(
+        report.outcome,
+        evb_pdf_page_ops::optimization::OptimizeOutcome::Ready
+    );
+    let optimized = fs::read(oracle.dir.join("output")).unwrap();
     assert!(
         optimized.len() < source.len(),
         "expected ASCII85 stripping to shrink PDF: source={} optimized={}",
@@ -538,7 +568,6 @@ fn optimize_strips_ascii85_flate_wrapper_when_smaller_and_preserves_pixels_and_t
         "expected ASCII85Decode wrapper to be stripped from optimized PDF"
     );
 
-    let oracle = Oracle::new();
     fs::write(oracle.dir.join("in.pdf"), &source).unwrap();
     fs::write(oracle.dir.join("rust.pdf"), &optimized).unwrap();
     oracle.run(&["--check", "rust.pdf"], &[0]);

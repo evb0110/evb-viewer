@@ -97,7 +97,18 @@ fn reversed_and_inherited_crop_boxes_preserve_visible_geometry_and_saved_crop() 
                 original_bytes.last().copied(),
             );
             crop_pages(&mut document, &[1], margins).unwrap();
-            crop_pages_incremental(&mut incremental, &[1], margins).unwrap();
+            apply_page_crops(
+                &mut incremental,
+                &[PageCropMutation {
+                    page_index: 0,
+                    top: margins.top,
+                    bottom: margins.bottom,
+                    left: margins.left,
+                    right: margins.right,
+                    physical: margins.physical,
+                }],
+            )
+            .unwrap();
             assert_eq!(crop_box(&document, page_id), [80.0, 30.0, 140.0, 70.0]);
             assert_eq!(
                 crop_box(&incremental.new_document, page_id),
@@ -244,7 +255,18 @@ fn reversed_and_inherited_media_boxes_preserve_visible_geometry_and_saved_crop()
                 original_bytes.last().copied(),
             );
             crop_pages(&mut document, &[1], margins).unwrap();
-            crop_pages_incremental(&mut incremental, &[1], margins).unwrap();
+            apply_page_crops(
+                &mut incremental,
+                &[PageCropMutation {
+                    page_index: 0,
+                    top: margins.top,
+                    bottom: margins.bottom,
+                    left: margins.left,
+                    right: margins.right,
+                    physical: margins.physical,
+                }],
+            )
+            .unwrap();
             let mut rewritten_bytes = Vec::new();
             document.save_to(&mut rewritten_bytes).unwrap();
             original_bytes.extend(build_incremental_revision(&mut incremental).unwrap());
@@ -363,7 +385,14 @@ fn path_crop_and_remove_crop_append_page_dictionary_revisions() {
         .expect("test PDF should be serializable");
     std::fs::write(&pages_file, b"1\n").unwrap();
 
-    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 0, &[1], &serde_json::to_vec(&serde_json::json!({"top": 4.1, "bottom": 3.2, "left": 2.3, "right": 1.4})).unwrap())
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":4.1,"bottom":3.2,"left":2.3,"right":1.4}]}"#,
+    )
     .expect("path crop should append a revision");
 
     let cropped = Document::load(&pdf).unwrap();
@@ -403,8 +432,8 @@ fn page_geometry_writes_json() {
         .set("UserUnit", 2);
     document.save(&pdf).unwrap();
 
-    let mut output = Vec::new();
-    write_page_geometry(&pdf, 1, &mut output).unwrap();
+    let output = crate::test_requests::execute(Op::GetPageGeometry, &[&pdf], None, 0, &[1], b"")
+        .unwrap();
 
     let geometry: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(geometry["mediaBox"]["x"], 0.0);
@@ -429,7 +458,15 @@ fn request_crops_a_physical_inch_on_a_user_unit_two_page() {
         .set("UserUnit", 2);
     document.save(&pdf).unwrap();
     std::fs::write(&pages, b"1\n").unwrap();
-    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 1, &[1], br#"{"top":0,"bottom":0,"left":72,"right":0}"#).unwrap();
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":0,"bottom":0,"left":72,"right":0,"physical":true}]}"#,
+    )
+    .unwrap();
     let reopened = Document::load(&pdf).unwrap();
     assert_eq!(crop_box(&reopened, page_id), vec![36.0, 0.0, 200.0, 100.0]);
     let geometry = get_page_geometry(&reopened, 1).unwrap();
@@ -469,16 +506,16 @@ fn crops_high_index_page_without_walking_the_page_tree() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
 
     reset_page_tree_node_read_count();
-    crop_pages_incremental(
+    apply_page_crops(
         &mut incremental,
-        &[1_000_000],
-        CropMargins {
+        &[PageCropMutation {
+            page_index: 999_999,
             physical: false,
             top: 4.0,
             bottom: 3.0,
             left: 2.0,
             right: 1.0,
-        },
+        }],
     )
     .unwrap();
 
@@ -524,63 +561,6 @@ fn remove_crop_preflights_every_selected_page_before_mutating_any_page() {
     assert!(error.to_string().contains("Invalid PDF rectangle dimensions"));
     assert!(!incremental.new_document.has_object(first_page_id));
     assert!(!incremental.new_document.has_object(second_page_id));
-}
-
-#[test]
-fn crop_postcondition_failure_does_not_publish_staged_output() {
-    let input = temp_pdf_path("crop-postcondition-input");
-    let output = temp_pdf_path("crop-postcondition-output");
-    let (mut document, page_id) = create_test_document();
-    document.save(&input).unwrap();
-    write(&output, b"keep this output").unwrap();
-
-    let mut incremental = IncrementalDocument::load(&input).unwrap();
-    crop_pages_incremental(
-        &mut incremental,
-        &[1],
-        CropMargins {
-            physical: false,
-            top: 4.0,
-            bottom: 3.0,
-            left: 2.0,
-            right: 1.0,
-        },
-    )
-    .unwrap();
-    set_page_crop_box_on_store(
-        &mut incremental,
-        page_id,
-        PdfRect {
-            x1: 0.0,
-            y1: 0.0,
-            x2: 1.0,
-            y2: 1.0,
-        },
-        false,
-    )
-    .unwrap();
-
-    let error = append_incremental_page_revision(
-        &input,
-        &output,
-        &mut incremental,
-        &[1],
-        CropRevisionExpectation::Margins(CropMargins {
-            physical: false,
-            top: 4.0,
-            bottom: 3.0,
-            left: 2.0,
-            right: 1.0,
-        }),
-    )
-    .expect_err("invalid crop postconditions must prevent publication");
-
-    assert!(error
-        .to_string()
-        .contains("Crop postcondition failed for page 1"));
-    assert_eq!(read(&output).unwrap(), b"keep this output");
-    remove_file(input).unwrap();
-    remove_file(output).unwrap();
 }
 
 /// A one-page PDF whose objects sit before a sparse gap that stands in for
@@ -664,8 +644,8 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     // 600 NUL bytes follow the terminal %%EOF, as qpdf reads without recovery.
     write_large_sparse_pdf(&pdf, "", &[0; 600]);
 
-    let mut geometry = Vec::new();
-    write_page_geometry(&pdf, 1, &mut geometry).expect("large path geometry reads by index");
+    let geometry = crate::test_requests::execute(Op::GetPageGeometry, &[&pdf], None, 0, &[1], b"")
+        .expect("large path geometry reads by index");
     let geometry: serde_json::Value = serde_json::from_slice(&geometry).unwrap();
     assert_eq!(geometry["mediaBox"]["width"], 200.0);
     assert_eq!(geometry["mediaBox"]["height"], 100.0);
@@ -682,7 +662,14 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
 
     std::fs::write(&pages_file, b"1\n").unwrap();
     let original_len = std::fs::metadata(&pdf).unwrap().len();
-    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 0, &[1], &serde_json::to_vec(&serde_json::json!({"top": 4.0, "bottom": 3.0, "left": 2.0, "right": 1.0})).unwrap())
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":4.0,"bottom":3.0,"left":2.0,"right":1.0}]}"#,
+    )
     .expect("large path crop should read the source by index");
 
     let after_crop_len = std::fs::metadata(&pdf).unwrap().len();
@@ -986,8 +973,8 @@ fn a_large_base_whose_startxref_value_ends_at_a_vertical_tab_takes_an_append() {
     assert!(new_len > len);
     let (xref, _) = read_terminal_xref(&pdf, new_len).unwrap();
     assert!(xref >= len);
-    let mut geometry = Vec::new();
-    write_page_geometry(&pdf, 1, &mut geometry).unwrap();
+    let geometry = crate::test_requests::execute(Op::GetPageGeometry, &[&pdf], None, 0, &[1], b"")
+        .unwrap();
     let geometry: serde_json::Value = serde_json::from_slice(&geometry).unwrap();
     assert_eq!(geometry["cropBox"], serde_json::Value::Null);
     std::fs::remove_file(pdf).unwrap();
@@ -1008,7 +995,9 @@ fn page_geometry_refuses_a_page_tree_whose_count_disagrees_with_its_leaves() {
     document.get_dictionary_mut(pages).unwrap().set("Count", 2);
     document.save(&pdf).unwrap();
     for page in [1, 2] {
-        let error = write_page_geometry(&pdf, page, &mut Vec::new()).unwrap_err();
+        let error =
+            crate::test_requests::execute(Op::GetPageGeometry, &[&pdf], None, 0, &[page], b"")
+                .unwrap_err();
         let error = error.downcast_ref::<NativeError>().unwrap();
         assert_eq!(error.code, NativeErrorCode::InvalidRequest, "page {page}");
         assert!(
@@ -2078,25 +2067,14 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
         );
     }
 
-    // Browser crop_pages_to_source + remove_crop_from_pages_to_source.
-    let mut cropped = raw.clone();
-    crop_pages_to_source(
-        raw.as_slice(),
-        raw.len() as u64,
-        &[1],
-        CropMargins {
-            top: 0.05,
-            bottom: 0.04,
-            left: 0.02,
-            right: 0.03,
-            physical: false,
-        },
-        |rev| {
-            cropped.extend_from_slice(rev);
-            Ok(rev.to_vec())
-        },
+    // Mutation pageCrops + remove_crop_from_pages_to_source.
+    let crop_mutation = read_native_mutations_bytes(
+        br#"{"pageCrops":[{"pageIndex":0,"top":0.05,"bottom":0.04,"left":0.02,"right":0.03}]}"#,
     )
     .unwrap();
+    let cropped = append_native_mutations_to_bytes(&raw, &crop_mutation, "D:20261127230000Z")
+        .unwrap()
+        .data;
     let cropped_geom = get_browser_page_geometry_from_bytes(&cropped, 1).unwrap();
     let crop_box = cropped_geom.crop_box.expect("cropBox should be present");
     assert_eq!(crop_box.x1, 12345678.01_f64 + 0.02_f64);
@@ -2140,16 +2118,16 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
     // when overwriting a real with another real sharing the exact same f32 bits.
     let mut src = SourcePdf::open_append_base(raw.as_slice(), raw.len() as u64).unwrap();
     let mut base = src.take_append_base().unwrap();
-    crop_pages_incremental(
+    apply_page_crops(
         &mut base,
-        &[1],
-        CropMargins {
+        &[PageCropMutation {
+            page_index: 0,
             top: 0.05,
             bottom: 0.05,
             left: 0.05,
             right: 0.05,
             physical: false,
-        },
+        }],
     )
     .unwrap();
     let rev1 = build_incremental_revision(&mut base).unwrap();
@@ -2160,16 +2138,16 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
     );
 
     // Second pending crop with different decimal sharing same f32 bits, then reset.
-    crop_pages_incremental(
+    apply_page_crops(
         &mut base,
-        &[1],
-        CropMargins {
+        &[PageCropMutation {
+            page_index: 0,
             top: 0.08,
             bottom: 0.08,
             left: 0.08,
             right: 0.08,
             physical: false,
-        },
+        }],
     )
     .unwrap();
     assert_eq!(

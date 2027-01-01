@@ -31,7 +31,6 @@ pub enum Operation {
     Rewrite,
     ConformanceRepair,
     LosslessRewrite,
-    OptimizeRewrite { recompress: bool },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -73,9 +72,7 @@ pub fn execute_sources<S: ByteSource>(
             };
             check_source(source, *len)
         }
-        Operation::LosslessRewrite | Operation::OptimizeRewrite { .. } => {
-            execute_rewrite_modern(operation, inputs, output)
-        }
+        Operation::LosslessRewrite => execute_rewrite_modern(operation, inputs, output),
         Operation::Rewrite => execute_classic_indexed(operation, inputs, output),
         _ => execute_mutating(operation, inputs, output),
     }
@@ -407,7 +404,6 @@ fn execute_rewrite_modern<S: ByteSource>(
     #[cfg(target_family = "wasm")]
     ensure_eager_len(*len)?;
 
-    let recompress_streams = matches!(operation, Operation::OptimizeRewrite { recompress: true });
     let cached = RangeCacheSource::new(source);
     match SourcePdf::open_plaintext(cached, *len) {
         Ok(mut pdf) => {
@@ -423,7 +419,7 @@ fn execute_rewrite_modern<S: ByteSource>(
                     pdf.stream_range(id)
                         .map(|(_, offset, stream_len)| (offset, stream_len))
                 },
-                recompress_streams,
+                false,
                 output,
             )?;
             Ok(Report {
@@ -484,27 +480,10 @@ fn execute_mutating<S: ByteSource>(
     if doc.max_id == u32::MAX {
         return Err("PDF object id overflow".into());
     }
-    if matches!(operation, Operation::OptimizeRewrite { recompress: true }) {
-        let stream_ids: Vec<ObjectId> = doc
-            .objects
-            .iter()
-            .filter_map(|(&id, obj)| matches!(obj, Object::Stream(_)).then_some(id))
-            .collect();
-        for id in stream_ids {
-            if let Some(Object::Stream(stream)) = doc.objects.get(&id) {
-                if let Some(recompressed) = recompress_loaded_stream(&doc, stream)? {
-                    doc.objects.insert(id, Object::Stream(recompressed));
-                }
-            }
-        }
-    }
     write::save(
         &doc,
         &reals,
-        matches!(
-            operation,
-            Operation::OptimizeRewrite { .. } | Operation::LosslessRewrite
-        ),
+        matches!(operation, Operation::LosslessRewrite),
         output,
     )?;
     Ok(Report {
@@ -1462,45 +1441,44 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
     doc.trailer.set("Root", catalog_id);
     let mut sound = Vec::new();
     doc.save_to(&mut sound).unwrap();
-    // A wrong startxref takes the in-memory way.
-    let marker = b"startxref\n";
-    let at = sound
-        .windows(marker.len())
-        .rposition(|window| window == marker)
-        .unwrap();
-    let mut damaged = sound[..at].to_vec();
-    damaged.extend_from_slice(b"startxref\n7\n%%EOF");
 
-    for (name, input) in [("sound", sound), ("damaged", damaged)] {
-        let mut out = Vec::new();
-        execute(
-            &Operation::OptimizeRewrite { recompress: true },
-            &[input.as_slice()],
-            &mut out,
-        )
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let doc = Document::load_mem(&out).unwrap();
-        let page_id = doc.get_pages()[&1];
-        let note = doc
-            .objects
-            .values()
-            .filter_map(|object| object.as_dict().ok())
-            .find(|dict| dict.has(b"Popup"))
-            .unwrap();
-        let view = crate::PdfRect {
-            x1: 0.0,
-            y1: 0.0,
-            x2: 600.0,
-            y2: 800.0,
-        };
-        assert!(
-            crate::is_free_text_note_marker(&doc, note, view, 0),
-            "{name}: the note became a text box"
-        );
-        let stream_id = doc.get_page_contents(page_id)[0];
-        let stream = doc.get_object(stream_id).unwrap().as_stream().unwrap();
-        assert!(!stream.dict.has(b"DecodeParms"), "{name}");
-        assert!(stream.dict.has(b"Filter"), "{name}");
-        assert_eq!(stream.decompressed_content().unwrap(), content, "{name}");
-    }
+    let mut pdf = SourcePdf::open_plaintext(sound.as_slice(), sound.len() as u64).unwrap();
+    let mut loaded = std::mem::take(&mut pdf.document);
+    let mut out = Vec::new();
+    let source_bytes = sound.as_slice();
+    write_modern_document(
+        &mut loaded,
+        pdf.reals(),
+        &source_bytes,
+        |id| {
+            pdf.stream_range(id)
+                .map(|(_, offset, stream_len)| (offset, stream_len))
+        },
+        true,
+        &mut out,
+    )
+    .unwrap();
+    let doc = Document::load_mem(&out).unwrap();
+    let page_id = doc.get_pages()[&1];
+    let note = doc
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .find(|dict| dict.has(b"Popup"))
+        .unwrap();
+    let view = crate::PdfRect {
+        x1: 0.0,
+        y1: 0.0,
+        x2: 600.0,
+        y2: 800.0,
+    };
+    assert!(
+        crate::is_free_text_note_marker(&doc, note, view, 0),
+        "the note became a text box"
+    );
+    let stream_id = doc.get_page_contents(page_id)[0];
+    let stream = doc.get_object(stream_id).unwrap().as_stream().unwrap();
+    assert!(!stream.dict.has(b"DecodeParms"));
+    assert!(stream.dict.has(b"Filter"));
+    assert_eq!(stream.decompressed_content().unwrap(), content);
 }
