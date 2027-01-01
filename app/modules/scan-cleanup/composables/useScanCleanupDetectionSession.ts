@@ -22,7 +22,6 @@ import {
 import {
     estimateScanCleanupOutputPages,
     resolveScanCleanupPageLayout,
-    shouldShowScanCleanupOutputEstimate,
     toScanCleanupLayoutByPage,
     usesScanCleanupInkAlignment,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
@@ -531,19 +530,17 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
               jobState.value.results.filter((result) => result.recommendedOutputModeReason === 'blank').length)
             : 0,
     );
-    const outputEstimate = computed(() => {
-        const estimate = estimateScanCleanupOutputPages(options.totalPages.value, options.settings, authoritativeLayoutByPage.value);
-        if (
-            !estimate.exact ||
-            !shouldShowScanCleanupOutputEstimate(options.totalPages.value, options.settings, authoritativeLayoutByPage.value)
-        ) {
-            return '';
-        }
-        return t('scanCleanup.estimateExact', {
-            input: options.totalPages.value,
-            output: estimate.outputPages,
-        });
-    });
+    const outputPages = computed(() =>
+        estimateScanCleanupOutputPages(options.totalPages.value, options.settings, authoritativeLayoutByPage.value),
+    );
+    const outputEstimate = computed(() =>
+        outputPages.value.exact
+            ? t('scanCleanup.estimateExact', {
+                  input: options.totalPages.value,
+                  output: outputPages.value.outputPages,
+              })
+            : '',
+    );
 
     // Page evidence signatures contain document-wide inputs plus the override
     // inputs that change what one page's detection computes. The configured
@@ -1803,6 +1800,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         layoutDetectionComplete,
         maybeAutoDetect,
         outputEstimate,
+        readingOrderApplies: computed(() => outputPages.value.maySplit),
         pending,
         scheduledPending,
         jobProgress,

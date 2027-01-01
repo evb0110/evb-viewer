@@ -23,6 +23,7 @@ use super::{
     geometry::Run,
 };
 use crate::pilot_edit::{Note, NoteEdits};
+use crate::shell::status::{self, Voice};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
     rgba,
@@ -1815,46 +1816,42 @@ impl Layer {
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
-        // Only snapshot and rewrite parent children when a placed page emits a
-        // nested tagged tree, keeping untagged documents at zero extra work.
-        let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
-        let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
+        let mut sheets = builder.parent_node().children().to_vec();
         let mut focused = None;
         for (&number, page) in &self.pages {
+            let b = page.placement.bounds;
+            let page_rect = accesskit::Rect {
+                x0: device(b.left()),
+                y0: device(b.top()),
+                x1: device(b.right()),
+                y1: device(b.bottom()),
+            };
+            let name = LinkTarget::Page(number, Default::default()).label(strings, labels);
+            let mut inside = Vec::new();
             'text: {
-                let b = page.placement.bounds;
-                let page_rect = accesskit::Rect {
-                    x0: device(b.left()),
-                    y0: device(b.top()),
-                    x1: device(b.right()),
-                    y1: device(b.bottom()),
-                };
                 if let Some(plan) = &page.tagged_plan {
-                    if let Some(top) = &mut top_children {
-                        plan.emit(
-                            document,
-                            number,
-                            page.placement,
-                            scale,
-                            page_rect,
-                            builder,
-                            &mut selection,
-                            &mut actions,
-                            &mut runs,
-                            top,
-                            |key| {
-                                let Target::Ready(target) = &page.links.get(key.index)?.target
-                                else {
-                                    return None;
-                                };
-                                Some(target.label(strings, labels))
-                            },
-                            |key| {
-                                self.link_bounds(key)
-                                    .map(|rect| bounds_to_accesskit(rect, scale))
-                            },
-                        );
-                    }
+                    plan.emit(
+                        document,
+                        number,
+                        page.placement,
+                        scale,
+                        page_rect,
+                        builder,
+                        &mut selection,
+                        &mut actions,
+                        &mut runs,
+                        &mut inside,
+                        |key| {
+                            let Target::Ready(target) = &page.links.get(key.index)?.target else {
+                                return None;
+                            };
+                            Some(target.label(strings, labels))
+                        },
+                        |key| {
+                            self.link_bounds(key)
+                                .map(|rect| bounds_to_accesskit(rect, scale))
+                        },
+                    );
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
                     // its text to be read as that of a page without tags.
                     if plan.speaks() {
@@ -1864,6 +1861,19 @@ impl Layer {
                 let text = match &page.state {
                     State::Waiting => break 'text,
                     State::Ready(text) if !text.text().trim().is_empty() => Some(text),
+                    State::Ready(text) if !text.incomplete() => {
+                        let id = builder.synthetic_node_id((document, number, "no text"));
+                        let printed = labels.label(number).unwrap_or_else(|| number.to_string());
+                        let text = strings
+                            .text("ocr.noTextPagesOne")
+                            .replace("{page}", &printed);
+                        let mut node = status::node(Voice::Status, text);
+                        node.set_bounds(page_rect);
+                        if builder.push_child(id, node) {
+                            inside.push(id);
+                        }
+                        None
+                    }
                     _ => None,
                 };
                 if page.tagged_plan.is_none()
@@ -1901,9 +1911,7 @@ impl Layer {
                         if builder.push_child(id, node) {
                             selection = mapped;
                             runs.push(published);
-                            if let Some(top) = &mut top_children {
-                                top.push(id);
-                            }
+                            inside.push(id);
                         }
                     }
                 }
@@ -1929,10 +1937,8 @@ impl Layer {
                     node.add_action(accesskit::Action::Focus);
                     node.set_bounds(bounds_to_accesskit(visible, scale));
                     actions.push((id, Press::Link(key)));
-                    if builder.push_child(id, node)
-                        && let Some(top) = &mut top_children
-                    {
-                        top.push(id);
+                    if builder.push_child(id, node) {
+                        inside.push(id);
                     }
                 }
             }
@@ -1955,10 +1961,8 @@ impl Layer {
                 node.set_description(note.text.clone());
                 node.set_value(note.text.clone());
                 node.set_bounds(rect);
-                if builder.push_child(id, node)
-                    && let Some(top) = &mut top_children
-                {
-                    top.push(id);
+                if builder.push_child(id, node) {
+                    inside.push(id);
                 }
             }
             for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
@@ -1975,9 +1979,7 @@ impl Layer {
                     node.add_action(accesskit::Action::Focus);
                 }
                 if builder.push_child(id, node) {
-                    if let Some(top) = &mut top_children {
-                        top.push(id);
-                    }
+                    inside.push(id);
                     if remark.focused {
                         focused = Some(id);
                     }
@@ -1987,6 +1989,14 @@ impl Layer {
                     };
                     actions.push((id, press));
                 }
+            }
+            let id = builder.synthetic_node_id((document, number, "page"));
+            let mut sheet = accesskit::Node::new(Role::Group);
+            sheet.set_label(name);
+            sheet.set_bounds(page_rect);
+            sheet.set_children(inside);
+            if builder.push_child(id, sheet) {
+                sheets.push(id);
             }
         }
         let focused = actions
@@ -2000,9 +2010,7 @@ impl Layer {
         if let Some(selection) = selection.and_then(reading::Reading::finish) {
             builder.parent_node().set_text_selection(selection);
         }
-        if let Some(top) = top_children {
-            builder.parent_node().set_children(top);
-        }
+        builder.parent_node().set_children(sheets);
         #[cfg(test)]
         self.active_descendant
             .set(builder.parent_node().active_descendant());

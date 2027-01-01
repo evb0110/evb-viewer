@@ -521,7 +521,7 @@ impl Render for SharedToolbar {
             .w_full()
             .on_key_down(move |event, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "tab" => crate::ui::arm_tooltips(cx),
+                    "tab" => crate::ui::WindowOverlays::arm_tooltips(window, cx),
                     "escape" => window.refresh(),
                     _ => {}
                 }

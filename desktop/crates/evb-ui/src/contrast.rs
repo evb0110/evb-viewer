@@ -1,5 +1,5 @@
-//! The system's contrast theme (Windows: Settings, Accessibility, Contrast themes). While one is
-//! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
+//! The system's contrast theme (Windows: Settings, Accessibility, Contrast themes), or
+//! [`increased`] with Increase Contrast on a Mac. While one is on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
 use gpui::{HighlightStyle, Hsla, Rgba, rgba};
@@ -60,12 +60,32 @@ pub fn set(colors: Option<SystemColors>) -> bool {
     ACTIVE.replace(colors) != colors
 }
 
-/// The colours of the system's contrast theme, while one is on.
-pub fn system() -> Option<SystemColors> {
-    #[cfg(windows)]
-    return windows::colors();
-    #[cfg(not(windows))]
-    None
+/// The colours of the system's contrast theme, while one is on. A Mac only says that it wants more
+/// contrast, so there `dark`, the app's own setting, still chooses between light and dark.
+pub fn system(dark: bool) -> Option<SystemColors> {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .accessibilityDisplayShouldIncreaseContrast()
+            .then(|| increased(dark))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dark;
+        #[cfg(windows)]
+        return windows::colors();
+        #[cfg(not(windows))]
+        None
+    }
+}
+
+/// The colours for a system that asks for more contrast and names none.
+pub const fn increased(dark: bool) -> SystemColors {
+    if dark {
+        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x8ec5ffff, 0x000000ff)
+    } else {
+        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x003e99ff, 0xffffffff)
+    }
 }
 
 fn channels(color: u32) -> [f32; 3] {
@@ -315,8 +335,9 @@ const fn theme(
 
 pub const AQUATIC: SystemColors = theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
 /// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
-/// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
-pub const THEMES: [SystemColors; 8] = [
+/// a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28), and what a
+/// Mac with Increase Contrast gets.
+pub const THEMES: [SystemColors; 10] = [
     AQUATIC,
     theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
     theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
@@ -325,6 +346,8 @@ pub const THEMES: [SystemColors; 8] = [
     theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
     theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
     theme(0xffffffff, 0x000000ff, 0x595959ff, 0x505050ff, 0xffffffff),
+    increased(false),
+    increased(true),
 ];
 
 #[cfg(test)]
@@ -372,6 +395,15 @@ mod tests {
                 assert!(ratio(ink, fill) >= 4.5, "fill of {colors:x?}");
             }
             assert!(ratio(p.toolbar_control_disabled_fg, p.bg) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn more_contrast_keeps_the_choice_of_light_or_dark_and_a_blue_accent() {
+        for dark in [false, true] {
+            let colors = increased(dark);
+            assert_eq!(colors.is_dark(), dark);
+            assert_eq!(colors.palette().primary, colors.highlight);
         }
     }
 

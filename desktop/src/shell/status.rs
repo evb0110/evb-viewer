@@ -48,6 +48,15 @@ impl Message for Stateful<Div> {
     }
 }
 
+/// A [`Message`] on a page, which has nodes but no elements.
+pub fn node(voice: Voice, text: String) -> accesskit::Node {
+    let mut node = accesskit::Node::new(Role::Status);
+    node.set_label(text.clone());
+    node.set_value(text);
+    node.set_live(voice.live());
+    node
+}
+
 /// Progress can be queried at any time. Only the outcome is a message,
 /// so a long document does not interrupt the reader once for every page.
 pub fn progress(

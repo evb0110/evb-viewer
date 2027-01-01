@@ -14,7 +14,7 @@ use crate::shell::{
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::ControlStates as _;
-use crate::ui::{Button, ButtonLook, tokens, tooltip::TooltipExt as _};
+use crate::ui::{Button, ButtonLook, Press, tokens, tooltip::TooltipExt as _};
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, ClipboardItem,
@@ -124,6 +124,8 @@ pub struct ToastAction {
     pub label: SharedString,
     style: ToastActionStyle,
     pub icon: Option<&'static str>,
+    /// Grey in its place while it cannot run.
+    pub enabled: bool,
     pub on_click: WindowCallback,
 }
 
@@ -138,8 +140,14 @@ impl ToastAction {
             label: label.into(),
             style: ToastActionStyle::Outline,
             icon: None,
+            enabled: true,
             on_click: Rc::new(on_click),
         }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     pub fn stops(mut self) -> Self {
@@ -697,6 +705,10 @@ impl ToastHost {
                         existing.seen |= visible;
                         changed = true;
                     }
+                    let enabled = |actions: &[ToastAction]| -> Vec<bool> {
+                        actions.iter().map(|action| action.enabled).collect()
+                    };
+                    changed |= enabled(&existing.item.actions) != enabled(&item.actions);
                     existing.item.actions = item.actions;
                     existing.item.on_dismiss = item.on_dismiss;
                     existing.item.on_shown = item.on_shown;
@@ -1261,7 +1273,11 @@ impl Render for ToastHost {
                             .small()
                             .icon(action.icon)
                             .stops(matches!(action.style, ToastActionStyle::Stop))
-                            .on_click(move |_, window, cx| on_click(window, cx))
+                            .press(if action.enabled {
+                                Press::run(move |_, window, cx| on_click(window, cx))
+                            } else {
+                                Press::Refused(None)
+                            })
                             .into_any_element()
                     })
                     .collect();

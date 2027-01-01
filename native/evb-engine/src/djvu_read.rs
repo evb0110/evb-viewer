@@ -24,7 +24,6 @@ const MAX_COMPONENT_BYTES: u64 = if cfg!(target_arch = "wasm32") {
 };
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LEGACY_BUNDLED_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_OUTLINE_BYTES: usize = 1024 * 1024;
 const MAX_PAGE_ZONES: usize = 200_000;
 
 #[derive(Serialize, Deserialize)]
@@ -786,14 +785,8 @@ impl DjvuSource {
                 Ok(DjvuReadReport::PageSizes(sizes))
             }
             DjvuReadTask::Outline => {
+                evb_djvu::validate_outline(&self.doc.outline)?;
                 let raw = convert_bookmarks(&self.doc.outline);
-                let serialized_len = serde_json::to_vec(&raw)?.len();
-                if serialized_len > MAX_OUTLINE_BYTES {
-                    return Err(format!(
-                        "DjVu outline metadata exceeded {MAX_OUTLINE_BYTES} bytes"
-                    )
-                    .into());
-                }
                 let page_components = build_page_components(&self.doc)?;
                 Ok(DjvuReadReport::Outline(DjvuOutlineReport {
                     raw,
@@ -921,5 +914,57 @@ mod tests {
         );
 
         fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn outline_task_enforces_shared_utf16_title_limit() {
+        use super::{ComponentInputs, DjvuReadTask, DjvuSource, Document, Host, SourceLayout};
+
+        struct NoopHost;
+        impl Host for NoopHost {
+            fn input_len(&self, _: usize) -> std::io::Result<u64> {
+                unreachable!()
+            }
+            fn read_at(&self, _: usize, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn create(&self, _: &str) -> std::io::Result<Box<dyn std::io::Write + '_>> {
+                unreachable!()
+            }
+            fn scratch(&self, _: &str) -> std::io::Result<Option<Vec<u8>>> {
+                unreachable!()
+            }
+            fn rename(&self, _: &str, _: &str) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn remove(&self, _: &str) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn progress(&self, _: u32, _: u32) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn workers(&self) -> usize {
+                1
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bytes =
+            fs::read(root.join("tests/fixtures/djvu/sources/bookmark-component-ids.djvu")).unwrap();
+        let mut doc = Document::open(&bytes).unwrap();
+        doc.outline[0].title = "a".repeat(1_000_001);
+        let mut source = DjvuSource {
+            doc,
+            doc_type: "bundled",
+            layout: SourceLayout::Single,
+            component_reads: 0,
+        };
+        let err = source
+            .answer(&NoopHost, &ComponentInputs::new(), &DjvuReadTask::Outline)
+            .err()
+            .expect("title over 1M UTF-16 code units must fail even under 1 MiB JSON");
+        assert!(
+            err.to_string().contains("DjVu outline text exceeds limit"),
+            "{err}"
+        );
     }
 }

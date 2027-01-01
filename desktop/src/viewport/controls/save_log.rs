@@ -17,7 +17,7 @@ use crate::{
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, Context, Hsla, KeyDownEvent, SharedString, Window, div, prelude::*, px,
-    relative, rgba, svg,
+    relative, svg,
 };
 
 pub(super) struct SaveLogDialog {
@@ -64,12 +64,10 @@ fn format_timestamp(ts: jiff::Timestamp, language: usize) -> String {
 /// (never red `theme.error`) and solid 1.0-opacity surfaces/borders in High Contrast.
 pub(super) fn limit_note_colors(dark: bool, high_contrast: bool) -> (Hsla, Hsla, Hsla, Hsla) {
     let theme = Theme::new(dark);
-    let palette = crate::ui::contrast::palette(dark);
     if high_contrast {
         (theme.overlay, theme.border, theme.text, theme.text)
     } else {
-        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber = theme.warning;
         (amber.opacity(0.10), amber.opacity(0.35), amber, theme.text)
     }
 }
@@ -491,16 +489,16 @@ impl Viewer {
 mod tests {
     use super::limit_note_colors;
     use crate::shell::theme::Theme;
-    use gpui::{Hsla, rgba};
 
     #[test]
     fn limit_note_uses_amber_in_standard_themes_and_solid_colors_in_high_contrast() {
         for dark in [false, true] {
             let theme = Theme::new(dark);
-            let palette = crate::ui::contrast::palette(dark);
-            let amber: Hsla = rgba(palette.warning).into();
             let (bg, border, icon, text) = limit_note_colors(dark, false);
-            assert_eq!(icon, amber, "dark={dark}: icon must use amber warning");
+            assert_eq!(
+                icon, theme.warning,
+                "dark={dark}: icon must use amber warning"
+            );
             assert_ne!(
                 icon, theme.error,
                 "dark={dark}: warning note must not use error red"

@@ -2052,10 +2052,11 @@ mod tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let nodes = crate::ui::a11y_nodes(window);
-                let page = nodes
+                let document = nodes
                     .values()
                     .find(|node| node["aria"]["role"] == "Document")
                     .unwrap();
+                let page = &nodes[document["children"][0].as_str().unwrap()];
                 page["children"]
                     .as_array()
                     .unwrap()

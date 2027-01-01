@@ -1721,4 +1721,100 @@ mod tests {
         // Dewarp doubles working-set weight so concurrent pages stay bounded.
         assert_eq!(page_working_set_bytes(3500, 4958, true), weight_600 * 2);
     }
+
+    #[test]
+    fn preview_cancels_before_rasterizing_pixels() {
+        use std::io;
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        struct CancelledHost {
+            pdf: Vec<u8>,
+            cancel: Arc<AtomicBool>,
+        }
+        impl Host for CancelledHost {
+            fn input_len(&self, _: usize) -> io::Result<u64> {
+                Ok(self.pdf.len() as u64)
+            }
+            fn read_at(&self, _: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+                let start = offset as usize;
+                let end = start
+                    .checked_add(buf.len())
+                    .filter(|&e| e <= self.pdf.len())
+                    .ok_or(io::ErrorKind::UnexpectedEof)?;
+                buf.copy_from_slice(&self.pdf[start..end]);
+                Ok(())
+            }
+            fn create(&self, _: &str) -> io::Result<Box<dyn Write + '_>> {
+                Ok(Box::new(io::sink()))
+            }
+            fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn remove(&self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn workers(&self) -> usize {
+                1
+            }
+            fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+                Some(Arc::clone(&self.cancel))
+            }
+        }
+
+        use lopdf::dictionary;
+
+        // Minimal valid 1-page PDF (no streams needed; cancellation stops before pixel render).
+        let mut doc = lopdf::Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 300.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+
+        let host = CancelledHost {
+            pdf,
+            cancel: Arc::new(AtomicBool::new(true)),
+        };
+        for stage in [Some(PreviewStage::Raw), None] {
+            let options = ConvertOptions {
+                settings: json!({"layoutMode": "force-single", "outputMode": "grayscale"}),
+                preview: Some(1),
+                preview_stage: stage,
+                ..Default::default()
+            };
+            let err = convert(&host, &options).unwrap_err();
+            assert!(
+                err.to_string().contains("interrupted")
+                    || err
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                    || err
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|e| e.to_string().contains("interrupted")),
+                "stage {stage:?} should stop with Interrupted when cancel flag is set, got: {err}"
+            );
+        }
+    }
 }

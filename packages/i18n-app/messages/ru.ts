@@ -899,6 +899,7 @@ export default {
         partialComplete: 'OCR завершён с предупреждениями',
         existingTextKept: 'Страниц, сохранивших прежний текст: {count}',
         emptyPages: 'Пустые страницы: {pages}',
+        doubtfulPages: 'В тексте этих страниц возможны ошибки ({count}):',
         noTextPagesOne: 'На странице {page} текст не найден.',
         noTextPagesMany: 'Текст не найден на {count} стр.: {pages}.',
         noTextPagesMore: 'Текст не найден на {count} стр.: {pages} и ещё {more}.',

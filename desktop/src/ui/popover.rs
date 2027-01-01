@@ -6,12 +6,9 @@
 //! dismisses on outside click without double-toggling clicks on the trigger,
 //! and suppresses active tooltips while open.
 
-use super::{
-    tokens::{RADIUS_MD, SPACE_3XL},
-    tooltip::dismiss_active_tooltips,
-};
+use super::tokens::{RADIUS_MD, SPACE_3XL};
 use crate::shell::theme::Theme;
-use evb_ui::Look;
+use evb_ui::{Look, OverlayHandle, OverlayKind, PopupScope, WindowOverlays};
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -52,7 +49,9 @@ pub struct Popover {
     content_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    surface_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus_out: Option<Subscription>,
+    overlay: Option<OverlayHandle>,
 }
 
 impl EventEmitter<PopoverClosed> for Popover {}
@@ -70,7 +69,9 @@ impl Popover {
             content_focus: cx.focus_handle(),
             return_focus: None,
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            surface_bounds: Rc::new(Cell::new(Bounds::default())),
             focus_out: None,
+            overlay: None,
         })
     }
 
@@ -83,11 +84,31 @@ impl Popover {
             return;
         }
         self.return_focus = window.focused(cx);
+        let popover = cx.entity().downgrade();
+        let handle = WindowOverlays::open_popup(
+            OverlayKind::Popover,
+            PopupScope {
+                focus: Some(self.content_focus.clone()),
+                surface_bounds: Some(self.surface_bounds.clone()),
+            },
+            None,
+            window,
+            cx,
+            move |window, cx| {
+                let _ = popover.update(cx, |this, cx| this.close(false, window, cx));
+            },
+        );
         self.open = true;
+        self.overlay = Some(handle);
         self.focus_out =
             Some(
                 cx.on_focus_out(&self.content_focus, window, |this, _, window, cx| {
                     if !this.open {
+                        return;
+                    }
+                    // Keep the popover open while a child popup (e.g. a menu opened
+                    // from inside this popover) holds focus above it.
+                    if this.overlay.as_ref().is_some_and(|h| h.has_popup_above()) {
                         return;
                     }
                     // Let a pointer click on the trigger toggle via its own click handler
@@ -100,7 +121,6 @@ impl Popover {
                     this.close(false, window, cx);
                 }),
             );
-        dismiss_active_tooltips(cx);
         window.focus(&self.content_focus, cx);
         cx.notify();
     }
@@ -111,6 +131,8 @@ impl Popover {
         }
         self.open = false;
         self.focus_out = None;
+        self.overlay = None;
+        self.surface_bounds.set(Bounds::default());
         let previous = self.return_focus.take();
         if restore_focus && let Some(handle) = previous {
             window.focus(&handle, cx);
@@ -243,6 +265,7 @@ impl RenderOnce for PopoverElement {
         let is_open = read.open && !self.shut;
         let content_focus = read.content_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
+        let surface_bounds_cell = read.surface_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
         let probe_bounds = trigger_bounds_cell.clone();
 
@@ -271,6 +294,7 @@ impl RenderOnce for PopoverElement {
                 "".into(),
                 "".into(),
                 trigger_bounds,
+                window,
                 cx,
             ));
         }
@@ -294,6 +318,7 @@ impl RenderOnce for PopoverElement {
                 })
                 .collect();
 
+            let surface_probe = surface_bounds_cell;
             let surface = div()
                 .id((self.id.clone(), "content"))
                 .debug_selector(|| format!("{}-content", self.id))
@@ -301,6 +326,7 @@ impl RenderOnce for PopoverElement {
                 .aria_label(self.label)
                 .track_focus(&content_focus)
                 .occlude()
+                .relative()
                 .rounded(px(RADIUS_MD * scale))
                 .bg(theme.overlay)
                 .border_1()
@@ -310,7 +336,16 @@ impl RenderOnce for PopoverElement {
                     if dismiss_bounds.get().contains(&event.position) {
                         return;
                     }
-                    dismiss_entity.update(cx, |this, cx| this.close(false, window, cx));
+                    dismiss_entity.update(cx, |this, cx| {
+                        if this
+                            .overlay
+                            .as_ref()
+                            .is_some_and(|h| h.popup_above_contains(event.position))
+                        {
+                            return;
+                        }
+                        this.close(false, window, cx);
+                    });
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key.as_str() == "escape" {
@@ -318,7 +353,15 @@ impl RenderOnce for PopoverElement {
                         key_entity.update(cx, |this, cx| this.close(true, window, cx));
                     }
                 })
-                .child(self.content);
+                .child(self.content)
+                .child(
+                    canvas(
+                        move |bounds, _, _| surface_probe.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
 
             wrapper = wrapper.child(
                 deferred(
@@ -545,5 +588,144 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
         assert!(cx.update(|window, cx| !view.read(cx).inside_focus.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn nested_select_keeps_popover_open_and_sibling_popover_closes_it(cx: &mut TestAppContext) {
+        use crate::ui::{Select, SelectOption, select};
+
+        struct ChainHarness {
+            first: Entity<Popover>,
+            second: Entity<Popover>,
+            nested: Entity<Select<u8>>,
+        }
+
+        impl Render for ChainHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let first = self.first.clone();
+                let second = self.second.clone();
+                div()
+                    .p(px(16.))
+                    .size_full()
+                    .flex()
+                    .gap(px(16.))
+                    .child(popover(
+                        &self.first,
+                        "first-pop",
+                        "First",
+                        div()
+                            .id("first-trigger")
+                            .debug_selector(|| "first-trigger".into())
+                            .px(px(8.))
+                            .py(px(4.))
+                            .on_click(move |_, window, cx| {
+                                first.update(cx, |p, cx| p.toggle(window, cx));
+                            })
+                            .child("First"),
+                        div().w(px(160.)).p(px(8.)).child(select(
+                            &self.nested,
+                            "nested-select",
+                            "Mode",
+                            cx,
+                        )),
+                        cx,
+                    ))
+                    .child(popover(
+                        &self.second,
+                        "second-pop",
+                        "Second",
+                        div()
+                            .id("second-trigger")
+                            .debug_selector(|| "second-trigger".into())
+                            .px(px(8.))
+                            .py(px(4.))
+                            .on_click(move |_, window, cx| {
+                                second.update(cx, |p, cx| p.toggle(window, cx));
+                            })
+                            .child("Second"),
+                        div().p(px(8.)).child("Second body"),
+                        cx,
+                    ))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(420.), px(280.)), |_, cx| ChainHarness {
+            first: Popover::new(cx),
+            second: Popover::new(cx),
+            nested: Select::new(
+                vec![SelectOption::new(1, "One"), SelectOption::new(2, "Two")],
+                Some(1),
+                cx,
+            ),
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, _| window.activate_window());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Open first popover, then click the nested Select inside it: both stay open.
+        let first_btn = cx.debug_bounds("first-trigger").unwrap();
+        cx.simulate_click(first_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(&cx, |h, cx| h.first.read(cx).is_open()));
+
+        let nested_btn = view.read_with(&cx, |h, cx| h.nested.read(cx).trigger_bounds());
+        cx.simulate_click(nested_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()),
+            "nested Select inside Popover must open"
+        );
+        assert!(
+            view.read_with(&cx, |h, cx| h.first.read(cx).is_open()),
+            "opening nested Select inside Popover must keep Popover open"
+        );
+
+        // Clicking an option inside the nested Select picks it and keeps the Popover open.
+        let listbox = cx.debug_bounds("select-listbox").unwrap();
+        let second_option = point(listbox.center().x, listbox.bottom() - px(10.));
+        cx.simulate_click(second_option, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()));
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.nested.read(cx).selected().copied()),
+            Some(2)
+        );
+        assert!(
+            view.read_with(&cx, |h, cx| h.first.read(cx).is_open()),
+            "choosing an option in a nested Select must keep its Popover open"
+        );
+        // Mouse click must not leave a keyboard focus ring on the Select trigger.
+        assert!(cx.update(|window, _| !window.last_input_was_keyboard()));
+
+        // Reopen nested Select and press Escape: closes Select first while Popover stays open.
+        cx.simulate_click(nested_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!view.read_with(&cx, |h, cx| h.nested.read(cx).is_open()));
+        assert!(view.read_with(&cx, |h, cx| h.first.read(cx).is_open()));
+
+        // Opening a sibling Popover closes the first Popover immediately.
+        let second_btn = cx.debug_bounds("second-trigger").unwrap();
+        cx.simulate_click(second_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !view.read_with(&cx, |h, cx| h.first.read(cx).is_open()),
+            "opening a sibling Popover must close the first Popover"
+        );
+        assert!(view.read_with(&cx, |h, cx| h.second.read(cx).is_open()));
     }
 }

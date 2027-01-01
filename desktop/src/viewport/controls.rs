@@ -242,7 +242,7 @@ struct ZoomPopover {
     synced_percent: String,
     _focus: Subscription,
     _blur: Subscription,
-    _shown: ui::menu::Shown,
+    _shown: ui::OverlayHandle,
 }
 
 /// How a copied selection reads: its lines as they stand, joined into paragraphs, or joined and
@@ -2174,11 +2174,21 @@ impl Viewer {
             viewer.commit_zoom_popover(FocusReturn::None, false, window, cx);
         });
         let viewer = cx.entity().downgrade();
-        let shown = ui::menu::Shown::popover(window, cx, move |window, cx| {
-            let _ = viewer.update(cx, |viewer, cx| {
-                viewer.commit_zoom_popover(FocusReturn::Page, false, window, cx)
-            });
-        });
+        let shown = ui::WindowOverlays::open_popup(
+            ui::OverlayKind::Popover,
+            ui::PopupScope {
+                focus: Some(popover_focus.clone()),
+                surface_bounds: None,
+            },
+            None,
+            window,
+            cx,
+            move |window, cx| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.commit_zoom_popover(FocusReturn::Page, false, window, cx)
+                });
+            },
+        );
         self.controls.zoom_popover = Some(ZoomPopover {
             field,
             focus: popover_focus,
@@ -3404,7 +3414,7 @@ impl Viewer {
         {
             doc.text.clear();
         } else if self.editor.note_tooltip.keyboard_focused_id().is_some() {
-            self.dismiss_note_tooltip(cx);
+            self.dismiss_note_tooltip(window, cx);
         } else if self.exporting() {
             self.cancel_export(cx);
         } else {

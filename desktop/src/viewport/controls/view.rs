@@ -2670,7 +2670,7 @@ impl Viewer {
                     .on_expire(move |cx| {
                         let _ = expire.update(cx, clear);
                     });
-            if self.page_undo_available(notice, cx) {
+            if self.current_undo_notice(notice, cx) {
                 let undo = weak.clone();
                 toast = toast.action(
                     ToastAction::new("undo", text(cx, "toolbar.undo"), move |window, cx| {
@@ -2697,6 +2697,7 @@ impl Viewer {
                             }
                         });
                     })
+                    .enabled(self.page_undo_available(notice, cx))
                     .primary(),
                 );
             }

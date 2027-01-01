@@ -784,7 +784,8 @@ fn outlined(entries: &[(u8, &str, &str)]) -> Vec<u8> {
     for &(children, title, url) in entries {
         tree.push(children);
         for text in [title, url] {
-            tree.extend_from_slice(&[0, 0, text.len() as u8]);
+            let len = text.len();
+            tree.extend_from_slice(&[(len >> 16) as u8, (len >> 8) as u8, len as u8]);
             tree.extend_from_slice(text.as_bytes());
         }
     }
@@ -842,4 +843,26 @@ fn supported_external_bookmarks_are_actions_and_unresolved_targets_are_counted()
         serde_json::to_value(result).unwrap()["unresolvedBookmarks"],
         3
     );
+}
+
+#[test]
+fn viewer_session_outline_enforces_shared_outline_limits() {
+    let big_title = "Հ".repeat(524_288);
+    let index = outlined(&[(0, &big_title, "#low-dpi.djvu")]);
+    let mut session = evb_djvu::Session::default();
+    let mut open = b"{\"handle\":1,\"op\":\"open\"}\n".to_vec();
+    open.extend_from_slice(&index);
+    session.request(&open).unwrap();
+    let err = session
+        .request(b"{\"handle\":1,\"op\":\"outline\"}\n")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Invalid("DjVu outline metadata exceeded 1048576 bytes")
+    ));
+}
+
+#[test]
+fn cancelled_error_uses_operation_neutral_wording() {
+    assert_eq!(Error::Cancelled.to_string(), "DjVu operation cancelled");
 }

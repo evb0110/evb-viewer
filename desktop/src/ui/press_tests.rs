@@ -5,7 +5,7 @@ use crate::{
     ui::{
         Button, Checkbox, ChoiceRow, Disclosure, IconButton, NumberField, NumberFieldConfig,
         RadioCard, RadioCardGroup, SegmentOption, SegmentedControl, Select, SelectOption, Switch,
-        number_field, select, switch::tests::activate_key,
+        number_field, press::activate_key, select,
     },
 };
 use gpui::{
