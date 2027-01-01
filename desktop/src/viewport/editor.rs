@@ -489,8 +489,14 @@ impl Editor {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
     /// A page operation that failed: the document is as it was before it.
-    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
-        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    /// `file` is the one among several that could not be read.
+    pub(super) fn feedback_unchanged(
+        &mut self,
+        key: &'static str,
+        detail: Option<String>,
+        file: Option<String>,
+    ) {
+        self.feedback_notice(NoticeText::Unchanged(key, file), detail, false);
     }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
         self.feedback_refused(NoticeText::from_error(error, fallback), error);

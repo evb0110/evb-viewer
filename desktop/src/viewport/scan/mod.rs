@@ -1175,26 +1175,7 @@ fn summary_text(
         let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
             continue;
         };
-        let listed = omission
-            .pages
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pages = if omission.count as usize > omission.pages.len() {
-            fill(
-                strings.text("scanCleanup.sourceTextOmittedMorePages"),
-                &[
-                    ("pages", listed),
-                    (
-                        "remaining",
-                        (omission.count as usize - omission.pages.len()).to_string(),
-                    ),
-                ],
-            )
-        } else {
-            listed
-        };
+        let pages = crate::page_range::listed_of(&omission.pages, omission.count as usize, strings);
         lines.push(fill(
             strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
@@ -1302,7 +1283,9 @@ mod tests {
             };
             let line = summary_text(&summary, false, &strings);
             assert!(
-                line.contains(&format!("Затронутые исходные страницы ({count}): 2")),
+                line.contains(&format!(
+                    "Затронутые исходные страницы ({count}): \u{2068}2"
+                )),
                 "{line}"
             );
         }
@@ -1349,7 +1332,7 @@ mod tests {
         }))
         .unwrap();
         let line = summary_text(&summary, false, &strings);
-        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert_eq!(line.matches(": \u{2068}2–5\u{2069}.").count(), 1, "{line}");
         assert!(line.contains("annotations"), "{line}");
         assert!(!summary.lost_source_content());
     }

@@ -6730,7 +6730,7 @@ impl Render for Viewer {
         )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
-        let conversion = self.conversion_dialog(window, cx);
+        let conversion = self.conversion_dialog(cx);
         #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
