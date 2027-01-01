@@ -2941,7 +2941,7 @@ impl Element for FieldElement {
         let caret_color = if field.inline_label() {
             field.ink
         } else {
-            colors(active_theme(cx)).caret
+            colors(Look::of(cx).theme()).caret
         };
         let scroll_x = field.horizontal_scroll(layout, bounds);
         let caret = layout.caret(field.head, field.affinity);
