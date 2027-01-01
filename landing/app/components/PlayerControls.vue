@@ -112,11 +112,9 @@ input {
     flex-basis: 100%;
   }
 }
-</style>
 
-<!-- Shared with the lesson player's own buttons and speed list. -->
-<style>
-.player-control {
+/* Shared with the lesson player's own buttons and speed list. */
+:global(.player-control) {
   cursor: pointer;
   min-height: 2.75rem;
   min-width: 2.75rem;
@@ -125,11 +123,11 @@ input {
 }
 
 /* Neighbours touch on a phone, so the ring stays inside. */
-.player-control:focus-visible {
+:global(.player-control:focus-visible) {
   outline-offset: -2px;
 }
 
-button.player-control {
+:global(button.player-control) {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -138,32 +136,32 @@ button.player-control {
   border-radius: 0.4rem;
 }
 
-button.player-control .iconify {
+:global(button.player-control .iconify) {
   font-size: 1.2rem;
   flex-shrink: 0;
 }
 
-button.player-control:hover:not(:disabled) {
+:global(button.player-control:hover:not(:disabled)) {
   background: var(--landing-accent-tint);
 }
 
-button.player-control:disabled {
+:global(button.player-control:disabled) {
   opacity: 0.4;
   cursor: default;
 }
 
 @media (forced-colors: active) {
-  button.player-control .iconify {
+  :global(button.player-control .iconify) {
     background-color: ButtonText;
     forced-color-adjust: none;
   }
 
-  button.player-control:disabled .iconify {
+  :global(button.player-control:disabled .iconify) {
     background-color: GrayText;
   }
 
-  button.player-control,
-  select.player-control {
+  :global(button.player-control),
+  :global(select.player-control) {
     border: 1px solid ButtonText;
   }
 }
