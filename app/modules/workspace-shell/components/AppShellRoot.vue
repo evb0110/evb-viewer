@@ -239,7 +239,6 @@
             @update:open="handleUpdatesDialogOpenUpdate"
             @defer="updatesDialogBindings.handleDeferUpdate"
             @download="updatesDialogBindings.handleDownloadUpdate"
-            @skip="updatesDialogBindings.handleSkipUpdate"
             @install="updatesDialogBindings.handleInstallUpdate"
         />
     </div>
@@ -602,7 +601,6 @@ const {
     installUpdateNow,
     isUpdateSupported,
     showUpdateDialog,
-    skipUpdateVersion,
     status: updatesStatus,
 } = provideAppUpdates();
 const documentSessions = useWorkspaceDocumentSessions({
@@ -819,12 +817,10 @@ const shellScanCleanupTrigger = computed(() =>
 const updatesDialogBindings = useAppShellUpdatesDialog({
     updatesStatus,
     updatesDialog,
-    checkForUpdates,
     updatesDialogVersion,
     closeUpdatesDialog,
     deferUpdate,
     downloadUpdate,
-    skipUpdateVersion,
     installUpdateNow,
 });
 
@@ -1121,7 +1117,6 @@ useTabsShellBindings({
     clearRecentFiles,
     loadRecentFiles,
     isStartupOpenClaimPending,
-    checkForUpdates,
     openNewPane: splitEditorEmpty,
     canOpenNewPane,
     toggleMaximizedPane,

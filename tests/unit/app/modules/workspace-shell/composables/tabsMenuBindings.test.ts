@@ -29,7 +29,6 @@ function createDeps(overrides: Partial<Parameters<typeof registerTabsMenuBinding
         openPathsInAppropriateTab: vi.fn(async (_paths: string[]) => {}),
         clearRecentFiles: vi.fn(async () => {}),
         loadRecentFiles: vi.fn(async () => {}),
-        checkForUpdates: vi.fn(async () => {}),
         openNewPane: vi.fn(async (_direction) => {}),
         toggleMaximizedPane: vi.fn(),
         togglePenTabletMode: vi.fn(),
@@ -89,7 +88,6 @@ function createRegistryMenuApi() {
         api: {
             documentMenu,
             settings: platformApi.settings,
-            updates: platformApi.updates,
             djvu,
             windowTabs: platformApi.windowTabs,
         } satisfies Parameters<typeof registerTabsMenuBindings>[0],

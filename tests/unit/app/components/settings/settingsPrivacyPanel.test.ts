@@ -170,7 +170,6 @@ vi.mock('@app/composables/useAppUpdates', () => ({
         installUpdateNow: vi.fn(),
         isCheckInProgress: ref(false),
         isUpdateSupported: isUpdateSupportedRef,
-        skipUpdateVersion: vi.fn(),
         status: ref({
             phase: 'idle',
             origin: 'auto',

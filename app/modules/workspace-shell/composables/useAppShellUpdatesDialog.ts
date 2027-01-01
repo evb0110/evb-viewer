@@ -12,12 +12,10 @@ const READY_TOAST_DURATION_MS = 8_000;
 interface IUseAppShellUpdatesDialogOptions {
     updatesStatus: Ref<IAppUpdateStatus>;
     updatesDialog: Ref<IUpdateDialogState>;
-    checkForUpdates: () => Promise<void>;
     updatesDialogVersion: ComputedRef<string | null | undefined>;
     closeUpdatesDialog: () => void;
     deferUpdate: () => Promise<void>;
     downloadUpdate: () => Promise<void>;
-    skipUpdateVersion: () => Promise<void>;
     installUpdateNow: () => Promise<void>;
 }
 
@@ -245,10 +243,6 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         },
         handleInstallUpdate() {
             void options.installUpdateNow();
-        },
-        handleSkipUpdate() {
-            options.closeUpdatesDialog();
-            void options.skipUpdateVersion();
         },
         updatesDialogDescription,
         updatesDialogTitle,

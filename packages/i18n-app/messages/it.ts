@@ -2759,8 +2759,6 @@ export default {
             'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
         installFailed:
             'Non è stato possibile installare l’aggiornamento, ma la versione attuale continua a funzionare. Cerca gli aggiornamenti e riprova. Se non riesce di nuovo, installa tu stesso la versione dal sito web.',
-        installNotConfirmed:
-            'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
             'Non hai il permesso di aggiornare questa app. Chiedi all’amministratore di installare l’aggiornamento o usa una copia nella tua cartella Applicazioni.',
         installPasswordReason: 'Per aggiornare {name} è necessaria la password di amministratore.',

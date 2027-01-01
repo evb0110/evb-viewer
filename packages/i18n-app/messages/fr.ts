@@ -2773,8 +2773,6 @@ export default {
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
         installFailed:
             'La mise à jour n’a pas pu être installée, mais votre version actuelle continue de fonctionner. Recherchez les mises à jour et réessayez. En cas de nouvel échec, installez vous-même la version depuis le site web.',
-        installNotConfirmed:
-            'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
             'Vous n’avez pas l’autorisation de mettre à jour cette application. Demandez à votre administrateur d’installer la mise à jour ou utilisez une copie dans votre dossier Applications.',
         installPasswordReason: 'Le mot de passe administrateur est nécessaire pour mettre à jour {name}.',

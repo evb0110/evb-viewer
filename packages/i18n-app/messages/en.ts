@@ -2721,8 +2721,6 @@ export default {
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
         installFailed:
             'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
-        installNotConfirmed:
-            'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
             'You do not have permission to update this app. Ask your administrator to install the update, or use a copy in your Applications folder.',
         installPasswordReason: 'The administrator password is needed to update {name}.',

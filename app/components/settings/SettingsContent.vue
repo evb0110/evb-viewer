@@ -1,25 +1,4 @@
 <template>
-    <DefineUpdates>
-        <section
-            v-show="matches.updates"
-            class="app-inspector-section settings-band"
-        >
-            <SettingsUpdatesPanel
-                :focus-updates="focusUpdates && isLoaded"
-                :is-check-in-progress="isCheckInProgress"
-                :is-changing-channel="isChangingChannel"
-                :channel-state="channelState"
-                :app-version="appVersion"
-                @channel="handleUpdateChannel"
-                :status="updatesStatus"
-                @check="handleCheckForUpdates"
-                @download="handleDownloadUpdate"
-                @defer="deferUpdate"
-                @install="handleInstallUpdate"
-                @skip="handleSkipUpdate"
-            />
-        </section>
-    </DefineUpdates>
     <!-- Settings that could not load leave the page empty; it says so in place. -->
     <div
         v-if="!isLoaded || settingsLoadFailed"
@@ -82,7 +61,25 @@
 
         <!-- On Android keep the target near General, with room below to
              scroll its heading to the top even on a tall phone. -->
-        <ReuseUpdates v-if="systemInstaller && isUpdateSupported" />
+        <section
+            v-if="isUpdateSupported"
+            v-show="matches.updates"
+            class="app-inspector-section settings-band"
+        >
+            <SettingsUpdatesPanel
+                :focus-updates="focusUpdates && isLoaded"
+                :is-check-in-progress="isCheckInProgress"
+                :is-changing-channel="isChangingChannel"
+                :channel-state="channelState"
+                :app-version="appVersion"
+                @channel="handleUpdateChannel"
+                :status="updatesStatus"
+                @check="handleCheckForUpdates"
+                @download="handleDownloadUpdate"
+                @defer="deferUpdate"
+                @install="handleInstallUpdate"
+            />
+        </section>
 
         <section
             v-show="matches.viewer"
@@ -158,8 +155,6 @@
             />
         </section>
 
-        <ReuseUpdates v-if="!systemInstaller && isUpdateSupported" />
-
         <section
             v-show="matches.about"
             class="app-inspector-section settings-band"
@@ -194,9 +189,7 @@
 </template>
 
 <script setup lang="ts">
-import { createReusableTemplate } from '@vueuse/core';
 import { matchUiLabels } from '@app/utils/matchUiLabels';
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
@@ -222,8 +215,6 @@ import type { TSettingsDisclosure } from '@app/types/startSection';
 // rules are global.
 import '@app/assets/css/settings-panel-shared.css';
 
-const [DefineUpdates, ReuseUpdates] = createReusableTemplate();
-const systemInstaller = usesSystemUpdateInstaller();
 const { focusUpdates = false } = defineProps<{ focusUpdates?: boolean }>();
 const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', { default: () => [] });
 
@@ -337,7 +328,6 @@ const {
     installUpdateNow,
     isCheckInProgress,
     isUpdateSupported,
-    skipUpdateVersion,
     status: updatesStatus,
 } = useAppUpdates();
 
@@ -669,10 +659,6 @@ function handleDownloadUpdate() {
 
 function handleInstallUpdate() {
     void installUpdateNow();
-}
-
-function handleSkipUpdate() {
-    void skipUpdateVersion();
 }
 
 onMounted(() => {

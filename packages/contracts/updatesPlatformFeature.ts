@@ -1,4 +1,3 @@
-import type { TMenuEventCallback, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
 import { RELEASE_CHANNELS } from '@contracts/releaseChannels.mjs';
 import * as v from 'valibot';
 
@@ -74,10 +73,8 @@ export const androidAppUpdateStatusSchema = v.object(
     'invalid app update status',
 );
 type TAndroidAppUpdateStatus = v.InferOutput<typeof androidAppUpdateStatusSchema>;
-export type TAppUpdateReason = NonNullable<TAndroidAppUpdateStatus['reason']> | 'install-not-confirmed';
-export interface IAppUpdateStatus extends Omit<TAndroidAppUpdateStatus, 'reason'> {
-    reason?: TAppUpdateReason | undefined;
-}
+export type TAppUpdateReason = NonNullable<TAndroidAppUpdateStatus['reason']>;
+export type IAppUpdateStatus = TAndroidAppUpdateStatus;
 export type TAppUpdateCheckOrigin = IAppUpdateStatus['origin'];
 export type TAppUpdatePhase = IAppUpdateStatus['phase'];
 
@@ -98,7 +95,5 @@ export interface IUpdatesCapability {
     download: () => Promise<{ started: boolean }>;
     install: () => Promise<{ started: boolean }>;
     defer: () => Promise<void>;
-    skipVersion: (version: string) => Promise<void>;
     onStatus: (callback: (payload: IAppUpdateStatus) => void) => () => void;
-    onMenuCheckForUpdates: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
 }
