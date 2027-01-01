@@ -1,7 +1,3 @@
-// Desktop previews a DjVu with more pages than this through the native
-// renderer rather than the bundled DjVu.js decoder. It routes desktop work;
-// the browser reads every page table in full.
-export const DESKTOP_DJVUJS_PREVIEW_MAX_PAGES = 10_000;
 export const DJVU_OUTLINE_MAX_DEPTH = 64;
 export const DJVU_OUTLINE_MAX_NODES = 10_000;
 export const DJVU_OUTLINE_MAX_TITLE_CHARS = 1_000_000;

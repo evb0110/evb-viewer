@@ -1,6 +1,5 @@
 import * as v from 'valibot';
 import type { TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
-import { djvuOpenSourceSchema } from '@contracts/electronApiDjvu';
 
 export const ZOOM_MODE_SCHEMA = v.picklist(['custom', 'fit-height', 'fit-width'] satisfies TZoomMode[]);
 export const VIEW_MODE_SCHEMA = v.picklist(['single', 'facing', 'facing-first-single'] satisfies TPdfViewMode[]);
@@ -63,7 +62,7 @@ export type IRecentReadingView = v.InferOutput<typeof RECENT_READING_VIEW_SCHEMA
 export const STORED_RECENT_READING_VIEW_SCHEMA = withReadingViewPagesInDocument(
     v.object({
         ...RECENT_READING_VIEW_ENTRIES,
-        sourceSize: djvuOpenSourceSchema.entries.sourceSize,
+        sourceSize: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
         sourceModifiedAtMs: v.pipe(v.number(), v.finite()),
     }),
 );
