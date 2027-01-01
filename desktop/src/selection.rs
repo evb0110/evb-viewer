@@ -516,21 +516,6 @@ impl Inventory {
         covered
     }
 
-    /// The words inside PDF rectangles, in the order of the text.
-    fn words_in(&self, rects: &[[f64; 4]]) -> String {
-        let covered = self.marked_bytes(rects);
-        let mut words = String::new();
-        let mut end = None;
-        for bytes in covered {
-            if end.is_some_and(|end| end != bytes.start) {
-                words.push(' ');
-            }
-            end = Some(bytes.end);
-            words.push_str(&self.text[bytes]);
-        }
-        words.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
     pub fn incomplete(&self) -> bool {
         self.incomplete
     }

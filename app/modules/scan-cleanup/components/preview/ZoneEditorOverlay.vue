@@ -662,6 +662,7 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
     z-index: var(--app-z-local-overlay);
     width: var(--app-space-9xl);
     height: var(--app-space-9xl);
+    padding: 0;
     border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-xs);
     background: var(--app-bg);
@@ -669,6 +670,61 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
     pointer-events: auto;
     touch-action: none;
     transform: translate(-50%, -50%);
+}
+
+@media (pointer: coarse) {
+    .zone-editor-handle {
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .zone-editor-handle::after {
+        position: absolute;
+        width: var(--app-space-9xl);
+        height: var(--app-space-9xl);
+        border: var(--app-hairline-height) solid var(--app-primary);
+        border-radius: var(--app-radius-xs);
+        background: var(--app-bg);
+        box-shadow: var(--app-shadow-sm);
+        content: '';
+        transform: translate(-50%, -50%);
+    }
+
+    .zone-editor-handle.is-nw {
+        transform: translate(calc(-100% + var(--app-space-3xl)), calc(-100% + var(--app-space-3xl)));
+    }
+
+    .zone-editor-handle.is-nw::after {
+        inset: calc(100% - var(--app-space-3xl)) auto auto calc(100% - var(--app-space-3xl));
+    }
+
+    .zone-editor-handle.is-ne {
+        transform: translate(calc(-1 * var(--app-space-3xl)), calc(-100% + var(--app-space-3xl)));
+    }
+
+    .zone-editor-handle.is-ne::after {
+        inset: calc(100% - var(--app-space-3xl)) auto auto var(--app-space-3xl);
+    }
+
+    .zone-editor-handle.is-se {
+        transform: translate(calc(-1 * var(--app-space-3xl)), calc(-1 * var(--app-space-3xl)));
+    }
+
+    .zone-editor-handle.is-se::after {
+        inset: var(--app-space-3xl) auto auto var(--app-space-3xl);
+    }
+
+    .zone-editor-handle.is-sw {
+        transform: translate(calc(-100% + var(--app-space-3xl)), calc(-1 * var(--app-space-3xl)));
+    }
+
+    .zone-editor-handle.is-sw::after {
+        inset: var(--app-space-3xl) auto auto calc(100% - var(--app-space-3xl));
+    }
 }
 
 .zone-editor-handle.is-nw,
@@ -683,7 +739,7 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 
 .zone-editor-delete {
     position: absolute;
-    z-index: var(--app-z-local-overlay);
+    z-index: calc(var(--app-z-local-overlay) + 1);
     pointer-events: auto;
     transform: translate(calc(-100% - var(--app-space-sm)), calc(-100% - var(--app-space-sm)));
 }

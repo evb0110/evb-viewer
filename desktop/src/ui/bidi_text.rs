@@ -9,13 +9,16 @@
 //! order first and reorder each line with UAX #9 independently, then paints
 //! every row from top to bottom.
 
+use super::{TooltipExt as _, navigation_cursor};
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use crate::text_layout::{self, BaseDirection, Layout, Shaped};
 use gpui::{
-    App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle,
-    FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, Pixels, ShapedLine, SharedString, StrikethroughStyle,
-    Style, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, WindowTextSystem, fill, point,
-    px, size,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, CursorStyle, Element, ElementId,
+    FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton, Pixels, Role,
+    ShapedLine, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Style,
+    Styled as _, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, WindowTextSystem, div,
+    fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -31,15 +34,21 @@ pub fn has_rtl(text: &str) -> bool {
         .any(|ch| matches!(bidi_class(ch), BidiClass::R | BidiClass::AL))
 }
 
-/// Callback invoked when a link inside [`BidiText`] is clicked.
+/// Callback invoked when a link inside [`BidiText`] is opened.
 pub type LinkHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+pub struct TextLink {
+    pub range: Range<usize>,
+    pub url: SharedString,
+    pub tooltip: SharedString,
+}
 
 /// Wrapped display text laid out in logical line order with per-line UAX #9
 /// reordering.
 pub struct BidiText {
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
-    links: Vec<(Range<usize>, SharedString)>,
+    links: Vec<TextLink>,
     on_link_click: Option<LinkHandler>,
     max_lines: Option<usize>,
     selectable: bool,
@@ -68,14 +77,15 @@ impl BidiText {
         self
     }
 
+    /// Each link is a control of its own, so the element that holds this text needs an id.
     pub fn with_links(
         mut self,
-        links: Vec<(Range<usize>, SharedString)>,
+        links: Vec<TextLink>,
         on_click: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.links = links
             .into_iter()
-            .filter(|(range, _)| !range.is_empty() && range.end <= self.text.len())
+            .filter(|link| !link.range.is_empty() && link.range.end <= self.text.len())
             .collect();
         self.on_link_click = (!self.links.is_empty()).then(|| Rc::new(on_click) as LinkHandler);
         self
@@ -281,7 +291,7 @@ pub struct RequestLayoutState {
 }
 
 pub struct PrepaintState {
-    link_hitboxes: Vec<(Hitbox, SharedString)>,
+    links: Vec<AnyElement>,
     text_hitbox: Option<Hitbox>,
 }
 
@@ -407,7 +417,7 @@ impl Element for BidiText {
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Self::PrepaintState {
         let actual_w = f32::from(bounds.size.width).max(1.0);
         let needs_layout = state
@@ -435,10 +445,17 @@ impl Element for BidiText {
         let text_hitbox = self
             .selectable
             .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
-        let mut link_hitboxes = Vec::new();
-        if let Some(measured) = state.measured.borrow().as_ref() {
-            for (range, url) in &self.links {
-                for (row, left, right) in measured.layout.selection_rects(range) {
+        let mut links = Vec::new();
+        if let Some((measured, open)) = state
+            .measured
+            .borrow()
+            .as_ref()
+            .zip(self.on_link_click.as_ref())
+        {
+            let theme = Theme::new(evb_ui::Look::of(cx).dark);
+            for link in &self.links {
+                let mut named = false;
+                for (row, left, right) in measured.layout.selection_rects(&link.range) {
                     if row >= state.max_lines.unwrap_or(usize::MAX) {
                         break;
                     }
@@ -450,19 +467,41 @@ impl Element for BidiText {
                         size(px(right - left), state.line_height),
                     )
                     .intersect(&bounds);
-                    if rect.size.width > px(0.) {
-                        link_hitboxes.push((
-                            window.insert_hitbox(rect, HitboxBehavior::Normal),
-                            url.clone(),
-                        ));
+                    if rect.size.width <= px(0.) {
+                        continue;
                     }
+                    let (open, url) = (open.clone(), link.url.clone());
+                    let mut part = navigation_cursor(div())
+                        .id(("text-link", links.len()))
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        // A press may start a selection; the keyboard stays where it is.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |event, window, cx| {
+                            if let ClickEvent::Mouse(event) = event
+                                && (event.up.position - event.down.position).magnitude() > 3.
+                            {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            open(&url, window, cx);
+                        })
+                        .app_tooltip(link.tooltip.clone(), "")
+                        // A link over several rows is one stop for the keyboard.
+                        .when(!named, |part| {
+                            part.role(Role::Link)
+                                .aria_label(self.text[link.range.clone()].to_owned())
+                                .keyboard_control(theme)
+                                .keeps_press_keys()
+                        })
+                        .into_any_element();
+                    named = true;
+                    part.prepaint_as_root(rect.origin, rect.size.into(), window, cx);
+                    links.push(part);
                 }
             }
         }
-        PrepaintState {
-            link_hitboxes,
-            text_hitbox,
-        }
+        PrepaintState { links, text_hitbox }
     }
 
     fn paint(
@@ -625,50 +664,8 @@ impl Element for BidiText {
             });
         }
 
-        for (hitbox, _) in &prepaint.link_hitboxes {
-            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
-        }
-        if !prepaint.link_hitboxes.is_empty()
-            && let Some(handler) = self.on_link_click.clone()
-        {
-            // The gesture must survive a selection repaint between press and release.
-            let pressed = window.use_state(cx, |_, _| None::<(gpui::Point<Pixels>, SharedString)>);
-            let boxes = prepaint.link_hitboxes.clone();
-            let down = pressed.clone();
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                    let hit = boxes
-                        .iter()
-                        .find(|(hb, _)| hb.is_hovered(window))
-                        .map(|(_, url)| (event.position, url.clone()));
-                    down.update(cx, |state, _| *state = hit);
-                }
-            });
-            let drag = pressed.clone();
-            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture
-                    && drag
-                        .read(cx)
-                        .as_ref()
-                        .is_some_and(|(at, _)| (event.position - *at).magnitude() > 3.)
-                {
-                    drag.update(cx, |state, _| *state = None);
-                }
-            });
-            let boxes = prepaint.link_hitboxes.clone();
-            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && event.button == MouseButton::Left
-                    && let Some((at, url)) = pressed.update(cx, |state, _| state.take())
-                    && (event.position - at).magnitude() <= 3.
-                    && boxes
-                        .iter()
-                        .any(|(hb, target)| hb.is_hovered(window) && *target == url)
-                {
-                    handler(&url, window, cx);
-                    cx.stop_propagation();
-                }
-            });
+        for link in &mut prepaint.links {
+            link.paint(window, cx);
         }
     }
 }
@@ -712,7 +709,7 @@ pub(crate) fn capture_painted_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<Painted
 mod tests {
     use super::*;
     use crate::shell::settings::Settings;
-    use gpui::{AppContext as _, Context, IntoElement, Render, div, prelude::*};
+    use gpui::{AppContext as _, Context, MouseDownEvent, Render, prelude::*};
 
     #[test]
     fn wrapped_link_search_highlights_a_mark_in_a_grapheme() {
@@ -743,7 +740,11 @@ mod tests {
                     .flex_col()
                     .child(div().id("first").w(px(120.)).text_sm().child(
                         BidiText::new(text).selectable().with_links(
-                            vec![(0..text.len(), "https://example.org".into())],
+                            vec![TextLink {
+                                range: 0..text.len(),
+                                url: "https://example.org".into(),
+                                tooltip: "https://example.org".into(),
+                            }],
                             move |_, _, _| count.set(count.get() + 1),
                         ),
                     ))
