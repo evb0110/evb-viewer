@@ -11,9 +11,13 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { hasCommandShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
 import { subscribeBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
-// Menu items that run a command on the active tab's workspace:
-// [menu registration, command, action name, capability].
-const WORKSPACE_MENU_COMMANDS: ReadonlyArray<readonly [string, keyof IWorkspaceExpose, string, ('documentMenu' | 'djvu')?]> = [
+type TDocumentMenuNoArgEvent = {
+    [TKey in keyof IDocumentsMenuCapability]: IDocumentsMenuCapability[TKey] extends (callback: () => void) => () => void ? TKey : never;
+}[keyof IDocumentsMenuCapability];
+
+// Document-menu items that run a command on the active tab's workspace:
+// [menu registration, command, action name].
+const WORKSPACE_MENU_COMMANDS = [
     ['onMenuSave', 'handleSave', 'save'],
     ['onMenuRepairSave', 'handleRepairSave', 'repair-save'],
     ['onMenuOptimizePdfForInteraction', 'handleOptimizePdfForInteraction', 'optimize-pdf-for-interaction'],
@@ -53,8 +57,7 @@ const WORKSPACE_MENU_COMMANDS: ReadonlyArray<readonly [string, keyof IWorkspaceE
     ['onMenuRotateCw', 'handleRotateCw', 'rotate-cw'],
     ['onMenuRotateCcw', 'handleRotateCcw', 'rotate-ccw'],
     ['onMenuInsertPages', 'handleInsertPages', 'insert-pages'],
-    ['onMenuConvertToPdf', 'handleConvertToPdf', 'convert-to-pdf', 'djvu'],
-];
+] as const satisfies ReadonlyArray<readonly [TDocumentMenuNoArgEvent, keyof IWorkspaceExpose, string]>;
 
 export interface ITabsMenuBindingApi {
     documentMenu: IDocumentsMenuCapability;
@@ -85,63 +88,29 @@ export interface ITabsMenuBindingDeps {
 
 type TCleanup = () => void;
 type TMenuRunAction = (actionName: string, action: () => unknown) => void;
-type TNoArgMenuRegister = (handler: () => void) => unknown;
-type TWorkspaceMenuApi = Partial<IDocumentsMenuCapability> | Partial<IDjvuCapability>;
-/**
- * A stale preload (dev-mode version mismatch) can be missing whole capabilities
- * or individual bindings, so every registration is treated as optional.
- */
-type TStalePreloadMenuApi = {
-    [TKey in keyof ITabsMenuBindingApi]?: Partial<NonNullable<ITabsMenuBindingApi[TKey]>> | undefined;
-};
-
-function toCleanup(value: unknown): TCleanup | null {
-    return typeof value === 'function' ? (value as TCleanup) : null;
-}
-
-function getNoArgDocumentMenuRegister(menuApi: TWorkspaceMenuApi | undefined, key: string): TNoArgMenuRegister | null {
-    const register = (menuApi as Record<string, unknown> | undefined)?.[key];
-    return typeof register === 'function' ? (register as TNoArgMenuRegister) : null;
-}
-
-function resolveWorkspaceMenuApi(menuApi: TStalePreloadMenuApi, source: 'documentMenu' | 'djvu' | undefined) {
-    const menuApis: Record<'documentMenu' | 'djvu', TWorkspaceMenuApi | undefined> = {
-        documentMenu: menuApi.documentMenu,
-        djvu: menuApi.djvu,
-    };
-    return menuApis[source ?? 'documentMenu'];
-}
 
 function runWorkspaceMenuCommand(deps: ITabsMenuBindingDeps, commandName: keyof IWorkspaceExpose) {
     const command = deps.activeWorkspace.value?.[commandName] as (() => unknown) | undefined;
     return command?.();
 }
 
-function registerWorkspaceMenuActions(menuApi: TStalePreloadMenuApi, deps: ITabsMenuBindingDeps, runMenuAction: TMenuRunAction) {
-    const cleanups: TCleanup[] = [];
-    for (const [registerName, commandName, actionName, source] of WORKSPACE_MENU_COMMANDS) {
-        const register = getNoArgDocumentMenuRegister(resolveWorkspaceMenuApi(menuApi, source), registerName);
-        const cleanup = toCleanup(
-            register?.(() => {
-                runMenuAction(actionName, () => runWorkspaceMenuCommand(deps, commandName));
-            }),
-        );
-        if (cleanup) {
-            cleanups.push(cleanup);
-        }
-    }
-
+function registerWorkspaceMenuActions(menuApi: ITabsMenuBindingApi, deps: ITabsMenuBindingDeps, runMenuAction: TMenuRunAction): TCleanup[] {
+    const cleanups: TCleanup[] = WORKSPACE_MENU_COMMANDS.map(([registerName, commandName, actionName]) =>
+        menuApi.documentMenu[registerName](() => {
+            runMenuAction(actionName, () => runWorkspaceMenuCommand(deps, commandName));
+        }),
+    );
+    cleanups.push(
+        menuApi.djvu.onMenuConvertToPdf(() => {
+            runMenuAction('convert-to-pdf', () => runWorkspaceMenuCommand(deps, 'handleConvertToPdf'));
+        }),
+    );
     return cleanups;
 }
 
-/**
- * Registers menu->renderer event handlers and returns unsubscribe callbacks.
- * Uses optional chaining on each binding so a stale preload (dev mode version
- * mismatch) degrades gracefully rather than crashing the renderer.
- */
+/** Registers menu->renderer event handlers and returns unsubscribe callbacks. */
 export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITabsMenuBindingDeps, startupRestore?: Promise<void>) {
-    const api: TStalePreloadMenuApi = menuApi;
-    const documentMenu = api.documentMenu;
+    const { documentMenu, windowTabs } = menuApi;
     let documentOpenQueue: Promise<void> = Promise.resolve();
     let disposed = false;
 
@@ -230,8 +199,8 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                   };
               })();
 
-    const cleanups = [
-        cleanupSelectAllKeyDown,
+    const cleanups: TCleanup[] = [
+        ...(cleanupSelectAllKeyDown ? [cleanupSelectAllKeyDown] : []),
         subscribeBrowserMenuEvent('onMenuRetrySaveAs')((source, receive) => {
             if (deps.isActive.value) {
                 receive(
@@ -249,16 +218,16 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 selectAll();
             }
         }),
-        documentMenu?.onMenuOpenPdf?.(() => {
+        documentMenu.onMenuOpenPdf(() => {
             runMenuAction('open-pdf', () => deps.handleFallbackToolbarOpenFile());
         }),
-        ...registerWorkspaceMenuActions(api, deps, runMenuAction),
-        documentMenu?.onMenuOpenRecentFile?.((path) => {
+        ...registerWorkspaceMenuActions(menuApi, deps, runMenuAction),
+        documentMenu.onMenuOpenRecentFile((path) => {
             runMenuAction('open-recent-file', () =>
                 enqueueDocumentOpenAction('open-recent-file', () => deps.openPathInAppropriateTab(path)),
             );
         }),
-        documentMenu?.onMenuOpenExternalPaths?.((paths) => {
+        documentMenu.onMenuOpenExternalPaths((paths) => {
             // Android can drain a cold launch before the checkpoint replaces the tab graph.
             enqueueDocumentOpenAction('open-external-paths', async () => {
                 await startupRestore;
@@ -267,25 +236,25 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 }
             });
         }),
-        documentMenu?.onMenuClearRecentFiles?.(() => {
+        documentMenu.onMenuClearRecentFiles(() => {
             runMenuAction('clear-recentFiles', async () => {
                 await deps.clearRecentFiles();
                 await deps.loadRecentFiles();
             });
         }),
-        documentMenu?.onMenuToggleMaximizePane?.(() => {
+        documentMenu.onMenuToggleMaximizePane(() => {
             runMenuAction('toggle-maximize-pane', () => deps.toggleMaximizedPane());
         }),
-        documentMenu?.onMenuTogglePenTabletMode?.(() => {
+        documentMenu.onMenuTogglePenTabletMode(() => {
             runMenuAction('toggle-pen-tablet-mode', () => deps.togglePenTabletMode());
         }),
-        documentMenu?.onMenuNewWhiteboard?.(() => {
+        documentMenu.onMenuNewWhiteboard(() => {
             runMenuAction('new-whiteboard', () => deps.openNewWhiteboard());
         }),
-        api.windowTabs?.onMenuNewTab?.(() => {
+        windowTabs.onMenuNewTab(() => {
             runMenuAction('new-tab', () => deps.createTab());
         }),
-        api.windowTabs?.onMenuCloseTab?.(() => {
+        windowTabs.onMenuCloseTab(() => {
             runMenuAction('close-tab', () => {
                 if (deps.activeTabId.value) {
                     return deps.handleCloseTab(deps.activeTabId.value);
@@ -293,10 +262,10 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 return undefined;
             });
         }),
-        api.windowTabs?.onMenuSplitEditor?.((direction) => {
+        windowTabs.onMenuSplitEditor((direction) => {
             runMenuAction('split-editor', () => deps.openNewPane(direction));
         }),
-    ].flatMap((cleanup) => (typeof cleanup === 'function' ? [cleanup] : []));
+    ];
 
     return [
         ...cleanups,

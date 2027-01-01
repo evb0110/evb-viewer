@@ -15,7 +15,7 @@ import {
     useWorkspaceDocumentDriver,
     useWorkspaceDocumentDriverBinding,
 } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
@@ -39,22 +39,24 @@ const driverMocks = vi.hoisted(() => ({
     nativePrintDialogOpenedListener: null as ((event: { requestId: string }) => void) | null,
 }));
 
-const platformApi = createElectronPlatformApiFixture({
-    djvu: {
-        cancel: driverMocks.cancel as never,
-        cleanupTemp: driverMocks.cleanupTemp as never,
-        getJobState: driverMocks.getJobState as never,
-        printDjvuPath: driverMocks.printDjvuPath as never,
-    },
-    documentPdf: {
-        onNativePrintDialogOpened: vi.fn((callback: (event: { requestId: string }) => void) => {
-            driverMocks.nativePrintDialogOpenedListener = callback;
-            return () => {
-                if (driverMocks.nativePrintDialogOpenedListener === callback) {
-                    driverMocks.nativePrintDialogOpenedListener = null;
-                }
-            };
-        }) as never,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        djvu: {
+            cancel: driverMocks.cancel as never,
+            cleanupTemp: driverMocks.cleanupTemp as never,
+            getJobState: driverMocks.getJobState as never,
+            printDjvuPath: driverMocks.printDjvuPath as never,
+        },
+        documentPdf: {
+            onNativePrintDialogOpened: vi.fn((callback: (event: { requestId: string }) => void) => {
+                driverMocks.nativePrintDialogOpenedListener = callback;
+                return () => {
+                    if (driverMocks.nativePrintDialogOpenedListener === callback) {
+                        driverMocks.nativePrintDialogOpenedListener = null;
+                    }
+                };
+            }) as never,
+        },
     },
 });
 vi.mock('@app/platform/browser-api/browserDjvuConversion', async (importOriginal) => ({
