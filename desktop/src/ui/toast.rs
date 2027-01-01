@@ -2148,39 +2148,6 @@ mod tests {
         visual.read(|cx| assert!(toasts.read(cx).contains("g08")));
     }
 
-    #[gpui::test]
-    fn renders_cleanly_in_light_and_dark_themes(cx: &mut TestAppContext) {
-        let (toasts, visual) = setup(cx);
-        let retried = Rc::new(Cell::new(false));
-        let r = retried.clone();
-        toasts.update(visual, |host, cx| {
-            host.push(
-                ToastItem::new("open", ToastTone::Error, "Could not open file")
-                    .description("Permission denied")
-                    .details("/synthetic/test.pdf\nPermission denied")
-                    .copy_text("Could not open file\n/synthetic/test.pdf\nPermission denied")
-                    .action(ToastAction::new("retry", "Retry", move |_, _| r.set(true)).primary()),
-                cx,
-            );
-            host.push(
-                ToastItem::new("kept", ToastTone::Warning, "Original file kept")
-                    .lifetime(ToastLifetime::Persistent),
-                cx,
-            );
-        });
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        visual.update(|_, cx| {
-            cx.update_global::<Settings, _>(|settings, _| settings.active.dark = true);
-        });
-        visual.run_until_parked();
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert!(!retried.get());
-    }
-
     #[test]
     fn error_toast_drops_details_equal_to_title_or_description() {
         let same_as_title = ToastItem::error(

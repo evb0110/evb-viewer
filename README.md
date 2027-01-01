@@ -5,6 +5,8 @@ two panes, search across tabs, mark up pages and edit the outline. To make a
 searchable PDF from scans, combine the images, split facing pages, straighten
 the text and run optical character recognition (OCR).
 
+[![EVB Viewer on Linux with the Pages sidebar open beside a USGS fact sheet on rivers and streams](docs/screenshot.png)](https://pubs.usgs.gov/publication/fs20183081)
+
 [Open in a browser](https://web.evb-viewer.com) · [Download the app](https://github.com/evb0110/evb-viewer/releases/latest) · [Project site](https://evb-viewer.com)
 
 Choose the DMG for Apple silicon, the Windows installer or Linux DEB for
@@ -12,6 +14,11 @@ x64 or ARM64, or the Android APK for ARM64. The browser opens local files.
 On desktop, the optional assistant can send document content to the provider
 you choose. Access for external Model Context Protocol (MCP) clients is a
 separate setting.
+
+Stable is the default release channel. On Apple silicon Macs, turn on
+**Settings → Updates → Get Nightly versions** to try less-tested builds.
+
+[Workspace](docs/user/workspace.md) · [Formats and languages](docs/user/formats-and-languages.md) · [Assistant](docs/user/assistant.md) · [MCP clients](docs/user/mcp-clients.md)
 
 ## How it is built
 

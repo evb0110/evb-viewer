@@ -1362,20 +1362,24 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.view_jobs().flatten())
+            .chain(self.view_jobs().filter_map(|(_, job)| job))
             .collect()
     }
 
     /// Every occupied slot prevents transfer. Only jobs Close can stop carry a question.
-    pub(super) fn view_jobs(&self) -> impl Iterator<Item = Option<RunningJob>> {
-        self.exporting()
-            .then(|| self.export_job())
+    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, Option<RunningJob>)> {
+        let slot = |key, job: Option<Job>| (key, job.map(|job| (job, None)));
+        let optimize = self
+            .optimize_job()
+            .map(|job| slot("optimizePdf.title", Some(job)));
+        let combine = self
+            .combine_busy()
+            .then(|| slot("combinePdf.title", self.combine_job()));
+        self.export_label()
+            .map(|label| (label, self.export_job()))
             .into_iter()
-            .chain(self.optimize_job().map(|job| Some((job, None))))
-            .chain(
-                self.combine_busy()
-                    .then(|| self.combine_job().map(|job| (job, None))),
-            )
+            .chain(optimize)
+            .chain(combine)
     }
 
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
