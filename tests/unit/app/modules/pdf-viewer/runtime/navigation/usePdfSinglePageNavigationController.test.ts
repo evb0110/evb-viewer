@@ -40,6 +40,74 @@ function createDeferred() {
     };
 }
 
+function singlePageLayout(totalPages: number, width: number, height: number) {
+    const layout = buildPageLayoutMetrics({
+        pageMetrics: Array.from({ length: totalPages }, () => ({ width, height })),
+        totalPages,
+        viewMode: 'single',
+        scale: 1,
+        gap: 20,
+        paddingTop: 20,
+        paddingBottom: 20,
+    });
+    if (!layout) {
+        throw new Error('Expected PDF layout metrics');
+    }
+    return layout;
+}
+
+function scrollPosition() {
+    return {
+        scrollLeft: {
+            value: 0,
+            writable: true,
+        },
+        scrollTop: {
+            value: 0,
+            writable: true,
+        },
+    };
+}
+
+type TNavigationOptions = Parameters<typeof usePdfSinglePageNavigationController>[0];
+
+function navigationController(
+    scope: ReturnType<typeof effectScope>,
+    viewer: HTMLElement,
+    count: number,
+    continuous: boolean,
+    viewportWritePort: TNavigationOptions['viewportWritePort'],
+    getPageLayoutMetrics: () => IPdfPageLayoutMetrics | null,
+    overrides: Partial<TNavigationOptions> = {},
+) {
+    const controller = scope.run(() =>
+        usePdfSinglePageNavigationController({
+            viewerContainer: ref(viewer),
+            numPages: ref(count),
+            currentPage: ref(1),
+            scaledMargin: ref(20),
+            viewMode: ref('single'),
+            continuousScroll: ref(continuous),
+            isLoading: ref(false),
+            pdfDocument: shallowRef({ numPages: count } as IPdfDocument),
+            updateVisibleRange: vi.fn(),
+            renderVisiblePages: vi.fn(async () => true),
+            isPageFreshlyRenderedForNavigation: vi.fn(() => true),
+            visibleRange: ref({ start: 1, end: 1 }),
+            viewportWritePort,
+            getPageLayoutMetrics,
+            getPhysicalScrollOrigin: () => 0,
+            getDocumentRevision: () => 1,
+            getGeometryRevision: () => 1,
+            ...overrides,
+        }),
+    );
+    if (!controller) {
+        throw new Error('Expected navigation controller');
+    }
+    return controller;
+}
+
 describe('usePdfSinglePageNavigationController', () => {
     it('lands a search result once the layer its readiness names is ready', async () => {
         const scope = effectScope();
@@ -47,14 +115,7 @@ describe('usePdfSinglePageNavigationController', () => {
         Object.defineProperties(viewer, {
             clientHeight: { value: 700 },
             clientWidth: { value: 900 },
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
+            ...scrollPosition(),
         });
         const pages = new Map<number, HTMLElement>();
         for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
@@ -68,21 +129,7 @@ describe('usePdfSinglePageNavigationController', () => {
             viewer.append(page);
             pages.set(pageNumber, page);
         }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({ length: 3 }, () => ({
-                width: 600,
-                height: 800,
-            })),
-            totalPages: 3,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
+        const layout = singlePageLayout(3, 600, 800);
         const freshPages = new Set([1]);
         // The renderer paints a canvas; a page's text layer is built later and
         // reports ready only when this test builds it.
@@ -91,41 +138,18 @@ describe('usePdfSinglePageNavigationController', () => {
         let pageIndicator: Readonly<Ref<number>> = ref(1);
 
         try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(3),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(true),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({ numPages: 3 } as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: async (range) => {
-                        pages.get(range.start)!.innerHTML = '<div class="page_canvas"><canvas width="600" height="800"></canvas></div>';
-                        freshPages.add(range.start);
-                        return true;
-                    },
-                    waitForPageTextLayerReady: async () => {
-                        await textLayerBuilt.promise;
-                        return true;
-                    },
-                    isPageFreshlyRenderedForNavigation: (pageNumber) => freshPages.has(pageNumber),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
+            const controller = navigationController(scope, viewer, 3, true, viewportWrites.port, () => layout, {
+                renderVisiblePages: async (range) => {
+                    pages.get(range.start)!.innerHTML = '<div class="page_canvas"><canvas width="600" height="800"></canvas></div>';
+                    freshPages.add(range.start);
+                    return true;
+                },
+                waitForPageTextLayerReady: async () => {
+                    await textLayerBuilt.promise;
+                    return true;
+                },
+                isPageFreshlyRenderedForNavigation: (pageNumber) => freshPages.has(pageNumber),
+            });
             pageIndicator = controller.viewportAuthority.currentPage;
 
             expect(
@@ -207,14 +231,7 @@ describe('usePdfSinglePageNavigationController', () => {
                 clientWidth: { value: 900 },
                 scrollHeight: { get: () => (count === 10 ? height : continuous ? 860 : 840) },
                 scrollWidth: { value: 900 },
-                scrollLeft: {
-                    value: 0,
-                    writable: true,
-                },
-                scrollTop: {
-                    value: 0,
-                    writable: true,
-                },
+                ...scrollPosition(),
             });
             for (let pageNumber = 1; pageNumber <= count; pageNumber += 1) {
                 const page = document.createElement('div');
@@ -244,33 +261,7 @@ describe('usePdfSinglePageNavigationController', () => {
             let pageIndicator: Readonly<Ref<number>> = ref(1);
 
             try {
-                const controller = scope.run(() =>
-                    usePdfSinglePageNavigationController({
-                        viewerContainer: ref(viewer),
-                        numPages: ref(count),
-                        currentPage: ref(1),
-                        scaledMargin: ref(20),
-                        viewMode: ref('single'),
-                        continuousScroll: ref(continuous),
-                        isLoading: ref(false),
-                        pdfDocument: shallowRef({ numPages: count } as IPdfDocument),
-                        updateVisibleRange: vi.fn(),
-                        renderVisiblePages: vi.fn(async () => true),
-                        isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                        visibleRange: ref({
-                            start: 1,
-                            end: 1,
-                        }),
-                        viewportWritePort: viewportWrites.port,
-                        getPageLayoutMetrics: () => layout,
-                        getPhysicalScrollOrigin: () => 0,
-                        getDocumentRevision: () => 1,
-                        getGeometryRevision: () => 1,
-                    }),
-                );
-                if (!controller) {
-                    throw new Error('Expected navigation controller');
-                }
+                const controller = navigationController(scope, viewer, count, continuous, viewportWrites.port, () => layout);
                 pageIndicator = controller.viewportAuthority.currentPage;
 
                 expect(controller.scrollToPage(requirePageNumber(destination))).toBe(true);
@@ -320,14 +311,7 @@ describe('usePdfSinglePageNavigationController', () => {
             clientWidth: { value: 900 },
             scrollHeight: { value: 700 },
             scrollWidth: { value: 900 },
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
+            ...scrollPosition(),
         });
         for (let pageNumber = 1; pageNumber <= 5; pageNumber += 1) {
             const page = document.createElement('div');
@@ -336,21 +320,7 @@ describe('usePdfSinglePageNavigationController', () => {
             page.innerHTML = '<div class="page_canvas"><canvas width="600" height="800"></canvas></div>';
             viewer.append(page);
         }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({ length: 5 }, () => ({
-                width: 600,
-                height: 800,
-            })),
-            totalPages: 5,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
+        const layout = singlePageLayout(5, 600, 800);
         const preparation = createDeferred();
         const viewportWrites = createTestPdfViewportWritePort();
         let pageIndicator: Readonly<Ref<number>> = ref(1);
@@ -358,34 +328,9 @@ describe('usePdfSinglePageNavigationController', () => {
         const preventDefault = vi.fn();
 
         try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(5),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(false),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({ numPages: 5 } as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    prepareNavigationLayout: async () => preparation.promise,
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
+            const controller = navigationController(scope, viewer, 5, false, viewportWrites.port, () => layout, {
+                prepareNavigationLayout: async () => preparation.promise,
+            });
             pageIndicator = controller.viewportAuthority.currentPage;
             navigationTargetPage = controller.navigationAnchorPage;
 
@@ -434,14 +379,7 @@ describe('usePdfSinglePageNavigationController', () => {
             clientWidth: { value: 900 },
             scrollHeight: { value: 1_040 },
             scrollWidth: { value: 900 },
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
+            ...scrollPosition(),
         });
         for (let pageNumber = 1; pageNumber <= 5; pageNumber += 1) {
             const page = document.createElement('div');
@@ -454,51 +392,11 @@ describe('usePdfSinglePageNavigationController', () => {
             });
             viewer.append(page);
         }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({ length: 5 }, () => ({
-                width: 500,
-                height: 1_000,
-            })),
-            totalPages: 5,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
+        const layout = singlePageLayout(5, 500, 1_000);
         const viewportWrites = createTestPdfViewportWritePort();
 
         try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(5),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(false),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({ numPages: 5 } as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
+            const controller = navigationController(scope, viewer, 5, false, viewportWrites.port, () => layout);
 
             const makeEvent = (timeStamp: number, deltaY: number, momentum: boolean) => ({
                 cancelable: true,
@@ -545,14 +443,7 @@ describe('usePdfSinglePageNavigationController', () => {
             clientWidth: { value: 900 },
             scrollHeight: { value: 50_000 },
             scrollWidth: { value: 5_000 },
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
+            ...scrollPosition(),
         });
         for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
             const page = document.createElement('div');
@@ -586,33 +477,12 @@ describe('usePdfSinglePageNavigationController', () => {
         let pageIndicator: Readonly<Ref<number>> = ref(1);
 
         try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(6),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(true),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({ numPages: 6 } as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 3,
-                        end: 3,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
+            const controller = navigationController(scope, viewer, 6, true, viewportWrites.port, () => layout, {
+                visibleRange: ref({
+                    start: 3,
+                    end: 3,
                 }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
+            });
             pageIndicator = controller.viewportAuthority.currentPage;
 
             // The user scrolls into page 3. getLayoutPageTop takes a
@@ -780,30 +650,9 @@ describe('usePdfSinglePageNavigationController', () => {
             clientWidth: { value: 400 },
             scrollHeight: { value: 10_000 },
             scrollWidth: { value: 400 },
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
+            ...scrollPosition(),
         });
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({ length: 6 }, () => ({
-                width: 380,
-                height: 600,
-            })),
-            totalPages: 6,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
+        const layout = singlePageLayout(6, 380, 600);
         const pages = new Map<number, HTMLElement>();
         for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
             const page = document.createElement('div');
@@ -983,14 +832,7 @@ function createRelayoutView(
         clientWidth: { value: 900 },
         scrollHeight: { value: 50_000 },
         scrollWidth: { value: 5_000 },
-        scrollLeft: {
-            value: 0,
-            writable: true,
-        },
-        scrollTop: {
-            value: 0,
-            writable: true,
-        },
+        ...scrollPosition(),
     });
     for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
         const page = document.createElement('div');
