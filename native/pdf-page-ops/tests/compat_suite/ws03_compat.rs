@@ -73,7 +73,7 @@ fn parse_annotations(input: &Path) -> Vec<Value> {
     entries
 }
 
-fn run_save_mutations(input: &Path, output: &Path, payload: &Value, _append: bool) -> Reply {
+fn run_save_mutations(input: &Path, output: &Path, payload: &Value) -> Reply {
     let mutations = temp_path("mutations", "json");
     let _cleanup = Cleanup(vec![mutations.clone()]);
     fs::write(&mutations, serde_json::to_vec(payload).unwrap()).unwrap();
@@ -186,19 +186,17 @@ fn l52_flags_fixture_shows_locked_notes_read_only_and_refuses_mutations() {
         ];
 
         for (label, payload) in payloads {
-            for append in [true, false] {
-                fs::write(&work, &original_bytes).unwrap();
-                let result = run_save_mutations(&work, &work, &payload, append);
-                assert!(
-                    !result.is_ok(),
-                    "expected refusal for {name} (F={flag}) {label} append={append}"
-                );
-                assert_eq!(
-                    fs::read(&work).unwrap(),
-                    original_bytes,
-                    "bytes changed for {name} (F={flag}) {label} append={append}"
-                );
-            }
+            fs::write(&work, &original_bytes).unwrap();
+            let result = run_save_mutations(&work, &work, &payload);
+            assert!(
+                !result.is_ok(),
+                "expected refusal for {name} (F={flag}) {label}"
+            );
+            assert_eq!(
+                fs::read(&work).unwrap(),
+                original_bytes,
+                "bytes changed for {name} (F={flag}) {label}"
+            );
         }
     }
 }
@@ -432,19 +430,17 @@ fn l52_refuses_popup_alias_legacy_conversion_freetext_and_foreign_targets_for_al
         ];
 
         for (label, payload) in payloads {
-            for append in [true, false] {
-                fs::write(&work, &original_bytes).unwrap();
-                let result = run_save_mutations(&work, &work, &payload, append);
-                assert!(
-                    !result.is_ok(),
-                    "expected refusal for {label} F={flag} ({flag_name}) append={append}"
-                );
-                let after_bytes = fs::read(&work).unwrap();
-                assert_eq!(
-                    after_bytes, original_bytes,
-                    "file bytes changed for {label} F={flag} ({flag_name}) append={append}"
-                );
-            }
+            fs::write(&work, &original_bytes).unwrap();
+            let result = run_save_mutations(&work, &work, &payload);
+            assert!(
+                !result.is_ok(),
+                "expected refusal for {label} F={flag} ({flag_name})"
+            );
+            let after_bytes = fs::read(&work).unwrap();
+            assert_eq!(
+                after_bytes, original_bytes,
+                "file bytes changed for {label} F={flag} ({flag_name})"
+            );
         }
 
         // Verify /F on all restricted targets remained untouched in the saved PDF.
@@ -577,7 +573,7 @@ fn l55_null_and_dangling_optionals_keep_notes_while_wrong_types_demote() {
         "generationNumber": entries[0]["generationNumber"],
         "text": "Edited note"
     }]});
-    let saved = run_save_mutations(&synthetic, &edited, &payload, true);
+    let saved = run_save_mutations(&synthetic, &edited, &payload);
     assert!(saved.is_ok(), "{}", String::from_utf8_lossy(&saved.error));
     let reopened = parse_annotations(&edited);
     assert_eq!(reopened[0]["kind"], "note");
