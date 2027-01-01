@@ -3956,6 +3956,43 @@ pub(super) mod tests {
         });
     }
 
+    /// It once had none until it was opened again, and a fast scroll showed white sheets.
+    #[gpui::test]
+    fn a_file_opened_while_memory_is_low_gets_small_pictures_once_it_recovers(
+        cx: &mut TestAppContext,
+    ) {
+        const GIB: u64 = 1 << 30;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opened-low.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        with_reader(cx, |viewer, _, cx| {
+            let pool = crate::ledger::Pool::for_mode_with_available(
+                crate::shell::settings::PerformanceMode::Auto,
+                Some(36 * GIB),
+                Some(GIB / 4),
+                None,
+            );
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            viewer.ledger = pool.join();
+            let readers = &cx.global::<session::Session>().readers;
+            let opened = readers.inert_pdf_pages(path, vec![PAGE; 40]);
+            viewer.accept(opened, cx);
+            viewer.rested = true;
+            viewer.backdate_last_input_for_test(Duration::from_secs(3));
+            let high = crate::jobs::HostTier::High;
+            assert!(!viewer.can_warm_preview_cache_for_tier(high, cx));
+
+            let start = Instant::now();
+            pool.update_available_at(Some(8 * GIB), start);
+            pool.update_available_at(
+                Some(8 * GIB),
+                start + crate::ledger::SPECULATIVE_RECOVERY_WINDOW,
+            );
+            assert!(viewer.can_warm_preview_cache_for_tier(high, cx));
+        });
+    }
+
     pub(in crate::viewport) fn page_bounds(
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,

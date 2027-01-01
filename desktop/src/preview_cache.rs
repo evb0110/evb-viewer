@@ -37,6 +37,11 @@ pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_secs(1);
 /// Gentle pacing between consecutive idle preview renders.
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
+/// How many pages on each side of the reader keep a small picture where little memory is left.
+pub(crate) const NEAR_PAGES: usize = 12;
+/// What those pictures may hold before the ones left behind go.
+pub(crate) const MAX_NEAR_BYTES: usize = 1 << 20;
+
 const JPEG_QUALITY: u8 = 58;
 /// Version 2 also stored the previews of protected PDFs, which its folders do not tell apart.
 /// Version 3 lacked the text that installed fonts draw.
@@ -72,10 +77,15 @@ pub(crate) struct DocCache {
 impl DocCache {
     /// For a document whose pages must not reach the disk.
     pub(crate) fn in_memory() -> Self {
+        Self::in_memory_holding(0)
+    }
+
+    /// The same, when the viewer already holds `bytes` of previews.
+    pub(crate) fn in_memory_holding(bytes: usize) -> Self {
         Self {
             dir: None,
             max_bytes: MAX_IN_MEMORY_BYTES as u64,
-            stored_bytes: Arc::default(),
+            stored_bytes: Arc::new(AtomicU64::new(bytes as u64)),
             #[cfg(test)]
             disk_decodes: Arc::default(),
         }
@@ -555,11 +565,12 @@ pub(crate) fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, bgra))
 }
 
-/// Picks the next uncached 1-based page outward from `anchor`, returning `None`
-/// once every page in `1..=page_count` is cached or skipped by the caller.
+/// Picks the next uncached 1-based page outward from `anchor`, at most `reach` pages away,
+/// returning `None` once each of them is cached or skipped by the caller.
 pub(crate) fn next_missing_page(
     anchor: usize,
     page_count: usize,
+    reach: usize,
     cached: &HashSet<u32>,
     skip: impl Fn(u32) -> bool,
 ) -> Option<u32> {
@@ -567,7 +578,7 @@ pub(crate) fn next_missing_page(
         return None;
     }
     let center = anchor.clamp(1, page_count);
-    for dist in 0..page_count {
+    for dist in 0..page_count.min(reach.saturating_add(1)) {
         if let Some(forward) = center.checked_add(dist)
             && forward <= page_count
             && !cached.contains(&(forward as u32))
@@ -750,16 +761,31 @@ mod tests {
     #[test]
     fn next_missing_page_expands_outward_from_anchor() {
         let mut cached = HashSet::new();
-        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(5));
-        assert_eq!(next_missing_page(5, 8, &cached, |page| page == 5), Some(6));
+        assert_eq!(
+            next_missing_page(5, 8, usize::MAX, &cached, |_| false),
+            Some(5)
+        );
+        assert_eq!(
+            next_missing_page(5, 8, usize::MAX, &cached, |page| page == 5),
+            Some(6)
+        );
         cached.insert(5);
-        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(6));
+        assert_eq!(
+            next_missing_page(5, 8, usize::MAX, &cached, |_| false),
+            Some(6)
+        );
         cached.insert(6);
-        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(4));
+        assert_eq!(
+            next_missing_page(5, 8, usize::MAX, &cached, |_| false),
+            Some(4)
+        );
         for p in 1..=8 {
             cached.insert(p);
         }
-        assert_eq!(next_missing_page(5, 8, &cached, |_| false), None);
+        assert_eq!(
+            next_missing_page(5, 8, usize::MAX, &cached, |_| false),
+            None
+        );
     }
 
     #[test]

@@ -1596,21 +1596,35 @@ impl Viewer {
     pub(crate) fn resume_speculative_read_ahead(&mut self, cx: &mut Context<Self>) {
         if self.pane_visible && self.document.is_some() {
             cx.notify();
+            self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
     }
 
-    fn clear_document_preview_caches(doc: &mut Document) -> u64 {
-        let freed = doc.preview_cached_jpeg_bytes as u64;
-        doc.preview_cached_jpegs.clear();
-        doc.preview_cached_jpeg_bytes = 0;
+    /// Lets the small pictures in memory go, except those around page `near`.
+    fn clear_document_preview_caches(doc: &mut Document, near: Option<usize>) -> u64 {
+        let before = doc.preview_cached_jpeg_bytes;
+        let keeps = |page: u32| {
+            near.is_some_and(|near| {
+                near.abs_diff(page as usize) <= crate::preview_cache::NEAR_PAGES
+            })
+        };
+        doc.preview_cached_jpegs.retain(|page, _| keeps(*page));
+        let kept = doc
+            .preview_cached_jpegs
+            .values()
+            .map(|jpeg| jpeg.len())
+            .sum();
+        doc.preview_cached_jpeg_bytes = kept;
         doc.preview_refused_bytes.clear();
         if let Some(cache) = &mut doc.preview_cache
             && cache.is_in_memory()
         {
-            *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
-            doc.preview_cached_pages.clear();
+            *cache = Arc::new(crate::preview_cache::DocCache::in_memory_holding(kept));
+            let jpegs = &doc.preview_cached_jpegs;
+            doc.preview_cached_pages
+                .retain(|page| jpegs.contains_key(page));
         }
-        freed
+        before.saturating_sub(kept) as u64
     }
 
     // A detached tab will never paint in this window again. GPUI defers removal
@@ -1708,7 +1722,9 @@ impl Viewer {
             self.rail_overscan.clear();
             freed = freed.saturating_add(before.saturating_sub(self.ledger.used()));
             if !keep_rail {
-                freed = freed.saturating_add(Self::clear_document_preview_caches(doc));
+                // They are a few kilobytes each, and a fast scroll is white without them.
+                let near = keeps_visible.then_some(self.page);
+                freed = freed.saturating_add(Self::clear_document_preview_caches(doc, near));
             }
         }
         retired.append(&mut self.retired_stand_ins);
@@ -2037,10 +2053,9 @@ impl Viewer {
             )
         });
         // The view joins its shared document only further down.
-        let preview_cache = self
-            .owner()
-            .is_some_and(|shared| shared.read(cx).protected)
-            .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
+        let preview_cache = (self.owner().is_some_and(|shared| shared.read(cx).protected)
+            || self.previews_near_only(crate::jobs::host_tier()))
+        .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
         let preview_init_task = if preview_cache.is_none()
             && matches!(source, Source::Pdf(_))
             && !pages.is_empty()
@@ -2279,6 +2294,8 @@ impl Viewer {
                             )
                             .await;
                         let _ = this.update(cx, |viewer, cx| {
+                            let near_only = viewer.previews_near_only(crate::jobs::host_tier());
+                            let near = viewer.page;
                             let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id)
                             else {
                                 return;
@@ -2294,6 +2311,12 @@ impl Viewer {
                                     {
                                         doc.preview_cached_jpeg_bytes += jpeg.len();
                                         doc.preview_cached_jpegs.insert(page, jpeg);
+                                    }
+                                    if near_only
+                                        && doc.preview_cached_jpeg_bytes
+                                            > crate::preview_cache::MAX_NEAR_BYTES
+                                    {
+                                        Self::clear_document_preview_caches(doc, Some(near));
                                     }
                                     if viewer.can_warm_preview_cache(cx) {
                                         viewer.schedule_preview_warm(
@@ -5453,8 +5476,7 @@ impl Viewer {
     ) -> bool {
         if !self.pane_visible
             || self.engine_asks(cx).idle.is_none()
-            || !self.ledger.policy().read_ahead
-            || host_tier == crate::jobs::HostTier::Low
+            || self.ledger.pool().is_speculative_suppressed()
             || !self.options.script.is_empty()
             || self.options.cycles.is_some()
             || self.options.pilot
@@ -5464,7 +5486,7 @@ impl Viewer {
         let Some(doc) = self.document.as_ref() else {
             return false;
         };
-        (self.warming_rail() && !doc.pages.is_empty())
+        (!self.previews_near_only(host_tier) && self.warming_rail() && !doc.pages.is_empty())
             || (matches!(doc.source, Source::Pdf(_))
                 && doc.changed_pages.is_empty()
                 && doc
@@ -5474,10 +5496,25 @@ impl Viewer {
                 && crate::preview_cache::next_missing_page(
                     self.page,
                     doc.pages.len(),
+                    self.preview_reach(host_tier),
                     &doc.preview_cached_pages,
                     |page| doc.preview_skip_warm(page),
                 )
                 .is_some())
+    }
+
+    /// Little memory: only the pages around the reader get a small picture, kept in memory. Without
+    /// them every page of a fast scroll over a scan is white.
+    fn previews_near_only(&self, host_tier: crate::jobs::HostTier) -> bool {
+        host_tier == crate::jobs::HostTier::Low || !self.ledger.policy().read_ahead
+    }
+
+    fn preview_reach(&self, host_tier: crate::jobs::HostTier) -> usize {
+        if self.previews_near_only(host_tier) {
+            crate::preview_cache::NEAR_PAGES
+        } else {
+            usize::MAX
+        }
     }
 
     fn warming_rail(&self) -> bool {
@@ -5528,6 +5565,7 @@ impl Viewer {
         let Some(idle) = self.engine_asks(cx).idle else {
             return;
         };
+        let reach = self.preview_reach(crate::jobs::host_tier());
         if let Some(remaining) = crate::preview_cache::IDLE_DELAY.checked_sub(idle)
             && !remaining.is_zero()
         {
@@ -5560,6 +5598,7 @@ impl Viewer {
         let Some(page) = crate::preview_cache::next_missing_page(
             self.page,
             document.pages.len(),
+            reach,
             &document.preview_cached_pages,
             |page| document.preview_skip_warm(page),
         ) else {
@@ -9399,7 +9438,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn preview_warming_waits_for_a_rest_and_skips_low_tier(cx: &mut gpui::TestAppContext) {
+    fn preview_warming_waits_for_a_rest_and_stays_near_the_reader_with_little_memory(
+        cx: &mut gpui::TestAppContext,
+    ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let page_box = sheet(612.0, 792.0);
             let doc = viewer.document.as_mut().unwrap();
@@ -9427,17 +9468,33 @@ mod tests {
             viewer.drag = None;
             assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
 
-            // Low-tier hosts and constrained ledgers never run background preview warming.
-            viewer.drag = None;
-            viewer.rested = true;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low, cx));
-            if let Some(doc) = viewer.document.as_mut() {
-                doc.tiles.close(&mut viewer.ledger);
-            }
+            // A Low host and a constrained ledger warm the pages around the reader, no others.
+            let (low, high) = (crate::jobs::HostTier::Low, crate::jobs::HostTier::High);
+            assert!(viewer.can_warm_preview_cache_for_tier(low, cx));
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.preview_cached_pages = (1..=13).collect();
+            assert!(!viewer.can_warm_preview_cache_for_tier(low, cx));
+            assert!(viewer.can_warm_preview_cache_for_tier(high, cx));
             viewer.ledger = Ledger::new(crate::ledger::Policy::CONSTRAINED);
-            assert!(!viewer.ledger.policy().read_ahead);
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High, cx));
+            assert!(!viewer.can_warm_preview_cache_for_tier(high, cx));
+            viewer.page = 2;
+            assert!(viewer.can_warm_preview_cache_for_tier(high, cx));
+
+            // Memory taken back leaves the small pictures around the reader.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.preview_cache = Some(Arc::new(crate::preview_cache::DocCache::in_memory()));
+            let jpeg: Arc<[u8]> = Arc::from(vec![0; 5000]);
+            doc.preview_cached_pages = (1..=100).collect();
+            doc.preview_cached_jpegs = (1..=100).map(|page| (page, jpeg.clone())).collect();
+            doc.preview_cached_jpeg_bytes = 500_000;
+            viewer.release_for_memory(ReleaseScope::KeepVisiblePage);
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(doc.preview_cached_pages, (1..=14).collect());
+            assert_eq!(doc.preview_cached_jpeg_bytes, 70_000);
+            viewer.release_for_memory(ReleaseScope::DropAll);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_pages.is_empty() && doc.preview_cached_jpegs.is_empty());
         });
     }
 
