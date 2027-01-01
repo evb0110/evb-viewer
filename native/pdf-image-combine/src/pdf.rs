@@ -123,17 +123,23 @@ pub struct LayeredPdfImage {
     pub width: u32,
     pub height: u32,
     pub color_space: &'static str,
+    pub icc_profile: Option<Vec<u8>>,
     pub payload: LayeredImagePayload,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl LayeredPdfImage {
     pub(crate) fn payload_bytes(&self) -> u64 {
-        match &self.payload {
+        let stream_bytes = match &self.payload {
             LayeredImagePayload::RawFlate { data, .. }
             | LayeredImagePayload::Jpeg { data }
             | LayeredImagePayload::Jpx { data } => data.capacity().max(data.len()) as u64,
-        }
+        };
+        let icc_bytes = self
+            .icc_profile
+            .as_ref()
+            .map_or(0, |profile| profile.capacity().max(profile.len()) as u64);
+        stream_bytes.saturating_add(icc_bytes)
     }
 }
 
@@ -458,14 +464,7 @@ impl<W: IoWrite> PdfWriter<W> {
             let page_size = page_size.ok_or("Image placement requires an explicit page size")?;
             validate_image_placement(placement, page_size)?;
         }
-        let icc_components = if let Some(profile) = page.icc_profile.as_deref() {
-            Some(validate_icc_profile_for_color_space(
-                profile,
-                page.color_space,
-            )?)
-        } else {
-            None
-        };
+        let icc_components = validate_optional_icc(page.icc_profile.as_deref(), page.color_space)?;
         self.needs_pdf_15 |= matches!(
             page.payload,
             ImagePayload::Jpx { .. } | ImagePayload::RawFlate { bits: 16, .. }
@@ -474,8 +473,7 @@ impl<W: IoWrite> PdfWriter<W> {
         let page_object = self.next_object;
         let image_object = page_object + 1;
         let content_object = page_object + 2;
-        let icc_object = page.icc_profile.as_ref().map(|_| page_object + 3);
-        self.next_object += if icc_object.is_some() { 4 } else { 3 };
+        self.next_object += 3;
         self.page_objects.push(page_object);
 
         let image_name = format!("Im{}", self.page_objects.len());
@@ -506,18 +504,7 @@ impl<W: IoWrite> PdfWriter<W> {
             page_width, page_height, rotation, image_name, image_object, content_object
         );
         self.push_object(page_object, page_body.as_bytes())?;
-        self.push_image_object(image_object, page, icc_object)?;
-        if let (Some(object_number), Some(profile), Some(components)) =
-            (icc_object, page.icc_profile.as_ref(), icc_components)
-        {
-            let dict = format!(
-                "<< /N {} /Alternate /{} /Length {} >>",
-                components,
-                page.color_space,
-                profile.len()
-            );
-            self.push_stream_object(object_number, dict.as_bytes(), profile)?;
-        }
+        self.push_image_object(image_object, page, icc_components)?;
 
         let content_stream = if let Some(placement) = placement {
             if mirror_horizontal {
@@ -561,6 +548,10 @@ impl<W: IoWrite> PdfWriter<W> {
 
     pub(crate) fn add_layered_page(&mut self, page: &LayeredPdfPage) -> Result<()> {
         let matrix = layered_image_matrix(&page.page_size, page.placement.as_ref())?;
+        let bg_icc = validate_optional_icc(
+            page.background.icc_profile.as_deref(),
+            page.background.color_space,
+        )?;
         self.ensure_header_written(matches!(
             page.background.payload,
             LayeredImagePayload::Jpx { .. }
@@ -569,7 +560,7 @@ impl<W: IoWrite> PdfWriter<W> {
         let background_object = page_object + 1;
         let mask_object = page_object + 2;
         let content_object = page_object + 3;
-        self.next_object = content_object + 1;
+        self.next_object += 4;
         self.page_objects.push(page_object);
 
         let page_index = self.page_objects.len();
@@ -586,7 +577,7 @@ impl<W: IoWrite> PdfWriter<W> {
             page_width, page_height, xobjects, content_object
         );
         self.push_object(page_object, page_body.as_bytes())?;
-        self.push_layered_image_object(background_object, &page.background)?;
+        self.push_layered_image_object(background_object, None, &page.background, bg_icc)?;
         self.push_image_mask_object(mask_object, &page.foreground_mask)?;
 
         let foreground_fill = if let Some([red, green, blue]) = page.foreground_color {
@@ -613,6 +604,10 @@ impl<W: IoWrite> PdfWriter<W> {
 
     pub(crate) fn add_soft_layered_page(&mut self, page: &SoftLayeredPdfPage) -> Result<()> {
         let matrix = layered_image_matrix(&page.page_size, page.placement.as_ref())?;
+        let bg_icc = validate_optional_icc(
+            page.background.icc_profile.as_deref(),
+            page.background.color_space,
+        )?;
         self.ensure_header_written(matches!(
             page.background.payload,
             LayeredImagePayload::Jpx { .. }
@@ -622,7 +617,7 @@ impl<W: IoWrite> PdfWriter<W> {
         let foreground_object = page_object + 2;
         let alpha_object = page_object + 3;
         let content_object = page_object + 4;
-        self.next_object = content_object + 1;
+        self.next_object += 5;
         self.page_objects.push(page_object);
 
         let page_index = self.page_objects.len();
@@ -639,7 +634,7 @@ impl<W: IoWrite> PdfWriter<W> {
             page_width, page_height, xobjects, content_object
         );
         self.push_object(page_object, page_body.as_bytes())?;
-        self.push_layered_image_object(background_object, &page.background)?;
+        self.push_layered_image_object(background_object, None, &page.background, bg_icc)?;
         self.push_soft_foreground_object(
             foreground_object,
             alpha_object,
@@ -677,6 +672,14 @@ impl<W: IoWrite> PdfWriter<W> {
         {
             return Err("Masked foreground matrix contains a non-finite value".into());
         }
+        let bg_icc = validate_optional_icc(
+            page.background.icc_profile.as_deref(),
+            page.background.color_space,
+        )?;
+        let fg_icc = validate_optional_icc(
+            page.foreground.icc_profile.as_deref(),
+            page.foreground.color_space,
+        )?;
 
         self.ensure_header_written(
             matches!(page.background.payload, LayeredImagePayload::Jpx { .. })
@@ -687,7 +690,7 @@ impl<W: IoWrite> PdfWriter<W> {
         let foreground_object = page_object + 2;
         let mask_object = page_object + 3;
         let content_object = page_object + 4;
-        self.next_object = content_object + 1;
+        self.next_object += 5;
         self.page_objects.push(page_object);
 
         let page_index = self.page_objects.len();
@@ -704,8 +707,13 @@ impl<W: IoWrite> PdfWriter<W> {
             page_width, page_height, xobjects, content_object
         );
         self.push_object(page_object, page_body.as_bytes())?;
-        self.push_layered_image_object(background_object, &page.background)?;
-        self.push_masked_layered_image_object(foreground_object, mask_object, &page.foreground)?;
+        self.push_layered_image_object(background_object, None, &page.background, bg_icc)?;
+        self.push_layered_image_object(
+            foreground_object,
+            Some(mask_object),
+            &page.foreground,
+            fg_icc,
+        )?;
         self.push_bilevel_image_object(mask_object, &page.foreground_mask)?;
 
         let [a, b, c, d, e, f] = page.foreground_matrix;
@@ -983,8 +991,13 @@ impl<W: IoWrite> PdfWriter<W> {
         &mut self,
         object_number: usize,
         page: &ImagePage,
-        icc_object: Option<usize>,
+        icc_components: Option<u8>,
     ) -> Result<()> {
+        let icc_object = self.push_optional_icc_profile(
+            page.icc_profile.as_deref(),
+            page.color_space,
+            icc_components,
+        )?;
         let payload = match &page.payload {
             ImagePayload::Bilevel(stream) => {
                 let dict = bilevel_image_dictionary(
@@ -1020,59 +1033,54 @@ impl<W: IoWrite> PdfWriter<W> {
             page.height,
             page.color_space,
             icc_object,
+            None,
             payload,
         )
+    }
+
+    fn push_optional_icc_profile(
+        &mut self,
+        profile: Option<&[u8]>,
+        color_space: &str,
+        components: Option<u8>,
+    ) -> Result<Option<usize>> {
+        let Some((profile, components)) = profile.zip(components) else {
+            return Ok(None);
+        };
+        let object_number = self.next_object;
+        self.next_object += 1;
+        let dict = format!(
+            "<< /N {components} /Alternate /{color_space} /Length {} >>",
+            profile.len()
+        );
+        self.push_stream_object(object_number, dict.as_bytes(), profile)?;
+        Ok(Some(object_number))
     }
 
     fn push_layered_image_object(
         &mut self,
         object_number: usize,
+        smask_object: Option<usize>,
         image: &LayeredPdfImage,
+        icc_components: Option<u8>,
     ) -> Result<()> {
+        let icc_object = self.push_optional_icc_profile(
+            image.icc_profile.as_deref(),
+            image.color_space,
+            icc_components,
+        )?;
         self.push_color_image_stream(
             object_number,
             image.width,
             image.height,
             image.color_space,
-            None,
-            ColorImagePayloadRef::from(&image.payload),
+            icc_object,
+            smask_object,
+            ColorImagePayloadRef::from_layered(&image.payload, icc_object.is_some()),
         )
     }
 
-    fn push_masked_layered_image_object(
-        &mut self,
-        object_number: usize,
-        mask_object: usize,
-        image: &LayeredPdfImage,
-    ) -> Result<()> {
-        let (filter, decode_params, data) = match &image.payload {
-            LayeredImagePayload::RawFlate {
-                data,
-                decode_params,
-            } => (
-                "/FlateDecode",
-                format!(" /DecodeParms {decode_params}"),
-                data,
-            ),
-            LayeredImagePayload::Jpeg { data } => ("/DCTDecode", String::new(), data),
-            LayeredImagePayload::Jpx { data } => {
-                self.needs_pdf_15 = true;
-                ("/JPXDecode", String::new(), data)
-            }
-        };
-        let dict = format!(
-            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /SMask {} 0 R /Filter {}{} /Length {} >>",
-            image.width,
-            image.height,
-            image.color_space,
-            mask_object,
-            filter,
-            decode_params,
-            data.len()
-        );
-        self.push_stream_object(object_number, dict.as_bytes(), data)
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn push_color_image_stream(
         &mut self,
         object_number: usize,
@@ -1080,11 +1088,15 @@ impl<W: IoWrite> PdfWriter<W> {
         height: u32,
         color_space: &str,
         icc_object: Option<usize>,
+        smask_object: Option<usize>,
         payload: ColorImagePayloadRef<'_>,
     ) -> Result<()> {
         let color_space_value = icc_object
             .map(|object| format!("[/ICCBased {object} 0 R]"))
             .unwrap_or_else(|| format!("/{color_space}"));
+        let smask = smask_object
+            .map(|object| format!(" /SMask {object} 0 R"))
+            .unwrap_or_default();
         match payload {
             ColorImagePayloadRef::RawFlate {
                 bits,
@@ -1092,7 +1104,7 @@ impl<W: IoWrite> PdfWriter<W> {
                 decode_params,
             } => {
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent {bits} /Filter /FlateDecode /DecodeParms {} /Length {} >>",
+                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent {bits}{smask} /Filter /FlateDecode /DecodeParms {} /Length {} >>",
                     width,
                     height,
                     color_space_value,
@@ -1103,7 +1115,7 @@ impl<W: IoWrite> PdfWriter<W> {
             }
             ColorImagePayloadRef::Jpeg { data } => {
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>",
+                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8{smask} /Filter /DCTDecode /Length {} >>",
                     width,
                     height,
                     color_space_value,
@@ -1123,7 +1135,7 @@ impl<W: IoWrite> PdfWriter<W> {
                     format!(" /ColorSpace {color_space_value}")
                 };
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {width} /Height {height}{color} /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>",
+                    "<< /Type /XObject /Subtype /Image /Width {width} /Height {height}{color} /BitsPerComponent 8{smask} /Filter /JPXDecode /Length {} >>",
                     data.len()
                 );
                 self.push_stream_object(object_number, dict.as_bytes(), data)
@@ -1263,34 +1275,41 @@ fn validate_provenance_stamp_hex(stamp: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the channel count for a recognized ICC.1 data color space signature
-/// at header offset 16..20.
-fn icc_profile_data_channels(profile: &[u8]) -> Option<usize> {
-    match profile.get(16..20) {
-        Some(b"GRAY") => Some(1),
-        Some(b"2CLR") => Some(2),
-        Some(
-            b"RGB " | b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"HSV " | b"HLS " | b"CMY "
-            | b"3CLR",
-        ) => Some(3),
-        Some(b"CMYK" | b"4CLR") => Some(4),
-        Some(b"5CLR") => Some(5),
-        Some(b"6CLR") => Some(6),
-        Some(b"7CLR") => Some(7),
-        Some(b"8CLR") => Some(8),
-        Some(b"9CLR") => Some(9),
-        Some(b"ACLR") => Some(10),
-        Some(b"BCLR") => Some(11),
-        Some(b"CCLR") => Some(12),
-        Some(b"DCLR") => Some(13),
-        Some(b"ECLR") => Some(14),
-        Some(b"FCLR") => Some(15),
-        _ => None,
+/// Validates an ICC.1 profile's 128-byte header, data color space (`GRAY` for 1 channel,
+/// `RGB ` for 3 channels), and tag-table bounds (allowing shared tag payloads).
+pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
+    let word = |at: usize| -> Option<usize> {
+        Some(u32::from_be_bytes(profile.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
+    };
+    if profile.len() < 128 || profile.get(36..40) != Some(b"acsp") {
+        return false;
     }
+    let matches_space = match profile.get(16..20) {
+        Some(b"GRAY") => channels == 1,
+        Some(b"RGB ") => channels == 3,
+        _ => false,
+    };
+    let Some(declared) = word(0) else {
+        return false;
+    };
+    let Some(table_end) = word(128).and_then(|count| count.checked_mul(12)?.checked_add(132))
+    else {
+        return false;
+    };
+    if !matches_space || table_end == 132 || table_end > declared || declared > profile.len() {
+        return false;
+    }
+    profile[132..table_end].chunks_exact(12).all(|entry| {
+        let offset = u32::from_be_bytes(entry[4..8].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
+        offset >= table_end
+            && size >= 8
+            && offset.checked_add(size).is_some_and(|end| end <= declared)
+    })
 }
 
-/// Validates that an attached ICC profile's declared header and data color space
-/// match the PDF image's `/Alternate` color space and component count `/N`.
+/// Validates that an attached ICC profile's header, data color space, and tag
+/// table match the PDF image's `/Alternate` color space and component count `/N`.
 fn validate_icc_profile_for_color_space(profile: &[u8], color_space: &str) -> Result<u8> {
     let components = match color_space {
         "DeviceGray" => 1u8,
@@ -1301,44 +1320,30 @@ fn validate_icc_profile_for_color_space(profile: &[u8], color_space: &str) -> Re
             );
         }
     };
-    let has_acsp = profile.get(36..40) == Some(b"acsp");
-    let has_known_space = icc_profile_data_channels(profile).is_some();
-    if has_acsp || has_known_space {
-        if profile.len() < 128 || !has_acsp {
-            return Err(
-                "ICC profile is truncated or missing the required 128-byte 'acsp' header".into(),
-            );
-        }
-        let declared_len =
-            u32::from_be_bytes([profile[0], profile[1], profile[2], profile[3]]) as usize;
-        if declared_len < 128 || declared_len > profile.len() {
-            return Err(format!(
-                "ICC profile declared size ({declared_len} bytes) is inconsistent with payload length ({} bytes)",
-                profile.len()
-            )
-            .into());
-        }
+    if !icc_profile_matches_channels(profile, usize::from(components)) {
+        return Err(format!(
+            "ICC profile is malformed or incompatible with PDF image color space {color_space} (/N {components})"
+        )
+        .into());
     }
-    match profile.get(16..20) {
-        Some(b"GRAY") if components == 1 => Ok(1),
-        Some(b"RGB ") if components == 3 => Ok(3),
-        Some(b"GRAY") => Err(
-            "ICC profile declares GRAY (1 component) but PDF image color space is DeviceRGB (3 components)"
-                .into(),
-        ),
-        Some(b"RGB ") => Err(
-            "ICC profile declares RGB (3 components) but PDF image color space is DeviceGray (1 component)"
-                .into(),
-        ),
-        Some(space) if has_acsp || has_known_space => {
-            let label = String::from_utf8_lossy(space);
-            Err(format!(
-                "ICC profile color space '{label}' is incompatible with PDF image color space {color_space} (/N {components})"
-            )
-            .into())
-        }
-        _ => Ok(components),
-    }
+    Ok(components)
+}
+
+fn validate_optional_icc(profile: Option<&[u8]>, color_space: &str) -> Result<Option<u8>> {
+    profile
+        .map(|profile| validate_icc_profile_for_color_space(profile, color_space))
+        .transpose()
+}
+
+pub(crate) fn compose_image_transform(base: u16, extra: u16) -> Result<u16> {
+    let (base_rot, base_mir) = resolve_image_transform(base)?;
+    let (extra_rot, extra_mir) = resolve_image_transform(extra)?;
+    let rot = if extra_mir {
+        (extra_rot + 360 - base_rot) % 360
+    } else {
+        (base_rot + extra_rot) % 360
+    };
+    Ok(rot + if base_mir ^ extra_mir { 360 } else { 0 })
 }
 
 fn resolve_image_transform(value: u16) -> Result<(u16, bool)> {
@@ -1694,8 +1699,8 @@ enum ColorImagePayloadRef<'a> {
     },
 }
 
-impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
-    fn from(payload: &'a LayeredImagePayload) -> Self {
+impl<'a> ColorImagePayloadRef<'a> {
+    fn from_layered(payload: &'a LayeredImagePayload, has_icc: bool) -> Self {
         match payload {
             LayeredImagePayload::RawFlate {
                 data,
@@ -1708,10 +1713,24 @@ impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
             LayeredImagePayload::Jpeg { data } => Self::Jpeg { data },
             LayeredImagePayload::Jpx { data } => Self::Jpx {
                 data,
-                embedded_color: false,
+                embedded_color: !has_icc,
             },
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn synthetic_icc_profile(color_space: &[u8; 4], total_len: usize) -> Vec<u8> {
+    let len = total_len.max(152);
+    let mut profile = vec![0u8; len];
+    profile[0..4].copy_from_slice(&(len as u32).to_be_bytes());
+    profile[16..20].copy_from_slice(color_space);
+    profile[36..40].copy_from_slice(b"acsp");
+    profile[128..132].copy_from_slice(&1u32.to_be_bytes());
+    profile[132..136].copy_from_slice(b"desc");
+    profile[136..140].copy_from_slice(&144u32.to_be_bytes());
+    profile[140..144].copy_from_slice(&8u32.to_be_bytes());
+    profile
 }
 
 #[cfg(test)]
@@ -1849,6 +1868,7 @@ mod tests {
                 width: 4,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(&background_pixels, 4, 2).unwrap(),
                     decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 4 >>"
@@ -1884,6 +1904,7 @@ mod tests {
                 width: 4,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(&[255; 8], 4, 2).unwrap(),
                     decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 4 >>"
@@ -1894,6 +1915,7 @@ mod tests {
                 width: 8,
                 height: 2,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpx {
                     data: vec![0, 1, 2, 3],
                 },
@@ -1937,6 +1959,7 @@ mod tests {
                 width: WIDTH,
                 height: HEIGHT,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(
                         &[255; (WIDTH * HEIGHT * 3) as usize],
@@ -1953,6 +1976,7 @@ mod tests {
                 width: WIDTH,
                 height: HEIGHT,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(
                         &foreground_pixels,
@@ -2058,6 +2082,7 @@ mod tests {
                 width: WIDTH,
                 height: HEIGHT,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(
                         &background_pixels,
@@ -2237,6 +2262,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: vec![0xff, 0xd8, 0xff, 0xd9],
                 },
@@ -2285,6 +2311,7 @@ mod tests {
                 width: 1200,
                 height: 1600,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: vec![0xff, 0xd8, 0xff, 0xd9],
                 },
@@ -3220,6 +3247,7 @@ if (budgetExceededError) {
                 width: 4,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload,
             },
             foreground_mask: sample_mask(),
@@ -3252,13 +3280,7 @@ if (budgetExceededError) {
 
     #[test]
     fn pdf_writer_rejects_icc_profile_mismatched_with_color_space() {
-        let make_icc = |space: &[u8; 4]| {
-            let mut profile = vec![0u8; 128];
-            profile[0..4].copy_from_slice(&128u32.to_be_bytes());
-            profile[16..20].copy_from_slice(space);
-            profile[36..40].copy_from_slice(b"acsp");
-            profile
-        };
+        let make_icc = |space: &[u8; 4]| synthetic_icc_profile(space, 152);
         let make_page = |color_space: &'static str, icc_profile: Vec<u8>| ImagePage {
             width: 1,
             height: 1,
@@ -3278,6 +3300,11 @@ if (budgetExceededError) {
         // CMYK ICC profile cannot be written with DeviceRGB or DeviceGray.
         assert!(build_pdf(&[make_page("DeviceRGB", make_icc(b"CMYK"))]).is_err());
         assert!(build_pdf(&[make_page("DeviceGray", make_icc(b"CMYK"))]).is_err());
+        // Arbitrary non-acsp legacy bytes and out-of-bounds tag tables are rejected.
+        assert!(build_pdf(&[make_page("DeviceRGB", b"not-an-icc-profile".to_vec())]).is_err());
+        let mut oob_tag = make_icc(b"RGB ");
+        oob_tag[136..140].copy_from_slice(&999u32.to_be_bytes());
+        assert!(build_pdf(&[make_page("DeviceRGB", oob_tag)]).is_err());
 
         // Truncated 20-byte RGB ICC payload (missing 128-byte 'acsp' header) is rejected.
         let mut truncated_20 = vec![0u8; 20];
@@ -3392,6 +3419,7 @@ if (budgetExceededError) {
                 width: 4,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::RawFlate {
                     data: deflate_up_filtered_slices(&[255; 8], 4, 2).unwrap(),
                     decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 4 >>"
@@ -3402,6 +3430,7 @@ if (budgetExceededError) {
                 width: 8,
                 height: 2,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpx {
                     data: vec![0, 1, 2, 3],
                 },
@@ -3692,6 +3721,7 @@ if (budgetExceededError) {
                 width: 2,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: layered_bg.clone(),
                 },
@@ -3715,6 +3745,7 @@ if (budgetExceededError) {
                 width: 2,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: soft_bg.clone(),
                 },
@@ -3731,6 +3762,7 @@ if (budgetExceededError) {
                 width: 2,
                 height: 2,
                 color_space: "DeviceGray",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: affine_bg.clone(),
                 },
@@ -3739,6 +3771,7 @@ if (budgetExceededError) {
                 width: 8,
                 height: 2,
                 color_space: "DeviceRGB",
+                icc_profile: None,
                 payload: LayeredImagePayload::Jpeg {
                     data: affine_fg.clone(),
                 },
@@ -3912,6 +3945,7 @@ if (budgetExceededError) {
                     width: 2,
                     height: 3,
                     color_space: "DeviceGray",
+                    icc_profile: None,
                     payload: LayeredImagePayload::Jpeg {
                         data: vec![0xff, 0xd8, 0xff, 0xd9],
                     },
@@ -3972,6 +4006,7 @@ if (budgetExceededError) {
                     width: 4,
                     height: 2,
                     color_space: "DeviceGray",
+                    icc_profile: None,
                     payload: if bg_jpx {
                         LayeredImagePayload::Jpx {
                             data: vec![0x00, 0x01, 0x02, 0x03],
@@ -3986,6 +4021,7 @@ if (budgetExceededError) {
                     width: 8,
                     height: 2,
                     color_space: "DeviceRGB",
+                    icc_profile: None,
                     payload: if fg_jpx {
                         LayeredImagePayload::Jpx {
                             data: vec![0x04, 0x05, 0x06, 0x07],
@@ -4525,5 +4561,45 @@ if (budgetExceededError) {
             .expect("expected NativeError");
         assert_eq!(native.code, NativeErrorCode::InvalidRequest);
         assert!(sink.is_empty());
+    }
+
+    #[test]
+    fn layered_images_preserve_icc_and_masked_jpx_keeps_embedded_color() {
+        let rgb_icc = synthetic_icc_profile(b"RGB ", 152);
+        let page = AffineMaskedLayeredPdfPage {
+            page_size: PdfPageSize {
+                width_points: 144.0,
+                height_points: 72.0,
+            },
+            background: LayeredPdfImage {
+                width: 4,
+                height: 2,
+                color_space: "DeviceRGB",
+                icc_profile: Some(rgb_icc.clone()),
+                payload: LayeredImagePayload::Jpeg {
+                    data: vec![0xff, 0xd8, 0xff, 0xd9],
+                },
+            },
+            foreground: LayeredPdfImage {
+                width: 8,
+                height: 2,
+                color_space: "DeviceRGB",
+                icc_profile: None,
+                payload: LayeredImagePayload::Jpx {
+                    data: vec![0, 1, 2, 3],
+                },
+            },
+            foreground_mask: sample_mask(),
+            foreground_matrix: [120.0, 0.0, 0.0, 60.0, 12.0, 6.0],
+        };
+        let pdf = build_affine_masked_layered_pdf_page(&page).unwrap();
+        let parsed = ParsedClassicPdf::parse(&pdf);
+        let bg = parsed.object(parse_pdf_ref(parsed.object(3).dict, "/Bg1"));
+        let fg = parsed.object(parse_pdf_ref(parsed.object(3).dict, "/FgMrc1"));
+        assert!(bg.dict.contains("/ColorSpace [/ICCBased "));
+        assert!(find_bytes(&pdf, &rgb_icc).is_some());
+        assert!(fg.dict.contains("/Filter /JPXDecode"));
+        assert!(fg.dict.contains("/SMask "));
+        assert!(!fg.dict.contains("/ColorSpace"));
     }
 }
