@@ -345,6 +345,15 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         }
         assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
+    // Text that the app puts into the field is not the reader's typing.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    ready("0.2.6", Origin::Auto, cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        field.update(cx, |f, cx| f.set_text("rent", window, cx));
+    });
+    assert_eq!(quiet(3., cx), [Command::Install]);
 
     // An open protected PDF would ask for its password again.
     shared.update(cx, |doc, _| doc.protected = true);

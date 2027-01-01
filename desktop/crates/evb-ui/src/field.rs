@@ -1105,7 +1105,10 @@ impl Field {
         self.anchor = 0;
         self.head = self.text.len();
         self.typing = false;
+        let edited = self.edited;
         self.edit(0..self.text.len(), text, window, cx);
+        // The app wrote this, not the reader.
+        self.edited = edited;
         self.set_caret(0, Affinity::Downstream, false, window, cx);
     }
 

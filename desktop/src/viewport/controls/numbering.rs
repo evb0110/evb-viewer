@@ -498,7 +498,7 @@ impl Viewer {
     /// Whether the form, open or not, holds choices the reader has neither applied nor cleared.
     /// What the document or the selection does afterwards makes no new ones, and a form that looks
     /// as it opens has nothing to lose.
-    pub(in crate::viewport) fn has_unapplied_numbering(&self, cx: &App) -> bool {
+    pub(crate) fn has_unapplied_numbering(&self, cx: &App) -> bool {
         let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
             return false;
         };
@@ -987,7 +987,10 @@ mod tests {
     fn the_named_pages_follow_the_selection_and_clear_writes_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::shell::commands::{Action, Command, Origin};
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
         use gpui::{EntityInputHandler, VisualTestContext};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("numbering-target", cx);
         cx.update(|window, cx| {
