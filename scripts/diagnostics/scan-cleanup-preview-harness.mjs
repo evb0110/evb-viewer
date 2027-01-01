@@ -22,16 +22,20 @@
  * not the desktop preview composition. See README.md, "Preview oracle scope".
  */
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { tsImport } from 'tsx/esm/api';
 import { resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
+import { parsePageSelector } from '../scanCleanupPageSelector.ts';
 import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
 import { grayscaleFromContext, loadGrayscaleImage } from './load-grayscale-image.mjs';
-import { composePreviewTransition, measurePreviewPresentationStability } from './scan-cleanup-preview-presentation.mjs';
+import {
+    compareDisplayedPreviewLeaves,
+    composePreviewTransition,
+    measurePreviewPresentationStability,
+} from './scan-cleanup-preview-presentation.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const tsconfig = process.env.TSX_TSCONFIG_PATH ?? join(projectRoot, 'tsconfig.scripts.json');
@@ -86,29 +90,6 @@ function printUsage() {
     );
 }
 
-function parsePageList(value) {
-    const pages = value.split(',').flatMap((part) => {
-        const range = /^(\d+)-(\d+)$/u.exec(part.trim());
-        if (range) {
-            const from = Number(range[1]);
-            const to = Number(range[2]);
-            if (from < 1 || to < from) {
-                throw new Error(`Invalid page range: ${part}`);
-            }
-            return Array.from({ length: to - from + 1 }, (_, index) => from + index);
-        }
-        const page = Number(part);
-        if (!Number.isSafeInteger(page) || page < 1) {
-            throw new Error(`Invalid page: ${part}`);
-        }
-        return [page];
-    });
-    if (new Set(pages).size !== pages.length) {
-        throw new Error('Page selection contains duplicates');
-    }
-    return pages.sort((left, right) => left - right);
-}
-
 function parseArgs(argv) {
     const parsed = {
         check: false,
@@ -158,7 +139,7 @@ function parseArgs(argv) {
         }
         index += 1;
         if (argument === '--pages') {
-            parsed.pages = parsePageList(value);
+            parsed.pages = parsePageSelector(value).sort((left, right) => left - right);
         } else if (argument === '--overlay-edge-tolerance' || argument === '--overlay-ink-tolerance') {
             const tolerance = Number(value);
             if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance >= 0.5) {
@@ -205,10 +186,6 @@ function runStreaming(command, args, options = {}) {
             }
         });
     });
-}
-
-function sha256(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
 }
 
 function round(value, places = 4) {
@@ -994,29 +971,26 @@ async function main() {
             }
             const provisionalComposite = join(pageDirectory, 'provisional-preview-composite.png');
             await composeSpread(provisionalLeaves, provisionalComposite);
-            const contextLeafComparisons = [];
-            for (const settledLeaf of previewLeaves) {
-                const provisionalLeaf = provisionalLeaves.find((leaf) => leaf.half === settledLeaf.half);
-                if (!provisionalLeaf) {
-                    continue;
-                }
-                const settledBytes = await readFile(settledLeaf.metricsPath);
-                const provisionalBytes = await readFile(provisionalLeaf.metricsPath);
-                contextLeafComparisons.push({
-                    half: settledLeaf.half,
-                    rasterIdentical: sha256(settledBytes) === sha256(provisionalBytes),
-                    inkMarginShift: compareMargins(
-                        normalizedMargins(await loadGrayscaleImage(settledLeaf.metricsPath)),
-                        normalizedMargins(await loadGrayscaleImage(provisionalLeaf.metricsPath)),
-                    ),
-                    overlayContainment: provisionalLeaf.overlayContainment,
-                    sourceContentContainment: provisionalLeaf.sourceContentContainment,
+            // A leaf that only one of the two renders produced stays in the report as missing.
+            const contextLeafComparisons = (
+                await compareDisplayedPreviewLeaves(
+                    provisionalLeaves,
+                    previewLeaves,
+                    async (path) => normalizedMargins(await loadGrayscaleImage(path)),
+                    compareMargins,
+                )
+            ).map((comparison) => {
+                const provisional = provisionalLeaves.find((leaf) => leaf.half === comparison.half);
+                return {
+                    ...comparison,
+                    overlayContainment: provisional?.overlayContainment ?? null,
+                    sourceContentContainment: provisional?.sourceContentContainment,
                     violations: [
-                        ...(provisionalLeaf.overlayContainment.pass ? [] : ['overlay-containment']),
-                        ...(provisionalLeaf.sourceContentContainment?.contained === false ? ['source-content-containment'] : []),
+                        ...(provisional?.overlayContainment.pass === false ? ['overlay-containment'] : []),
+                        ...(provisional?.sourceContentContainment?.contained === false ? ['source-content-containment'] : []),
                     ],
-                });
-            }
+                };
+            });
             const finalOutputPages = finalMappings.get(pageNumber) ?? [];
             if (finalOutputPages.length !== previewLeaves.length) {
                 throw new Error(

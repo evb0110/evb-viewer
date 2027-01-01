@@ -3,7 +3,7 @@
 
 This is intentionally an artifact-level verifier: it rasterizes the source and
 the assembled output PDF, rather than trusting classifier or renderer metadata.
-Pillow and Poppler's `pdfinfo`/`pdftoppm` commands are required.
+Pillow, NumPy and Poppler's `pdfinfo`/`pdftoppm` commands are required.
 """
 
 from __future__ import annotations
@@ -21,12 +21,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
-
-try:
-    import numpy as np
-except ModuleNotFoundError:
-    np = None
 
 
 @dataclass(frozen=True)
@@ -398,9 +394,7 @@ def load_metadata(
 def _registration_ink_mask(gray: Image.Image) -> Any:
     histogram = gray.histogram()
     threshold = max(32, min(160, percentile(histogram, 0.50) - 32))
-    if np is not None:
-        return np.asarray(gray, dtype=np.uint8) <= threshold
-    return gray.point(lambda value: 255 if value <= threshold else 0)
+    return np.asarray(gray, dtype=np.uint8) <= threshold
 
 
 def _projection_correlation(
@@ -558,12 +552,8 @@ def registration_metrics(
     """Cross-correlate high-confidence source/output ink after alignment."""
 
     output_mask = _registration_ink_mask(output_gray)
-    if np is not None:
-        source_count = int(np.count_nonzero(source_mask))
-        output_count = int(np.count_nonzero(output_mask))
-    else:
-        source_count = source_mask.histogram()[255]
-        output_count = output_mask.histogram()[255]
+    source_count = int(np.count_nonzero(source_mask))
+    output_count = int(np.count_nonzero(output_mask))
     if source_count == 0 or output_count == 0:
         return RegistrationMetrics(0, 0, 0.0, 0.0, source_count, output_count)
     shift_x, shift_y, correlation = _edge_registration_shift(
@@ -621,45 +611,22 @@ def text_evenness_metrics(
     sample_count = 0
     columns = 4
     rows = 8
-    if np is not None:
-        source_array = source_mask
-        output_array = np.asarray(output_gray, dtype=np.uint8)
-        for row in range(rows):
-            top = row * height // rows
-            bottom = (row + 1) * height // rows
-            for column in range(columns):
-                left = column * width // columns
-                right = (column + 1) * width // columns
-                values = output_array[top:bottom, left:right][
-                    source_array[top:bottom, left:right]
-                ]
-                if values.size < 8:
-                    continue
-                take = max(1, math.ceil(values.size * 0.10))
-                darkest = np.partition(values, take - 1)[:take]
-                darkest_means.append(float(np.mean(darkest)))
-                sample_count += int(values.size)
-    else:
-        source_bytes = memoryview(source_mask.tobytes())
-        output_bytes = output_gray.tobytes()
-        for row in range(rows):
-            top = row * height // rows
-            bottom = (row + 1) * height // rows
-            for column in range(columns):
-                left = column * width // columns
-                right = (column + 1) * width // columns
-                values = [
-                    output_bytes[y * width + x]
-                    for y in range(top, bottom)
-                    for x in range(left, right)
-                    if source_bytes[y * width + x]
-                ]
-                if len(values) < 8:
-                    continue
-                values.sort()
-                take = max(1, math.ceil(len(values) * 0.10))
-                darkest_means.append(sum(values[:take]) / take)
-                sample_count += len(values)
+    output_array = np.asarray(output_gray, dtype=np.uint8)
+    for row in range(rows):
+        top = row * height // rows
+        bottom = (row + 1) * height // rows
+        for column in range(columns):
+            left = column * width // columns
+            right = (column + 1) * width // columns
+            values = output_array[top:bottom, left:right][
+                source_mask[top:bottom, left:right]
+            ]
+            if values.size < 8:
+                continue
+            take = max(1, math.ceil(values.size * 0.10))
+            darkest = np.partition(values, take - 1)[:take]
+            darkest_means.append(float(np.mean(darkest)))
+            sample_count += int(values.size)
     if not darkest_means:
         return TextEvennessMetrics(True, 0, 0, 0.0, 0.0, 0.0)
     minimum = min(darkest_means)
@@ -872,17 +839,11 @@ def page_acceptance_failures(
                 )
             # On trusted pages a bbox picture zone legitimately contains
             # paper, which the shoulder curve maps to 255, so only crushed
-            # blacks indicate clipping there. Elsewhere both endpoints do.
-            if trusted_mrc_page:
-                if ownership.tone_output_black_fraction > 0.02:
-                    failures.append(
-                        "tone-owned-black-crush="
-                        f"{ownership.tone_output_black_fraction:.3f}>0.020"
-                    )
-            elif trusted_mrc_page and ownership.tone_output_endpoint_fraction > 0.02:
+            # blacks indicate clipping there.
+            if trusted_mrc_page and ownership.tone_output_black_fraction > 0.02:
                 failures.append(
-                    "tone-owned-endpoints="
-                    f"{ownership.tone_output_endpoint_fraction:.3f}>0.020"
+                    "tone-owned-black-crush="
+                    f"{ownership.tone_output_black_fraction:.3f}>0.020"
                 )
             # A picture zone whose interior is mostly near-white paper is not
             # a picture: it is a mis-detected zone preserving raw gray paper
@@ -1335,7 +1296,6 @@ def intrinsic_output_size_from_crop(
     """Recover the raster size before matched-canvas publication."""
 
     crop = output_metadata.get("cropRect")
-    crop = output_metadata.get("cropRect")
     if not isinstance(crop, dict):
         return None
     crop_width = float(crop.get("widthPx", 0.0))
@@ -1345,11 +1305,17 @@ def intrinsic_output_size_from_crop(
     return crop_width, crop_height
 
 
-def align_source_to_output(
+def _place_on_output(
     source: Image.Image,
     output_metadata: dict[str, Any],
     output_size: tuple[int, int],
+    *,
+    background: str | int,
+    affine_resample: Image.Resampling,
+    resize_resample: Image.Resampling,
 ) -> Image.Image:
+    """Apply the canonical page crop and placement to a source raster."""
+
     required = (
         "inputWidthPx",
         "inputHeightPx",
@@ -1379,12 +1345,12 @@ def align_source_to_output(
         intrinsic_output_size=intrinsic_output_size_from_crop(output_metadata),
     )
     if affine is not None:
-        return source.convert("RGB").transform(
+        return source.transform(
             output_size,
             Image.Transform.AFFINE,
             affine,
-            resample=Image.Resampling.BICUBIC,
-            fillcolor="white",
+            resample=affine_resample,
+            fillcolor=background,
         )
     input_width = max(1.0, float(output_metadata["inputWidthPx"]))
     input_height = max(1.0, float(output_metadata["inputHeightPx"]))
@@ -1419,14 +1385,13 @@ def align_source_to_output(
     # so accepting Pillow's default here creates dark "source tone" that never
     # existed and makes a preserved full-bleed cover look destroyed.
     content = Image.new(
-        "RGB",
+        source.mode,
         (
             max(1, crop_box[2] - crop_box[0]),
             max(1, crop_box[3] - crop_box[1]),
         ),
-        "white",
+        background,
     )
-    source_rgb = source.convert("RGB")
     region_box = (
         round(region_left * source_scale_x),
         round(region_top * source_scale_y),
@@ -1436,15 +1401,15 @@ def align_source_to_output(
     source_intersection = (
         max(0, region_box[0], crop_box[0]),
         max(0, region_box[1], crop_box[1]),
-        min(source_rgb.width, region_box[2], crop_box[2]),
-        min(source_rgb.height, region_box[3], crop_box[3]),
+        min(source.width, region_box[2], crop_box[2]),
+        min(source.height, region_box[3], crop_box[3]),
     )
     if (
         source_intersection[2] > source_intersection[0]
         and source_intersection[3] > source_intersection[1]
     ):
         content.paste(
-            source_rgb.crop(source_intersection),
+            source.crop(source_intersection),
             (
                 source_intersection[0] - crop_box[0],
                 source_intersection[1] - crop_box[1],
@@ -1470,9 +1435,9 @@ def align_source_to_output(
     )
     content = content.resize(
         (target_width, target_height),
-        Image.Resampling.LANCZOS,
+        resize_resample,
     )
-    aligned = Image.new("RGB", output_size, "white")
+    aligned = Image.new(source.mode, output_size, background)
     aligned.paste(
         content,
         (
@@ -1487,6 +1452,36 @@ def align_source_to_output(
         ),
     )
     return aligned
+
+
+def align_source_to_output(
+    source: Image.Image,
+    output_metadata: dict[str, Any],
+    output_size: tuple[int, int],
+) -> Image.Image:
+    return _place_on_output(
+        source.convert("RGB"),
+        output_metadata,
+        output_size,
+        background="white",
+        affine_resample=Image.Resampling.BICUBIC,
+        resize_resample=Image.Resampling.LANCZOS,
+    )
+
+
+def align_binary_mask_to_output(
+    source: Image.Image,
+    output_metadata: dict[str, Any],
+    output_size: tuple[int, int],
+) -> Image.Image:
+    return _place_on_output(
+        _binary_mask(source),
+        output_metadata,
+        output_size,
+        background=0,
+        affine_resample=Image.Resampling.NEAREST,
+        resize_resample=Image.Resampling.NEAREST,
+    )
 
 
 def _source_frame_bounds(
@@ -1970,120 +1965,6 @@ def _component_records(
     return list(components.values())
 
 
-def align_binary_mask_to_output(
-    source: Image.Image,
-    output_metadata: dict[str, Any],
-    output_size: tuple[int, int],
-) -> Image.Image:
-    """Apply the canonical page crop/placement to a selected-white mask."""
-
-    source_mask = _binary_mask(source)
-    affine = affine_output_to_source_coefficients(
-        source_mask.size,
-        output_metadata,
-        output_size,
-        intrinsic_output_size=intrinsic_output_size_from_crop(output_metadata),
-    )
-    if affine is not None:
-        return source_mask.transform(
-            output_size,
-            Image.Transform.AFFINE,
-            affine,
-            resample=Image.Resampling.NEAREST,
-            fillcolor=0,
-        )
-    input_width = max(1.0, float(output_metadata["inputWidthPx"]))
-    input_height = max(1.0, float(output_metadata["inputHeightPx"]))
-    source_scale_x = source.width / input_width
-    source_scale_y = source.height / input_height
-    region = output_metadata.get("sourceRegion")
-    if isinstance(region, dict):
-        region_left = float(region["xPx"])
-        region_top = float(region["yPx"])
-        region_right = region_left + float(region["widthPx"])
-        region_bottom = region_top + float(region["heightPx"])
-    else:
-        region_left = 0.0
-        region_top = 0.0
-        region_right = input_width
-        region_bottom = input_height
-    crop = output_metadata["cropRect"]
-    crop_box = (
-        round((region_left + float(crop["xPx"])) * source_scale_x),
-        round((region_top + float(crop["yPx"])) * source_scale_y),
-        round(
-            (region_left + float(crop["xPx"]) + float(crop["widthPx"]))
-            * source_scale_x
-        ),
-        round(
-            (region_top + float(crop["yPx"]) + float(crop["heightPx"]))
-            * source_scale_y
-        ),
-    )
-    content = Image.new(
-        "L",
-        (
-            max(1, crop_box[2] - crop_box[0]),
-            max(1, crop_box[3] - crop_box[1]),
-        ),
-        0,
-    )
-    region_box = (
-        round(region_left * source_scale_x),
-        round(region_top * source_scale_y),
-        round(region_right * source_scale_x),
-        round(region_bottom * source_scale_y),
-    )
-    intersection = (
-        max(0, region_box[0], crop_box[0]),
-        max(0, region_box[1], crop_box[1]),
-        min(source_mask.width, region_box[2], crop_box[2]),
-        min(source_mask.height, region_box[3], crop_box[3]),
-    )
-    if intersection[2] > intersection[0] and intersection[3] > intersection[1]:
-        content.paste(
-            source_mask.crop(intersection),
-            (
-                intersection[0] - crop_box[0],
-                intersection[1] - crop_box[1],
-            ),
-        )
-    output_scale_x = (
-        output_size[0] / max(1.0, float(output_metadata["canvasWidthPx"]))
-    )
-    output_scale_y = (
-        output_size[1] / max(1.0, float(output_metadata["canvasHeightPx"]))
-    )
-    content = content.resize(
-        (
-            max(
-                1,
-                round(
-                    float(output_metadata["matchedCanvasContentWidthPx"])
-                    * output_scale_x
-                ),
-            ),
-            max(
-                1,
-                round(
-                    float(output_metadata["matchedCanvasContentHeightPx"])
-                    * output_scale_y
-                ),
-            ),
-        ),
-        Image.Resampling.NEAREST,
-    )
-    aligned = Image.new("L", output_size, 0)
-    aligned.paste(
-        content,
-        (
-            round(float(output_metadata["placementOffsetXPx"]) * output_scale_x),
-            round(float(output_metadata["placementOffsetYPx"]) * output_scale_y),
-        ),
-    )
-    return aligned
-
-
 def decode_embedded_jbig2_mask(path: Path) -> Image.Image:
     decoder = shutil.which("jbig2dec")
     if decoder is None:
@@ -2558,12 +2439,12 @@ def source_fidelity_metrics(
                 Image.Resampling.NEAREST,
             )
     width, height = source_gray.size
-    source_pixels = memoryview(source_gray.tobytes())
-    output_pixels = memoryview(output_gray.tobytes())
+    source_pixels = np.asarray(source_gray, dtype=np.int16)
+    output_pixels = np.asarray(output_gray, dtype=np.int16)
     excluded = (
-        memoryview(edge_exclusion_mask.convert("L").tobytes())
+        np.asarray(edge_exclusion_mask.convert("L")) > 0
         if edge_exclusion_mask is not None
-        else None
+        else np.zeros((height, width), dtype=np.bool_)
     )
     # The source PDF and the assembled PDF are rasterized independently.
     # Directly comparing the same pixel makes a subpixel placement difference
@@ -2571,226 +2452,87 @@ def source_fidelity_metrics(
     # source envelope instead: an unchanged, resampled source pixel is accepted
     # when its value exists within nearby source pixels, while a white cut-out
     # inside a smooth gray field remains a large residual.
-    source_minimum = memoryview(
-        source_gray.filter(ImageFilter.MinFilter(5)).tobytes()
+    source_minimum = np.asarray(source_gray.filter(ImageFilter.MinFilter(5)))
+    source_maximum = np.asarray(source_gray.filter(ImageFilter.MaxFilter(5)))
+    residual = np.abs(
+        output_pixels - np.clip(output_pixels, source_minimum, source_maximum)
     )
-    source_maximum = memoryview(
-        source_gray.filter(ImageFilter.MaxFilter(5)).tobytes()
-    )
-    residual = []
-    for index, sample in enumerate(output_pixels):
-        value = int(sample)
-        lower = int(source_minimum[index])
-        upper = int(source_maximum[index])
-        if value < lower:
-            residual.append(value - lower)
-        elif value > upper:
-            residual.append(value - upper)
-        else:
-            residual.append(0)
-    absolute_histogram = [0] * 256
-    absolute_sum = 0
-    for value in residual:
-        absolute = abs(value)
-        absolute_histogram[absolute] += 1
-        absolute_sum += absolute
-
-    source_horizontal_edges = bytearray(width * height)
-    source_vertical_edges = bytearray(width * height)
-    for y in range(height):
-        row = y * width
-        for x in range(width - 1):
-            index = row + x
-            source_horizontal_edges[index] = abs(
-                int(source_pixels[index + 1]) - int(source_pixels[index])
-            )
-    for y in range(height - 1):
-        row = y * width
-        next_row = row + width
-        for x in range(width):
-            index = row + x
-            below = next_row + x
-            source_vertical_edges[index] = abs(
-                int(source_pixels[below]) - int(source_pixels[index])
-            )
-    # At the bounded 1000 px audit resolution this is approximately a 1 mm
-    # source-edge neighbourhood. It absorbs independent rasterizer/JPEG
-    # placement without hiding a genuinely introduced boundary in a smooth
-    # tone-owned region.
-    nearby_horizontal_edges = memoryview(
-        Image.frombytes("L", (width, height), bytes(source_horizontal_edges))
-        .filter(ImageFilter.MaxFilter(9))
-        .tobytes()
-    )
-    nearby_vertical_edges = memoryview(
-        Image.frombytes("L", (width, height), bytes(source_vertical_edges))
-        .filter(ImageFilter.MaxFilter(9))
-        .tobytes()
-    )
+    absolute_histogram = np.bincount(residual.ravel(), minlength=256).tolist()
 
     new_edges = 0
     possible_edges = 0
-    new_edge_pixels = (
-        bytearray(width * height)
-        if edge_debug_path is not None
-        else None
-    )
-    for y in range(height):
-        row = y * width
-        for x in range(width - 1):
-            index = row + x
-            if (
-                excluded is not None
-                and (excluded[index] > 0 or excluded[index + 1] > 0)
-            ):
-                continue
-            possible_edges += 1
-            if (
-                abs(
-                    int(output_pixels[index + 1])
-                    - int(output_pixels[index])
-                ) >= 18
-                and int(nearby_horizontal_edges[index]) <= 8
-            ):
-                new_edges += 1
-                if new_edge_pixels is not None:
-                    new_edge_pixels[index] = 255
-                    new_edge_pixels[index + 1] = 255
-    for y in range(height - 1):
-        row = y * width
-        next_row = row + width
-        for x in range(width):
-            index = row + x
-            below = next_row + x
-            if (
-                excluded is not None
-                and (excluded[index] > 0 or excluded[below] > 0)
-            ):
-                continue
-            possible_edges += 1
-            if (
-                abs(int(output_pixels[below]) - int(output_pixels[index])) >= 18
-                and int(nearby_vertical_edges[index]) <= 8
-            ):
-                new_edges += 1
-                if new_edge_pixels is not None:
-                    new_edge_pixels[index] = 255
-                    new_edge_pixels[below] = 255
+    new_edge_mask = np.zeros((height, width), dtype=np.bool_)
+    # Horizontal neighbours first, then the same rule on the transposed page.
+    for source_plane, output_plane, excluded_plane, edge_plane in (
+        (source_pixels, output_pixels, excluded, new_edge_mask),
+        (source_pixels.T, output_pixels.T, excluded.T, new_edge_mask.T),
+    ):
+        source_edges = np.zeros(source_plane.shape, dtype=np.uint8)
+        source_edges[:, :-1] = np.abs(np.diff(source_plane, axis=1))
+        # At the bounded 1000 px audit resolution this is approximately a 1 mm
+        # source-edge neighbourhood. It absorbs independent rasterizer/JPEG
+        # placement without hiding a genuinely introduced boundary in a smooth
+        # tone-owned region.
+        nearby_edges = np.asarray(
+            Image.fromarray(source_edges).filter(ImageFilter.MaxFilter(9))
+        )
+        possible = ~(excluded_plane[:, :-1] | excluded_plane[:, 1:])
+        new = (
+            possible
+            & (np.abs(np.diff(output_plane, axis=1)) >= 18)
+            & (nearby_edges[:, :-1] <= 8)
+        )
+        possible_edges += int(np.count_nonzero(possible))
+        new_edges += int(np.count_nonzero(new))
+        edge_plane[:, :-1] |= new
+        edge_plane[:, 1:] |= new
 
-    if edge_debug_path is not None and new_edge_pixels is not None:
-        Image.frombytes(
-            "L",
-            (width, height),
-            bytes(new_edge_pixels),
-        ).save(edge_debug_path)
+    if edge_debug_path is not None:
+        Image.fromarray(new_edge_mask.astype(np.uint8) * 255).save(edge_debug_path)
 
     return SourceFidelityMetrics(
-        mean_absolute_error=absolute_sum / max(1, len(residual)),
+        mean_absolute_error=int(residual.sum()) / max(1, residual.size),
         p99_absolute_error=percentile(absolute_histogram, 0.99),
         new_edge_fraction=new_edges / max(1, possible_edges),
         new_edge_count=new_edges,
     )
 
 
-def numpy_block_seam_runs(
-    source_gray: Image.Image,
-    output_gray: Image.Image,
+def _vertical_seam_runs(
+    source: np.ndarray,
+    cleaned: np.ndarray,
     dpi: int,
-) -> list[tuple[str, int, int, int, int]]:
-    if np is None:
-        raise RuntimeError("NumPy seam path called without NumPy")
-    source = np.asarray(source_gray, dtype=np.int16)
-    cleaned = np.asarray(output_gray, dtype=np.int16)
-    residual = cleaned - source
+) -> list[tuple[int, int, int, int]]:
     minimum_run = max(12, round(dpi * 0.30))
     radius = max(2, round(dpi * 0.015))
     border = radius + 1
     height, width = source.shape
-    runs: list[tuple[str, int, int, int, int]] = []
-
-    def record_mask_runs(
-        direction: str,
-        fixed: int,
-        values: Any,
-        jumps: Any,
-    ) -> None:
-        transitions = np.diff(
-            np.pad(values.astype(np.int8, copy=False), (1, 1))
-        )
-        starts = np.flatnonzero(transitions == 1)
-        ends = np.flatnonzero(transitions == -1) - 1
-        for start, end in zip(starts, ends, strict=True):
-            if end - start + 1 < minimum_run:
-                continue
-            runs.append(
-                (
-                    direction,
-                    fixed,
-                    int(start),
-                    int(end),
-                    int(jumps[start:end + 1].max(initial=0)),
-                )
-            )
-
-    vertical_jump = np.abs(np.diff(residual, axis=1))
-    source_vertical_jump = np.abs(np.diff(source, axis=1))
-    source_vertical_smooth = (
+    jumps = np.abs(np.diff(cleaned - source, axis=1))
+    source_smooth = (
         np.lib.stride_tricks.sliding_window_view(
-            source_vertical_jump,
+            np.abs(np.diff(source, axis=1)),
             2 * radius + 1,
             axis=1,
         ).max(axis=-1)
         <= 8
     )
-    vertical_candidates = np.zeros_like(vertical_jump, dtype=np.bool_)
-    vertical_candidates[:, radius:width - 1 - radius] = (
-        (vertical_jump[:, radius:width - 1 - radius] >= 18)
-        & source_vertical_smooth
+    candidates = np.zeros_like(jumps, dtype=np.bool_)
+    candidates[:, radius:width - 1 - radius] = (
+        (jumps[:, radius:width - 1 - radius] >= 18) & source_smooth
     )
-    vertical_candidates[:border, :] = False
-    vertical_candidates[height - border:, :] = False
-    vertical_candidates[:, :border] = False
-    vertical_candidates[:, width - border - 1:] = False
-    for x in np.flatnonzero(vertical_candidates.any(axis=0)):
-        record_mask_runs(
-            "vertical",
-            int(x),
-            vertical_candidates[:, x],
-            vertical_jump[:, x],
-        )
-    del (
-        source_vertical_jump,
-        source_vertical_smooth,
-        vertical_candidates,
-        vertical_jump,
-    )
-
-    horizontal_jump = np.abs(np.diff(residual, axis=0))
-    source_horizontal_jump = np.abs(np.diff(source, axis=0))
-    source_horizontal_smooth = (
-        np.lib.stride_tricks.sliding_window_view(
-            source_horizontal_jump,
-            2 * radius + 1,
-            axis=0,
-        ).max(axis=-1)
-        <= 8
-    )
-    horizontal_candidates = np.zeros_like(horizontal_jump, dtype=np.bool_)
-    horizontal_candidates[radius:height - 1 - radius, :] = (
-        (horizontal_jump[radius:height - 1 - radius, :] >= 18)
-        & source_horizontal_smooth
-    )
-    horizontal_candidates[:border, :] = False
-    horizontal_candidates[height - border - 1:, :] = False
-    horizontal_candidates[:, :border] = False
-    horizontal_candidates[:, width - border:] = False
-    for y in np.flatnonzero(horizontal_candidates.any(axis=1)):
-        record_mask_runs(
-            "horizontal",
-            int(y),
-            horizontal_candidates[y, :],
-            horizontal_jump[y, :],
-        )
+    candidates[:border, :] = False
+    candidates[height - border:, :] = False
+    candidates[:, :border] = False
+    candidates[:, width - border - 1:] = False
+    runs: list[tuple[int, int, int, int]] = []
+    for x in np.flatnonzero(candidates.any(axis=0)):
+        transitions = np.diff(np.pad(candidates[:, x].astype(np.int8), (1, 1)))
+        starts = np.flatnonzero(transitions == 1)
+        ends = np.flatnonzero(transitions == -1) - 1
+        for start, end in zip(starts, ends, strict=True):
+            if end - start + 1 >= minimum_run:
+                jump = int(jumps[start:end + 1, x].max(initial=0))
+                runs.append((int(x), int(start), int(end), jump))
     return runs
 
 
@@ -2805,100 +2547,13 @@ def block_seam_metrics(
     width, height = source_gray.size
     if width < 8 or height < 8:
         return SeamMetrics(0, 0, 0, 0)
-    if np is not None:
-        return confirmed_block_seam_metrics(
-            numpy_block_seam_runs(source_gray, output_gray, dpi),
-            dpi,
-            width,
-            height,
-        )
-
-    source_pixels = memoryview(source_gray.tobytes())
-    output_pixels = memoryview(output_gray.tobytes())
-    minimum_run = max(12, round(dpi * 0.30))
-    edge_exclusion_radius = max(2, round(dpi * 0.015))
-    border = edge_exclusion_radius + 1
-    seam_runs: list[tuple[str, int, int, int, int]] = []
-
-    def record_run(
-        direction: str,
-        fixed: int,
-        start: int,
-        length: int,
-        jump: int,
-    ) -> None:
-        if length >= minimum_run:
-            seam_runs.append((direction, fixed, start, start + length - 1, jump))
-
-    for x in range(border, width - border - 1):
-        run_length = 0
-        run_jump = 0
-        run_start = border
-        for y in range(border, height - border):
-            index = y * width + x
-            residual_left = output_pixels[index] - source_pixels[index]
-            residual_right = output_pixels[index + 1] - source_pixels[index + 1]
-            residual_jump = abs(residual_right - residual_left)
-            candidate = (
-                residual_jump >= 18
-                and all(
-                    abs(
-                        source_pixels[index + offset + 1]
-                        - source_pixels[index + offset]
-                    ) <= 8
-                    for offset in range(
-                        -edge_exclusion_radius,
-                        edge_exclusion_radius + 1,
-                    )
-                )
-            )
-            if candidate:
-                if run_length == 0:
-                    run_start = y
-                run_length += 1
-                run_jump = max(run_jump, residual_jump)
-            else:
-                record_run("vertical", x, run_start, run_length, run_jump)
-                run_length = 0
-                run_jump = 0
-        record_run("vertical", x, run_start, run_length, run_jump)
-
-    for y in range(border, height - border - 1):
-        run_length = 0
-        run_jump = 0
-        run_start = border
-        row = y * width
-        next_row = row + width
-        for x in range(border, width - border):
-            index = row + x
-            below = next_row + x
-            residual_top = output_pixels[index] - source_pixels[index]
-            residual_bottom = output_pixels[below] - source_pixels[below]
-            residual_jump = abs(residual_bottom - residual_top)
-            candidate = (
-                residual_jump >= 18
-                and all(
-                    abs(
-                        source_pixels[index + offset * width + width]
-                        - source_pixels[index + offset * width]
-                    ) <= 8
-                    for offset in range(
-                        -edge_exclusion_radius,
-                        edge_exclusion_radius + 1,
-                    )
-                )
-            )
-            if candidate:
-                if run_length == 0:
-                    run_start = x
-                run_length += 1
-                run_jump = max(run_jump, residual_jump)
-            else:
-                record_run("horizontal", y, run_start, run_length, run_jump)
-                run_length = 0
-                run_jump = 0
-        record_run("horizontal", y, run_start, run_length, run_jump)
-    return confirmed_block_seam_metrics(seam_runs, dpi, width, height)
+    source = np.asarray(source_gray, dtype=np.int16)
+    cleaned = np.asarray(output_gray, dtype=np.int16)
+    runs = [
+        *(("vertical", *run) for run in _vertical_seam_runs(source, cleaned, dpi)),
+        *(("horizontal", *run) for run in _vertical_seam_runs(source.T, cleaned.T, dpi)),
+    ]
+    return confirmed_block_seam_metrics(runs, dpi, width, height)
 
 
 def _analysis_gray_image(image: Image.Image) -> Image.Image:
@@ -2962,192 +2617,6 @@ def _low_gradient_midtone_fraction_in_band_np(
     return float(mask.mean())
 
 
-def _measure_source_tonal_evidence_pillow(
-    source_gray: Image.Image,
-    output_gray: Image.Image,
-) -> SourceTonalEvidence:
-    """Pure-Pillow fallback when NumPy is unavailable."""
-
-    width, height = source_gray.size
-    if width < 16 or height < 16:
-        return SourceTonalEvidence(0.0, 0.0, 0.0, 0.0, False)
-
-    def inset_bounds(w: int, h: int) -> tuple[int, int]:
-        return (min(w // 4, max(1, round(w * 0.04))), min(h // 4, max(1, round(h * 0.04))))
-
-    ix, iy = inset_bounds(width, height)
-    inner_crop = source_gray.crop((ix, iy, width - ix, height - iy))
-    band = _low_gradient_midtone_band_from_hist(inner_crop.histogram())
-
-    def lgm_in_band(gray_img: Image.Image, target_band: tuple[int, int] | None) -> float:
-        if target_band is None:
-            return 0.0
-        lo, hi = target_band
-        w, h = gray_img.size
-        if w < 4 or h < 4:
-            return 0.0
-        gx, gy = inset_bounds(w, h)
-        raw = gray_img.tobytes()
-        hits = 0
-        total = 0
-        for y in range(gy, h - gy):
-            row = y * w
-            prev_row = (y - 1) * w
-            for x in range(gx, w - gx):
-                total += 1
-                v = raw[row + x]
-                if lo <= v <= hi:
-                    if abs(v - raw[row + x - 1]) < 12 and abs(v - raw[prev_row + x]) < 12:
-                        hits += 1
-        return hits / max(1, total)
-
-    src_lgm = lgm_in_band(source_gray, band)
-    out_lgm = lgm_in_band(output_gray, band)
-
-    # Coarse sub-paper tile deficit against the 60th-percentile bright anchor.
-    tile_edge = max(8, min(24, min(width, height) // 50))
-    cols = math.ceil(width / tile_edge)
-    rows = math.ceil(height / tile_edge)
-    if cols > 4 and rows > 4:
-        tp80: list[list[int]] = []
-        all_p80: list[int] = []
-        for ty in range(rows):
-            y0 = ty * tile_edge
-            y1 = min(height, y0 + tile_edge)
-            row_vals: list[int] = []
-            for tx in range(cols):
-                x0 = tx * tile_edge
-                x1 = min(width, x0 + tile_edge)
-                val = percentile(source_gray.crop((x0, y0, x1, y1)).histogram(), 0.80)
-                row_vals.append(val)
-                all_p80.append(val)
-            tp80.append(row_vals)
-        all_p80.sort()
-        paper_ref = all_p80[len(all_p80) * 60 // 100]
-        # Fit the same linear paper plane c0 + c1*u + c2*v to the brightest 40%
-        # of tiles so smooth scanner illumination ramps are not misclassified as
-        # bounded tonal plates when NumPy is unavailable.
-        a = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-        b = [0.0, 0.0, 0.0]
-        for ty in range(rows):
-            v = (ty * tile_edge) / max(1, height)
-            for tx in range(cols):
-                val = float(tp80[ty][tx])
-                if val < paper_ref:
-                    continue
-                u = (tx * tile_edge) / max(1, width)
-                vec = (1.0, u, v)
-                for r in range(3):
-                    b[r] += vec[r] * val
-                    for c in range(3):
-                        a[r][c] += vec[r] * vec[c]
-        coeffs: tuple[float, float, float] | None = None
-        aug = [a[r] + [b[r]] for r in range(3)]
-        singular = False
-        for col in range(3):
-            pivot = max(range(col, 3), key=lambda r: abs(aug[r][col]))
-            if abs(aug[pivot][col]) < 1e-9:
-                singular = True
-                break
-            aug[col], aug[pivot] = aug[pivot], aug[col]
-            pv = aug[col][col]
-            for r in range(col + 1, 3):
-                factor = aug[r][col] / pv
-                for c in range(col, 4):
-                    aug[r][c] -= factor * aug[col][c]
-        if not singular:
-            sol = [0.0, 0.0, 0.0]
-            for r in (2, 1, 0):
-                rhs = aug[r][3] - sum(aug[r][c] * sol[c] for c in range(r + 1, 3))
-                sol[r] = rhs / aug[r][r]
-            coeffs = (sol[0], sol[1], sol[2])
-        deficit_count = 0
-        for ty in range(2, rows - 2):
-            v = (ty * tile_edge) / max(1, height)
-            for tx in range(2, cols - 2):
-                u = (tx * tile_edge) / max(1, width)
-                plane = (
-                    coeffs[0] + coeffs[1] * u + coeffs[2] * v
-                    if coeffs is not None
-                    else float(paper_ref)
-                )
-                if plane - tp80[ty][tx] >= 8.0:
-                    deficit_count += 1
-        plt_frac = deficit_count / max(1, (rows - 4) * (cols - 4))
-    else:
-        plt_frac = 0.0
-
-    # Pure-Pillow coarse coherent residual via 5x5 smoothed difference from Otsu.
-    small = source_gray.resize((max(8, width // 8), max(8, height // 8)), Image.Resampling.BILINEAR)
-    bg = (
-        small.filter(ImageFilter.MaxFilter(7))
-        .filter(ImageFilter.BoxBlur(5))
-        .resize((width, height), Image.Resampling.BILINEAR)
-    )
-    src_bytes = source_gray.tobytes()
-    bg_bytes = bg.tobytes()
-    norm_bytes = bytes(
-        min(255, round(s * 255.0 / max(32, b)))
-        for s, b in zip(src_bytes, bg_bytes)
-    )
-    norm_img = Image.frombytes("L", (width, height), norm_bytes)
-    norm_hist = norm_img.histogram()
-    total_px = max(1, width * height)
-    total_sum = sum(lvl * cnt for lvl, cnt in enumerate(norm_hist))
-    w0 = 0
-    sum0 = 0
-    best_between = -1.0
-    threshold = 128
-    dark_mean = 0.0
-    light_mean = 255.0
-    for lvl in range(255):
-        w0 += norm_hist[lvl]
-        sum0 += lvl * norm_hist[lvl]
-        w1 = total_px - w0
-        if w0 == 0 or w1 == 0:
-            continue
-        m0 = sum0 / w0
-        m1 = (total_sum - sum0) / w1
-        between = (w0 * w1 / total_px) * (m0 - m1) ** 2
-        if between > best_between:
-            best_between = between
-            threshold = lvl
-            dark_mean = m0
-            light_mean = m1
-    bw_img = norm_img.point(lambda v: 255 if v <= threshold else 0)
-    dilated = bw_img.filter(ImageFilter.MaxFilter(5)).tobytes()
-    eroded = bw_img.filter(ImageFilter.MinFilter(5)).tobytes()
-    dm_i = round(dark_mean)
-    lm_i = round(light_mean)
-    # Encode signed residual shifted by +128 in [0..255], 128 on edge halo.
-    res_img = Image.frombytes(
-        "L",
-        (width, height),
-        bytes(
-            128
-            if d != e
-            else max(0, min(255, 128 + (n - (dm_i if n <= threshold else lm_i))))
-            for n, d, e in zip(norm_bytes, dilated, eroded)
-        ),
-    )
-    smoothed = res_img.filter(ImageFilter.BoxBlur(2)).tobytes()
-    coh_hits = sum(
-        1
-        for s, d, e in zip(smoothed, dilated, eroded)
-        if d == e and abs(s - 128) > 12
-    )
-    coh_res = coh_hits / total_px
-
-    signal_count = int(src_lgm >= 0.08) + int(coh_res >= 0.025) + int(plt_frac >= 0.15)
-    return SourceTonalEvidence(
-        low_gradient_midtone_fraction=src_lgm,
-        coherent_binarization_residual_fraction=coh_res,
-        sub_paper_plate_tile_fraction=plt_frac,
-        output_low_gradient_midtone_fraction=out_lgm,
-        requires_tonal_preservation=signal_count >= 2,
-    )
-
-
 def measure_source_tonal_evidence(
     source_image: Image.Image,
     output_image: Image.Image,
@@ -3156,8 +2625,6 @@ def measure_source_tonal_evidence(
 
     src_gray = _analysis_gray_image(source_image)
     out_gray = _analysis_gray_image(output_image)
-    if np is None:
-        return _measure_source_tonal_evidence_pillow(src_gray, out_gray)
     src = np.asarray(src_gray, dtype=np.uint8)
     out = np.asarray(out_gray, dtype=np.uint8)
     height, width = src.shape

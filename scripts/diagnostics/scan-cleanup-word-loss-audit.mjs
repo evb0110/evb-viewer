@@ -60,6 +60,8 @@ const ALIGNMENT_MIN_RELIABLE_OVERLAP = 0.4;
 // contain invented ink. A strong source-side match is therefore sufficient;
 // otherwise require both directions to agree before classifying differences.
 const ALIGNMENT_STRONG_SOURCE_OVERLAP = 0.75;
+const REFINEMENT_RADIUS_FULL_PX = 4;
+const REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX = 8;
 const QUARTER_DOWNSAMPLE = 4;
 const BROAD_DOWNSAMPLE = 16;
 const MAX_BROAD_ALIGNMENT_SAMPLES = 30_000;
@@ -76,6 +78,7 @@ const INVENTED_UNSUPPORTED_AREA_FACTOR = 1;
 // component; standalone invented shapes remain 100% unsupported.
 const INVENTED_MIN_UNSUPPORTED_FRACTION = 0.25;
 const SILHOUETTE_MIN_SIZE_MM = 3;
+const SILHOUETTE_MIN_FILL_RATIO = 0.8;
 const SILHOUETTE_COARSE_DOWNSAMPLE = 24;
 const SILHOUETTE_COARSE_MAX_BBOX_PX = 600;
 const SILHOUETTE_COARSE_MIN_BBOX_PX = 120;
@@ -1150,11 +1153,12 @@ function alignAtScale(source, cleaned, scale, alignmentSource = source, alignmen
                 ? Math.round(cleanedFullBounds.minY - Math.floor((sourceFullBounds.minY + 0.5) * scaleY))
                 : quarter.dy * QUARTER_DOWNSAMPLE
             : Math.round(preferredFullDy);
+    const refinementRadius = usesUniformFitAlignment ? REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX : REFINEMENT_RADIUS_FULL_PX;
     const full = searchInverseMappedPoints({
-        maxDx: fullCenterDx + (usesUniformFitAlignment ? 8 : 4),
-        maxDy: fullCenterDy + (usesUniformFitAlignment ? 8 : 4),
-        minDx: fullCenterDx - (usesUniformFitAlignment ? 8 : 4),
-        minDy: fullCenterDy - (usesUniformFitAlignment ? 8 : 4),
+        maxDx: fullCenterDx + refinementRadius,
+        maxDy: fullCenterDy + refinementRadius,
+        minDx: fullCenterDx - refinementRadius,
+        minDy: fullCenterDy - refinementRadius,
         points: fullPoints,
         preferredDx: fullCenterDx,
         preferredDy: fullCenterDy,
@@ -2449,7 +2453,7 @@ function collectSilhouetteComponents(cleaned, cleanedRow, cleanedComponents) {
     const yPpi = cleanedRow.yPpi || xPpi;
     const minArea = ((SILHOUETTE_MIN_SIZE_MM * xPpi) / 25.4) * ((SILHOUETTE_MIN_SIZE_MM * yPpi) / 25.4);
     const fullResolutionComponents = cleanedComponents
-        .filter((component) => component.area >= minArea && component.fillRatio >= 0.8)
+        .filter((component) => component.area >= minArea && component.fillRatio >= SILHOUETTE_MIN_FILL_RATIO)
         .map((component) => ({
             component,
             factor: 1,
@@ -2457,7 +2461,10 @@ function collectSilhouetteComponents(cleaned, cleanedRow, cleanedComponents) {
     return fullResolutionComponents.length > 0
         ? fullResolutionComponents
         : collectBinaryComponents(downsampleBitmap(cleaned, SILHOUETTE_COARSE_DOWNSAMPLE))
-              .filter((component) => component.area * SILHOUETTE_COARSE_DOWNSAMPLE ** 2 >= minArea && component.fillRatio >= 0.8)
+              .filter(
+                  (component) =>
+                      component.area * SILHOUETTE_COARSE_DOWNSAMPLE ** 2 >= minArea && component.fillRatio >= SILHOUETTE_MIN_FILL_RATIO,
+              )
               .filter(
                   (component) =>
                       component.width * SILHOUETTE_COARSE_DOWNSAMPLE <= SILHOUETTE_COARSE_MAX_BBOX_PX &&
@@ -3330,79 +3337,9 @@ async function verifyCleanedStamp(options, pageMapping, from, to) {
           };
 }
 
-function outputPageNumbers(value) {
-    if (Array.isArray(value)) {
-        return value.flatMap((item) => outputPageNumbers(item));
-    }
-    if (typeof value === 'number') {
-        return Number.isSafeInteger(value) && value > 0 ? [value] : [];
-    }
-    if (!value || typeof value !== 'object') {
-        return [];
-    }
-    return outputPageNumbers(value.outputPages ?? value.outputs ?? value.outputPageNumber ?? value.outputPage);
-}
-
-function addPageMapping(mapping, sourcePage, outputs) {
-    const parsedSourcePage = Number(sourcePage);
-    if (!Number.isSafeInteger(parsedSourcePage) || parsedSourcePage <= 0) {
-        return;
-    }
-    const current = mapping.get(parsedSourcePage) ?? [];
-    for (const outputPage of outputs) {
-        if (!current.includes(outputPage)) {
-            current.push(outputPage);
-        }
-    }
-    mapping.set(parsedSourcePage, current);
-}
-
-function parsePageMappingValue(value) {
-    const mapping = new Map();
-    if (Array.isArray(value)) {
-        for (const entry of value) {
-            if (Array.isArray(entry) && entry.length >= 2) {
-                addPageMapping(mapping, entry[0], outputPageNumbers(entry[1]));
-                continue;
-            }
-            if (!entry || typeof entry !== 'object') {
-                continue;
-            }
-            const sourcePage = entry.sourcePage ?? entry.sourcePageNumber ?? entry.page;
-            if (sourcePage !== undefined) {
-                addPageMapping(mapping, sourcePage, outputPageNumbers(entry));
-            }
-        }
-        return mapping;
-    }
-    if (!value || typeof value !== 'object') {
-        return mapping;
-    }
-    for (const [sourcePage, outputs] of Object.entries(value)) {
-        addPageMapping(mapping, sourcePage, outputPageNumbers(outputs));
-    }
-    return mapping;
-}
-
+// scripts/scan.ts writes this summary beside every converted PDF.
 function readSummaryPageMapping(summary) {
-    const explicitMapping = summary.sourcePageToOutputPages ?? summary.pageMapping ?? summary.mapping?.sourcePageToOutputPages;
-    const parsedExplicitMapping = parsePageMappingValue(explicitMapping);
-    if (parsedExplicitMapping.size > 0) {
-        return parsedExplicitMapping;
-    }
-    const perPageRows = summary.perPageStreamSizes ?? summary.representation?.pages;
-    const parsedPerPageMapping = new Map();
-    if (Array.isArray(perPageRows)) {
-        for (const row of perPageRows) {
-            if (!row || typeof row !== 'object') {
-                continue;
-            }
-            const sourcePage = row.sourcePageNumber ?? row.sourcePage;
-            const outputPage = row.outputPageNumber ?? row.outputPage;
-            addPageMapping(parsedPerPageMapping, sourcePage, outputPageNumbers(outputPage));
-        }
-    }
-    return parsedPerPageMapping;
+    return new Map((summary.sourcePageToOutputPages ?? []).map(({ sourcePage, outputPages }) => [sourcePage, outputPages]));
 }
 
 // pdfimages returns the intrinsic image or stencil. For a placed image the
@@ -3424,13 +3361,13 @@ function embeddedImageGeometry(geometry) {
 }
 
 function readSummaryRenderGeometry(summary) {
-    const rows = summary.perPageStreamSizes ?? summary.representation?.pages;
+    const rows = summary.perPageStreamSizes;
     const geometryByOutput = new Map();
     if (!Array.isArray(rows)) {
         return geometryByOutput;
     }
     for (const row of rows) {
-        const outputPage = row?.outputPageNumber ?? row?.outputPage;
+        const outputPage = row?.outputPageNumber;
         if (Number.isSafeInteger(outputPage) && outputPage > 0 && row.renderGeometry && typeof row.renderGeometry === 'object') {
             geometryByOutput.set(outputPage, embeddedImageGeometry(row.renderGeometry));
         }
@@ -3739,11 +3676,12 @@ async function main() {
             },
             tool: {
                 alignment: {
-                    broadDownsample: '16x',
-                    quarterDownsample: '4x',
-                    refinementRadiusFullPixels: 4,
+                    broadDownsample: `${BROAD_DOWNSAMPLE}x`,
+                    quarterDownsample: `${QUARTER_DOWNSAMPLE}x`,
+                    refinementRadiusFullPixels: REFINEMENT_RADIUS_FULL_PX,
+                    refinementRadiusUniformFitFullPixels: REFINEMENT_RADIUS_UNIFORM_FIT_FULL_PX,
                     searchRadiusFullPixels: ALIGNMENT_RADIUS_FULL_PX,
-                    scaleFallback: '2197/2261',
+                    scaleFallback: scaleLabel(CROP_SCALE),
                 },
                 grayPreserved: {
                     edgeMaxMeanGray: GRAY_EDGE_MAX_MEAN,
@@ -3767,7 +3705,7 @@ async function main() {
                     coarseMinBboxPixels: SILHOUETTE_COARSE_MIN_BBOX_PX,
                     coarseMinDarkFraction: SILHOUETTE_COARSE_MIN_DARK_FRACTION,
                     minAreaMillimeters: SILHOUETTE_MIN_SIZE_MM,
-                    minFillRatio: 0.8,
+                    minFillRatio: SILHOUETTE_MIN_FILL_RATIO,
                 },
                 version: 5,
             },

@@ -317,8 +317,16 @@ def source_box_to_candidate_affine(
     input_height = _positive_number(geometry.get("inputHeightPx"), "inputHeightPx", label)
     canvas_width = _positive_number(geometry.get("canvasWidthPx"), "canvasWidthPx", label)
     canvas_height = _positive_number(geometry.get("canvasHeightPx"), "canvasHeightPx", label)
-    intrinsic_width = _positive_number(geometry.get("outputWidthPx"), "outputWidthPx", label)
-    intrinsic_height = _positive_number(geometry.get("outputHeightPx"), "outputHeightPx", label)
+    intrinsic_width = _positive_number(
+        geometry.get("intrinsicRasterWidthPx", geometry.get("outputWidthPx")),
+        "intrinsicRasterWidthPx",
+        label,
+    )
+    intrinsic_height = _positive_number(
+        geometry.get("intrinsicRasterHeightPx", geometry.get("outputHeightPx")),
+        "intrinsicRasterHeightPx",
+        label,
+    )
     content_width = _positive_number(
         geometry.get("matchedCanvasContentWidthPx", geometry.get("outputWidthPx")),
         "matchedCanvasContentWidthPx",
@@ -329,8 +337,12 @@ def source_box_to_candidate_affine(
         "matchedCanvasContentHeightPx",
         label,
     )
-    placement_x = _finite_number(geometry.get("placementOffsetXPx"), "placementOffsetXPx", label)
-    placement_y = _finite_number(geometry.get("placementOffsetYPx"), "placementOffsetYPx", label)
+    placement_x = _finite_number(
+        geometry.get("placementOffsetXPx"), "placementOffsetXPx", label
+    ) - geometry.get("matchedCanvasIntrinsicOverflowLeftPx", 0)
+    placement_y = _finite_number(
+        geometry.get("placementOffsetYPx"), "placementOffsetYPx", label
+    ) - geometry.get("matchedCanvasIntrinsicOverflowTopPx", 0)
     a, b, c = (
         _finite_number(value, f"forwardTransform.matrix[0][{index}]", label)
         for index, value in enumerate(matrix[0][:3])

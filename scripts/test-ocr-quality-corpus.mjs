@@ -679,32 +679,17 @@ function summarizeDegradedEntries(entries) {
         groups.set(key, group);
     }
     return [...groups.values()].map((group) => {
-        const rawEntries = group.entries.map((entry) => ({
-            expected: entry.expected,
-            actual: entry.rawActual,
-        }));
-        const pdfEntries = group.entries.map((entry) => ({
-            expected: entry.expected,
-            actual: entry.pdfActual,
-        }));
-        const viewerEntries = group.entries.map((entry) => ({
-            expected: entry.expected,
-            actual: entry.viewerActual,
-        }));
-        const rawCharacterWeighted = aggregateQuality(rawEntries);
-        const viewerCharacterWeighted = aggregateQuality(viewerEntries);
-        const pdfCharacterWeighted = aggregateQuality(pdfEntries);
-        const rawMacro = {
-            cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.rawOcr.faithful.cer, 0) / group.entries.length,
-            wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.rawOcr.faithful.wer, 0) / group.entries.length,
-        };
-        const pdfMacro = {
-            cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.searchablePdf.faithful.cer, 0) / group.entries.length,
-            wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.searchablePdf.faithful.wer, 0) / group.entries.length,
-        };
-        const viewerMacro = {
-            cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.viewerText.faithful.cer, 0) / group.entries.length,
-            wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.viewerText.faithful.wer, 0) / group.entries.length,
+        const sum = (/** @type {(entry: any) => number} */ read) => group.entries.reduce((total, entry) => total + read(entry), 0);
+        const score = (actualKey, evaluationKey) => ({
+            macro: {
+                cer: sum((entry) => entry.evaluation[evaluationKey].faithful.cer) / group.entries.length,
+                wer: sum((entry) => entry.evaluation[evaluationKey].faithful.wer) / group.entries.length,
+            },
+            characterWeighted: aggregateQuality(group.entries.map((entry) => ({ expected: entry.expected, actual: entry[actualKey] }))),
+        });
+        const criticalTokens = {
+            expected: sum((entry) => entry.evaluation.criticalTokenCount),
+            missing: sum((entry) => entry.evaluation.missingCriticalTokens.length),
         };
         const confidences = group.entries.map((entry) => entry.meanConfidence).filter((value) => typeof value === 'number');
         return {
@@ -714,63 +699,35 @@ function summarizeDegradedEntries(entries) {
             sampleCount: group.entries.length,
             acceptanceEligible: group.entries.every((entry) => entry.acceptanceEligible),
             purpose: group.entries[0].purpose,
-            meanConfidence: confidences.length === 0 ? null : confidences.reduce((sum, value) => sum + value, 0) / confidences.length,
-            rawOcr: {
-                macro: rawMacro,
-                characterWeighted: rawCharacterWeighted,
+            meanConfidence: confidences.length === 0 ? null : confidences.reduce((total, value) => total + value, 0) / confidences.length,
+            rawOcr: score('rawActual', 'rawOcr'),
+            viewerText: score('viewerActual', 'viewerText'),
+            searchablePdf: score('pdfActual', 'searchablePdf'),
+            marks: {
+                expected: sum((entry) => entry.evaluation.marks.expected),
+                actual: sum((entry) => entry.evaluation.marks.actual),
+                missing: sum((entry) => entry.evaluation.marks.missing),
+                extra: sum((entry) => entry.evaluation.marks.extra),
             },
-            viewerText: {
-                macro: viewerMacro,
-                characterWeighted: viewerCharacterWeighted,
-            },
-            searchablePdf: {
-                macro: pdfMacro,
-                characterWeighted: pdfCharacterWeighted,
-            },
-            marks: group.entries.reduce(
-                (summary, entry) => {
-                    summary.expected += entry.evaluation.marks.expected;
-                    summary.actual += entry.evaluation.marks.actual;
-                    summary.missing += entry.evaluation.marks.missing;
-                    summary.extra += entry.evaluation.marks.extra;
-                    return summary;
-                },
-                {
-                    expected: 0,
-                    actual: 0,
-                    missing: 0,
-                    extra: 0,
-                },
-            ),
-            criticalTokens: {
-                expected: group.entries.reduce((sum, entry) => sum + entry.evaluation.criticalTokenCount, 0),
-                missing: group.entries.reduce((sum, entry) => sum + entry.evaluation.missingCriticalTokens.length, 0),
-            },
-            criticalNumbers: {
-                expected: group.entries.reduce((sum, entry) => sum + entry.evaluation.criticalTokenCount, 0),
-                missing: group.entries.reduce((sum, entry) => sum + entry.evaluation.missingCriticalTokens.length, 0),
-            },
+            // Both names stay in the report; every critical token is a number.
+            criticalTokens,
+            criticalNumbers: criticalTokens,
             completeness: {
-                missingLines: group.entries.reduce((sum, entry) => sum + entry.evaluation.missingLineCount, 0),
-                duplicateLines: group.entries.reduce((sum, entry) => sum + entry.evaluation.duplicateLineCount, 0),
-                unmatchedReferenceRegions: group.entries.reduce(
-                    (sum, entry) => sum + entry.evaluation.geometry.unmatchedReferenceRegions,
-                    0,
-                ),
-                extraPredictedRegions: group.entries.reduce((sum, entry) => sum + entry.evaluation.geometry.extraPredictedRegions, 0),
+                missingLines: sum((entry) => entry.evaluation.missingLineCount),
+                duplicateLines: sum((entry) => entry.evaluation.duplicateLineCount),
+                unmatchedReferenceRegions: sum((entry) => entry.evaluation.geometry.unmatchedReferenceRegions),
+                extraPredictedRegions: sum((entry) => entry.evaluation.geometry.extraPredictedRegions),
             },
             geometry: {
-                meanIntersectionOverUnion:
-                    group.entries.reduce((sum, entry) => sum + entry.evaluation.geometry.meanIntersectionOverUnion, 0) /
-                    group.entries.length,
+                meanIntersectionOverUnion: sum((entry) => entry.evaluation.geometry.meanIntersectionOverUnion) / group.entries.length,
             },
             order: {
                 ambiguousPages: group.entries.filter((entry) => entry.evaluation.order.ambiguous).length,
-                failures: group.entries.reduce((sum, entry) => sum + entry.evaluation.order.failureCount, 0),
+                failures: sum((entry) => entry.evaluation.order.failureCount),
             },
             resources: {
                 runtimeMs: {
-                    mean: group.entries.reduce((sum, entry) => sum + entry.runtimeMs, 0) / group.entries.length,
+                    mean: sum((entry) => entry.runtimeMs) / group.entries.length,
                     max: Math.max(...group.entries.map((entry) => entry.runtimeMs)),
                 },
                 peakRssBytes: Math.max(...group.entries.map((entry) => entry.peakRssBytes)),
@@ -1112,14 +1069,62 @@ export function fullQualityOutcome(caseFailures, report) {
 export function legacyErrorLimitFailures(testCase, rawOcr, viewerText, popplerText) {
     const failures = [];
     for (const [name, { faithful }] of Object.entries({ rawOcr, viewerText, popplerText })) {
-        if (faithful.cer > testCase.maxCer) {
-            failures.push(`${name} faithful CER ${faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
-        }
-        if (faithful.wer > testCase.maxWer) {
-            failures.push(`${name} faithful WER ${faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
-        }
+        failures.push(...faithfulLimitFailures(name, faithful, { cer: testCase.maxCer, wer: testCase.maxWer }, (limit) => `> ${limit}`));
     }
     return failures;
+}
+
+/** A measured error that is not at or below its limit fails, so an unmeasured one fails too. */
+function faithfulLimitFailures(name, faithful, limits, describeLimit) {
+    return ['cer', 'wer']
+        .filter((metric) => !(faithful[metric] <= limits[metric]))
+        .map((metric) => `${name} faithful ${metric.toUpperCase()} ${faithful[metric].toFixed(4)} ${describeLimit(limits[metric])}`);
+}
+
+function viewerLossFailures(viewerMetrics, rawMetrics) {
+    return faithfulLimitFailures(
+        'viewerText',
+        viewerMetrics.faithful,
+        rawMetrics.faithful,
+        (limit) => `exceeds rawOcr ${limit.toFixed(4)}`,
+    );
+}
+
+/** Reads one recognized page back through the viewer and Poppler and scores all three texts. */
+async function measureRecognizedPage(result, expected, criticalTokens) {
+    const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], { timeout: 30_000 });
+    const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
+    const texts = [result.text, viewerText, searchablePdfText];
+    return {
+        viewerText,
+        searchablePdfText,
+        rawMetrics: measureOcrQuality(expected, result.text),
+        viewerMetrics: measureOcrQuality(expected, viewerText),
+        popplerMetrics: measureOcrQuality(expected, searchablePdfText),
+        missingFaithful: criticalTokens.filter((token) => !texts.every((text) => retainsFaithfulCriticalToken(text, token))),
+        missingCompatibility: criticalTokens.filter((token) => !texts.every((text) => retainsCriticalToken(text, token))),
+    };
+}
+
+/** The scan-like legacy cases exist to exercise clean preprocessing, so they always use the Poor scan profile. */
+async function measureLegacyCase(testCase, index, caseDirectory) {
+    await mkdir(caseDirectory, { recursive: true });
+    const sourcePdfPath = join(caseDirectory, `${testCase.id}.pdf`);
+    await createLosslessRasterPdf({
+        raster: await renderCorpusImage(testCase, index),
+        dpi: 300,
+        outputPath: sourcePdfPath,
+        format: 'png',
+    });
+    const result = await runEngineSinglePageCase({
+        sourcePdfPath,
+        languages: testCase.language.split('+').filter(Boolean),
+        dpi: 300,
+        options: POOR_SCAN_OCR_RECOGNITION_OPTIONS,
+        scratchDir: join(caseDirectory, 'scratch'),
+        expectNonEmpty: true,
+    });
+    return { result, ...(await measureRecognizedPage(result, testCase.lines.join('\n'), testCase.criticalTokens)) };
 }
 
 function summarizeMetricPair(metrics) {
@@ -1186,16 +1191,7 @@ async function runEarlyPrintBreviaryCase(caseDirectory) {
     for (const failure of popplerEarlyPrint.failures) {
         caseFailures.push(`popplerText: ${failure}`);
     }
-    if (viewerMetrics.faithful.cer > rawMetrics.faithful.cer) {
-        caseFailures.push(
-            `viewerText faithful CER ${viewerMetrics.faithful.cer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.cer.toFixed(4)}`,
-        );
-    }
-    if (viewerMetrics.faithful.wer > rawMetrics.faithful.wer) {
-        caseFailures.push(
-            `viewerText faithful WER ${viewerMetrics.faithful.wer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.wer.toFixed(4)}`,
-        );
-    }
+    caseFailures.push(...viewerLossFailures(viewerMetrics, rawMetrics));
 
     const durationMs = Number(process.hrtime.bigint() - caseStartedAt) / 1_000_000;
     return {
@@ -1488,41 +1484,12 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
             }
             hasLegacyCase = true;
             const { testCase, index } = legacy;
-            const pngBytes = await renderCorpusImage(testCase, index);
-            const sourcePdfPath = join(caseDirectory, `${testCase.id}.pdf`);
-            await createLosslessRasterPdf({
-                raster: pngBytes,
-                dpi: 300,
-                outputPath: sourcePdfPath,
-                format: 'png',
-            });
-            const result = await runEngineSinglePageCase({
-                sourcePdfPath,
-                languages: testCase.language.split('+').filter(Boolean),
-                dpi: 300,
-                options: POOR_SCAN_OCR_RECOGNITION_OPTIONS,
-                scratchDir: join(caseDirectory, 'scratch'),
-                expectNonEmpty: true,
-            });
+            const { result, rawMetrics, viewerMetrics, popplerMetrics, missingFaithful, missingCompatibility } = await measureLegacyCase(
+                testCase,
+                index,
+                caseDirectory,
+            );
             preprocessingCoverage.add(result.preprocessing);
-            const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], { timeout: 30_000 });
-            const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
-            const expected = testCase.lines.join('\n');
-            const rawMetrics = measureOcrQuality(expected, result.text);
-            const viewerMetrics = measureOcrQuality(expected, viewerText);
-            const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
-            const missingFaithful = testCase.criticalTokens.filter(
-                (token) =>
-                    !retainsFaithfulCriticalToken(result.text, token) ||
-                    !retainsFaithfulCriticalToken(viewerText, token) ||
-                    !retainsFaithfulCriticalToken(searchablePdfText, token),
-            );
-            const missingCompatibility = testCase.criticalTokens.filter(
-                (token) =>
-                    !retainsCriticalToken(result.text, token) ||
-                    !retainsCriticalToken(viewerText, token) ||
-                    !retainsCriticalToken(searchablePdfText, token),
-            );
             const caseFailures = legacyErrorLimitFailures(testCase, rawMetrics, viewerMetrics, popplerMetrics);
             if (result.wordCount === 0) {
                 caseFailures.push('recognized wordCount is 0');
@@ -1588,25 +1555,9 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
             scratchDir: join(caseDirectory, 'scratch'),
             expectNonEmpty: entry.kind !== 'control',
         });
-        const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], { timeout: 30_000 });
-        const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
-        const expected = page.text ?? '';
-        const rawMetrics = measureOcrQuality(expected, result.text);
-        const viewerMetrics = measureOcrQuality(expected, viewerText);
-        const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
         const criticalTokens = page.criticalTokens ?? [];
-        const missingFaithful = criticalTokens.filter(
-            (token) =>
-                !retainsFaithfulCriticalToken(result.text, token) ||
-                !retainsFaithfulCriticalToken(viewerText, token) ||
-                !retainsFaithfulCriticalToken(searchablePdfText, token),
-        );
-        const missingCompatibility = criticalTokens.filter(
-            (token) =>
-                !retainsCriticalToken(result.text, token) ||
-                !retainsCriticalToken(viewerText, token) ||
-                !retainsCriticalToken(searchablePdfText, token),
-        );
+        const { viewerText, searchablePdfText, rawMetrics, viewerMetrics, popplerMetrics, missingFaithful, missingCompatibility } =
+            await measureRecognizedPage(result, page.text ?? '', criticalTokens);
         const caseFailures = [];
         for (const failure of result.checkpointQuality.failures) {
             caseFailures.push(`checkpoint: ${failure}`);
@@ -1628,16 +1579,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
             if (result.wordCount === 0) {
                 caseFailures.push('recognized wordCount is 0');
             }
-            if (viewerMetrics.faithful.cer > rawMetrics.faithful.cer) {
-                caseFailures.push(
-                    `viewerText faithful CER ${viewerMetrics.faithful.cer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.cer.toFixed(4)}`,
-                );
-            }
-            if (viewerMetrics.faithful.wer > rawMetrics.faithful.wer) {
-                caseFailures.push(
-                    `viewerText faithful WER ${viewerMetrics.faithful.wer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.wer.toFixed(4)}`,
-                );
-            }
+            caseFailures.push(...viewerLossFailures(viewerMetrics, rawMetrics));
             if (missingFaithful.length > 0) {
                 caseFailures.push(`missing critical tokens: ${missingFaithful.join(', ')}`);
             }
@@ -1650,13 +1592,14 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                         popplerText: popplerMetrics,
                     };
                     for (const [extractor, [maxCer, maxWer]] of Object.entries(ceilings)) {
-                        const actual = extractorMetrics[extractor].faithful;
-                        if (actual.cer > maxCer) {
-                            caseFailures.push(`${extractor} faithful CER ${actual.cer.toFixed(4)} exceeds baseline ${maxCer}`);
-                        }
-                        if (actual.wer > maxWer) {
-                            caseFailures.push(`${extractor} faithful WER ${actual.wer.toFixed(4)} exceeds baseline ${maxWer}`);
-                        }
+                        caseFailures.push(
+                            ...faithfulLimitFailures(
+                                extractor,
+                                extractorMetrics[extractor].faithful,
+                                { cer: maxCer, wer: maxWer },
+                                (limit) => `exceeds baseline ${limit}`,
+                            ),
+                        );
                     }
                 }
             }
@@ -1826,47 +1769,15 @@ async function main() {
                         const failures = [];
                         const preprocessingCoverage = new Set();
                         for (const [index, testCase] of corpus.entries()) {
-                            const caseDirectory = join(workDirectory, testCase.id);
-                            await mkdir(caseDirectory, { recursive: true });
-                            const pngBytes = await renderCorpusImage(testCase, index);
-                            const sourcePdfPath = join(caseDirectory, `${testCase.id}.pdf`);
-                            await createLosslessRasterPdf({
-                                raster: pngBytes,
-                                dpi: 300,
-                                outputPath: sourcePdfPath,
-                                format: 'png',
-                            });
-                            // The scan-like legacy diagnostic exists to exercise clean
-                            // preprocessing, so it always uses the Poor scan profile.
-                            const result = await runEngineSinglePageCase({
-                                sourcePdfPath,
-                                languages: testCase.language.split('+').filter(Boolean),
-                                dpi: 300,
-                                options: POOR_SCAN_OCR_RECOGNITION_OPTIONS,
-                                scratchDir: join(caseDirectory, 'scratch'),
-                                expectNonEmpty: true,
-                            });
+                            const {
+                                result,
+                                rawMetrics: metrics,
+                                viewerMetrics,
+                                popplerMetrics: pdfMetrics,
+                                missingFaithful: faithfulMissingTokens,
+                                missingCompatibility: compatibilityMissingTokens,
+                            } = await measureLegacyCase(testCase, index, join(workDirectory, testCase.id));
                             preprocessingCoverage.add(result.preprocessing);
-                            const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], {
-                                timeout: 30_000,
-                            });
-                            const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
-                            const expected = testCase.lines.join('\n');
-                            const metrics = measureOcrQuality(expected, result.text);
-                            const viewerMetrics = measureOcrQuality(expected, viewerText);
-                            const pdfMetrics = measureOcrQuality(expected, searchablePdfText);
-                            const faithfulMissingTokens = testCase.criticalTokens.filter(
-                                (token) =>
-                                    !retainsFaithfulCriticalToken(result.text, token) ||
-                                    !retainsFaithfulCriticalToken(viewerText, token) ||
-                                    !retainsFaithfulCriticalToken(searchablePdfText, token),
-                            );
-                            const compatibilityMissingTokens = testCase.criticalTokens.filter(
-                                (token) =>
-                                    !retainsCriticalToken(result.text, token) ||
-                                    !retainsCriticalToken(viewerText, token) ||
-                                    !retainsCriticalToken(searchablePdfText, token),
-                            );
                             process.stdout.write(
                                 `${testCase.id}: faithful CER=${metrics.faithful.cer.toFixed(4)} / ${metrics.faithful.denominator.cer} Unicode scalars, WER=${metrics.faithful.wer.toFixed(4)} / ${metrics.faithful.denominator.wer} tokens (NFC, ${metrics.faithful.tokenizer}); compatibility CER=${metrics.compatibility.cer.toFixed(4)} / ${metrics.compatibility.denominator.cer} Unicode scalars, WER=${metrics.compatibility.wer.toFixed(4)} / ${metrics.compatibility.denominator.wer} tokens (${metrics.compatibility.normalization}, ${metrics.compatibility.tokenizer}); viewer faithful CER=${viewerMetrics.faithful.cer.toFixed(4)}, WER=${viewerMetrics.faithful.wer.toFixed(4)}; searchable PDF faithful CER=${pdfMetrics.faithful.cer.toFixed(4)} / ${pdfMetrics.faithful.denominator.cer} Unicode scalars, WER=${pdfMetrics.faithful.wer.toFixed(4)} / ${pdfMetrics.faithful.denominator.wer} tokens (NFC, ${pdfMetrics.faithful.tokenizer}); searchable PDF compatibility CER=${pdfMetrics.compatibility.cer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.cer} Unicode scalars, WER=${pdfMetrics.compatibility.wer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.wer} tokens (${pdfMetrics.compatibility.normalization}, ${pdfMetrics.compatibility.tokenizer}); words=${result.wordCount}; meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}; empty reference=${metrics.faithful.referenceEmpty}\n`,
                             );

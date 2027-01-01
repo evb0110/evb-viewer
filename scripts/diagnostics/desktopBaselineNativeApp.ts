@@ -5,7 +5,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as v from 'valibot';
-import { resolveBenchmarkEvbEngineBinary } from '@scripts/lib/ocrLanguageBenchmarkEngine';
+import { requireEngineBinary } from '@scripts/lib/runEngine';
 import { pilotDisplay, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import { cropClient, windowCapture } from '@scripts/diagnostics/desktopBaselineNativeCapture';
 import { killSpawnedProcessTree } from '@scripts/lib/processTree';
@@ -431,7 +431,7 @@ export function nativeAppUnderTest(binary: string, target: TPilotLane): IAppUnde
         throw new Error(`Native pilot capture requires a ${target.display} session`);
     }
     const engine = join(dirname(realpathSync(binary)), process.platform === 'win32' ? 'evb-engine.exe' : 'evb-engine');
-    if (realpathSync(resolveBenchmarkEvbEngineBinary()) !== realpathSync(engine)) {
+    if (realpathSync(requireEngineBinary()) !== realpathSync(engine)) {
         throw new Error('Set EVB_ENGINE_PATH to the engine beside evb-viewer-next');
     }
     const env = target.platform === 'linux' ? pilotEnvironment(target.renderer) : process.env;
