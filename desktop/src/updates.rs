@@ -241,7 +241,7 @@ impl Settled {
 /// installers have no such step before [`Release`], which the worker calls after approval.
 #[derive(Clone)]
 struct Attempt {
-    live: Weak<()>,
+    ticket: PreservationTicket,
     gate: Arc<Gate>,
 }
 
@@ -283,13 +283,13 @@ impl Gate {
 
 impl Attempt {
     fn cancelled(&self) -> bool {
-        self.live.strong_count() == 0 || self.gate.state() == Passage::Cancelled
+        !self.ticket.live() || self.gate.state() == Passage::Cancelled
     }
 
     /// Asked before a step that cannot be taken back. After `true` there is no
     /// Cancel, after `false` the step must not happen.
     fn proceed(&self) -> bool {
-        if self.live.strong_count() == 0 {
+        if !self.ticket.live() {
             return false;
         }
         if self.gate.turn(Passage::Open, Passage::Passed) {
@@ -566,11 +566,15 @@ fn move_from(newest: &Selection, passed_over: &[String]) -> Option<Option<String
 /// Each new attempt invalidates all prior tickets and completions, even
 /// when retrying the very same release.
 #[derive(Clone)]
-pub struct PreservationTicket(Weak<()>);
+pub struct PreservationTicket {
+    live: Weak<()>,
+    /// For automatic restarts, whether to reopen in the background.
+    pub automatic: Option<bool>,
+}
 
 impl PreservationTicket {
     pub fn live(&self) -> bool {
-        self.0.strong_count() != 0
+        self.live.strong_count() != 0
     }
 }
 
@@ -1387,10 +1391,11 @@ impl Updates {
     }
 
     pub fn authorize(&self, decision: Decision) {
+        let attempt = &decision.attempt;
         if !self.leaving
             && matches!(self.state, State::Rechecking(_))
-            && decision.attempt.live.ptr_eq(&Arc::downgrade(&self.attempt))
-            && Arc::ptr_eq(&decision.attempt.gate, &self.gate)
+            && attempt.ticket.live.ptr_eq(&Arc::downgrade(&self.attempt))
+            && Arc::ptr_eq(&attempt.gate, &self.gate)
         {
             decision.approve();
         }
@@ -1523,7 +1528,10 @@ impl Updates {
             return None;
         };
         self.state = State::Preserving(tag.clone());
-        Some(PreservationTicket(self.new_attempt()))
+        Some(PreservationTicket {
+            live: self.new_attempt(),
+            automatic: None,
+        })
     }
 
     /// Whether an install that has begun can still be cancelled.
@@ -1565,7 +1573,7 @@ impl Updates {
         let Some(engine) = self.engine_for(tag) else {
             return InstallStep::Stale;
         };
-        if !ticket.0.ptr_eq(&Arc::downgrade(&self.attempt)) {
+        if !ticket.live.ptr_eq(&Arc::downgrade(&self.attempt)) {
             return InstallStep::Stale;
         }
         let tag = tag.clone();
@@ -1581,19 +1589,23 @@ impl Updates {
         let marker =
             (own.is_none() && self.way != Way::Administrator).then(|| health.store.clone());
         if let Err(reason) = result {
-            self.state = State::Held { tag, reason };
+            if ticket.automatic.is_some() {
+                self.cancel_install();
+            } else {
+                self.state = State::Held { tag, reason };
+            }
             return InstallStep::Held;
         }
         self.state = State::Rechecking(tag.clone());
         self.gate = Arc::default();
         let gate = self.gate.clone();
         let attempt = Attempt {
-            live: ticket.0,
+            ticket,
             gate: gate.clone(),
         };
         let staging = self.enter_staging();
         InstallStep::Recheck(Job {
-            attempt: attempt.live.clone(),
+            attempt: attempt.ticket.live.clone(),
             staging,
             gate: Some(gate),
             work: Box::new(move |ask| {

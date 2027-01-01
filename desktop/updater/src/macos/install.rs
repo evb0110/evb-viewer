@@ -71,7 +71,7 @@ impl Default for Timeouts {
 
 /// Starts an installed bundle.
 pub trait Launcher {
-    fn launch(&self, bundle: &Path) -> io::Result<()>;
+    fn launch(&self, bundle: &Path, background: bool) -> io::Result<()>;
 }
 
 /// `/usr/bin/open`: LaunchServices registration, Gatekeeper and quarantine
@@ -79,10 +79,11 @@ pub trait Launcher {
 pub struct LaunchServices;
 
 impl Launcher for LaunchServices {
-    fn launch(&self, bundle: &Path) -> io::Result<()> {
+    fn launch(&self, bundle: &Path, background: bool) -> io::Result<()> {
+        let args = [std::ffi::OsStr::new("-g"), bundle.as_os_str()];
         let output = run_tool(
             "/usr/bin/open",
-            &[bundle.as_os_str()],
+            &args[usize::from(!background)..],
             Duration::from_secs(60),
         )?;
         if output.status.success() {
@@ -497,6 +498,7 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
 }
 
 pub(super) struct Session {
+    background: bool,
     dir: PathBuf,
     stage: Box<dyn Any>,
     verifier: MacVerifier,
@@ -616,6 +618,7 @@ impl Session {
             .map_err(|error| Error::io("reserving the swap copy", error))?;
         Ok(Self {
             dir,
+            background: false,
             stage: rechecked.guard,
             verifier,
             trust,
@@ -709,7 +712,7 @@ impl Session {
         {
             return;
         }
-        let _ = launcher.launch(&self.previous);
+        let _ = launcher.launch(&self.previous, self.background);
     }
 
     /// A copy that stays here is dealt with, and named, by the next recovery.
@@ -740,7 +743,13 @@ impl Session {
     }
 
     /// Runs after the app committed its quit.
-    pub fn apply(mut self, launcher: &dyn Launcher, timeouts: Timeouts) -> Outcome {
+    pub fn apply(
+        mut self,
+        launcher: &dyn Launcher,
+        timeouts: Timeouts,
+        background: bool,
+    ) -> Outcome {
+        self.background = background;
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
@@ -813,7 +822,7 @@ impl Session {
         if let Err(error) = self.verify_version(&target, &self.journal.new_version) {
             return self.roll_back(error.reason, error.detail, launcher, timeouts);
         }
-        if let Err(error) = launcher.launch(&target) {
+        if let Err(error) = launcher.launch(&target, self.background) {
             return self.roll_back(Reason::LaunchFailed, error.to_string(), launcher, timeouts);
         }
         let _ = self.record(Phase::Launched, None, None);
@@ -1487,7 +1496,7 @@ pub mod fixture {
     pub struct FixtureLaunch;
 
     impl Launcher for FixtureLaunch {
-        fn launch(&self, bundle: &Path) -> io::Result<()> {
+        fn launch(&self, bundle: &Path, _background: bool) -> io::Result<()> {
             if let Some(log) = std::env::var_os(LAUNCHES_ENV) {
                 let dir = std::env::current_exe()?;
                 let lock = fs::File::open(dir.with_file_name(LOCK_FILE))?;

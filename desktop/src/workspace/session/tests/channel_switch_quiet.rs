@@ -251,3 +251,67 @@ fn only_automatic_unskipped_offers_can_restart_from_the_notice(cx: &mut gpui::Te
         }
     }
 }
+
+#[gpui::test]
+fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::TestAppContext) {
+    use crate::ocr::{run::Phase, session::Status};
+    let root = tempfile::tempdir().unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        crate::application::present_for_test(cx);
+        cx.global_mut::<Session>().settled = true;
+        let (shared, seed) = seed_dirty_for_restart(root.path(), "note.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let (handle, mut view) = first_window(cx);
+    let viewer = first_viewer(handle, cx);
+    let ready = |version: &str, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::idle(300., "0.2.5", cx);
+            update::page_ready(cx);
+            let state = StateSummary::Ready {
+                version: version.into(),
+            };
+            test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+        });
+        cx.run_until_parked();
+    };
+    let minute = |cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        cx.read(test_support::performed)
+    };
+    ready("0.2.6", cx);
+    assert!(view.debug_bounds("toast-update-offer").is_none());
+    assert!(minute(cx).is_empty());
+    shared.update(cx, |doc, _| {
+        assert!(doc.edits.as_mut().unwrap().undo());
+        doc.ocr.status = Status::Running(Phase::Preparing);
+    });
+    assert!(!cx.read(unsaved));
+    assert!(minute(cx).is_empty());
+    shared.update(cx, |doc, _| doc.ocr.status = Status::Idle);
+    cx.update(|cx| test_support::idle(299., "0.2.5", cx));
+    assert!(minute(cx).is_empty());
+    ready("0.2.5", cx);
+    assert!(minute(cx).is_empty());
+    for background in [false, true] {
+        ready("0.2.6", cx);
+        view.update(|window, _| window.activate_window());
+        if background {
+            view.deactivate_window();
+        }
+        assert_eq!(minute(cx), [Command::Install]);
+        assert_eq!(cx.read(test_support::background), Some(background));
+    }
+    ready("0.2.6", cx);
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.show_password_for_test(root.path().join("locked.pdf"), false, window, cx);
+        })
+    });
+    assert!(minute(cx).is_empty());
+}
