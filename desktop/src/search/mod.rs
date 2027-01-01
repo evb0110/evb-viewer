@@ -283,6 +283,12 @@ pub struct Coverage {
     pub wordless: bool,
 }
 
+impl Coverage {
+    pub fn fully_searched(&self) -> bool {
+        self.pages_scanned == self.page_count && !self.truncated && !self.incomplete_text
+    }
+}
+
 /// What the worker tells its document's views.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
