@@ -2896,6 +2896,38 @@ fn accept_note_refuses_exact_in_memory_7px_move_in_linked_view() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn sticky_note_keeps_its_size_and_centre_at_the_edge_of_a_scaled_page() {
+    for unit in [1, 2] {
+        let mut doc = check_pdf(&format!("pin-{unit}"), |path| {
+            write_pdf(
+                path,
+                vec![
+                    "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                    format!(
+                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Rotate 90 /UserUnit {unit} /Resources << >> >>"
+                    ),
+                ],
+            );
+        });
+        let pages = boxes(&doc);
+        let mut note = super::NoteDraft::sticky(0, pages[0], [0., 0.], "#ffc400").unwrap();
+        let placed = note.marker().unwrap().pdf(pages[0]).unwrap();
+        note.text = "Edge".into();
+        doc.edits.accept_sticky(note).unwrap();
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        let saved = super::kinds::bounds(&reopened[0])
+            .unwrap()
+            .pdf(pages[0])
+            .unwrap();
+        assert_eq!(saved, placed, "UserUnit {unit}");
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn case_a_14400_user_unit_2_small_drag_is_dirty_saved_recovered_and_undone() {
     let mut doc = check_pdf("case-a-wide-uu2", |path| {
         write_pdf(

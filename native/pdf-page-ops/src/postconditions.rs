@@ -504,7 +504,8 @@ fn validate_note_geometry_document_postconditions_with_index(
             "Note geometry annotation",
         )?;
         let expected_rect = if target_subtype == "text" {
-            text_note_pdf_rect(update.marker_rect, page_view, page_rotation)?
+            let unit = resolve_page_user_unit(document, page_id)?;
+            text_note_pdf_rect(update.marker_rect, page_view, page_rotation, unit)?
         } else {
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
@@ -625,7 +626,8 @@ fn validate_text_note_document_postconditions_with_index(
         let page_id = page_resolver.page_id(document, page_number)?;
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
-        let expected_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
+        let unit = resolve_page_user_unit(document, page_id)?;
+        let expected_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation, unit)?;
         let note_name = note
             .written_name
             .borrow()
