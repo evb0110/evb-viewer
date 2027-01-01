@@ -16,7 +16,6 @@ pub(crate) struct Input<'a> {
     pub region: Rect,
     pub render_plan: &'a ComposedRenderPlan,
     pub source_content_box: Option<Rect>,
-    pub blank_leaf: bool,
     pub dpi: f64,
     pub canonical_dpi: f64,
 }
@@ -74,10 +73,8 @@ struct FilterContextInput<'a> {
     region: Rect,
     render_plan: &'a ComposedRenderPlan,
     fold_geometry: &'a FoldGeometry,
-    blank_leaf: bool,
     dpi: f64,
     canonical_dpi: f64,
-    split: &'a SplitResult,
 }
 
 struct FilterContext<'a> {
@@ -91,7 +88,6 @@ struct FilterContext<'a> {
     region: Rect,
     render_plan: &'a ComposedRenderPlan,
     fold_geometry: &'a FoldGeometry,
-    blank_leaf: bool,
     canonical_dpi: f64,
     margin: f64,
     contact: f64,
@@ -102,12 +98,6 @@ struct FilterContext<'a> {
     components: ComponentMap,
     text_components: std::cell::OnceCell<ComponentMap>,
     text_vicinity_components: std::cell::OnceCell<ComponentMap>,
-    measured_gutter_band: bool,
-    rail_max_width: usize,
-    rail_alignment: f64,
-    rail_min_single_height: usize,
-    rail_min_chain_span: usize,
-    rail_min_chain_coverage: usize,
 }
 
 fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
@@ -122,10 +112,8 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         region,
         render_plan,
         fold_geometry,
-        blank_leaf,
         dpi,
         canonical_dpi,
-        split,
     } = input;
     let margin = (binary.width() as f64 * FOLD_EDGE_FRAGMENT_MARGIN_FRACTION)
         .ceil()
@@ -145,20 +133,6 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         .max(8.0) as usize;
     let minimum_rule_major = (dpi_scale * FOLD_EDGE_RULE_MIN_MAJOR_MM).round().max(4.0) as usize;
     let components = ComponentMap::from_binary(binary);
-    let measured_gutter_band = split
-        .cutter_x
-        .is_some_and(|cutter| split.diagnostics.fold_band.has_suppression(cutter));
-    let rail_max_width = (dpi_scale * FOLD_EDGE_RAIL_MAX_WIDTH_MM).round().max(2.0) as usize;
-    let rail_alignment = (dpi_scale * FOLD_EDGE_RAIL_ALIGNMENT_MM).round().max(1.0);
-    let rail_min_single_height = (dpi_scale * FOLD_EDGE_RAIL_MIN_SINGLE_HEIGHT_MM)
-        .round()
-        .max(8.0) as usize;
-    let rail_min_chain_span = (dpi_scale * FOLD_EDGE_RAIL_MIN_CHAIN_SPAN_MM)
-        .round()
-        .max(16.0) as usize;
-    let rail_min_chain_coverage = (dpi_scale * FOLD_EDGE_RAIL_MIN_CHAIN_COVERAGE_MM)
-        .round()
-        .max(8.0) as usize;
     FilterContext {
         binary,
         spread_source,
@@ -170,7 +144,6 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         region,
         render_plan,
         fold_geometry,
-        blank_leaf,
         canonical_dpi,
         margin,
         contact,
@@ -181,12 +154,6 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         components,
         text_components: std::cell::OnceCell::new(),
         text_vicinity_components: std::cell::OnceCell::new(),
-        measured_gutter_band,
-        rail_max_width,
-        rail_alignment,
-        rail_min_single_height,
-        rail_min_chain_span,
-        rail_min_chain_coverage,
     }
 }
 
@@ -525,16 +492,6 @@ impl FilterContext<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct RailCandidate {
-    label: u32,
-    distance: f64,
-    top: usize,
-    bottom: usize,
-    height: usize,
-    fill: f64,
-}
-
 fn prepare_fold_geometry(input: FoldGeometryInput<'_>) -> Option<FoldGeometry> {
     let FoldGeometryInput {
         half,
@@ -614,7 +571,6 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         region,
         render_plan,
         source_content_box,
-        blank_leaf,
         dpi,
         canonical_dpi,
     } = input;
@@ -671,13 +627,10 @@ pub(crate) fn run(input: Input<'_>) -> Output {
                 region,
                 render_plan,
                 fold_geometry: &fold_geometry,
-                blank_leaf,
                 dpi,
                 canonical_dpi,
-                split,
             });
-            let rail_labels = classify_rail_candidates(&filter_context);
-            let kept = retain_fragments(&filter_context, &rail_labels);
+            let kept = retain_fragments(&filter_context);
             let removed = binary.subtract(&kept);
             (kept, Some(removed))
         } else {
@@ -705,119 +658,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
     }
 }
 
-fn classify_rail_candidates(context: &FilterContext<'_>) -> Vec<bool> {
-    let mut rail_labels = vec![false; context.components.components().len() + 1];
-    if !context.measured_gutter_band {
-        return rail_labels;
-    }
-    let rail_candidates = context
-        .components
-        .components()
-        .iter()
-        .filter_map(|component| {
-            let width = component.right - component.left + 1;
-            let height = component.bottom - component.top + 1;
-            let (near_boundary, inward_depth) = context.fold_geometry(component);
-            // The visible end of a binding rail can enter from the top or
-            // bottom corner of an otherwise blank leaf. Admit that one
-            // geometry to the measured-rail classifier; an outer-edge
-            // contact, or the same contact on a nonblank leaf, remains an
-            // unconditional preservation boundary.
-            if context.touches_outer_leaf_edge(component)
-                || (context.touches_horizontal_page_edge(component) && !context.blank_leaf)
-                || !near_boundary
-                || inward_depth > context.margin
-                || width > context.rail_max_width
-                || height < width.saturating_mul(2)
-                || context
-                    .manual_protected_mask
-                    .is_some_and(|mask| context.overlaps_mask(component, mask))
-                || context
-                    .picture_mask
-                    .is_some_and(|mask| context.overlaps_mask(component, mask))
-                || context.component_has_text_ownership(component)
-                || context.component_has_content_ownership(component)
-            {
-                return None;
-            }
-            let edge = context
-                .fold_geometry
-                .edge_x_at(((component.top + component.bottom) / 2) as f64);
-            let center = (component.left + component.right) as f64 * 0.5;
-            Some(RailCandidate {
-                label: component.label,
-                distance: (center - edge).abs(),
-                top: component.top,
-                bottom: component.bottom,
-                height,
-                fill: component.area as f64 / width.saturating_mul(height).max(1) as f64,
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut assigned = vec![false; rail_candidates.len()];
-    for anchor in 0..rail_candidates.len() {
-        if assigned[anchor] {
-            continue;
-        }
-        let mut group = Vec::new();
-        for candidate in anchor..rail_candidates.len() {
-            if !assigned[candidate]
-                && (rail_candidates[candidate].distance - rail_candidates[anchor].distance).abs()
-                    <= context.rail_alignment
-            {
-                assigned[candidate] = true;
-                group.push(rail_candidates[candidate]);
-            }
-        }
-        let mut intervals = group
-            .iter()
-            .map(|candidate| (candidate.top, candidate.bottom))
-            .collect::<Vec<_>>();
-        intervals.sort_unstable();
-        let mut coverage = 0usize;
-        let mut covered: Option<(usize, usize)> = None;
-        for (top, bottom) in intervals {
-            match covered {
-                Some((covered_top, covered_bottom)) if top <= covered_bottom.saturating_add(1) => {
-                    covered = Some((covered_top, covered_bottom.max(bottom)));
-                }
-                Some((covered_top, covered_bottom)) => {
-                    coverage += covered_bottom - covered_top + 1;
-                    covered = Some((top, bottom));
-                }
-                None => covered = Some((top, bottom)),
-            }
-        }
-        if let Some((covered_top, covered_bottom)) = covered {
-            coverage += covered_bottom - covered_top + 1;
-        }
-        let top = group
-            .iter()
-            .map(|candidate| candidate.top)
-            .min()
-            .unwrap_or(0);
-        let bottom = group
-            .iter()
-            .map(|candidate| candidate.bottom)
-            .max()
-            .unwrap_or(0);
-        let span = bottom.saturating_sub(top) + 1;
-        let ragged_single = group.len() == 1
-            && group[0].height >= context.rail_min_single_height
-            && group[0].fill <= FOLD_EDGE_RAIL_MAX_SINGLE_FILL;
-        let broken_chain = group.len() >= 2
-            && span >= context.rail_min_chain_span
-            && coverage >= context.rail_min_chain_coverage;
-        if ragged_single || broken_chain {
-            for candidate in group {
-                rail_labels[candidate.label as usize] = true;
-            }
-        }
-    }
-    rail_labels
-}
-
-fn retain_fragments(context: &FilterContext<'_>, rail_labels: &[bool]) -> BinaryImage {
+fn retain_fragments(context: &FilterContext<'_>) -> BinaryImage {
     context.components.retain(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
@@ -836,17 +677,11 @@ fn retain_fragments(context: &FilterContext<'_>, rail_labels: &[bool]) -> Binary
         // is intentionally checked on the rendered raster as well as against
         // the mapped fold line: a crop margin can move the fold away from the
         // payload boundary without changing which payload edge is outer.
-        // A corner rail is removable only after the stricter measured-gutter,
-        // blank-leaf, ownership, size, alignment, and raggedness gates above
-        // claimed it. Every other top/bottom/outer-edge component stays pinned.
         if context
             .manual_protected_mask
             .is_some_and(|mask| context.overlaps_mask(component, mask))
         {
             return true;
-        }
-        if rail_labels[component.label as usize] {
-            return false;
         }
         if context.touches_non_fold_edge(component) {
             return true;

@@ -9,6 +9,7 @@ use evb_native_support::{
 };
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
+    domain::source_geometry::SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
     ink_consistency::PageInkConsistencyContext,
     io::{png, raster::decode_image_bytes},
     job::{self, sendable, Page, Rasters},
@@ -939,6 +940,17 @@ fn load_record(
     } else {
         V::Null
     };
+    // Android continues a paused run with its stored records, also after an
+    // update. A page measured by an older version counts as not measured.
+    let outdated = |plan: &V| {
+        let version = &plan["sourceCleanupGeometry"]["schemaVersion"];
+        !version.is_null() && *version != SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION
+    };
+    if outdated(&record["pagePlanEvidence"])
+        || outdated(&record["alternateViewProposal"]["pagePlanEvidence"])
+    {
+        record = V::Null;
+    }
     // Earlier detection records could carry an automatically widened view
     // as the sole plan. Recompute the cropped page unless explicitly accepted.
     if record["alternateView"] == true
@@ -957,6 +969,9 @@ fn load_record(
     }
     if options.preview == Some(n) && !review["documentPrior"].is_null() {
         record["documentPrior"] = review["documentPrior"].clone();
+    }
+    if outdated(&review["pagePlanEvidenceByPage"][&key]) {
+        return Ok(record);
     }
     for (src, dst) in [
         ("layoutByPage", "classification"),

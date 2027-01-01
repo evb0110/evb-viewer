@@ -127,20 +127,27 @@ pub fn digest(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Returns free pages held by glibc arenas back to the OS after retired tile
-/// buffers drop at rest, while keeping glibc's fast arena reuse during active
-/// rendering.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn trim_allocator() {
-    // SAFETY: glibc's malloc_trim(0) is thread-safe and only releases free
-    // pages across allocator arenas back to the kernel.
+/// Gives the free pages of the allocator back to the system once pictures were let go. It works off
+/// the UI thread, because it holds the allocator while it runs.
+pub fn trim_allocator(cx: &gpui::App) {
+    cx.background_executor().spawn(async { trim() }).detach();
+}
+
+fn trim() {
+    // SAFETY: both calls are thread-safe and only return pages that are free.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
     }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone names every zone, and a goal of 0 asks for all free pages.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
 }
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub fn trim_allocator() {}
 
 /// Keeps glibc returning a freed pixel buffer to the system at once, whichever thread allocated
 /// it. By default the first large buffer freed raises the size up to which buffers share an
@@ -3519,9 +3526,11 @@ impl<I> Tiles<I> {
     /// (`plan[..viewport_plan_len]` plus any active stand-in group when a visible
     /// page is not yet complete), dropping off-screen tiles, thumbnails, and draining leases.
     /// A page borrowed by another visible surface still owns its lease.
+    /// `keep_rail` also keeps the thumbnails on screen, for a tab that comes back as it was.
     pub fn release_non_visible(
         &mut self,
         ledger: &mut Ledger,
+        keep_rail: bool,
         borrowed: impl Fn(&I) -> bool,
     ) -> Vec<I> {
         let vp = &self.plan[..self.viewport_plan_len];
@@ -3553,6 +3562,7 @@ impl<I> Tiles<I> {
             .iter()
             .filter(|(k, e)| {
                 !keep.contains(*k)
+                    && !(keep_rail && e.thumbnail && matches!(e.state, State::Visible(_)))
                     && match &e.state {
                         State::Decoding => false,
                         State::UploadPending(image)
@@ -3568,7 +3578,11 @@ impl<I> Tiles<I> {
             dropped.extend(self.retire(&key, ledger));
             self.counts.evicted += 1;
         }
-        for key in self.disk_thumbnails.keys().cloned().collect::<Vec<_>>() {
+        let disk: Vec<_> = (self.disk_thumbnails.iter())
+            .filter(|(_, e)| !(keep_rail && e.visible))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in disk {
             dropped.extend(self.retire_disk_thumbnail(&key, ledger));
             self.counts.evicted += 1;
         }
@@ -3589,6 +3603,62 @@ impl<I> Tiles<I> {
                 }),
         );
         dropped
+    }
+
+    /// Gives up the textures of a view that went off screen and keeps its pictures: the frame that
+    /// shows it again uploads them.
+    pub fn release_textures(&mut self, ledger: &mut Ledger) -> Vec<I>
+    where
+        I: Clone,
+    {
+        let tiles = self.entries.values_mut().filter_map(|entry| {
+            let (State::Visible(image) | State::Retained(image)) = &entry.state else {
+                return None;
+            };
+            Some((image, &mut entry.lease))
+        });
+        let previews = self.disk_thumbnails.values_mut();
+        tiles
+            .chain(previews.map(|entry| (&entry.image, &mut entry.lease)))
+            .filter(|(_, lease)| lease.gpu() > 0)
+            .map(|(image, lease)| {
+                ledger.charge_gpu(lease, 0);
+                image.clone()
+            })
+            .collect()
+    }
+
+    /// A view that rests gives back what its reader has left behind: pages that are not `near`
+    /// and earlier zoom steps of the pages in view. What is planned stays.
+    pub fn release_left_behind(
+        &mut self,
+        near: std::ops::RangeInclusive<u32>,
+        ledger: &mut Ledger,
+    ) -> Vec<I> {
+        let shown = self.viewport_plan();
+        let left: Vec<_> = (self.entries.iter())
+            .filter(|(key, entry)| {
+                !entry.wanted
+                    && !self.held.contains(*key)
+                    && matches!(entry.state, State::Retained(_))
+                    && (!near.contains(&key.page)
+                        || shown
+                            .iter()
+                            .any(|k| k.page == key.page && !k.same_raster(key)))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &left {
+            let _ = self.retire(key, ledger);
+            self.counts.evicted += 1;
+        }
+        // The view may not paint again, so nothing waits for its next frame.
+        (self.draining.drain(..))
+            .filter_map(|(image, lease, _)| {
+                ledger.release(lease);
+                image
+            })
+            .collect()
     }
 
     /// A view that is not on screen gives back every settled tile and its
@@ -6848,7 +6918,11 @@ mod tests {
         tiles.set_held([old.clone()], &mut ledger);
         tiles.plan(vec![new.clone()], &mut ledger);
         tiles.retire_other_scales(&mut ledger);
-        assert!(tiles.release_non_visible(&mut ledger, |_| false).is_empty());
+        assert!(
+            tiles
+                .release_non_visible(&mut ledger, false, |_| false)
+                .is_empty()
+        );
         assert_eq!(tiles.image(&old), Some(&10));
         assert_eq!(tiles.next_request(2, &ledger), Some(new.clone()));
         tiles.delivered(2, true, &mut ledger);
@@ -7120,7 +7194,7 @@ mod tests {
         })
         .join()
         .unwrap();
-        trim_allocator();
+        trim();
         let kept = resident_mib().saturating_sub(before);
         assert!(
             kept < 10,
@@ -7277,9 +7351,16 @@ mod tests {
         let charged = ledger.used();
         assert!(charged > 0);
         tiles.plan(Vec::new(), &mut ledger);
-        assert!(tiles.release_non_visible(&mut ledger, |_| true).is_empty());
+        assert!(
+            tiles
+                .release_non_visible(&mut ledger, false, |_| true)
+                .is_empty()
+        );
         assert_eq!(ledger.used(), charged);
-        assert_eq!(tiles.release_non_visible(&mut ledger, |_| false), vec![0]);
+        assert_eq!(
+            tiles.release_non_visible(&mut ledger, false, |_| false),
+            vec![0]
+        );
         assert_eq!(ledger.used(), 0);
     }
 
@@ -7324,9 +7405,32 @@ mod tests {
         paint(&mut tiles, &mut ledger);
         assert!(tiles.len() > page1.len());
 
+        // Page 2 is the page beside the one in view. At rest it stays, and so does the plan.
+        let before = tiles.len();
+        assert!(tiles.release_left_behind(0..=2, &mut ledger).is_empty());
+        assert_eq!(tiles.len(), before);
+        // Two pages away it goes, without waiting for another frame.
+        assert_eq!(
+            tiles.release_left_behind(3..=3, &mut ledger).len(),
+            page2.len()
+        );
+        assert_eq!(tiles.len(), before - page2.len());
+
+        // A tab behind another one keeps its page and the thumbnail on screen, without textures.
+        tiles.release_non_visible(&mut ledger, true, |_| false);
+        assert_eq!(tiles.len(), page1.len() + 1);
+        assert!(!tiles.release_textures(&mut ledger).is_empty());
+        assert_eq!(ledger.gpu(), 0);
+        for key in &page1 {
+            assert!(
+                tiles.painted(key, &mut ledger),
+                "shown again, it is uploaded again"
+            );
+        }
+
         // Low-memory release drops older off-screen pages, read-ahead,
         // thumbnails, and unneeded bases, keeping only visible page 1 intact.
-        let dropped = tiles.release_non_visible(&mut ledger, |_| false);
+        let dropped = tiles.release_non_visible(&mut ledger, false, |_| false);
         assert!(!dropped.is_empty(), "off-screen images must be returned");
         assert_eq!(tiles.len(), page1.len(), "only visible page 1 tiles remain");
         assert_eq!(tiles.draining(), 0, "immediate drain clears draining queue");
@@ -7341,7 +7445,7 @@ mod tests {
         // the active stand-in group so restoring never shows a blank shell.
         let zoomed = vec![key(1, 1, 2.0, 0), key(1, 1, 2.0, 512)];
         tiles.plan(zoomed.clone(), &mut ledger);
-        let _ = tiles.release_non_visible(&mut ledger, |_| false);
+        let _ = tiles.release_non_visible(&mut ledger, false, |_| false);
         assert!(
             matches!(
                 tiles.reveal_page(&zoomed[0], &zoomed),
