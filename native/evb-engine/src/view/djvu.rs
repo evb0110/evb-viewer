@@ -19,9 +19,6 @@ use std::{
     time::SystemTime,
 };
 
-/// Bytes of converted RGB a session keeps. A page larger than this at its
-/// target size is rendered per rectangle instead.
-const TILE_BUDGET: usize = 128 << 20;
 /// The tile limits of the PDF executor.
 const MAX_TILE_SIDE: u32 = 32_768;
 const MAX_TILE_PIXELS: u64 = 16_777_216;
@@ -310,6 +307,7 @@ impl Session {
         document: &Document,
         grants: Vec<ComponentGrant>,
         epoch: u64,
+        tile_budget: usize,
     ) -> Result<(Self, Opened)> {
         let mut seen = BTreeSet::new();
         if let Some(grant) = grants
@@ -362,7 +360,7 @@ impl Session {
             current,
             inputs,
             source,
-            tiles: TileCache::new(TILE_BUDGET),
+            tiles: TileCache::new(tile_budget),
             epoch,
         };
         Ok((session, opened))

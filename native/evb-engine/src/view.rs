@@ -318,7 +318,7 @@ impl View {
         })
         .with_cores(cores());
         let mut host = Host::new(self.document()?, &self.interned, limit, Some(images));
-        host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
+        host.pages_bytes = crate::page::session_cache_bytes(self.memory_mb);
         Ok(host)
     }
 
@@ -390,6 +390,7 @@ impl View {
                         &document,
                         components,
                         self.djvu_opens + 1,
+                        crate::page::session_cache_bytes(memory_mb),
                     )?)
                 } else if let Some(code) = djvu::rejected_download(&document.path, &document.file)?
                 {

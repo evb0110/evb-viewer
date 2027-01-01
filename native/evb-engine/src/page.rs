@@ -38,11 +38,18 @@ pub(super) fn image_budget(
 /// An eighth of what a page's pictures may take decoded. At most 128 MiB: a
 /// 600 dpi page in color with its drawn copy, so zooming and scrolling do not
 /// decode it again. The smallest keeps a 300 dpi A4 or Letter page (~25 MiB).
-/// This is a ceiling for one prepared page, not a reservation per image. The
-/// pages a view session keeps share the same ceiling.
+/// This is a ceiling for one prepared page, not a reservation per image.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(super) fn image_cache_bytes(memory_mb: usize) -> usize {
     memory_mb.clamp(2048, 8192) * ((1 << 20) / 64)
+}
+
+/// Ceiling shared by the pages a view session keeps between requests (at most
+/// 80 MiB per open tab, 32 MiB on small hosts). One active page may still use
+/// the full [`image_cache_bytes`] budget while scrolled or zoomed.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub(super) fn session_cache_bytes(memory_mb: Option<usize>) -> usize {
+    image_cache_bytes(memory_mb.unwrap_or(2048)).min(80 << 20)
 }
 
 struct Stage<'a> {
@@ -188,8 +195,10 @@ fn image_cache_follows_the_job_tier_and_retains_a_full_scan() {
     ] {
         let bytes = image_cache_bytes(memory);
         assert_eq!(bytes, mib << 20);
+        assert_eq!(session_cache_bytes(Some(memory)), mib.min(80) << 20);
         for scan in [2480 * 3508 * 3, 2550 * 3300 * 3] {
             assert!(bytes >= scan);
         }
     }
+    assert_eq!(session_cache_bytes(None), 32 << 20);
 }
