@@ -50,7 +50,6 @@ const BOOKMARK_DROP_EDGE_ZONE_RATIO: f32 = 0.28;
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
 /// Keep the outline steady for an ordinary double-click. The system interval can be longer.
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
-const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 use crate::history::metadata::MAX_BOOKMARK_DEPTH;
 
 /// A path of child indexes from the top level to one entry.
@@ -4244,14 +4243,15 @@ impl Viewer {
                                     is_current || multi_selected || is_renaming || ringed;
                                 if !is_renaming && pending_new.is_none() {
                                     let remove = entity.clone();
+                                    let remove_label =
+                                        strings.text("bookmarks.removeBookmark").to_owned();
                                     #[expect(clippy::disallowed_methods, reason = "to move: state")]
                                     let child = div()
                                         .id(("bookmark-delete", index))
                                         .debug_selector(move || format!("bookmark-delete-{index}"))
                                         .role(Role::Button)
-                                        .aria_label(
-                                            strings.text("bookmarks.removeBookmark").to_owned(),
-                                        )
+                                        .aria_label(remove_label.clone())
+                                        .app_tooltip(remove_label, "")
                                         .flex_none()
                                         .size(px(25.6 * scale))
                                         .flex()
@@ -4356,12 +4356,7 @@ impl Viewer {
                                             .size(px(16. * scale))
                                             .text_color(theme.muted),
                                     )
-                                    .app_tooltip_with(
-                                        actions_label,
-                                        "",
-                                        "",
-                                        BOOKMARK_ACTION_TOOLTIP_DELAY,
-                                    );
+                                    .app_tooltip(actions_label, "");
                                 entry = entry.child(actions_btn);
                             }
                             Some(

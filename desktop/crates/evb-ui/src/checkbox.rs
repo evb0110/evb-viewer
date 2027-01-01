@@ -6,7 +6,7 @@
 //! Clicking or pressing Space on `Indeterminate` emits `true`, matching Stable.
 
 use crate::{
-    KeyboardControl as _, Look, Press, Theme, contrast,
+    KeyboardControl as _, Look, Press, Theme,
     press::refuse,
     tokens::{
         CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, FOCUS_RING_WIDTH, FONT_SIZE_SM,
@@ -17,7 +17,7 @@ use crate::{
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, prelude::FluentBuilder, px, relative, rgba, svg,
+    Toggled, Window, div, prelude::FluentBuilder, px, relative, svg,
 };
 /// Tri-state value for [`Checkbox`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,12 +151,58 @@ impl Checkbox {
     }
 }
 
+/// The box with its mark, for a place where the press belongs to something larger than a [`Checkbox`].
+pub fn tick(
+    state: CheckboxState,
+    size: CheckboxSize,
+    focused: bool,
+    dark: bool,
+    scale: f32,
+) -> gpui::Div {
+    let theme = Theme::new(dark);
+    let s = |v: f32| px(v * scale);
+    let filled = state != CheckboxState::Unchecked;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(s(size.box_size()))
+        .rounded(s(RADIUS_XS))
+        .border_1()
+        .border_color(if filled || focused {
+            theme.primary
+        } else {
+            theme.strong_border
+        })
+        .bg(if filled { theme.primary } else { theme.chrome })
+        .when(focused, |el| {
+            el.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                    .spread_radius(s(FOCUS_RING_WIDTH)),
+            ])
+        })
+        .when(filled, |el| {
+            let icon = if state == CheckboxState::Indeterminate {
+                "ph:minus"
+            } else {
+                "ph:check"
+            };
+            el.child(
+                svg()
+                    .path(icon)
+                    .size(s(size.icon_size()))
+                    .flex_none()
+                    .text_color(theme.on_primary),
+            )
+        })
+}
+
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = Look::of(cx);
         let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
-        let palette = contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let handle: FocusHandle = self
@@ -171,53 +217,8 @@ impl RenderOnce for Checkbox {
         let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let state = self.state;
         let disabled = self.press.refused();
-        let active_fill = state != CheckboxState::Unchecked;
-
-        let (fill_bg, check_fg, focus_border): (Hsla, Hsla, Hsla) = (
-            theme.primary,
-            rgba(palette.primary_fg).into(),
-            theme.primary,
-        );
-
-        let box_border = if active_fill {
-            fill_bg
-        } else if focused && !disabled {
-            focus_border
-        } else {
-            theme.strong_border
-        };
-
-        let box_el = div()
-            .debug_selector(|| format!("{}-box", self.id))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(s(self.size.box_size()))
-            .rounded(s(RADIUS_XS))
-            .border_1()
-            .border_color(box_border)
-            .bg(if active_fill { fill_bg } else { theme.chrome })
-            .when(focused && !disabled, |el| {
-                el.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), focus_border.opacity(0.25))
-                        .spread_radius(s(FOCUS_RING_WIDTH)),
-                ])
-            })
-            .when(active_fill, |el| {
-                let icon = if state == CheckboxState::Indeterminate {
-                    "ph:minus"
-                } else {
-                    "ph:check"
-                };
-                el.child(
-                    svg()
-                        .path(icon)
-                        .size(s(self.size.icon_size()))
-                        .flex_none()
-                        .text_color(check_fg),
-                )
-            });
+        let box_el = tick(state, self.size, focused && !disabled, dark, scale)
+            .debug_selector(|| format!("{}-box", self.id));
 
         let a11y_label = self.label.clone().unwrap_or_default();
         let press = self.press;
