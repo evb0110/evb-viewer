@@ -113,6 +113,15 @@ impl PrintLayoutReport {
         reason: PrintAnnotationOmissionReason,
     ) {
         self.omitted_annotation_count = self.omitted_annotation_count.saturating_add(1);
+        self.record_warning(page_number, annotation_index, reason);
+    }
+
+    pub(super) fn record_warning(
+        &mut self,
+        page_number: u32,
+        annotation_index: u32,
+        reason: PrintAnnotationOmissionReason,
+    ) {
         if self.warnings.len() < MAX_PRINT_LAYOUT_WARNING_SAMPLES {
             self.warnings
                 .push(PrintLayoutWarning::AnnotationAppearanceOmitted {

@@ -201,7 +201,7 @@ pub(crate) fn materialize_free_text_appearances(
             );
         for id in addressed {
             if let Ok(dict) = document.dictionary(id) {
-                if dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"FreeText") {
+                if annotation_subtype_name(document, dict).eq_ignore_ascii_case("FreeText") {
                     appearances.extend(normal_appearance(document, dict));
                 }
             }
@@ -223,7 +223,7 @@ pub(crate) fn materialize_free_text_appearances(
                 else {
                     continue;
                 };
-                if dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"FreeText") {
+                if annotation_subtype_name(document, dict).eq_ignore_ascii_case("FreeText") {
                     appearances.extend(normal_appearance(document, dict));
                 }
             }

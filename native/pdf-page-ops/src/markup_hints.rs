@@ -62,42 +62,11 @@ pub(crate) fn canonical_markup_subtype(dict: &Dictionary) -> Option<String> {
     }
 }
 
-pub(crate) fn object_to_markup_color_channel(
-    value: f64,
-    all_channels_are_unit_range: bool,
-) -> Option<u8> {
-    if !value.is_finite() {
-        return None;
-    }
-    let scaled = if all_channels_are_unit_range {
-        value * 255.0
-    } else {
-        value
-    };
-    Some(scaled.round().clamp(0.0, 255.0) as u8)
-}
-
 pub(crate) fn read_markup_color(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
 ) -> Option<RgbColor> {
-    let object = dict.get(b"C").ok()?;
-    let resolved = document.resolved(object).ok()?;
-    let values = resolved.as_array().ok()?;
-    if values.len() < 3 {
-        return None;
-    }
-    let channels = [
-        object_to_f64(&values[0]).ok()?,
-        object_to_f64(&values[1]).ok()?,
-        object_to_f64(&values[2]).ok()?,
-    ];
-    let all_channels_are_unit_range = channels.iter().all(|channel| (0.0..=1.0).contains(channel));
-    Some(RgbColor {
-        r: object_to_markup_color_channel(channels[0], all_channels_are_unit_range)?,
-        g: object_to_markup_color_channel(channels[1], all_channels_are_unit_range)?,
-        b: object_to_markup_color_channel(channels[2], all_channels_are_unit_range)?,
-    })
+    parse_css_rgb_color(read_annotation_color(document, dict).as_deref())
 }
 
 pub(crate) fn read_pdf_rect_from_dict(
