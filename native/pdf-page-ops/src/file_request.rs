@@ -29,11 +29,9 @@ pub enum FileOperation {
     OverlayTextFile,
     PrintLayoutFile,
     PlacedImageSource,
-    CropFile,
     EqualizePageSizes,
     SplitPagesInTwo,
     RepairPageTreeFile,
-    RenderScanCleanupRasterFile,
     ReadPageDisplayList,
     DecodePageImageFile,
     ReadViewerData,
@@ -410,7 +408,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             SaveMutationsReported => {
                 return self.save_mutations(after_page, tail, source_count, true)
             }
-            OcrTextLayer => return self.ocr_text_layer(after_page, tail, source_count),
+            OcrTextLayer => return self.ocr_text_layer(tail, source_count),
             ParseAnnotationsToSink => {
                 return self.parse_annotations_to_sink(pages, tail, source_count)
             }
@@ -437,13 +435,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             PlacedImageSource => {
                 return self.placed_image_source_to_sink(pages, tail, source_count)
             }
-            CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
             SplitPagesInTwo => return self.split_pages_in_two_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
-            RenderScanCleanupRasterFile => {
-                return self.render_scan_cleanup_raster_file(pages, tail, source_count)
-            }
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             RenderPageTile => {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -1247,31 +1241,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(0))
     }
 
-    fn crop_file(
-        &self,
-        physical: bool,
-        pages: &[u32],
-        tail: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
-        if source_count != 1 || pages.is_empty() {
-            return Err("crop takes one source and at least one page".into());
-        }
-        let payload: CropMarginsPayload = parse_json_sidecar_bytes(tail, "crop margins")?;
-        let margins = CropMargins {
-            physical,
-            top: payload.top,
-            bottom: payload.bottom,
-            left: payload.left,
-            right: payload.right,
-        };
-        let len = self.source_len(0)?;
-        let page_count = crop_pages_to_source(self.source(0), len, pages, margins, |revision| {
-            self.append_to_source_file(len, revision)
-        })?;
-        Ok(written_response(page_count))
-    }
-
     fn equalize_page_sizes_file(
         &self,
         pages: &[u32],
@@ -1351,31 +1320,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             self.append_to_source_file(len, revision)
         })?;
         Ok(written_response(page_count))
-    }
-
-    fn render_scan_cleanup_raster_file(
-        &self,
-        pages: &[u32],
-        tail: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
-        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
-            return Err(domain_error(
-                NativeErrorCode::InvalidRequest,
-                "render-scan-cleanup-raster takes one source and a JSON request",
-            ));
-        }
-        let len = self.source_len(0)?;
-        self.sink_len.set(0);
-        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
-        let report = render_scan_cleanup_raster_session(&mut session, tail, &mut self.sink())?;
-        let written_pages = match &report {
-            RenderScanCleanupRasterFileReport::Rendered { .. } => 1,
-            RenderScanCleanupRasterFileReport::Unsupported { .. } => 0,
-        };
-        let mut response = written_response(written_pages);
-        response.data.extend(serde_json::to_vec(&report)?);
-        Ok(response)
     }
 
     fn extract_mrc_decoded_file(
@@ -1458,14 +1402,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
 
     /// Appends the searchable text layer the JSON instructions in `payload`
     /// describe to source 0, whose file is also the sink, from the serialized
-    /// page layers in the sources after it. When `after_page != 0` (desktop),
-    /// streams 64-page batches onto `self.sink()` with one shared OCR font cache.
-    fn ocr_text_layer(
-        &self,
-        after_page: u32,
-        payload: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
+    /// page layers in the sources after it, streaming 64-page batches with one
+    /// shared OCR font cache.
+    fn ocr_text_layer(&self, payload: &[u8], source_count: u32) -> Result<FileReport> {
         if source_count < 2 {
             return Err("An OCR text layer reads its document and at least one page layer".into());
         }
@@ -1487,19 +1426,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 .map_err(io_domain_error)?;
             Ok(bytes)
         };
-        let page_count = if after_page != 0 {
-            ocr_text_layer_to_source_batched(
-                self.source(0),
-                len,
-                payload,
-                read_page,
-                |len, revision| self.append_to_source_file(len, revision),
-            )?
-        } else {
-            ocr_text_layer_to_source(self.source(0), len, payload, read_page, |revision| {
-                self.append_to_source_file(len, revision)
-            })?
-        };
+        let page_count = ocr_text_layer_to_source_batched(
+            self.source(0),
+            len,
+            payload,
+            read_page,
+            |len, revision| self.append_to_source_file(len, revision),
+        )?;
         Ok(written_response(page_count))
     }
 
@@ -1593,15 +1526,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         Ok(response)
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CropMarginsPayload {
-    top: f64,
-    bottom: f64,
-    left: f64,
-    right: f64,
 }
 
 fn catalog_extras(document: &Document) -> Result<(bool, bool)> {

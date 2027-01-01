@@ -13,8 +13,7 @@ pub(crate) use page_sizes::read_page_geometry_table;
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
 use scan_cleanup_pdf::{
     extract_mrc_decoded_session, inspect_scan_cleanup_pdf_range_session,
-    inspect_scan_cleanup_pdf_source, render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome,
-    RenderScanCleanupRasterFileReport,
+    inspect_scan_cleanup_pdf_source, ExtractMrcDecodedOutcome,
 };
 #[cfg(test)]
 use serde::de::DeserializeOwned;
@@ -181,7 +180,6 @@ mod test_requests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page_geometry::write_page_geometry;
     use crate::FileOperation as Op;
     use lopdf::{dictionary, Object};
     use std::{

@@ -3110,39 +3110,15 @@ mod targeted_incremental_tests {
             &restore_stamp,
         );
 
-        // 7. Standalone crop & remove-crop parity (via crop_pages_to_source / remove_crop_from_pages_to_source).
-        let margins = CropMargins {
-            top: 10.0,
-            bottom: 10.0,
-            left: 15.0,
-            right: 15.0,
-            physical: true,
-        };
-        crate::pdf_source::reset_source_pdf_open_count();
-        let mut targeted_cropped = base_bytes.clone();
-        let crop_pages_count = crop_pages_to_source(
-            base_bytes.as_slice(),
-            base_bytes.len() as u64,
-            &[3],
-            margins,
-            |rev| {
-                targeted_cropped.extend_from_slice(rev);
-                Ok(rev.to_vec())
-            },
+        // 7. Standalone remove-crop parity (via remove_crop_from_pages_to_source).
+        let crop_mutation = read_native_mutations_bytes(
+            br#"{"pageCrops":[{"pageIndex":2,"top":10.0,"bottom":10.0,"left":15.0,"right":15.0,"physical":true}]}"#,
         )
         .unwrap();
-        assert_eq!(crop_pages_count, 6);
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
-
-        let mut full_crop_src =
-            SourcePdf::open_append_base(base_bytes.as_slice(), base_bytes.len() as u64).unwrap();
-        let mut full_crop_inc = full_crop_src.take_append_base().unwrap();
-        crop_pages_incremental(&mut full_crop_inc, &[3], margins).unwrap();
-        full_crop_inc.new_document.version = full_crop_inc.get_prev_documents().version.clone();
-        let full_crop_rev = appended_revision_bytes(&mut full_crop_inc).unwrap();
-        let mut full_cropped = base_bytes.clone();
-        full_cropped.extend_from_slice(&full_crop_rev);
-        assert_pdf_eq(&targeted_cropped, &full_cropped);
+        let targeted_cropped =
+            append_native_mutations_to_bytes(&base_bytes, &crop_mutation, "D:20261127230000Z")
+                .unwrap()
+                .data;
 
         crate::pdf_source::reset_source_pdf_open_count();
         let mut targeted_uncropped = targeted_cropped.clone();
@@ -3260,13 +3236,6 @@ mod targeted_incremental_tests {
         let rotate_mutation =
             read_native_mutations_bytes(br#"{"pageRotations":[{"pageIndex":0,"angle":90}]}"#)
                 .unwrap();
-        let margins = CropMargins {
-            top: 5.0,
-            bottom: 5.0,
-            left: 5.0,
-            right: 5.0,
-            physical: false,
-        };
 
         for (label, bad_bytes, expected_code) in [
             ("prefixed-header", &prefixed, NativeErrorCode::CorruptXref),
@@ -3314,10 +3283,6 @@ mod targeted_incremental_tests {
                         "D:20261127230000Z",
                         None,
                     ),
-                ),
-                (
-                    "standalone-crop",
-                    write_crop_pages_path(&input_path, &output_path, &[1], margins),
                 ),
             ] {
                 let error = result.unwrap_err();
@@ -3549,31 +3514,6 @@ mod targeted_incremental_tests {
             rotate_objects <= 250,
             "rotation on 200-page PDF parsed {rotate_objects} objects (expected <= 250 vs full {full_objects})"
         );
-
-        // Measure standalone crop_pages_to_source on page 150.
-        crate::pdf_source::reset_source_pdf_open_count();
-        crate::pdf_source::reset_source_pdf_loaded_object_count();
-        let crop_count = crop_pages_to_source(
-            pdf_bytes.as_slice(),
-            pdf_bytes.len() as u64,
-            &[150],
-            CropMargins {
-                top: 10.0,
-                bottom: 10.0,
-                left: 10.0,
-                right: 10.0,
-                physical: false,
-            },
-            |rev| Ok(rev.to_vec()),
-        )
-        .unwrap();
-        let crop_objects = crate::pdf_source::source_pdf_loaded_object_count();
-        assert_eq!(crop_count, 200);
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
-        assert!(
-            crop_objects <= 250,
-            "standalone crop on 200-page PDF parsed {crop_objects} objects (expected <= 250 vs full {full_objects})"
-        );
     }
 
     #[test]
@@ -3649,19 +3589,25 @@ mod targeted_incremental_tests {
             br#"{"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}],"maxByteRatio":0.95}"#;
 
         crate::pdf_source::reset_source_pdf_open_count();
-        let reported = crate::replace_page_images::replace_page_images_bytes(
-            &input_bytes,
+        let mut appended = Vec::new();
+        crate::replace_page_images::replace_page_images_to_source(
+            input_bytes.as_slice(),
+            input_bytes.len() as u64,
             instructions,
-            &[replacement_bytes.as_slice()],
+            |_| Ok(replacement_bytes.clone()),
+            |rev| {
+                appended = rev.to_vec();
+                Ok(rev.to_vec())
+            },
         )
         .unwrap();
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
         assert!(
-            !reported.data.is_empty(),
+            !appended.is_empty(),
             "expected image replacement revision to be produced"
         );
         let mut combined = input_bytes.clone();
-        combined.extend_from_slice(&reported.data);
+        combined.extend_from_slice(&appended);
         let reparsed = Document::load_mem(&combined).unwrap();
         let page1_id = *reparsed.get_pages().get(&1).unwrap();
         let annots = reparsed
@@ -4181,19 +4127,24 @@ mod targeted_incremental_tests {
         let replace_instructions =
             br#"{"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}],"maxByteRatio":0.95}"#;
         crate::pdf_source::reset_source_pdf_open_count();
-        let alias_reported = crate::replace_page_images::replace_page_images_bytes(
-            &alias_input,
+        let mut alias_appended = Vec::new();
+        let (_, alias_report) = crate::replace_page_images::replace_page_images_to_source(
+            alias_input.as_slice(),
+            alias_input.len() as u64,
             replace_instructions,
-            &[alias_replacement.as_slice()],
+            |_| Ok(alias_replacement.clone()),
+            |rev| {
+                alias_appended = rev.to_vec();
+                Ok(rev.to_vec())
+            },
         )
         .unwrap();
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
         assert!(
-            !alias_reported.data.is_empty(),
+            !alias_appended.is_empty(),
             "inherited /Resources through /Parent alias must qualify for image replacement"
         );
-        let alias_report_json: serde_json::Value =
-            serde_json::from_slice(&alias_reported.report).unwrap();
+        let alias_report_json: serde_json::Value = serde_json::from_slice(&alias_report).unwrap();
         assert_eq!(alias_report_json["pages"][0]["outcome"], "replaced");
 
         // 4. P2 #2: Understated /Count 1 on a page tree exceeding MAX_PATH_INPUT_PDF_PAGES

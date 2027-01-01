@@ -150,16 +150,17 @@ describe('desktop evb-engine PDF operations integration', () => {
             ),
         ).rejects.toMatchObject({ code: 'invalid-request' });
 
-        // cropFile parity.
+        // saveMutations pageCrops parity.
         const croppedPdf = join(tempRoot, 'cropped.pdf');
         await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
-                    operation: 'cropFile',
-                    afterPage: 0,
-                    pages: [1],
-                    payload: { top: 36, bottom: 36, left: 36, right: 36 },
+                    operation: 'saveMutations',
+                    payload: {
+                        modifiedAt: 'D:20261203000000Z',
+                        mutations: { pageCrops: [{ pageIndex: 0, top: 36, bottom: 36, left: 36, right: 36 }] },
+                    },
                 },
             },
             [inputPdf],
@@ -590,7 +591,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         expect(ext2Id0).not.toBe(srcId0);
         expect(ext1Id0).not.toBe(ext2Id0);
 
-        // Indirect /ID array and indirect first element preserve ID[0] across cropFile & saveMutations.
+        // Indirect /ID array and indirect first element preserve ID[0] across saveMutations.
         const indId0 = '00ff01aa';
         const indId1 = '987654';
         const buildIndirectIdPdf = (indirectElement: boolean) => {
@@ -634,10 +635,11 @@ describe('desktop evb-engine PDF operations integration', () => {
                 {
                     kind: 'pdf-operation',
                     options: {
-                        operation: 'cropFile',
-                        afterPage: 0,
-                        pages: [1],
-                        payload: { top: 10, bottom: 10, left: 10, right: 10 },
+                        operation: 'saveMutations',
+                        payload: {
+                            modifiedAt: 'D:20261203000000Z',
+                            mutations: { pageCrops: [{ pageIndex: 0, top: 10, bottom: 10, left: 10, right: 10 }] },
+                        },
                     },
                 },
                 [indPath],

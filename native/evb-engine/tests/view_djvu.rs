@@ -5,7 +5,7 @@
 //! bookmarks resolve to their pages.
 #![cfg(not(any(target_family = "wasm", target_os = "android")))]
 
-use evb_engine::{run, view::serve, Control};
+use evb_engine::view::serve;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::process::{Command, Stdio};
@@ -172,35 +172,40 @@ impl Drop for Scratch {
     }
 }
 
-/// The `djvu-read` job's full page at a target size, as upright RGB.
-fn oracle(
-    scratch: &Path,
-    inputs: &[&Path],
-    components: &[&str],
-    page: u32,
-    size: (u32, u32),
-) -> Vec<u8> {
-    let request = json!({
-        "inputs": inputs, "scratch": scratch,
-        "job": {"kind": "djvu-read", "options": {
-            "components": components,
-            "task": {
-                "op": "render-page", "pageNumber": page, "format": "ppm",
-                "targetWidthPx": size.0, "targetHeightPx": size.1,
-            },
-        }},
-    });
-    let event = serde_json::to_value(run(
-        &serde_json::to_vec(&request).unwrap(),
-        &Control::default(),
-        &|_, _| {},
-    ))
-    .unwrap();
-    assert_eq!(event["type"], "result", "{event}");
-    let ppm = fs::read(scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
-    let header = format!("P6\n{} {}\n255\n", size.0, size.1);
-    assert!(ppm.starts_with(header.as_bytes()));
-    ppm[header.len()..].to_vec()
+/// The `evb-djvu` full page at a target size, as upright RGB.
+fn oracle(inputs: &[&Path], components: &[&str], page: u32, size: (u32, u32)) -> Vec<u8> {
+    let bytes = fs::read(inputs[0]).unwrap();
+    let mut doc = evb_djvu::Document::open(&bytes).unwrap();
+    let djvu_page = doc
+        .page(page as usize, |id| {
+            let index = components
+                .iter()
+                .position(|name| *name == id)
+                .ok_or_else(|| evb_djvu::Error::Missing(id.to_owned()))?;
+            fs::read(inputs[index + 1]).map_err(evb_djvu::Error::Io)
+        })
+        .unwrap();
+    match evb_djvu::render(
+        djvu_page,
+        &evb_djvu::RenderOptions {
+            mode: evb_djvu::Mode::Color,
+            pixel_format: evb_djvu::PixelFormat::Rgb,
+            target_width: Some(size.0 as usize),
+            target_height: Some(size.1 as usize),
+            rect: None,
+        },
+    )
+    .unwrap()
+    {
+        Some(raster) => {
+            assert_eq!(
+                (raster.width, raster.height),
+                (size.0 as usize, size.1 as usize)
+            );
+            raster.bytes
+        }
+        None => vec![255; size.0 as usize * size.1 as usize * 3],
+    }
 }
 
 /// Rotates upright RGB clockwise into display RGBA.
@@ -226,12 +231,11 @@ fn display(rgb: &[u8], (w, h): (usize, usize), rotation: u16) -> Vec<u8> {
 /// Opens `path`, composes `page` at `size` from uneven tiles for each
 /// rotation and compares the result with the rotated oracle.
 fn composes(path: &Path, components: &[(&str, &Path)], page: u32, size: (u32, u32)) {
-    let scratch = Scratch::new("oracle");
     let inputs: Vec<&Path> = std::iter::once(path)
         .chain(components.iter().map(|(_, path)| *path))
         .collect();
     let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
-    let upright = oracle(&scratch.0, &inputs, &names, page, size);
+    let upright = oracle(&inputs, &names, page, size);
     // With few threads the session converts the page once and cuts the tiles
     // from it. With more it can compose each tile from the page's layers.
     for (threads, rotation) in [1, 4]
@@ -660,10 +664,6 @@ fn protocol_golden_and_malformed_requests() {
         tile(7, 1, (40, 30), 45, [0, 0, 1, 1]),
         tile(8, 1, (40, 30), 0, [39, 0, 2, 1]),
         tile(9, 2, (40, 30), 0, [0, 0, 1, 1]),
-        read(
-            10,
-            json!({"op": "render-page", "pageNumber": 1, "format": "png"}),
-        ),
         tile(11, 1, (40, 30), 0, [0, 0, 1, 1]),
     ]);
     let golden = json!({
@@ -691,8 +691,7 @@ fn protocol_golden_and_malformed_requests() {
     assert_error(&replies[3], 7, "rotation");
     assert_error(&replies[4], 8, "rectangle");
     assert_error(&replies[5], 9, "out of bounds");
-    assert_error(&replies[6], 10, "djvuRender");
-    assert_eq!(replies[7].header["type"], "djvu-tile");
+    assert_eq!(replies[6].header["type"], "djvu-tile");
 
     // A tile over its byte allowance, a refused open that leaves the previous
     // document serving, and a reopen under the next epoch.

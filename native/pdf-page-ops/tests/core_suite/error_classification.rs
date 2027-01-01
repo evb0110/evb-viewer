@@ -73,14 +73,19 @@ fn run_save_mutations(input: &Path, output: &Path, mutations: &Path) -> Reply {
 }
 
 fn run_crop(input: &Path, output: &Path, pages: &Path) -> Reply {
+    let page_crops: Vec<_> = requests::pages(pages)
+        .into_iter()
+        .map(|page| {
+            serde_json::json!({"pageIndex": page - 1, "top": 4, "bottom": 3, "left": 2, "right": 1})
+        })
+        .collect();
     requests::run(
-        Op::CropFile,
+        Op::SaveMutations,
         &[input],
         Some(output),
         0,
-        &requests::pages(pages),
-        &serde_json::to_vec(&serde_json::json!({"top": 4, "bottom": 3, "left": 2, "right": 1}))
-            .unwrap(),
+        &[],
+        &serde_json::to_vec(&serde_json::json!({"pageCrops": page_crops})).unwrap(),
     )
 }
 

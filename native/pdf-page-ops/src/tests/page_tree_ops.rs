@@ -5263,13 +5263,8 @@ fn written_files_refuse_streams_without_endstream_including_endobject_prefix() {
             "{label}: Rewrite must refuse missing endstream"
         );
         assert!(
-            execute(
-                &Operation::OptimizeRewrite { recompress: true },
-                &[pdf.as_slice()],
-                &mut Vec::new(),
-            )
-            .is_err(),
-            "{label}: OptimizeRewrite must refuse missing endstream"
+            execute(&Operation::LosslessRewrite, &[pdf.as_slice()], &mut Vec::new()).is_err(),
+            "{label}: LosslessRewrite must refuse missing endstream"
         );
         // Display path must recover the full stream without truncating at `endobject`.
         let slice = evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(

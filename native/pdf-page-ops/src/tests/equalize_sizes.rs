@@ -1522,12 +1522,12 @@ mod equalize_sizes_tests {
         });
         let layer_bytes = serde_json::to_vec(&ocr_layer_json).unwrap();
         let mut with_ocr = base_bytes.clone();
-        crate::ocr_text_layer_to_source(
+        crate::ocr_text_layer_to_source_batched(
             base_bytes.as_slice(),
             base_bytes.len() as u64,
             br#"{"pages":[{"pageNumber":1,"source":0},{"pageNumber":2,"source":0},{"pageNumber":3,"source":0}]}"#,
             |_| Ok(layer_bytes.clone()),
-            |delta| {
+            |_, delta| {
                 with_ocr.extend_from_slice(delta);
                 Ok(delta.to_vec())
             },

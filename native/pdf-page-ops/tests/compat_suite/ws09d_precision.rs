@@ -226,15 +226,12 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
 
     // 2. Subunit crop + remove-crop on fraction-geometry.
     let crop_out = requests::run(
-        Op::CropFile,
+        Op::SaveMutations,
         &[frac_in.as_ref()],
         Some(frac_crop.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        &serde_json::to_vec(
-            &serde_json::json!({"top": 0.05, "bottom": 0.04, "left": 0.02, "right": 0.03}),
-        )
-        .unwrap(),
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":0.05,"bottom":0.04,"left":0.02,"right":0.03}]}"#,
     );
     assert!(
         crop_out.is_ok(),
@@ -372,15 +369,12 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     assert_eq!(run_page_sizes(&int_in, false)[0]["widthPoints"], 1.0);
 
     let int_crop_out = requests::run(
-        Op::CropFile,
+        Op::SaveMutations,
         &[int_in.as_ref()],
         Some(int_crop.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        &serde_json::to_vec(
-            &serde_json::json!({"top": 0.25, "bottom": 0.25, "left": 0.25, "right": 0.25}),
-        )
-        .unwrap(),
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":0.25,"bottom":0.25,"left":0.25,"right":0.25}]}"#,
     );
     assert!(
         int_crop_out.is_ok(),
@@ -603,15 +597,12 @@ fn inherited_indirect_and_scalar_indirect_boxes_and_tiny_fractions_stay_exact() 
     assert_eq!(g_tiny["mediaBox"]["height"], 200.2_f64);
 
     let tiny_crop_out = requests::run(
-        Op::CropFile,
+        Op::SaveMutations,
         &[tiny_pdf.as_ref()],
         Some(tiny_cropped.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        &serde_json::to_vec(
-            &serde_json::json!({"top": 0, "bottom": 0.00000025, "left": 0.0000005, "right": 0}),
-        )
-        .unwrap(),
+        &[],
+        br#"{"pageCrops":[{"pageIndex":0,"top":0,"bottom":0.00000025,"left":0.0000005,"right":0}]}"#,
     );
     assert!(
         tiny_crop_out.is_ok(),

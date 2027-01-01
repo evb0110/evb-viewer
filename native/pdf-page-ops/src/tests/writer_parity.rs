@@ -105,10 +105,49 @@ fn run_bytes(
             crate::overlay_text_bytes(data, attachments[0], instructions.as_bytes())
         }
         FileOperation::RecompressImagesFile => {
-            crate::recompress_images_bytes(data, instructions.as_bytes())
+            let mut appended = Vec::new();
+            let (page_count, report) = crate::recompress_images_to_source(
+                data,
+                u64::try_from(data.len())?,
+                instructions.as_bytes(),
+                |revision| {
+                    appended = revision.to_vec();
+                    Ok(revision.to_vec())
+                },
+            )?;
+            Ok(ReportedBytes {
+                page_count,
+                data: appended,
+                report,
+            })
         }
         FileOperation::ReplacePageImagesFile => {
-            crate::replace_page_images_bytes(data, instructions.as_bytes(), attachments)
+            let mut appended = Vec::new();
+            let (page_count, report) = crate::replace_page_images_to_source(
+                data,
+                u64::try_from(data.len())?,
+                instructions.as_bytes(),
+                |index| {
+                    attachments
+                        .get(index)
+                        .map(|bytes| bytes.to_vec())
+                        .ok_or_else(|| {
+                            crate::domain_error(
+                                crate::NativeErrorCode::InvalidRequest,
+                                "replace-page-images names a replacement PDF the request does not carry",
+                            )
+                        })
+                },
+                |revision| {
+                    appended = revision.to_vec();
+                    Ok(revision.to_vec())
+                },
+            )?;
+            Ok(ReportedBytes {
+                page_count,
+                data: appended,
+                report,
+            })
         }
         _ => Err(format!("Unsupported writer parity operation {operation:?}").into()),
     }
@@ -116,7 +155,7 @@ fn run_bytes(
 
 fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) -> Result<Vec<u8>> {
     let mut saved = base.to_vec();
-    crate::ocr_text_layer_to_source(
+    crate::ocr_text_layer_to_source_batched(
         base,
         base.len() as u64,
         instructions.as_bytes(),
@@ -128,7 +167,7 @@ fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) 
                     "ocr-text-layer names an OCR page layer the request does not carry".into()
                 })
         },
-        |revision| {
+        |_, revision| {
             saved.extend_from_slice(revision);
             Ok(revision.to_vec())
         },
@@ -455,129 +494,6 @@ fn image_pdf(pages: &[(u16, u16, u8, &str)]) -> Vec<u8> {
 
 const SCAN: &str = "q 200 0 0 120 0 0 cm /Im Do Q\n";
 
-/// What the file holds after an appending pass: its input followed by the
-/// revision, or no file when the pass changed nothing.
-fn appended(input: &[u8], revision: &[u8]) -> Option<Vec<u8>> {
-    (!revision.is_empty()).then(|| [input, revision].concat())
-}
-
-#[test]
-fn recompress_images_appends_the_revision_the_file_writer_appends() {
-    let scratch = Scratch::new("recompress");
-    let input = image_pdf(&[
-        (800, 480, 95, SCAN),
-        (
-            120,
-            72,
-            60,
-            "q 200 0 0 120 0 0 cm /Im Do Q BT /F1 9 Tf 10 10 Td (Photo) Tj ET\n",
-        ),
-    ]);
-    let mut semantic = Document::load_mem(&input).unwrap();
-    let page = semantic.get_pages()[&1];
-    let contents = semantic.get_page_content(page);
-    let layer = semantic.add_object(
-        dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Hidden scan") },
-    );
-    let content = semantic.add_object(Stream::new(
-        dictionary! {},
-        [
-            b"/Figure <</MCID 0>> BDC /OC /Hidden BDC\n".as_slice(),
-            &contents,
-            b"EMC EMC\n",
-        ]
-        .concat(),
-    ));
-    semantic
-        .get_dictionary_mut(page)
-        .unwrap()
-        .set("Contents", content);
-    semantic
-        .get_dictionary_mut(page)
-        .unwrap()
-        .set("StructParents", 0);
-    semantic
-        .get_dictionary_mut(page)
-        .unwrap()
-        .get_mut(b"Resources")
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("Properties", dictionary! { "Hidden" => layer });
-    let root = semantic.new_object_id();
-    let figure = semantic.add_object(dictionary! { "Type" => "StructElem", "S" => "Figure", "P" => root, "Pg" => page, "K" => 0 });
-    let parent_tree = semantic
-        .add_object(dictionary! { "Nums" => vec![0.into(), Object::Array(vec![figure.into()])] });
-    semantic.set_object(root, dictionary! { "Type" => "StructTreeRoot", "K" => vec![Object::Reference(figure)], "ParentTree" => parent_tree });
-    semantic.catalog_mut().unwrap().set("StructTreeRoot", root);
-    semantic.catalog_mut().unwrap().set("OCProperties", dictionary! { "OCGs" => vec![Object::Reference(layer)], "D" => dictionary! { "OFF" => vec![Object::Reference(layer)] } });
-    let input = save(&mut semantic);
-    for (max_byte_ratio, changed) in [(0.9, true), (0.0001, false)] {
-        let instructions = serde_json::json!({
-            "targetDpi": 72, "quality": 70, "maxByteRatio": max_byte_ratio, "skipPages": [],
-        })
-        .to_string();
-        let desktop = run_file(
-            &scratch,
-            FileOperation::RecompressImagesFile,
-            &input,
-            &instructions,
-            None,
-        );
-        let in_memory: Reported = run_bytes(
-            FileOperation::RecompressImagesFile,
-            &input,
-            &instructions,
-            &[],
-        )
-        .unwrap()
-        .into();
-        assert_eq!(in_memory.page_count, 2);
-        assert_eq!(!in_memory.data.is_empty(), changed);
-        assert_eq!(
-            appended(&input, &in_memory.data)
-                .as_deref()
-                .map(mask_trailer_ids),
-            desktop.as_deref().map(mask_trailer_ids),
-            "{instructions}"
-        );
-        assert_eq!(in_memory.report["format"], "evb-pdf-recompress-images");
-        assert_eq!(
-            in_memory.report["images"][0]["outcome"],
-            if changed {
-                "recompressed"
-            } else {
-                "not-smaller"
-            }
-        );
-        assert_eq!(
-            in_memory.report["pages"],
-            if changed {
-                serde_json::json!([1])
-            } else {
-                serde_json::json!([])
-            }
-        );
-        if let Some(desktop) = desktop {
-            let saved = Document::load_mem(&desktop).unwrap();
-            assert_eq!(
-                saved.get_page_content(page),
-                semantic.get_page_content(page)
-            );
-            for id in [root, figure, parent_tree, layer] {
-                assert_eq!(
-                    saved.get_object(id).unwrap(),
-                    semantic.get_object(id).unwrap()
-                );
-            }
-            assert_eq!(
-                saved.catalog().unwrap().get(b"OCProperties").unwrap(),
-                semantic.catalog().unwrap().get(b"OCProperties").unwrap()
-            );
-        }
-    }
-}
-
 #[test]
 fn recompress_images_leaves_jpegs_without_usable_dimensions_alone() {
     for width in [Some(Object::Integer(4_294_967_296)), None] {
@@ -636,72 +552,6 @@ fn pdf_numbers_saturate_what_f32_cannot_carry() {
             "{value}"
         );
     }
-}
-
-#[test]
-fn replace_page_images_appends_the_revision_the_file_writer_appends() {
-    let scratch = Scratch::new("replace");
-    let input = image_pdf(&[
-        (
-            800,
-            480,
-            95,
-            &format!("BT /F1 9 Tf 3 Tr 10 10 Td (Scan) Tj ET {SCAN}"),
-        ),
-        (800, 480, 95, &format!("{SCAN}0 0 10 10 re f\n")),
-    ]);
-    let replacements = [
-        image_pdf(&[(1, 1, 50, SCAN)]),
-        image_pdf(&[(200, 120, 40, SCAN)]),
-    ];
-    let paths = replacements
-        .iter()
-        .enumerate()
-        .map(|(index, bytes)| {
-            scratch
-                .write(&format!("replacement-{index}.pdf"), bytes)
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect::<Vec<_>>();
-    let instructions = |replacement: [serde_json::Value; 2]| {
-        serde_json::json!({"maxByteRatio": 0.9, "pages": [
-            {"pageNumber": 1, "replacement": replacement[0], "replacementPageNumber": 1},
-            {"pageNumber": 2, "replacement": replacement[1], "replacementPageNumber": 1},
-        ]})
-        .to_string()
-    };
-    let desktop = run_file(
-        &scratch,
-        FileOperation::ReplacePageImagesFile,
-        &input,
-        &instructions([paths[1].clone().into(), paths[0].clone().into()]),
-        None,
-    );
-    let in_memory: Reported = run_bytes(
-        FileOperation::ReplacePageImagesFile,
-        &input,
-        &instructions([1.into(), 0.into()]),
-        &[&replacements[0], &replacements[1]],
-    )
-    .unwrap()
-    .into();
-    assert_eq!(in_memory.page_count, 2);
-    assert!(!in_memory.data.is_empty());
-    assert_eq!(
-        appended(&input, &in_memory.data)
-            .as_deref()
-            .map(mask_trailer_ids),
-        desktop.as_deref().map(mask_trailer_ids)
-    );
-    let outcomes = in_memory.report["pages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|page| page["outcome"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(outcomes, ["replaced", "visible-drawing"]);
-    Document::load_mem(&desktop.unwrap()).unwrap();
 }
 
 #[test]
@@ -1037,38 +887,4 @@ fn replace_page_images_refuses_a_replacement_box_no_pdf_real_can_scale_to() {
         &[&replacement],
     );
     assert!(error.contains("placement"), "{error}");
-}
-
-#[test]
-fn semantic_replacement_skips_return_an_empty_revision_on_both_paths() {
-    for (prefix, outcome) in [
-        (
-            "/Figure <</MCID 0 /ActualText (Figure)>> BDC",
-            "tagged-content",
-        ),
-        ("/OC /Hidden BDC", "optional-content"),
-    ] {
-        let scratch = Scratch::new(outcome);
-        let input = image_pdf(&[(800, 480, 95, &format!("{prefix}\n{SCAN}\nEMC\n"))]);
-        let replacement = image_pdf(&[(1, 1, 50, SCAN)]);
-        let path = scratch.write("replacement.pdf", &replacement);
-        let desktop = run_file(
-            &scratch,
-            FileOperation::ReplacePageImagesFile,
-            &input,
-            &serde_json::json!({"maxByteRatio": 0.9, "pages": [{"pageNumber": 1, "replacement": path, "replacementPageNumber": 1}]}).to_string(),
-            None,
-        );
-        let in_memory: Reported = run_bytes(
-            FileOperation::ReplacePageImagesFile,
-            &input,
-            r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
-            &[&replacement],
-        )
-        .unwrap()
-        .into();
-        assert!(desktop.is_none());
-        assert!(in_memory.data.is_empty());
-        assert_eq!(in_memory.report["pages"][0]["outcome"], outcome);
-    }
 }
