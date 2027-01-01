@@ -305,7 +305,7 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
     let pane = rig.front();
     let viewer = rig.viewer(&pane);
     viewer.update(&mut rig.view, |viewer, cx| {
-        viewer.show_place_for_test(true, Zoom::Manual(1.), 2, 0., cx)
+        viewer.show_place_for_test(true, Zoom::Manual(1.), 20, 0., cx)
     });
     rig.draw();
     let open = |rig: &Rig| {
@@ -352,6 +352,9 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
         "over the toolbar the pages go on"
     );
     rig.view.simulate_click(button, gpui::Modifiers::default());
+    rig.draw();
+    let first = places(&mut rig).1;
+    assert!(first > 0., "the list opens at the page, not at its top");
     for _ in 0..4 {
         rig.view
             .executor()

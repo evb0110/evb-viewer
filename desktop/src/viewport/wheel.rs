@@ -190,7 +190,8 @@ impl Stream {
     }
 
     pub(super) fn motion(&self, now: Instant) -> Motion {
-        let moving = self.last.is_some_and(|t| now.duration_since(t) < QUIET);
+        let live = !SCROLL_ENDED.get() || self.zoom == self.last;
+        let moving = live && self.last.is_some_and(|t| now.duration_since(t) < QUIET);
         Motion {
             moving,
             coasting: moving && GESTURE.get().coasting,
