@@ -1519,6 +1519,7 @@ impl Viewer {
                                     .flex_1()
                                     .min_w_0()
                                     .max_h(pad(180.0))
+                                    .pr(px(ui::Scrollbar::width()))
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                     .text_color(theme.text)
