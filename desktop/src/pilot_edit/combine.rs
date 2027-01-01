@@ -160,16 +160,15 @@ fn expand_indirect<T>(
 ) -> Result<(Vec<PathBuf>, Vec<T>), Option<Error>> {
     let mut effective = Vec::with_capacity(inputs.len());
     let mut kept = Vec::new();
-    for (input, format) in inputs.iter().zip(formats) {
+    for (at, (input, format)) in inputs.iter().zip(formats).enumerate() {
         if stopped() {
             return Err(None);
         }
         let grants = if matches!(*format, "djvu" | "djv") {
             let revision = engine::file_revision(input)
                 .map_err(|e| classify_input_error(e, std::slice::from_ref(input)))?;
-            crate::djvu::components(input, revision, stopped).map_err(|error| {
-                error.map(|e| classify_input_error(e, std::slice::from_ref(input)))
-            })?
+            crate::djvu::components(input, revision, stopped)
+                .map_err(|error| error.map(|e| named_unless_told(e, inputs, at)))?
         } else {
             Vec::new()
         };
@@ -215,7 +214,10 @@ fn classify_engine_disk_full(error: Error) -> Error {
 
 pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
     // Already classified by conversion. The message can now be a filename.
-    if matches!(error.code.as_str(), "online-only" | "online-only-part") {
+    if matches!(
+        error.code.as_str(),
+        "input" | "online-only" | "online-only-part"
+    ) {
         return error;
     }
     let error = classify_engine_disk_full(error);
@@ -258,10 +260,13 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
             | "protocol"
             | "timeout"
             | "cancelled"
+            | "input"
     ) {
         return error;
     }
     if done > 0 || inputs.len() > 1 {
+        // The reader gets the name, and the log the cause.
+        crate::app_log::error(&format!("could not read one of several files: {error}"));
         let mut message = input
             .file_name()
             .unwrap_or_default()
@@ -273,6 +278,16 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
         return Error::new("input", message);
     }
     error
+}
+
+/// As `named`, but a cause the reader is told in words of its own stays.
+pub(super) fn named_unless_told(error: Error, inputs: &[PathBuf], done: usize) -> Error {
+    let input = inputs.get(done).map_or(inputs, std::slice::from_ref);
+    let error = classify_input_error(error, input);
+    if crate::shell::catalog::file_error_key(&error).is_some() {
+        return error;
+    }
+    named(error, inputs, done as u32)
 }
 
 pub struct Combined {
@@ -510,13 +525,7 @@ pub fn one_pdf_reporting(
                 },
             )
             .map_err(|error| {
-                (!stop.stopped()).then(|| {
-                    let target = sources
-                        .get(done as usize)
-                        .map(std::slice::from_ref)
-                        .unwrap_or(sources);
-                    classify_input_error(error, target)
-                })
+                (!stop.stopped()).then(|| named_unless_told(error, sources, done as usize))
             })?;
             progress(Progress::opening(sources.len()));
             let output = result.output.ok_or_else(no_pdf)?;

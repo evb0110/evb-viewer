@@ -233,22 +233,7 @@ struct ConversionReport {
 
 /// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
 pub(crate) fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
-    const NAMED: usize = 20;
-    let mut listed = pages
-        .iter()
-        .take(NAMED)
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if pages.len() > NAMED {
-        listed = fill(
-            strings.text("scanCleanup.sourceTextOmittedMorePages"),
-            &[
-                ("pages", listed),
-                ("remaining", (pages.len() - NAMED).to_string()),
-            ],
-        );
-    }
+    let listed = crate::page_range::listed_of(pages, pages.len(), strings);
     fill(
         &strings.count("djvu.textLostPages", pages.len()),
         &[("pages", listed)],
