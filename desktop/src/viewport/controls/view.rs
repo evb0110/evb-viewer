@@ -4115,9 +4115,9 @@ impl Viewer {
                             ("print-queue", index),
                             queue.clone(),
                             index == chosen,
-                            move |_, cx| {
+                            Press::task(true, move |_, cx| {
                                 entity.update(cx, |viewer, cx| viewer.select_print_queue(index, cx))
-                            },
+                            }),
                         ));
                     }
                     modal = modal.child(group);

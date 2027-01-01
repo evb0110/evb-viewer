@@ -1262,11 +1262,11 @@ impl Viewer {
                 ("crop-unit-option", index),
                 strings.text(unit_option.label_key()).to_owned(),
                 crop.unit == unit_option,
-                move |window, cx| {
+                Press::task(true, move |window, cx| {
                     entity.update(cx, |viewer, cx| {
                         viewer.set_crop_unit(unit_option, window, cx);
                     });
-                },
+                }),
             ));
         }
 
@@ -1290,19 +1290,19 @@ impl Viewer {
         );
         for (index, scope_choice) in scope_choices.into_iter().enumerate() {
             let entity = view.clone();
-            scope_group = scope_group.option(
-                ui::ChoiceRow::new(
-                    ("crop-scope-option", index),
-                    crop.scope_option_label(scope_choice, &strings),
-                    crop.scope == scope_choice,
+            scope_group = scope_group.option(ui::ChoiceRow::new(
+                ("crop-scope-option", index),
+                crop.scope_option_label(scope_choice, &strings),
+                crop.scope == scope_choice,
+                Press::task(
+                    scope_choice != Scope::Selected || crop.has_selected_scope(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.select_crop_scope(scope_choice, window, cx);
                         });
                     },
-                )
-                .disabled(scope_choice == Scope::Selected && !crop.has_selected_scope()),
-            );
+                ),
+            ));
         }
 
         let mut scope_section = div()
@@ -1341,12 +1341,11 @@ impl Viewer {
         let mut mirror_checkbox = ui::Checkbox::new("crop-mirror-checkbox", mirror_effective)
             .size(ui::CheckboxSize::Sm)
             .label(strings.text("crop.mirrorMargins").to_owned())
-            .disabled(!can_mirror)
-            .on_change(move |checked, window, cx| {
+            .press(Press::when(can_mirror, move |&checked, window, cx| {
                 mirror_view.update(cx, |viewer, cx| {
                     viewer.set_crop_mirror(checked, window, cx);
                 });
-            });
+            }));
         if let Some(fields) = &crop.fields {
             mirror_checkbox = mirror_checkbox.focus_handle(fields.mirror.clone());
         }

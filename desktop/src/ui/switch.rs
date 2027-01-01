@@ -2,6 +2,7 @@
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
 //! localized label/description strings, and updates state in [`Switch::on_change`].
+use super::Press;
 use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -9,7 +10,6 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Disableable, Sizable, Size, switch::Switch as Base};
-use std::rc::Rc;
 
 /// Switch track sizing matching Stable's `AppSwitch` (`sm`, `md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,19 +35,16 @@ impl SwitchSize {
     }
 }
 
-type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
 /// Stable's `AppSwitch`: pill track + thumb with optional label and description.
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
     checked: bool,
-    disabled: bool,
     size: SwitchSize,
     label: Option<SharedString>,
     description: Option<SharedString>,
     accessibility_label: Option<SharedString>,
-    on_change: Option<ChangeHandler>,
+    press: Press<bool>,
 }
 
 impl Switch {
@@ -55,12 +52,11 @@ impl Switch {
         Self {
             id: id.into(),
             checked,
-            disabled: false,
             size: SwitchSize::Md,
             label: None,
             description: None,
             accessibility_label: None,
-            on_change: None,
+            press: Press::Refused(None),
         }
     }
 
@@ -84,13 +80,9 @@ impl Switch {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
+    /// What the new state does, or that it cannot be changed now.
+    pub fn press(mut self, press: Press<bool>) -> Self {
+        self.press = press;
         self
     }
 }
@@ -101,7 +93,7 @@ impl RenderOnce for Switch {
             .try_global::<Settings>()
             .is_some_and(|settings| settings.active.dark);
         let theme = Theme::new(dark);
-        let on_change = self.on_change.clone();
+        let disabled = self.press.refused();
         let a11y_name = self
             .accessibility_label
             .clone()
@@ -112,14 +104,14 @@ impl RenderOnce for Switch {
         let mut control = Base::new(self.id)
             .checked(self.checked)
             .with_size(self.size.to_library())
-            .disabled(self.disabled)
+            .disabled(disabled)
             .color(theme.primary);
 
         if let Some(name) = a11y_name {
             control = control.accessibility_label(name);
         }
-        if let Some(handler) = on_change {
-            control = control.on_change(move |checked, window, cx| handler(*checked, window, cx));
+        if let Press::Run(action) = self.press.clone() {
+            control = control.on_change(move |checked, window, cx| action(checked, window, cx));
         }
 
         let has_copy = self.label.is_some() || self.description.is_some();
@@ -128,9 +120,8 @@ impl RenderOnce for Switch {
         }
 
         let font_size = self.size.label_font_size();
-        let disabled = self.disabled;
         let checked = self.checked;
-        let on_row_click = self.on_change;
+        let press = self.press;
         let mut copy = div()
             .flex()
             .flex_col()
@@ -170,11 +161,7 @@ impl RenderOnce for Switch {
             .child(
                 copy.id(copy_id)
                     .when(disabled, |el| el.opacity(0.75))
-                    .on_click(move |_, window, cx| {
-                        if !disabled && let Some(handler) = &on_row_click {
-                            handler(!checked, window, cx);
-                        }
-                    }),
+                    .on_click(move |_, window, cx| press.go(&!checked, window, cx)),
             )
     }
 }
@@ -183,11 +170,10 @@ impl RenderOnce for Switch {
 pub(crate) mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
-    use std::cell::Cell;
+    use std::{cell::Cell, rc::Rc};
 
     struct SwitchHarness {
         checked: bool,
-        disabled: bool,
         toggles: Rc<Cell<usize>>,
     }
 
@@ -200,14 +186,13 @@ pub(crate) mod tests {
                     .label("Use the system title bar")
                     .description("Applied to new windows")
                     .size(SwitchSize::Sm)
-                    .disabled(self.disabled)
-                    .on_change(move |next, _, cx| {
+                    .press(Press::run(move |&next, _, cx| {
                         toggles.set(toggles.get() + 1);
                         view.update(cx, |this, cx| {
                             this.checked = next;
                             cx.notify();
                         });
-                    }),
+                    })),
             )
         }
     }
@@ -225,7 +210,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn switch_renders_and_toggles_via_keyboard_and_ignores_disabled(cx: &mut TestAppContext) {
+    fn switch_toggles_via_keyboard(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -234,7 +219,6 @@ pub(crate) mod tests {
         let toggles_init = toggles.clone();
         let handle = cx.open_window(size(px(360.), px(120.)), move |_, _| SwitchHarness {
             checked: false,
-            disabled: false,
             toggles: toggles_init,
         });
         let view = handle.entity(cx).unwrap();
@@ -258,16 +242,6 @@ pub(crate) mod tests {
         assert!(!view.read_with(&cx, |h, _| h.checked));
         assert_eq!(toggles.get(), 2);
 
-        // Disabled switch does not toggle on Space.
-        view.update(&mut cx, |h, cx| {
-            h.disabled = true;
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        activate_key(&mut cx, "space");
-        cx.run_until_parked();
-        assert!(!view.read_with(&cx, |h, _| h.checked));
-        assert_eq!(toggles.get(), 2);
         assert_eq!(SwitchSize::Sm.label_font_size(), TEXT_SIZE_BODY_SM);
     }
 }

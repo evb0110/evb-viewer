@@ -2083,12 +2083,11 @@ impl Viewer {
                                 Checkbox::new(toggle_act.id(), form.languages.contains(&code))
                                     .label(item.label.clone())
                                     .size(CheckboxSize::Md)
-                                    .disabled(item.disabled)
-                                    .on_change(move |_, window, cx| {
+                                    .press(Press::when(!item.disabled, move |_, window, cx| {
                                         entity.update(cx, |viewer, cx| {
                                             viewer.ocr_activate(toggle_act, window, cx)
                                         });
-                                    });
+                                    }));
                             #[expect(clippy::disallowed_methods, reason = "to move: state")]
                             let child = div()
                                 .id(SharedString::from(format!("ocr-avail-row-{code}")))

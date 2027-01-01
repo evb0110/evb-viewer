@@ -83,7 +83,10 @@ mod tests {
     use super::*;
     use crate::{
         shell::{settings::Settings, theme::Theme},
-        ui::{Button, IconButton, switch::tests::activate_key},
+        ui::{
+            Button, Checkbox, ChoiceRow, Disclosure, IconButton, Switch,
+            switch::tests::activate_key,
+        },
     };
     use gpui::{
         AnyElement, Context, IntoElement, Modifiers, ParentElement as _, Render, TestAppContext,
@@ -105,27 +108,54 @@ mod tests {
         }
     }
 
+    /// The press for a control that gives its new value.
+    fn of<V: 'static>(press: Press) -> Press<V> {
+        match press {
+            Press::Run(action) => {
+                Press::run(move |_, window, cx| action(&ClickEvent::default(), window, cx))
+            }
+            Press::Refused(reason) => Press::Refused(reason),
+        }
+    }
+
     /// Every control that takes a press: the mouse, Enter and Space each run it once, and none of
-    /// them runs what is grey.
+    /// them runs what is grey. A choice leaves the keys to its list.
     #[gpui::test]
     fn what_is_grey_does_nothing(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
         });
-        let controls: [(&str, Draw); 2] = [
-            ("words", |press| {
+        let controls: [(&str, usize, Draw); 6] = [
+            ("words", 3, |press| {
                 Button::outline("words", "Words", Theme::new(false), 1.)
                     .press(press)
                     .into_any_element()
             }),
-            ("icon-button:icon", |press| {
+            ("icon-button:icon", 3, |press| {
                 IconButton::new("icon", "ph:x", "Icon")
                     .press(press)
                     .into_any_element()
             }),
+            ("switch", 3, |press| {
+                Switch::new("switch", false)
+                    .label("Switch")
+                    .press(of(press))
+                    .into_any_element()
+            }),
+            ("check", 3, |press| {
+                Checkbox::new("check", false)
+                    .press(of(press))
+                    .into_any_element()
+            }),
+            ("section-trigger", 3, |press| {
+                Disclosure::with("section", "Section", false, of(press)).into_any_element()
+            }),
+            ("choice", 1, |press| {
+                ChoiceRow::new("choice", "Choice", false, press).into_any_element()
+            }),
         ];
-        for (name, draw) in controls {
+        for (name, runs, draw) in controls {
             for may in [true, false] {
                 let (host, cx) = cx.add_window_view(|_, _| Host { draw, may, ran: 0 });
                 let show = |cx: &mut gpui::VisualTestContext| {
@@ -140,7 +170,7 @@ mod tests {
                     activate_key(cx, key);
                 }
                 let ran = host.read_with(cx, |host, _| host.ran);
-                assert_eq!(ran, if may { 3 } else { 0 }, "{name}, may: {may}");
+                assert_eq!(ran, if may { runs } else { 0 }, "{name}, may: {may}");
             }
         }
     }

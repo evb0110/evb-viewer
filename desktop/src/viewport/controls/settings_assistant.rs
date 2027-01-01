@@ -661,8 +661,7 @@ fn render_assistant_band(
                 Switch::new("settings-assistant-panel", active.assistant)
                     .size(SwitchSize::Sm)
                     .label(toggle_label)
-                    .disabled(!layout.editable)
-                    .on_change(move |checked, _, cx| {
+                    .press(Press::when(layout.editable, move |&checked, _, cx| {
                         if can_edit_settings(cx) {
                             Settings::set_preference(
                                 PreferenceEdit::AssistantPanelEnabled(checked),
@@ -672,7 +671,7 @@ fn render_assistant_band(
                                 runtime::probe_enabled(cx);
                             }
                         }
-                    }),
+                    })),
             ),
         );
 
@@ -1039,11 +1038,10 @@ fn render_rail_row(
                     Switch::new(("settings-provider-switch", index), instance.enabled)
                         .size(SwitchSize::Sm)
                         .accessibility_label(named("assistant.enableProvider"))
-                        .disabled(!layout.editable)
-                        .on_change(move |enabled, window, cx| {
+                        .press(Press::when(layout.editable, move |&enabled, window, cx| {
                             toggle
                                 .update(cx, |s, cx| s.set_enabled(&toggle_id, enabled, window, cx));
-                        }),
+                        })),
                 ),
         )
         .into_any_element()

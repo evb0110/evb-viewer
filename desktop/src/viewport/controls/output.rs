@@ -613,11 +613,11 @@ impl OutputDialog {
                     ("print-layout-option", index),
                     s.text(layout_key(mode)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Layout, |p| p.layout = mode, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Layout)),
             );
@@ -631,11 +631,11 @@ impl OutputDialog {
                     ("print-orientation-option", index),
                     s.text(orientation_key(orientation)).to_owned(),
                     selected,
-                    move |_, cx| {
+                    Press::task(true, move |_, cx| {
                         entity.update(cx, |v, cx| {
                             v.change_print(Row::Orientation, |p| p.orientation = orientation, cx)
                         })
-                    },
+                    }),
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
             );
@@ -653,13 +653,12 @@ impl OutputDialog {
                 ("print-scale-option", index),
                 s.text(key).to_owned(),
                 selected,
-                move |_, cx| {
+                Press::task(options.offers_actual_size(), move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
                     })
-                },
+                }),
             )
-            .disabled(!options.offers_actual_size())
             .keyboard_focus(selected && active_row == Some(Row::Scale));
             scales = scales.child(
                 div()
@@ -1987,17 +1986,17 @@ impl Viewer {
         );
         for (index, row) in scope_rows.iter().copied().enumerate() {
             let entity = cx.entity();
-            scope = scope.option(
-                ui::ChoiceRow::new(
-                    ("output-row", index),
-                    d.caption(row, &s),
-                    d.scope == row,
+            scope = scope.option(ui::ChoiceRow::new(
+                ("output-row", index),
+                d.caption(row, &s),
+                d.scope == row,
+                Press::task(
+                    row != Row::Selected || !d.selection.is_empty(),
                     move |window, cx| {
                         entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
                     },
-                )
-                .disabled(row == Row::Selected && d.selection.is_empty()),
-            );
+                ),
+            ));
         }
 
         // Print and raster export keep the range field in place as scopes change.
@@ -2264,8 +2263,7 @@ impl Viewer {
                     Checkbox::new("djvu-preserve-bookmarks-cb", bm_checked)
                         .label(bm_label)
                         .size(CheckboxSize::Md)
-                        .disabled(!bm_available)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(bm_available, move |&checked, _, cx| {
                             bm_entity.update(cx, |viewer, cx| {
                                 if let Some(Dialog {
                                     panel: Panel::Output(out),
@@ -2277,7 +2275,7 @@ impl Viewer {
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
             body = body
                 .child(presets)

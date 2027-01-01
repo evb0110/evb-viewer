@@ -189,6 +189,15 @@ fn can_edit_settings(cx: &App) -> bool {
     cx.global::<Settings>().error.is_none() && update::accepting(cx)
 }
 
+/// Choosing a new value saves it as this preference.
+fn choose<V: Clone>(may: bool, edit: impl Fn(V) -> PreferenceEdit + 'static) -> Press<V> {
+    Press::when(may, move |value: &V, _, cx| {
+        if can_edit_settings(cx) {
+            Settings::set_preference(edit(value.clone()), cx);
+        }
+    })
+}
+
 fn scale_index(scale_id: &str) -> usize {
     match scale_id {
         "auto" => 0,
@@ -1710,12 +1719,7 @@ impl Viewer {
                 ui::Switch::new("settings-system-title-bar", active.system_title_bar)
                     .size(SwitchSize::Sm)
                     .label(title_bar_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::SystemTitleBar(checked), cx);
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::SystemTitleBar)),
                 true,
             ));
 
@@ -1838,15 +1842,7 @@ impl Viewer {
                 ui::Switch::new("settings-remember-view", active.remember_view)
                     .size(SwitchSize::Sm)
                     .label(remember_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::RememberDocumentView(checked),
-                                cx,
-                            );
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::RememberDocumentView)),
                 true,
             ));
 
@@ -1944,15 +1940,7 @@ impl Viewer {
                 ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
                     .size(SwitchSize::Sm)
                     .label(opt_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::OptimizePdfOnSaveAs(checked),
-                                cx,
-                            );
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::OptimizePdfOnSaveAs)),
                 opt_desc,
             );
             let unencrypted = switch_with_help(
@@ -1962,15 +1950,9 @@ impl Viewer {
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
-                .disabled(!editable)
-                .on_change(move |checked, _, cx| {
-                    if can_edit_settings(cx) {
-                        Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
-                            cx,
-                        );
-                    }
-                }),
+                .press(choose(editable, |checked: bool| {
+                    PreferenceEdit::SuppressUnencryptedSaveNotice(!checked)
+                })),
                 unenc_desc,
             );
             sections.push(section_band(
@@ -1989,12 +1971,7 @@ impl Viewer {
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
                     .label(pen_mode_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::PenTabletMode(checked), cx);
-                        }
-                    }),
+                    .press(choose(editable, PreferenceEdit::PenTabletMode)),
                 pen_mode_desc,
             );
             sections.push(section_band(
@@ -2127,17 +2104,13 @@ impl Viewer {
                     )
                     .size(SwitchSize::Sm)
                     .label(reports_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            let consent = if checked {
-                                Consent::Granted
-                            } else {
-                                Consent::Denied
-                            };
-                            Settings::set_preference(PreferenceEdit::ErrorReports(consent), cx);
-                        }
-                    }),
+                    .press(choose(editable, |checked: bool| {
+                        PreferenceEdit::ErrorReports(if checked {
+                            Consent::Granted
+                        } else {
+                            Consent::Denied
+                        })
+                    })),
                     reports_desc,
                 ));
             }
@@ -2146,12 +2119,7 @@ impl Viewer {
                     ui::Switch::new("settings-usage-count", active.usage_count)
                         .size(SwitchSize::Sm)
                         .label(usage_label)
-                        .disabled(!editable)
-                        .on_change(move |checked, _, cx| {
-                            if can_edit_settings(cx) {
-                                Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
-                            }
-                        }),
+                        .press(choose(editable, PreferenceEdit::UsageCount)),
                     usage_desc,
                 ));
             }
@@ -2259,8 +2227,9 @@ impl Viewer {
                         .size(SwitchSize::Sm)
                         .label(t("updates.getNightly"))
                         .description(t("updates.channelHelp"))
-                        .disabled(!update::can_choose(cx))
-                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
+                        .press(Press::when(update::can_choose(cx), |on, _, cx| {
+                            update::choose_nightly(*on, cx)
+                        })),
                     false,
                 ));
             }

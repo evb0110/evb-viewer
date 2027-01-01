@@ -1684,15 +1684,14 @@ impl Viewer {
                         .size(SwitchSize::Sm)
                         .label(t("combinePdf.matchImagePageWidths"))
                         .description(t("combinePdf.matchImagePageWidthsHint"))
-                        .disabled(running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!running, move |&checked, _, cx| {
                             entity.update(cx, |viewer, cx| {
                                 if let Some(page) = viewer.controls.combine_page.as_mut() {
                                     page.match_widths = checked;
                                     cx.notify();
                                 }
                             });
-                        }),
+                        })),
                 );
 
             // Footer: output hint + Cancel (when running) + Primary Combine action.

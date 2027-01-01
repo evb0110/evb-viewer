@@ -1743,17 +1743,19 @@ impl Viewer {
                 let checkbox = Checkbox::new("optimize-pdfa-accept", *accepted)
                     .size(CheckboxSize::Sm)
                     .label(strings.text("optimizePdf.pdfa.acceptLabel").to_owned())
-                    .disabled(is_running || dialog.is_saving)
-                    .on_change(move |checked, _, cx| {
-                        pdfa_entity.update(cx, |viewer, cx| {
-                            if let Some((_, dialog)) = viewer.optimize_dialog()
-                                && let Some((_, acc)) = &mut dialog.pdfa
-                            {
-                                *acc = checked;
-                                cx.notify();
-                            }
-                        });
-                    })
+                    .press(Press::when(
+                        !is_running && !dialog.is_saving,
+                        move |&checked, _, cx| {
+                            pdfa_entity.update(cx, |viewer, cx| {
+                                if let Some((_, dialog)) = viewer.optimize_dialog()
+                                    && let Some((_, acc)) = &mut dialog.pdfa
+                                {
+                                    *acc = checked;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ))
                     .into_any_element();
                 body = body.child(render_alert(
                     "optimize-pdfa-warning",
@@ -2087,11 +2089,11 @@ impl Viewer {
             .unwrap_or(0);
 
         let toggle_entity = entity.clone();
-        let mut disclosure = Disclosure::new(
+        let mut disclosure = Disclosure::with(
             "optimize-custom-disclosure",
             strings.text("optimizePdf.custom.toggle").to_owned(),
             dialog.custom_open,
-            move |next_open, _, cx| {
+            Press::when(!is_running, move |&next_open, _, cx| {
                 toggle_entity.update(cx, |viewer, cx| {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.custom_open = next_open;
@@ -2099,10 +2101,9 @@ impl Viewer {
                         cx.notify();
                     }
                 });
-            },
+            }),
         )
-        .full_width(false)
-        .disabled(is_running);
+        .full_width(false);
 
         if dialog.custom.is_some() {
             disclosure = disclosure.badge(
@@ -2400,15 +2401,17 @@ impl Viewer {
                                 .text("optimizePdf.custom.recompressFlateImages")
                                 .to_owned(),
                         )
-                        .disabled(is_running || is_lossless)
-                        .on_change(move |checked, _, cx| {
-                            flate_entity.update(cx, |viewer, cx| {
-                                viewer.optimize_update_custom(
-                                    |_, v| v.recompress_flate = checked,
-                                    cx,
-                                );
-                            });
-                        }),
+                        .press(Press::when(
+                            !is_running && !is_lossless,
+                            move |&checked, _, cx| {
+                                flate_entity.update(cx, |viewer, cx| {
+                                    viewer.optimize_update_custom(
+                                        |_, v| v.recompress_flate = checked,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )),
                 )
                 .child(
                     Checkbox::new("optimize-cb-lossless-images", values.lossless_images)
@@ -2418,13 +2421,12 @@ impl Viewer {
                                 .text("optimizePdf.custom.losslessImageOptimization")
                                 .to_owned(),
                         )
-                        .disabled(is_running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!is_running, move |&checked, _, cx| {
                             lossless_img_entity.update(cx, |viewer, cx| {
                                 viewer
                                     .optimize_update_custom(|_, v| v.lossless_images = checked, cx);
                             });
-                        }),
+                        })),
                 )
                 .child(
                     Checkbox::new("optimize-cb-thumbnails", values.strip_thumbnails)
@@ -2434,15 +2436,14 @@ impl Viewer {
                                 .text("optimizePdf.custom.stripThumbnails")
                                 .to_owned(),
                         )
-                        .disabled(is_running)
-                        .on_change(move |checked, _, cx| {
+                        .press(Press::when(!is_running, move |&checked, _, cx| {
                             thumb_entity.update(cx, |viewer, cx| {
                                 viewer.optimize_update_custom(
                                     |_, v| v.strip_thumbnails = checked,
                                     cx,
                                 );
                             });
-                        }),
+                        })),
                 );
 
             let reveal = dialog.reveal_max_resolution.clone();

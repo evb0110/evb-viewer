@@ -5,7 +5,7 @@
 //!   radio cards with title, description, optional [`Badge`], trailing size/metadata text in
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
-use super::tokens;
+use super::{Press, tokens};
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use accesskit::Toggled;
@@ -925,8 +925,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
     }
 }
 
-type Press = Box<dyn Fn(&mut Window, &mut App)>;
-
 /// A wrapping choice row that shows selection with the raised `on` state fill.
 /// Pass it to a RadioGroup to display the same option as a labelled radio.
 #[derive(IntoElement)]
@@ -934,7 +932,6 @@ pub struct ChoiceRow {
     id: ElementId,
     label: SharedString,
     selected: bool,
-    disabled: bool,
     keyboard_focus: bool,
     press: Press,
 }
@@ -944,21 +941,15 @@ impl ChoiceRow {
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         selected: bool,
-        press: impl Fn(&mut Window, &mut App) + 'static,
+        press: Press,
     ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             selected,
-            disabled: false,
             keyboard_focus: false,
-            press: Box::new(press),
+            press,
         }
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
     }
 
     /// Mark the standalone row under the caller's keyboard cursor. The caller keeps focus.
@@ -981,12 +972,12 @@ impl ChoiceRow {
             .flex_none()
             .min_w_0()
             .map(|row| {
-                if self.disabled {
+                if self.press.refused() {
                     row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                         .opacity(tokens::OPACITY_DISABLED)
                 } else {
                     row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, window, cx| (self.press)(window, cx))
+                        .on_click(move |event, window, cx| self.press.go(event, window, cx))
                 }
             })
     }
@@ -999,7 +990,7 @@ impl RenderOnce for ChoiceRow {
         let theme = cx.theme();
         let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
-        let (selected, disabled) = (self.selected, self.disabled);
+        let (selected, disabled) = (self.selected, self.press.refused());
         let active = self.keyboard_focus;
         let focused = active && window.last_input_was_keyboard();
         self.control(Role::Button)
@@ -1032,7 +1023,6 @@ pub struct RadioGroup {
     legend: SharedString,
     hide_legend: bool,
     orientation: RadioOrientation,
-    disabled: bool,
     active: Option<usize>,
     options: Vec<ChoiceRow>,
 }
@@ -1048,7 +1038,6 @@ impl RadioGroup {
             legend: legend.into(),
             hide_legend: false,
             orientation: RadioOrientation::Vertical,
-            disabled: false,
             active,
             options: Vec::new(),
         }
@@ -1072,12 +1061,6 @@ impl RadioGroup {
         self
     }
 
-    #[allow(dead_code)]
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     pub fn option(mut self, row: ChoiceRow) -> Self {
         self.options.push(row);
         self
@@ -1090,57 +1073,51 @@ impl RenderOnce for RadioGroup {
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let colors = crate::ui::contrast::palette(theme.is_dark());
-        let disabled = self.disabled;
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let keyboard_ring = window.last_input_was_keyboard();
-        let items = self
-            .options
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut option)| {
-                option.disabled |= disabled;
-                let active = !option.disabled && self.active == Some(index);
-                let label = option.label.clone();
-                let circle = h_flex()
-                    .debug_selector(|| format!("{}-indicator", option.id))
-                    .flex_none()
-                    .justify_center()
-                    .rounded_full()
-                    .size(pad(tokens::CONTROL_ICON_SM))
-                    .when_else(
-                        option.selected,
-                        |circle| {
-                            circle.bg(theme.primary).child(
-                                div()
-                                    .size(pad(tokens::SPACE_LG))
-                                    .rounded_full()
-                                    .bg(rgba(colors.bg)),
-                            )
-                        },
-                        |circle| {
-                            circle
-                                .bg(rgba(colors.surface_overlay))
-                                .border_1()
-                                .border_color(theme.input)
-                        },
-                    )
-                    .when(active && keyboard_ring, |circle| {
-                        circle.shadow(vec![
-                            BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
-                                .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
-                        ])
-                    });
-                option
-                    .control(Role::RadioButton)
-                    .when(active, |row| row.aria_active_descendant())
-                    .gap(pad(if is_horizontal {
-                        tokens::SPACE_SM
-                    } else {
-                        tokens::SPACE_3XL
-                    }))
-                    .child(circle)
-                    .child(div().min_w_0().whitespace_normal().child(label))
-            });
+        let items = self.options.into_iter().enumerate().map(|(index, option)| {
+            let active = !option.press.refused() && self.active == Some(index);
+            let label = option.label.clone();
+            let circle = h_flex()
+                .debug_selector(|| format!("{}-indicator", option.id))
+                .flex_none()
+                .justify_center()
+                .rounded_full()
+                .size(pad(tokens::CONTROL_ICON_SM))
+                .when_else(
+                    option.selected,
+                    |circle| {
+                        circle.bg(theme.primary).child(
+                            div()
+                                .size(pad(tokens::SPACE_LG))
+                                .rounded_full()
+                                .bg(rgba(colors.bg)),
+                        )
+                    },
+                    |circle| {
+                        circle
+                            .bg(rgba(colors.surface_overlay))
+                            .border_1()
+                            .border_color(theme.input)
+                    },
+                )
+                .when(active && keyboard_ring, |circle| {
+                    circle.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                            .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                    ])
+                });
+            option
+                .control(Role::RadioButton)
+                .when(active, |row| row.aria_active_descendant())
+                .gap(pad(if is_horizontal {
+                    tokens::SPACE_SM
+                } else {
+                    tokens::SPACE_3XL
+                }))
+                .child(circle)
+                .child(div().min_w_0().whitespace_normal().child(label))
+        });
 
         let options_container = if is_horizontal {
             h_flex()
@@ -1157,9 +1134,6 @@ impl RenderOnce for RadioGroup {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
-            .when(disabled, |el| {
-                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
             .flex_none()
             .gap(pad(tokens::SPACE_3XL))
             .text_size(pad(tokens::TEXT_SIZE_BODY))
@@ -1182,7 +1156,7 @@ impl RenderOnce for RadioGroup {
 mod tests {
     use crate::{
         shell::settings::Settings,
-        ui::{self, ChoiceRow, RadioGroup},
+        ui::{self, ChoiceRow, Press, RadioGroup},
     };
     use gpui::{
         App, Context, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
@@ -1201,9 +1175,7 @@ mod tests {
                     ("choice", index),
                     "Option",
                     index != 1,
-                    move |_, _: &mut App| {
-                        events.borrow_mut().push(index);
-                    },
+                    Press::run(move |_, _, _: &mut App| events.borrow_mut().push(index)),
                 )
             };
             div()
@@ -1398,12 +1370,13 @@ mod tests {
                 let view = cx.entity();
                 let make = |ix: usize, id: &'static str, label: &'static str| {
                     let view = view.clone();
-                    ChoiceRow::new(id, label, self.unit == ix, move |_, cx| {
+                    let press = Press::run(move |_, _, cx| {
                         view.update(cx, |this, cx| {
                             this.unit = ix;
                             cx.notify();
                         });
-                    })
+                    });
+                    ChoiceRow::new(id, label, self.unit == ix, press)
                 };
                 div().p(px(12.)).w(px(320.)).child(
                     RadioGroup::new("units", "Units", None)
