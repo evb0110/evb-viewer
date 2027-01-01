@@ -85,6 +85,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the press that opened the list went down, until its release.
     pressed_at: Option<Point<Pixels>>,
+    overlay: Option<evb_ui::OverlayHandle>,
 }
 
 impl<T: Clone + PartialEq + 'static> EventEmitter<SelectChanged<T>> for Select<T> {}
@@ -107,6 +108,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             scroll: ScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
             pressed_at: None,
+            overlay: None,
         })
     }
 
@@ -147,7 +149,24 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if self.open {
             return;
         }
+        let select = cx.entity().downgrade();
+        let bounds = self.trigger_bounds.get();
+        let anchor = (!bounds.is_empty()).then(|| bounds.center());
+        let handle = evb_ui::WindowOverlays::open_popup(
+            evb_ui::OverlayKind::Select,
+            evb_ui::PopupScope {
+                focus: Some(self.list_focus.clone()),
+                surface_bounds: None,
+            },
+            anchor,
+            window,
+            cx,
+            move |window, cx| {
+                let _ = select.update(cx, |this, cx| this.close(false, window, cx));
+            },
+        );
         self.open = true;
+        self.overlay = Some(handle);
         self.highlighted = self.selected_index().or_else(|| self.first_enabled());
         if let Some(ix) = self.highlighted {
             self.scroll.scroll_to_item(ix);
@@ -161,6 +180,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             return;
         }
         self.open = false;
+        self.overlay = None;
         self.highlighted = None;
         if restore_focus {
             window.focus(&self.trigger_focus, cx);
@@ -226,6 +246,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         let value = option.value.clone();
         self.selected = Some(value.clone());
         self.open = false;
+        self.overlay = None;
         self.highlighted = None;
         window.focus(&self.trigger_focus, cx);
         cx.emit(SelectChanged(value));
@@ -338,7 +359,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let options = read.options.clone();
         let selected_val = read.selected.clone();
 
-        let focused = trigger_focus.is_focused(window);
+        let focused = trigger_focus.is_focused(window) && window.last_input_was_keyboard();
         let disabled = self.disabled;
         let click_entity = self.entity.clone();
         let press_entity = self.entity.clone();

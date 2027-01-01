@@ -13,10 +13,10 @@ use crate::{
         ControlStates as _, Held, Press, StateColors,
         press::refuse,
         tokens,
-        tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
+        tooltip::{TOOLTIP_DELAY, TooltipExt as _},
     },
 };
-use evb_ui::Look;
+use evb_ui::{Look, WindowOverlays};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
@@ -348,12 +348,12 @@ impl RenderOnce for IconButton {
             })
             .on_hover(|entered, _, cx| {
                 if *entered {
-                    arm_tooltips(cx);
+                    WindowOverlays::arm_tooltips(window, cx);
                 }
             })
-            .on_key_down(|event: &KeyDownEvent, _, cx| {
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    dismiss_active_tooltips(cx);
+                    WindowOverlays::dismiss_tooltips(window, cx);
                 }
             })
             .app_tooltip_with(
@@ -396,7 +396,10 @@ impl RenderOnce for IconButton {
         };
         button = button.child(visual);
 
-        if keyboard_focused && !super::menu::any_open(cx) && !super::tooltip::is_dismissed(cx) {
+        if keyboard_focused
+            && !WindowOverlays::menu_open(window, cx)
+            && !WindowOverlays::tooltips_dismissed(window, cx)
+        {
             let tip_label = tip_text;
             let tip_shortcut = shortcut;
             let tip_detail = detail;

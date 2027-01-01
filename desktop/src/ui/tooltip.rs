@@ -10,12 +10,12 @@
 //! Keyboard-focused controls can additionally render `focus_tooltip_overlay` so
 //! tooltips appear on keyboard focus as well.
 
-use evb_ui::Look;
+use evb_ui::{Look, WindowOverlays};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Edges,
-    ElementId, Global, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px, size,
+    ElementId, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
@@ -33,27 +33,19 @@ const MAX_WIDTH: f32 = 352.;
 /// Paint priority for keyboard-focus tooltips (below menus at 100).
 const FOCUS_TOOLTIP_PRIORITY: usize = 95;
 
-#[derive(Default)]
-struct TooltipState {
-    dismissed: bool,
-}
-
-impl Global for TooltipState {}
-
 /// Hides active tooltips in `cx` (called on Escape, press, or scroll).
 pub fn dismiss_active_tooltips(cx: &mut App) {
-    cx.default_global::<TooltipState>().dismissed = true;
+    WindowOverlays::dismiss_all_tooltips(cx);
 }
 
 /// Re-arms tooltips in `cx` when pointer hover or keyboard focus moves to a new target.
 pub fn arm_tooltips(cx: &mut App) {
-    cx.default_global::<TooltipState>().dismissed = false;
+    WindowOverlays::arm_all_tooltips(cx);
 }
 
 /// Whether tooltips are currently suppressed by Escape/press dismissal in `cx`.
 pub fn is_dismissed(cx: &App) -> bool {
-    cx.try_global::<TooltipState>()
-        .is_some_and(|state| state.dismissed)
+    WindowOverlays::any_tooltips_dismissed(cx)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -66,9 +58,9 @@ struct TooltipSpec {
 }
 
 impl TooltipSpec {
-    /// Whether an open menu covers this tooltip's control.
-    fn behind_menu(&self, cx: &App) -> bool {
-        !self.in_menu && super::menu::any_open(cx)
+    /// Whether an open menu covers this tooltip's control in `window`.
+    fn behind_menu(&self, window: &Window, cx: &App) -> bool {
+        !self.in_menu && WindowOverlays::menu_open(window, cx)
     }
 }
 
@@ -97,8 +89,8 @@ struct AppTooltipView {
 }
 
 impl Render for AppTooltipView {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        if self.spec.behind_menu(cx) || is_dismissed(cx) {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        if self.spec.behind_menu(window, cx) || WindowOverlays::tooltips_dismissed(window, cx) {
             return div().into_any_element();
         }
         let Some(live) = self.live.upgrade() else {
@@ -259,7 +251,7 @@ fn attach<E: TooltipExt>(
                     // clicked (waiting for pointer leave to re-arm) or Escape
                     // globally dismissed tooltips. Idle and scrolling lists of
                     // hundreds of elements add zero extra mouse listeners.
-                    let needs_rearm = is_dismissed(cx)
+                    let needs_rearm = WindowOverlays::tooltips_dismissed(window, cx)
                         || weak.upgrade().is_some_and(|live| live.borrow().dismissed);
                     if !needs_rearm {
                         return;
@@ -274,9 +266,11 @@ fn attach<E: TooltipExt>(
                         };
                         let mut live = live.borrow_mut();
                         if visible.contains(&event.position) {
-                            if is_dismissed(cx) && !live.pointer_inside {
+                            if WindowOverlays::tooltips_dismissed(window, cx)
+                                && !live.pointer_inside
+                            {
                                 live.pointer_inside = true;
-                                arm_tooltips(cx);
+                                WindowOverlays::arm_tooltips(window, cx);
                                 window.refresh();
                             }
                         } else {
@@ -310,7 +304,8 @@ fn attach<E: TooltipExt>(
         })
         .tooltip_show_delay(delay)
         .tooltip(move |window, cx| {
-            if build_spec.behind_menu(cx) || is_dismissed(cx) {
+            if build_spec.behind_menu(window, cx) || WindowOverlays::tooltips_dismissed(window, cx)
+            {
                 return cx.new(|_| Hidden).into();
             }
             let Some(weak) = build_slot.borrow().clone() else {
@@ -354,15 +349,16 @@ fn attach<E: TooltipExt>(
 impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}
 
 /// Renders a keyboard-focus tooltip anchored cleanly beneath `bounds`, clamped
-/// inside the window, suppressed while any menu is open or dismissed.
+/// inside the window, suppressed while any menu is open or dismissed in `window`.
 pub fn focus_tooltip_overlay(
     label: SharedString,
     shortcut: SharedString,
     detail: SharedString,
     bounds: Bounds<Pixels>,
+    window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
-    if super::menu::any_open(cx) || is_dismissed(cx) {
+    if WindowOverlays::menu_open(window, cx) || WindowOverlays::tooltips_dismissed(window, cx) {
         return None;
     }
     let theme = cx.theme();
@@ -403,9 +399,6 @@ pub fn note_tooltip_overlay(
     window_width: Pixels,
     cx: &App,
 ) -> Option<AnyElement> {
-    if super::menu::any_open(cx) || is_dismissed(cx) {
-        return None;
-    }
     let theme = cx.theme();
     let border = theme.border;
     let background = theme.popover;
@@ -413,6 +406,11 @@ pub fn note_tooltip_overlay(
     Some(
         deferred(canvas(
             move |_, window, cx| {
+                if WindowOverlays::menu_open(window, cx)
+                    || WindowOverlays::tooltips_dismissed(window, cx)
+                {
+                    return None;
+                }
                 let gap = px(8.);
                 let margin = gap + window.client_inset().unwrap_or_default();
                 let height = window.viewport_size().height;
@@ -451,9 +449,13 @@ pub fn note_tooltip_overlay(
                     below.clamp(margin, bottom)
                 };
                 card.prepaint_at(point(x, y), window, cx);
-                card
+                Some(card)
             },
-            |_, mut card, window, cx| card.paint(window, cx),
+            |_, card, window, cx| {
+                if let Some(mut card) = card {
+                    card.paint(window, cx);
+                }
+            },
         ))
         .with_priority(FOCUS_TOOLTIP_PRIORITY)
         .into_any_element(),

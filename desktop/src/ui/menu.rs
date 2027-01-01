@@ -24,15 +24,12 @@ use crate::{
 use evb_ui::Look;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, WindowId,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, relative, rgba, svg,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px, relative, rgba, svg,
 };
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 /// Paint order of an open menu, above the other layers.
 const MENU_PRIORITY: usize = 100;
@@ -305,7 +302,15 @@ impl From<f32> for MenuLayout {
     }
 }
 
+/// Menu anchor point helper for [`evb_ui::WindowOverlays`] chain checks.
 impl MenuAnchor {
+    fn origin(self) -> Point<Pixels> {
+        match self {
+            Self::Point(position) => position,
+            Self::Below(bounds) | Self::BelowEnd(bounds) => bounds.center(),
+        }
+    }
+
     fn placement(self, scale: f32) -> (Point<Pixels>, Anchor) {
         let gap = px(SIDE_OFFSET * scale);
         match self {
@@ -340,114 +345,38 @@ pub struct MenuChosen<T>(pub T);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuClosed;
 
-/// Menus open in one GPUI `App`: a tooltip does not show over an open menu.
-#[derive(Default)]
-struct OpenMenus(Rc<RefCell<Vec<Rc<OpenMenu>>>>);
+/// Lets a press on `trigger` close the window's open popup and run `open` in the same update.
+pub use evb_ui::overlay::switch_on_press;
 
-impl Global for OpenMenus {}
-
-type Close = Box<dyn Fn(&mut Window, &mut App)>;
-
-struct OpenMenu {
-    window: WindowId,
-    /// A menu hides tooltips behind it; a popover has tooltips of its own.
-    hides_tooltips: bool,
-    close: Close,
-}
-
-/// Lists one open menu or toolbar popover while it lives.
-pub(crate) struct Shown {
-    all: Rc<RefCell<Vec<Rc<OpenMenu>>>>,
-    this: Rc<OpenMenu>,
-}
-
-impl Shown {
-    fn menu<T: Clone + 'static>(window: &Window, cx: &mut Context<Menu<T>>) -> Self {
-        let menu = cx.entity().downgrade();
-        Self::new(true, window, cx, move |window, cx| {
-            let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
-        })
-    }
-
-    pub(crate) fn popover(
-        window: &Window,
-        cx: &mut App,
-        close: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self::new(false, window, cx, close)
-    }
-
-    fn new(
-        hides_tooltips: bool,
-        window: &Window,
-        cx: &mut App,
-        close: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        let all = cx.default_global::<OpenMenus>().0.clone();
-        let this = Rc::new(OpenMenu {
-            window: window.window_handle().window_id(),
-            hides_tooltips,
-            close: Box::new(close),
-        });
-        all.borrow_mut().push(this.clone());
-        Self { all, this }
-    }
-}
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        self.all
-            .borrow_mut()
-            .retain(|open| !Rc::ptr_eq(open, &self.this));
-    }
-}
-
-/// Lets a press on `trigger` close the window's open menu and run `open` in the same update,
-/// so no frame is without a menu. A press on the trigger whose menu is open (`own`) only
-/// closes it. With no menu open the press does nothing here: the trigger's `on_click` opens,
-/// as Stable's does. The press goes no further, so its release is not a click as well.
-pub fn switch_on_press<E: InteractiveElement>(
-    trigger: E,
-    own: impl Fn(&App) -> bool + 'static,
-    open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> E {
-    trigger.capture_any_mouse_down(move |event, window, cx| {
-        if event.button != MouseButton::Left {
-            return;
-        }
-        let here = window.window_handle().window_id();
-        let shown: Vec<_> = cx
-            .default_global::<OpenMenus>()
-            .0
-            .borrow()
-            .iter()
-            .filter(|menu| menu.window == here)
-            .cloned()
-            .collect();
-        if shown.is_empty() {
-            return;
-        }
-        cx.stop_propagation();
-        window.prevent_default();
-        let own = own(cx);
-        for menu in shown {
-            (menu.close)(window, cx);
-        }
-        super::tooltip::dismiss_active_tooltips(cx);
-        if !own {
-            open(event, window, cx);
-        }
-    })
-}
-
-/// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
+/// Whether a menu or select is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
 pub fn any_open(cx: &App) -> bool {
-    cx.try_global::<OpenMenus>()
-        .is_some_and(|open| open.0.borrow().iter().any(|menu| menu.hides_tooltips))
+    evb_ui::WindowOverlays::any_menu_open(cx)
+}
+
+fn open_menu_handle<T: Clone + 'static>(
+    focus: FocusHandle,
+    anchor: MenuAnchor,
+    window: &mut Window,
+    cx: &mut Context<Menu<T>>,
+) -> evb_ui::OverlayHandle {
+    let menu = cx.entity().downgrade();
+    evb_ui::WindowOverlays::open_popup(
+        evb_ui::OverlayKind::Menu,
+        evb_ui::PopupScope {
+            focus: Some(focus),
+            surface_bounds: None,
+        },
+        Some(anchor.origin()),
+        window,
+        cx,
+        move |window, cx| {
+            let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
+        },
+    )
 }
 
 struct Open<T: 'static> {
-    _shown: Shown,
+    _shown: evb_ui::OverlayHandle,
     panel: Entity<RichMenuPanel<T>>,
     focus: FocusHandle,
     anchor: MenuAnchor,
@@ -2096,9 +2025,10 @@ impl<T: Clone + 'static> Menu<T> {
                 )
             }
         });
+        let shown = open_menu_handle(focus.clone(), anchor, window, cx);
         window.focus(&search_focus, cx);
         self.open = Some(Open {
-            _shown: Shown::menu(window, cx),
+            _shown: shown,
             panel,
             focus,
             anchor,
@@ -2165,6 +2095,7 @@ impl<T: Clone + 'static> Menu<T> {
         let label = label.into();
         let layout = layout.into();
         let focus = cx.focus_handle();
+        let shown = open_menu_handle(focus.clone(), anchor, window, cx);
         focus.focus(window, cx);
         let panel_focus = focus.clone();
         let panel = cx.new(|cx| {
@@ -2175,7 +2106,7 @@ impl<T: Clone + 'static> Menu<T> {
             panel
         });
         self.open = Some(Open {
-            _shown: Shown::menu(window, cx),
+            _shown: shown,
             panel,
             focus,
             anchor,
