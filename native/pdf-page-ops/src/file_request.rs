@@ -159,7 +159,7 @@ pub fn prepared_tile_page_bytes() -> usize {
 /// Fonts and raster scratch are not part of a page's retained bytes, so small
 /// pages need a limit of their own. It covers the pages in view and read ahead.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-const MAX_PREPARED_PAGES: usize = 4;
+const MAX_PREPARED_PAGES: usize = 8;
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 #[derive(PartialEq)]
@@ -195,9 +195,19 @@ thread_local! {
 }
 
 /// Evicts the least recently used pages over `limit`, but keeps the last `kept`.
+/// Stale whole-view pictures go before prepared pages.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 fn trim_prepared_pages(pages: &mut PreparedPages, limit: usize, kept: usize) {
     let mut bytes: usize = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
+    let trimmable = pages.len().saturating_sub(kept);
+    for (_, page) in &mut pages[..trimmable] {
+        if bytes <= limit {
+            break;
+        }
+        let before = page.retained_bytes();
+        page.release_view();
+        bytes -= before - page.retained_bytes();
+    }
     while pages.len() > kept && (bytes > limit || pages.len() > MAX_PREPARED_PAGES) {
         bytes -= pages.remove(0).1.retained_bytes();
     }
@@ -560,12 +570,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         .position(|(old, _)| Some(old) == key.as_ref())
                         .map(|index| pages.remove(index).1)
                         .and_then(|mut page| page.reuse_with_image_budget(&images).then_some(page));
-                    // Only one oversized picture or whole-view picture is kept at a time.
-                    for (_, page) in &mut pages {
+                    // Only one oversized picture is ever decoded at a time.
+                    for (_, page) in &pages {
                         page.hold_oversized_picture(false);
-                        if !tile.prepare && !tile.preview {
-                            page.release_view();
-                        }
                     }
                     if cached.is_none() {
                         trim_prepared_pages(&mut pages, limit, 0);
@@ -701,6 +708,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 {
+                    if tile.view.is_none() && !tile.preview {
+                        page.release_view();
+                    }
                     if let Some(key) = key {
                         keep_prepared_page(key, page, limit);
                     }
