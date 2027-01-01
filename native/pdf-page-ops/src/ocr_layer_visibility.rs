@@ -50,6 +50,8 @@ pub(crate) struct OcrTextVisibilityReport {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OcrPageTextVisibility {
     pub(crate) page_number: u32,
+    /// Only a known full view permits whole-layer substitution in visible search.
+    pub(crate) uncropped: bool,
     /// The page carries a layer EVB's OCR wrote, which the writer removes whole.
     pub(crate) evb_ocr_layer: bool,
     /// The page paints text, in its own content or in a Form XObject it draws.
@@ -248,14 +250,24 @@ fn read_form_stream_with_budget(
     }
 }
 
-pub(crate) fn resolve_visible_page_rect(document: &Document, page_id: ObjectId) -> Option<PdfRect> {
-    let media = crate::page_geometry::resolve_inherited_box(document, page_id, b"MediaBox").ok()?;
-    Some(
-        crate::page_geometry::resolve_inherited_box(document, page_id, b"CropBox")
+fn resolve_visible_page_rect(document: &Document, page_id: ObjectId) -> Option<(PdfRect, bool)> {
+    use crate::page_geometry::{
+        inherited_owner, intersect_rect, pdf_rects_equal, resolve_inherited_box,
+    };
+
+    let media = resolve_inherited_box(document, page_id, b"MediaBox").ok()?;
+    // Coverage falls back to the media box even for an unreadable or disjoint crop.
+    let crop = match inherited_owner(document, page_id, b"CropBox", None) {
+        Ok(None) => Some(media),
+        Ok(Some(owner)) => resolve_inherited_box(document, owner, b"CropBox")
             .ok()
-            .and_then(|crop| crate::page_geometry::intersect_rect(crop, media))
-            .unwrap_or(media),
-    )
+            .and_then(|crop| intersect_rect(crop, media)),
+        Err(_) => None,
+    };
+    Some((
+        crop.unwrap_or(media),
+        crop.is_some_and(|rect| pdf_rects_equal(rect, media)),
+    ))
 }
 
 /// Transforms `rect` through `ctm` and returns its axis-aligned bounding box
@@ -505,7 +517,7 @@ pub(crate) struct PageCover<'a> {
 
 impl<'a> PageCover<'a> {
     pub(crate) fn read(document: &Document, page_id: ObjectId) -> Option<PageCover<'static>> {
-        let visible = resolve_visible_page_rect(document, page_id)?;
+        let (visible, _) = resolve_visible_page_rect(document, page_id)?;
         let resources = page_resources(document, page_id).ok()?;
         let xobjects = resources
             .get(b"XObject")
@@ -1177,7 +1189,8 @@ fn inspect_page_text_visibility(
     with_evb_ocr_text: bool,
 ) -> Result<OcrPageTextVisibility> {
     let resources = page_resources(&incremental.previous_document, page_id)?;
-    let visible = resolve_visible_page_rect(&incremental.previous_document, page_id);
+    let view = resolve_visible_page_rect(&incremental.previous_document, page_id);
+    let visible = view.map(|(rect, _)| rect);
     let cover = visible.and_then(|rect| {
         PageCover::from_resources(&incremental.previous_document, rect, &resources)
     });
@@ -1324,6 +1337,7 @@ fn inspect_page_text_visibility(
 
     Ok(OcrPageTextVisibility {
         page_number,
+        uncropped: view.is_some_and(|(_, uncropped)| uncropped),
         evb_ocr_layer,
         painted_text,
         hidden_text: scan.hidden,

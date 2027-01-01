@@ -7,7 +7,6 @@ use crate::{
     engine::{self, Error, Scratch},
     search::{self, text::PageText},
 };
-use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,17 +14,6 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
 };
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Visibility {
-    evb_ocr_layer: bool,
-    painted_text: bool,
-    hidden_text: bool,
-    uncertain: Option<String>,
-    unsupported: Option<String>,
-    evb_ocr_lines: Option<Vec<layout::Line>>,
-}
 
 /// Content digest for a review page: hashes page text plus OCR line geometry when present.
 /// Page ownership across structural edits is tracked separately by `Drafts` via `PageMap`.
@@ -91,7 +79,7 @@ pub fn read_pages(
     stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<(u32, Read)>, Error> {
     let scratch = Scratch::create()?;
-    let inspected = engine::run_cancellable(
+    let mut inspected = engine::run_cancellable(
         &[path],
         &scratch,
         json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
@@ -99,29 +87,14 @@ pub fn read_pages(
         stopped,
         |_, _| {},
     )?;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Numbered {
-        page_number: u32,
-        #[serde(flatten)]
-        visibility: Visibility,
-    }
-    let pages: Vec<Numbered> = serde_json::from_value(inspected.report["data"]["pages"].clone())
-        .map_err(|error| Error::new("protocol", error))?;
-    let mut read: std::collections::BTreeMap<u32, Read> = std::collections::BTreeMap::new();
-    for Numbered {
-        page_number: number,
-        visibility: page,
-    } in pages
-    {
-        if page.evb_ocr_layer
-            && !page.painted_text
-            && !page.hidden_text
-            && page.uncertain.is_none()
-            && page.unsupported.is_none()
-            && let Some(lines) = page.evb_ocr_lines
-        {
-            read.insert(number, from_evb_ocr_lines(number, &lines));
+    let pages: Vec<search::Visibility<layout::Line>> =
+        serde_json::from_value(inspected.report["data"]["pages"].take())
+            .map_err(|error| Error::new("protocol", error))?;
+    let mut read = std::collections::BTreeMap::new();
+    for page in pages {
+        if let Some(lines) = page.pure_lines() {
+            let number = page.page_number;
+            read.insert(number, from_evb_ocr_lines(number, lines));
         }
     }
     let rest: Vec<u32> = numbers

@@ -639,7 +639,7 @@ fn write_record_and_pdf_line_match_expected_format_and_ignore_structure() {
 }
 
 #[test]
-fn ocr_visibility_filtering_keeps_only_pure_uncropped_evb_ocr_pages() {
+fn ocr_visibility_filtering_keeps_only_pure_evb_ocr_pages() {
     let raw = serde_json::json!([
         {
             "pageNumber": 1,
@@ -669,7 +669,7 @@ fn ocr_visibility_filtering_keeps_only_pure_uncropped_evb_ocr_pages() {
             "evbOcrLines": null
         }
     ]);
-    let pages: Vec<super::Visibility> = serde_json::from_value(raw).unwrap();
+    let pages: Vec<super::Visibility<super::OcrLine>> = serde_json::from_value(raw).unwrap();
     assert_eq!(
         pages[0]
             .pure_lines()
@@ -704,8 +704,17 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
         hex
     };
     for p in 1..=total_pages {
-        let contents_spec = if p == 1 {
-            let hex = utf16be_hex("evbocr-alpha provisional-needle");
+        let crop = match p {
+            5 => "/CropBox [0 0 600 600]",
+            6 => "/CropBox [0 0 600]",
+            _ => "",
+        };
+        let contents_spec = if matches!(p, 1 | 5 | 6) {
+            let hex = utf16be_hex(match p {
+                5 => "cropped heading provisional-needle",
+                6 => "unknown crop",
+                _ => "evbocr-alpha provisional-needle",
+            });
             let s = format!(
                 "% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 10 700 Tm\n{hex} Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n"
             );
@@ -747,7 +756,7 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
             format!("{id} 0 R")
         };
         let pid = add(format!(
-            "<< /Type /Page /Parent {pages_placeholder} 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {contents_spec} >>"
+            "<< /Type /Page /Parent {pages_placeholder} 0 R /MediaBox [0 0 600 800] {crop} /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {contents_spec} >>"
         )
         .into_bytes());
         page_ids.push(pid);
@@ -787,6 +796,20 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
     out
 }
 
+#[test]
+#[ignore = "needs evb-engine next to the test binary"]
+fn review_keeps_the_ocr_heading_outside_the_search_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("cropped.pdf");
+    std::fs::write(&pdf_path, build_mixed_ocr_fixture_pdf()).unwrap();
+    let crate::ocr::catalog::Read::Page(heading) =
+        crate::ocr::catalog::read_page(&pdf_path, 5).unwrap()
+    else {
+        panic!("missing OCR heading");
+    };
+    assert_eq!(heading.text, "cropped heading provisional-needle");
+}
+
 /// Verifies `evb-ocr-text-only` equals `with-evb-ocr-text` on pure EVB OCR,
 /// plain non-OCR, and mixed pages, and confirms provisional-then-final ordering.
 /// Run with `EVB_ENGINE_PATH=/path/to/evb-engine cargo test -- --ignored real_engine_search_preserves_ocr_plain_mixed_and_provisional_order`.
@@ -795,7 +818,6 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
 fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     use super::{Event, Index, Offset, Pool, Query, Request, Source, Work, Worker};
     use futures::StreamExt;
-    use std::collections::HashMap;
     use std::sync::{Arc, atomic::AtomicBool};
 
     let engine = std::env::var_os("EVB_ENGINE_PATH")
@@ -829,20 +851,10 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         index: &index,
         work: &work,
     };
-    let sidecar_a: std::sync::Mutex<Option<HashMap<u32, bool>>> = std::sync::Mutex::new(None);
-    let sidecar_b: std::sync::Mutex<Option<HashMap<u32, bool>>> = std::sync::Mutex::new(None);
-    let fast_subs = probe_worker.ocr_substitutions_with_payload(
-        &pdf_path,
-        &pages,
-        "evb-ocr-text-only",
-        &sidecar_a,
-    );
-    let full_subs = probe_worker.ocr_substitutions_with_payload(
-        &pdf_path,
-        &pages,
-        "with-evb-ocr-text",
-        &sidecar_b,
-    );
+    let fast_subs =
+        probe_worker.ocr_substitutions_with_payload(&pdf_path, &pages, "evb-ocr-text-only");
+    let full_subs =
+        probe_worker.ocr_substitutions_with_payload(&pdf_path, &pages, "with-evb-ocr-text");
     assert_eq!(fast_subs, full_subs);
     assert_eq!(
         fast_subs.keys().copied().collect::<Vec<_>>(),

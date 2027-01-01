@@ -564,14 +564,16 @@ where
 /// One OCR visibility entry, for Electron's pure EVB OCR substitution.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Visibility {
-    page_number: u32,
+pub(crate) struct Visibility<L> {
+    pub page_number: u32,
+    #[serde(default)]
+    uncropped: bool,
     evb_ocr_layer: bool,
     painted_text: bool,
     hidden_text: bool,
     uncertain: Option<String>,
     unsupported: Option<String>,
-    evb_ocr_lines: Option<Vec<OcrLine>>,
+    evb_ocr_lines: Option<Vec<L>>,
 }
 
 #[derive(Deserialize)]
@@ -579,9 +581,9 @@ struct OcrLine {
     text: String,
 }
 
-impl Visibility {
+impl<L> Visibility<L> {
     /// `isPureEvbOcrVisibility` with decoded lines.
-    fn pure_lines(&self) -> Option<&[OcrLine]> {
+    pub fn pure_lines(&self) -> Option<&[L]> {
         (self.evb_ocr_layer
             && !self.painted_text
             && !self.hidden_text
@@ -589,60 +591,6 @@ impl Visibility {
             && self.unsupported.is_none())
         .then_some(self.evb_ocr_lines.as_deref())
         .flatten()
-    }
-}
-
-/// `resolvePdfPageCropStatus` from the page-size sidecar: only a page whose
-/// effective crop equals its media box is uncropped.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SidecarPage {
-    page_number: u32,
-    media_x_points: Option<f64>,
-    media_y_points: Option<f64>,
-    media_width_points: Option<f64>,
-    media_height_points: Option<f64>,
-    crop_x_points: Option<f64>,
-    crop_y_points: Option<f64>,
-    crop_width_points: Option<f64>,
-    crop_height_points: Option<f64>,
-}
-
-impl SidecarPage {
-    fn uncropped(&self) -> bool {
-        let (Some(mx), Some(my), Some(mw), Some(mh)) = (
-            self.media_x_points,
-            self.media_y_points,
-            self.media_width_points,
-            self.media_height_points,
-        ) else {
-            return false;
-        };
-        if ![mx, my, mw, mh].iter().all(|v| v.is_finite()) || mw <= 0.0 || mh <= 0.0 {
-            return false;
-        }
-        let crop = [
-            self.crop_x_points,
-            self.crop_y_points,
-            self.crop_width_points,
-            self.crop_height_points,
-        ];
-        if crop.iter().all(Option::is_none) {
-            return true;
-        }
-        let [Some(cx), Some(cy), Some(cw), Some(ch)] = crop else {
-            return false;
-        };
-        if ![cx, cy, cw, ch].iter().all(|v| v.is_finite()) {
-            return false;
-        }
-        let (x0, y0, x1, y1) = (
-            mx.max(cx),
-            my.max(cy),
-            (mx + mw).min(cx + cw),
-            (my + mh).min(cy + ch),
-        );
-        x1 > x0 && y1 > y0 && x0 == mx && y0 == my && x1 == mx + mw && y1 == my + mh
     }
 }
 
@@ -966,14 +914,8 @@ impl Worker<'_> {
     }
 
     /// Extracts one batch of PDF pages (`ocrTextVisibility` + chunked `search:text`).
-    fn extract_pdf_batch(
-        &self,
-        path: &Path,
-        batch: &[u32],
-        sidecar: &std::sync::Mutex<Option<HashMap<u32, bool>>>,
-    ) -> Result<ExtractedBatch, Error> {
-        let decoded =
-            self.ocr_substitutions_with_payload(path, batch, "evb-ocr-text-only", sidecar);
+    fn extract_pdf_batch(&self, path: &Path, batch: &[u32]) -> Result<ExtractedBatch, Error> {
+        let decoded = self.ocr_substitutions_with_payload(path, batch, "evb-ocr-text-only");
         let wanted: Vec<u32> = batch
             .iter()
             .copied()
@@ -1018,7 +960,6 @@ impl Worker<'_> {
         follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
         let mut total_bytes = 0usize;
-        let sidecar = std::sync::Mutex::new(None);
         let mut effective_pages = pages;
         let mut next = 1u32;
         let mut batch_index = 0usize;
@@ -1034,10 +975,10 @@ impl Worker<'_> {
                 .and_then(|batch| batch.last())
                 .map_or(effective_pages.saturating_add(1), |last| last + 1);
             let wave_results: Vec<Result<ExtractedBatch, Error>> = if wave_batches.len() == 1 {
-                vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar)]
+                vec![self.extract_pdf_batch(path, &wave_batches[0])]
             } else {
                 worker::each("evb-search-batch", &wave_batches, |batch| {
-                    self.extract_pdf_batch(path, batch, &sidecar)
+                    self.extract_pdf_batch(path, batch)
                 })
                 .into_iter()
                 .map(|batch| batch.unwrap_or_else(|_| Err(Error::new("search", "worker panicked"))))
@@ -1085,7 +1026,6 @@ impl Worker<'_> {
         path: &Path,
         pages: &[u32],
         payload: &str,
-        sidecar: &std::sync::Mutex<Option<HashMap<u32, bool>>>,
     ) -> HashMap<u32, PageText> {
         let mut decoded = HashMap::new();
         let Ok(mut result) = self.job(
@@ -1096,24 +1036,16 @@ impl Worker<'_> {
         ) else {
             return decoded;
         };
-        let Ok(visibility) =
-            serde_json::from_value::<Vec<Visibility>>(result.report["data"]["pages"].take())
-        else {
+        let Ok(visibility) = serde_json::from_value::<Vec<Visibility<OcrLine>>>(
+            result.report["data"]["pages"].take(),
+        ) else {
             return decoded;
         };
         for page in visibility {
             let Some(lines) = page.pure_lines() else {
                 continue;
             };
-            let uncropped = {
-                let mut guard = sidecar.lock().unwrap();
-                guard
-                    .get_or_insert_with(|| self.crop_statuses(path))
-                    .get(&page.page_number)
-                    .copied()
-                    .unwrap_or(false)
-            };
-            if !uncropped {
+            if !page.uncropped {
                 continue;
             }
             let text = text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
@@ -1130,36 +1062,6 @@ impl Worker<'_> {
             );
         }
         decoded
-    }
-
-    fn crop_statuses(&self, path: &Path) -> HashMap<u32, bool> {
-        let mut statuses = HashMap::new();
-        let Ok(result) = self.job(
-            &[path],
-            json!({"kind": "pdf-operation", "options": {"operation": "readPageSizesSidecar",
-                "afterPage": 1}}),
-            &mut |_, _| {},
-        ) else {
-            return statuses;
-        };
-        let Some(output) = result.output else {
-            return statuses;
-        };
-        #[derive(Deserialize)]
-        struct Chunk {
-            pages: Vec<SidecarPage>,
-        }
-        if let Ok(file) = File::open(&output) {
-            for line in BufReader::new(file).lines().skip(1).map_while(Result::ok) {
-                if let Ok(chunk) = serde_json::from_str::<Chunk>(&line) {
-                    for page in chunk.pages {
-                        statuses.insert(page.page_number, page.uncropped());
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(output);
-        statuses
     }
 
     /// Electron's `djvuSearchDocument`: every page's zones, in order, with

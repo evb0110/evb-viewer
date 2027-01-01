@@ -45,6 +45,7 @@ export type IPdfOcrLayerLine = v.InferOutput<typeof PDF_OCR_LAYER_LINE_SCHEMA>;
  */
 const PDF_OCR_PAGE_TEXT_VISIBILITY_SCHEMA = v.strictObject({
     pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+    uncropped: v.optional(v.boolean()),
     evbOcrLayer: v.boolean(),
     paintedText: v.boolean(),
     hiddenText: v.boolean(),
