@@ -32,7 +32,25 @@ struct Copy {
     record: PathBuf,
 }
 
+fn open_book(store: &Store, book: &Path) -> DocumentDirectory {
+    DocumentDirectory::create(
+        store,
+        Name::File("Book.pdf"),
+        Some("book".into()),
+        Init::Destination(book),
+    )
+    .unwrap()
+}
+
 impl Copy {
+    fn store(&self, refused: BTreeSet<String>) -> Store {
+        Store {
+            root: self.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        }
+    }
+
     fn new() -> Self {
         Self::at(scratch("activation"))
     }
@@ -89,11 +107,7 @@ impl Copy {
     fn refuses_only(&self, id: &str) {
         let (refused, _) = self.start().unwrap();
         assert_eq!(refused, BTreeSet::from([id.to_owned()]));
-        let store = Store {
-            root: self.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = self.store(refused);
         let dir = self.root.join("documents").join(id);
         let before = files_in(&dir);
         assert!(DocumentDirectory::open(&store, id).is_err());
@@ -643,11 +657,7 @@ fn baseline_in(dir: &Path) -> Option<String> {
 fn recover_draft(copy: &Copy, source: &Path) -> bool {
     let refused = copy.refused_without_comparing();
     assert!(refused.is_empty(), "{refused:?}");
-    let store = Store {
-        root: copy.root.clone(),
-        refused: refused.into(),
-        owner: None,
-    };
+    let store = copy.store(refused);
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
     let (edits, _) =
         crate::pilot_edit::PilotEdit::recover(source.into(), &store, directory, "tab", |_| None)
@@ -662,11 +672,7 @@ fn draft_stays_stored(copy: &Copy, source: &Path, case: &str) {
     let before = (files_in(&dir), fs::read(source).unwrap());
     let refused = copy.refused_without_comparing();
     assert!(refused.is_empty(), "{case}: {refused:?}");
-    let store = Store {
-        root: copy.root.clone(),
-        refused: refused.into(),
-        owner: None,
-    };
+    let store = copy.store(refused);
     let page = |index| {
         (index < 5).then_some(crate::layout::PageBox {
             view_box: [0., 0., 612., 792.],
@@ -774,11 +780,7 @@ fn a_draft_on_a_pdf_nobody_compared_is_shown_and_never_saved_over_it() {
             assert!(recover_draft(&copy, &source), "{case}");
             assert_eq!(baseline_in(&dir), baseline, "{case}");
         }
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
+        let store = copy.store(Default::default());
         let mut directory = DocumentDirectory::open(&store, "moved").unwrap();
         let saved = directory
             .save(SaveOptions {
@@ -831,11 +833,7 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
 
     let (refused, _) = copy.start().unwrap();
     assert!(refused.is_empty(), "{refused:?}");
-    let store = Store {
-        root: copy.root.clone(),
-        refused: refused.into(),
-        owner: None,
-    };
+    let store = copy.store(refused);
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
     let (edits, _) =
         crate::pilot_edit::PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None)
@@ -890,11 +888,7 @@ fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
             },
         }});
         fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
+        let store = copy.store(Default::default());
         let mut commits = 0;
         hooks::on("commit", move || {
             commits += 1;
@@ -974,11 +968,7 @@ fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
         }
         let (refused, _) = copy.start().unwrap();
         assert!(refused.is_empty(), "{case}: {refused:?}");
-        let store = Store {
-            root: copy.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = copy.store(refused);
         let document = DocumentDirectory::open(&store, "book").unwrap();
         let expected = if resolves {
             fsio::resolve_destination(&opened).unwrap()
@@ -1074,11 +1064,7 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
         let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
         fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
         assert!(copy.start().unwrap().0.is_empty(), "{own} {late}");
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
+        let store = copy.store(Default::default());
         let document = DocumentDirectory::open(&store, "book").unwrap();
         for path in [&neighbour, &temp, &displaced] {
             let bytes = fs::read(path).ok();
@@ -1131,11 +1117,7 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
         drop(drive);
         drills::next_start(&files);
         // Nothing of the document is left when the reader is told.
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
+        let store = copy.store(Default::default());
         let document = DocumentDirectory::open(&store, "book").unwrap();
         document.remove().unwrap();
         let untold = left_out::untold(&copy.root);
@@ -1199,11 +1181,7 @@ fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
 }
 
 fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
-    Checkpoints::new(Store {
-        root: copy.root.clone(),
-        refused: refused.into(),
-        owner: None,
-    })
+    Checkpoints::new(copy.store(refused))
 }
 
 #[test]
@@ -1371,11 +1349,7 @@ fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
     // Nothing says that they are damaged.
     assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
     assert!(left_out::untold(&copy.root).is_empty());
-    let store = Store {
-        root: copy.root.clone(),
-        refused: prepared.refused.into(),
-        owner: None,
-    };
+    let store = copy.store(prepared.refused);
     assert_eq!(
         ids.map(|id| store.waits_for_drive(id)),
         [true, true, false, false]
@@ -1503,11 +1477,7 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
     );
     assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
 
-    let store = Store {
-        root: copy.root.clone(),
-        refused: prepared.refused.into(),
-        owner: None,
-    };
+    let store = copy.store(prepared.refused);
     for (index, id) in ids.iter().enumerate() {
         assert!(
             crate::store::reach::is_known_silent(&files[index]),
@@ -2332,11 +2302,7 @@ fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf
     fs::create_dir(&drive).unwrap();
     let file = drive.join("plain.pdf");
     fs::write(&file, b"%PDF-1.4\n").unwrap();
-    let store = Store {
-        root: copy.root.clone(),
-        refused: Default::default(),
-        owner: None,
-    };
+    let store = copy.store(Default::default());
     fs::create_dir_all(copy.root.join("documents")).unwrap();
     let dir = copy.root.join("documents/plain");
     let mut document = DocumentDirectory::create(
@@ -2946,18 +2912,8 @@ fn an_owed_kept_record_opens_cleanly_at_the_next_start() {
         let book = files.join("Book.pdf");
         fs::write(&book, original).unwrap();
 
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut document = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut document = open_book(&store, &book);
         document
             .mutate(None, Mutation::new(Change::Append(edit)))
             .unwrap();
@@ -3045,11 +3001,7 @@ fn an_owed_kept_record_opens_cleanly_at_the_next_start() {
             "{cut:?}: start must not refuse owed kept record, refused={refused:?}"
         );
 
-        let store = Store {
-            root: copy.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = copy.store(refused);
         let mut opened = DocumentDirectory::open(&store, "book").unwrap();
         assert!(!opened.state().dirty, "{cut:?}");
         assert_eq!(fs::read(&book).unwrap(), edited, "{cut:?}");
@@ -3069,11 +3021,7 @@ fn an_owed_kept_record_opens_cleanly_at_the_next_start() {
         drop(opened);
         let (refused_again, _) = copy.start().unwrap();
         assert!(refused_again.is_empty(), "{cut:?}");
-        let store_again = Store {
-            root: copy.root.clone(),
-            refused: refused_again.into(),
-            owner: None,
-        };
+        let store_again = copy.store(refused_again);
         let mut reopened = DocumentDirectory::open(&store_again, "book").unwrap();
         assert!(reopened.take_kept_originals().is_empty(), "{cut:?}");
         assert_eq!(kept_notices::find(&copy.profile, &book).len(), 1, "{cut:?}");
@@ -3354,11 +3302,7 @@ fn unrelated_same_folder_file_and_mismatched_source_content_are_refused() {
         "valid paths pass inspection: {refused:?}"
     );
 
-    let store = Store {
-        root: copy.root.clone(),
-        refused: refused.into(),
-        owner: None,
-    };
+    let store = copy.store(refused);
     let mut opened = DocumentDirectory::open(&store, "book").unwrap();
     assert_eq!(fs::read(&displaced).unwrap(), actual_bytes);
     assert!(!kept.exists());
@@ -3402,18 +3346,8 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         fs::create_dir(&files).unwrap();
         let book = files.join("Book.pdf");
         fs::write(&book, original).unwrap();
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut document = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut document = open_book(&store, &book);
         document
             .mutate(None, Mutation::new(Change::Append(edit_a)))
             .unwrap();
@@ -3500,11 +3434,7 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         kept_notices::begin(&copy.profile);
         let (refused, _) = copy.start().unwrap();
         assert!(refused.is_empty(), "{refused:?}");
-        let store = Store {
-            root: copy.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = copy.store(refused);
         let mut opened = DocumentDirectory::open(&store, "book").unwrap();
         let len = opened.state().current.unwrap().length;
         assert_eq!(opened.read(0, len).unwrap(), edited_a);
@@ -3522,11 +3452,7 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         drop(opened);
         let (refused_again, _) = copy.start().unwrap();
         assert!(refused_again.is_empty());
-        let store_again = Store {
-            root: copy.root.clone(),
-            refused: refused_again.into(),
-            owner: None,
-        };
+        let store_again = copy.store(refused_again);
         let mut reopened = DocumentDirectory::open(&store_again, "book").unwrap();
         assert!(reopened.take_kept_originals().is_empty());
     }
@@ -3563,11 +3489,7 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         kept_notices::begin(&copy.profile);
         let (refused, _) = copy.start().unwrap();
         assert!(refused.is_empty(), "strip_content={strip_content}");
-        let store = Store {
-            root: copy.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = copy.store(refused);
         let mut opened = DocumentDirectory::open(&store, "book").unwrap();
         let len = opened.state().current.unwrap().length;
         assert_eq!(opened.read(0, len).unwrap(), edited_a);
@@ -3631,11 +3553,7 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         kept_notices::begin(&copy.profile);
         let (refused, _) = copy.start().unwrap();
         assert!(refused.is_empty(), "{refused:?}");
-        let store = Store {
-            root: copy.root.clone(),
-            refused: refused.into(),
-            owner: None,
-        };
+        let store = copy.store(refused);
         let mut opened = DocumentDirectory::open(&store, "book").unwrap();
         assert!(!opened.state().dirty);
         assert_eq!(fs::read(&book).unwrap(), edited_a);
@@ -3663,11 +3581,7 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
             kept_notices::begin(&copy.profile);
             let (refused, _) = copy.start().unwrap();
             assert!(refused.is_empty(), "{refused:?}");
-            let store = Store {
-                root: copy.root.clone(),
-                refused: refused.into(),
-                owner: None,
-            };
+            let store = copy.store(refused);
             let mut opened = DocumentDirectory::open(&store, "book").unwrap();
             assert!(!opened.state().dirty);
             assert!(
@@ -3712,18 +3626,8 @@ fn linked_owed_cleanup_holds_visible_name_and_keeps_source_if_replaced() {
         fs::create_dir(&files).unwrap();
         let book = files.join("Book.pdf");
         fs::write(&book, original).unwrap();
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut document = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut document = open_book(&store, &book);
         document
             .mutate(None, Mutation::new(Change::Append(edit_a)))
             .unwrap();
@@ -4024,18 +3928,8 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
         let kept = book.with_file_name("Book (original).pdf");
         let displaced = book.with_file_name(".0123456789abcdef.tmp");
 
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut doc = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut doc = open_book(&store, &book);
         let expected = doc.state().current.map(|current| current.id);
         doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
             .unwrap();
@@ -4078,11 +3972,7 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
             "case={label}: obstructed visible recovery name must not refuse the document: {:?}",
             prepared.refused
         );
-        let store = Store {
-            root: copy.root.clone(),
-            refused: prepared.refused.into(),
-            owner: None,
-        };
+        let store = copy.store(prepared.refused);
         let mut opened = DocumentDirectory::open(&store, "book").unwrap();
         assert!(opened.state().dirty, "case={label}");
         assert_eq!(
@@ -4174,18 +4064,8 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
         let kept = book.with_file_name("Book (original).pdf");
         let displaced = book.with_file_name(".0123456789abcdef.tmp");
 
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut doc = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut doc = open_book(&store, &book);
         let expected = doc.state().current.map(|current| current.id);
         let saved = doc
             .save(SaveOptions {
@@ -4324,18 +4204,8 @@ fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles()
         let kept = book.with_file_name("Book (original).pdf");
         let displaced = publication::displaced_path(&book);
 
-        let store = Store {
-            root: copy.root.clone(),
-            refused: Default::default(),
-            owner: None,
-        };
-        let mut doc = DocumentDirectory::create(
-            &store,
-            Name::File("Book.pdf"),
-            Some("book".into()),
-            Init::Destination(&book),
-        )
-        .unwrap();
+        let store = copy.store(Default::default());
+        let mut doc = open_book(&store, &book);
         let expected = doc.state().current.map(|current| current.id);
         doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
             .unwrap();
@@ -4384,11 +4254,7 @@ fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles()
             "case={label}: {:?}",
             prepared.refused
         );
-        let store = Store {
-            root: copy.root.clone(),
-            refused: prepared.refused.into(),
-            owner: None,
-        };
+        let store = copy.store(prepared.refused);
         assert!(
             !store.waits_for_drive("book"),
             "case={label}: document with answering destination must open"
@@ -4441,11 +4307,7 @@ fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles()
             "case={label}: {:?}",
             prepared.refused
         );
-        let store = Store {
-            root: copy.root.clone(),
-            refused: prepared.refused.into(),
-            owner: None,
-        };
+        let store = copy.store(prepared.refused);
         assert!(
             !crate::store::reach::is_known_silent(&displaced),
             "case={label}: missing or healthy source must never be marked silent"
