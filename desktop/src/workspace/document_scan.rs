@@ -84,6 +84,11 @@ enum Ran {
     Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
 }
 
+enum Prepared {
+    Begun,
+    Ended(Option<Box<review::Proof>>),
+}
+
 struct PendingDocumentWrite {
     path: std::path::PathBuf,
     file: FileId,
@@ -176,11 +181,13 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
 }
 
 impl SharedDocument {
-    /// The first visible pane with settled records starts work for all panes.
+    /// The first visible pane with settled records starts the book for all panes. Beside it `page`,
+    /// the one on screen, is cleaned alone, so that it need not wait for the others.
     pub(crate) fn prepare_scan(
         &mut self,
         records: std::sync::Arc<job::Records>,
         boxes: &[crate::layout::PageBox],
+        page: u32,
         cx: &mut Context<Self>,
     ) {
         let Some(edits) = self.edits.as_ref() else {
@@ -191,17 +198,31 @@ impl SharedDocument {
             || self.scan.run.is_some()
             || self.scan.has_queued_run()
             || self.scan.output.is_some()
-            || self.scan.preparation.as_ref().is_some_and(|p| {
-                p.matches(
-                    self.generation,
-                    edits.content(),
-                    &records,
-                    &self.scan.options,
-                )
-            })
         {
             return;
         }
+        let (content, options) = (edits.content(), &self.scan.options);
+        let begun = (self.scan.preparation.as_ref())
+            .filter(|p| p.matches(self.generation, content, &records, options));
+        if let Some(p) = begun {
+            let Some((last, job)) = &p.page else { return };
+            let shown = (p.shown.as_ref())
+                .is_some_and(|proof| proof.alone.is_none() || proof.pages.contains_key(&page));
+            if *last == page
+                || shown
+                || records.pages.len() < 2
+                || options.preserve_original_quality
+                || options.page_ref(page).excluded
+            {
+                return;
+            }
+            if let Some(job) = job {
+                // The next one starts when this one has ended, so quick turning never piles up jobs.
+                job.stop();
+                return;
+            }
+        }
+        let alone = begun.is_some().then_some(page);
         let Some((basis, lease)) = self.scan_basis() else {
             return;
         };
@@ -209,25 +230,28 @@ impl SharedDocument {
         let profile = session::profile(cx);
         let owner = self.key;
         let output_edits = edits.output_edits(boxes.into());
-        let mut options = self.scan.options.clone();
-        let (book_tx, book) = std::sync::mpsc::channel();
+        let mut options = options.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let stop = jobs::Stop::default();
         let run = stop.run();
-        let correction = self
-            .scan
-            .correction
-            .take()
-            .filter(|&n| records.pages.len() > 1 && !options.page_ref(n).excluded);
-        self.scan.preparation = Some(review::Preparation {
-            stop: stop.clone(),
-            generation: self.generation,
-            content: edits.content(),
-            options: options.clone(),
-            records: records.clone(),
-            shown: None,
-            book: Some(book),
-        });
+        let mut book_tx = None;
+        if let Some(preparation) = self.scan.preparation.as_mut().filter(|_| alone.is_some()) {
+            preparation.page = Some((page, Some(stop.clone())));
+        } else {
+            let (book, done) = std::sync::mpsc::channel();
+            book_tx = Some(book);
+            self.scan.preparation = Some(review::Preparation {
+                stop: stop.clone(),
+                generation: self.generation,
+                content,
+                options: options.clone(),
+                records: records.clone(),
+                shown: None,
+                book: Some(done),
+                page: None,
+            });
+        }
+        let book_run = self.scan.preparation.as_ref().expect("set").stop.run();
         review::Review::measure_folds(&mut options, &records);
         let place = self.work_lane(basis.file_revision.is_none());
         files::run_detached(place, cx.background_executor(), move || {
@@ -236,87 +260,94 @@ impl SharedDocument {
             let free = |path: &std::path::Path| {
                 crate::store::installed::available_space(path).unwrap_or(0)
             };
-            let mut left = (free(profile.as_deref().unwrap_or(&temp)).min(free(&temp)) / 10)
+            let left = (free(profile.as_deref().unwrap_or(&temp)).min(free(&temp)) / 10)
                 .min(1 << 30)
                 .saturating_sub(65536);
-            let mut book_tx = Some(book_tx);
-            for page in correction.map(Some).into_iter().chain([None]) {
-                if stop.stopped() || left == 0 {
-                    break;
-                }
-                let selection = page.map(|n| [n]);
-                let Ok(mut cleaned) = job::convert(
-                    &supervisor,
-                    owner,
-                    job::Cleanup {
-                        storage: jobs::Storage::Browsing(profile.clone(), left),
-                        basis: &basis,
-                        output_edits: Some(&output_edits),
-                        options: &options,
-                        records: &records,
-                        pages: selection.as_ref().map(|p| p.as_slice()),
-                    },
-                    &stop,
-                    &mut |_| {},
-                ) else {
-                    continue;
-                };
+            let mut begun = false;
+            let proof = job::convert(
+                &supervisor,
+                owner,
+                job::Cleanup {
+                    storage: jobs::Storage::Browsing(profile, left),
+                    basis: &basis,
+                    output_edits: Some(&output_edits),
+                    options: &options,
+                    records: &records,
+                    pages: alone.as_ref().map(std::slice::from_ref),
+                },
+                &stop,
+                &mut |update| {
+                    if !begun && update.phase.as_deref() != Some("copying") {
+                        begun = true;
+                        let _ = tx.unbounded_send(Prepared::Begun);
+                    }
+                },
+            )
+            .ok()
+            .and_then(|mut cleaned| {
                 let path = cleaned.output.path.clone();
                 let pages = std::mem::take(&mut cleaned.pages);
                 let size_review = cleaned.size_review.take();
-                let corrected = if page.is_some() {
-                    left = left.saturating_sub(path.metadata().map_or(left, |m| m.len() + 4096));
-                    Some(cleaned)
-                } else {
-                    if book_tx.take().unwrap().send(cleaned).is_err() {
-                        return;
-                    }
+                let alone = if let Some(book) = book_tx {
+                    book.send(cleaned).ok()?;
                     None
+                } else {
+                    Some(cleaned)
                 };
-                if stop.stopped() {
-                    break;
-                }
-                if let Ok(opened) =
-                    crate::viewport::Opened::open(path, None, Default::default(), None)
-                {
-                    let _ = tx.unbounded_send(Some(review::Proof {
-                        opened,
-                        pages,
-                        corrected,
-                        size_review,
-                    }));
-                    if page.is_none() {
-                        return;
-                    }
-                }
-            }
-            let _ = tx.unbounded_send(None);
+                let opened =
+                    crate::viewport::Opened::open(path, None, Default::default(), None).ok()?;
+                Some(Box::new(review::Proof {
+                    run,
+                    opened,
+                    pages,
+                    alone,
+                    size_review,
+                }))
+            });
+            let _ = tx.unbounded_send(Prepared::Ended(proof.filter(|_| !stop.stopped())));
         });
         cx.spawn(async move |this, cx| {
-            while let Some(proof) = rx.next().await {
+            while let Some(news) = rx.next().await {
                 let _ = this.update(cx, |document, cx| {
-                    if let Some(active) = document
-                        .scan
-                        .preparation
-                        .as_mut()
-                        .filter(|p| p.stop.run() == run)
-                    {
-                        let Some(mut proof) = proof else {
-                            active.stop.stop();
-                            cx.notify();
-                            return;
-                        };
+                    let Some(active) =
+                        (document.scan.preparation.as_mut()).filter(|p| p.stop.run() == book_run)
+                    else {
+                        return;
+                    };
+                    let proof = match news {
+                        Prepared::Begun if alone.is_none() => {
+                            active.page = Some((0, None));
+                            None
+                        }
+                        Prepared::Begun => return,
+                        Prepared::Ended(proof) => {
+                            if alone.is_some() {
+                                if let Some((page, job)) = &mut active.page
+                                    && job.take().is_some_and(|job| job.stopped())
+                                    && proof.is_none()
+                                {
+                                    // Left before it was done, so it may be asked for again.
+                                    *page = 0;
+                                }
+                            } else if proof.is_none() {
+                                active.stop.stop();
+                            }
+                            proof
+                        }
+                    };
+                    let book_shown = (active.shown.as_ref()).is_some_and(|p| p.alone.is_none());
+                    if let Some(mut proof) = proof.filter(|_| !book_shown) {
                         let size_review = proof.size_review.take();
                         let generation = active.generation;
-                        active.shown = Some(proof);
+                        active.shown = Some(*proof);
                         if let Some(review) = size_review {
                             let signature = job::matched_size_signature(&document.scan.options);
                             document
                                 .scan
                                 .record_matched_size_review(generation, signature, review);
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 });
             }
         })

@@ -14,7 +14,10 @@ mod settings_providers;
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::{Access, Button, ButtonLook, Press};
+use crate::ui::{
+    Access, Button, ButtonLook, Press,
+    radio::{GroupFocus, Radios},
+};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -33,9 +36,8 @@ use crate::{
 };
 use evb_ui::Look;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative, rgba, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
@@ -310,8 +312,6 @@ pub(super) struct SettingsPage {
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
     assistant: Entity<settings_providers::AssistantSettingsState>,
-    /// One focus handle per annotation colour, for the radio group's arrow keys.
-    swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     observed_scroll: Cell<Option<(u8, Option<u8>, bool)>>,
     pub(super) shortcuts_open: bool,
@@ -457,7 +457,6 @@ impl SettingsPage {
             tab_memory,
             performance_mode,
             assistant,
-            swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             observed_scroll: Cell::new(None),
             shortcuts_open: false,
@@ -641,6 +640,62 @@ fn shortcuts_content(
         )
         .child(list)
         .into_any_element()
+}
+
+/// The colours of a new annotation, one group of choices.
+#[derive(IntoElement)]
+struct AnnotationColors {
+    label: SharedString,
+    scale: f32,
+}
+
+impl RenderOnce for AnnotationColors {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (scale, theme) = (self.scale, Look::of(cx).theme());
+        let current = &cx.global::<Settings>().active.default_annotation_color;
+        let chosen = (SWATCHES.iter()).position(|swatch| current.eq_ignore_ascii_case(swatch));
+        let id = gpui::ElementId::from("settings-colors");
+        let choose = Press::run(|color: &&str, _, cx| {
+            if can_edit_settings(cx) {
+                let color = PreferenceEdit::DefaultAnnotationColor((*color).to_owned());
+                Settings::set_preference(color, cx);
+            }
+        });
+        let options = SWATCHES.map(|color| (color, false));
+        let radios = Radios::new(
+            &id,
+            options,
+            chosen,
+            choose,
+            GroupFocus::Options,
+            window,
+            cx,
+        );
+        let swatches = SWATCHES.into_iter().enumerate().map(|(ix, color)| {
+            let name = super::super::editor::color_name(color)
+                .map_or_else(|| color.to_owned(), |key| text(cx, key));
+            let spoken = text(cx, "settings.annotationColorLabel").replace("{color}", &name);
+            let id = SharedString::from(format!("settings-color-{}", &color[1..]));
+            let rgb = crate::shell::settings::parse_hex_rrggbb(color).unwrap_or(0);
+            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+            let fill = Some(gpui::rgb(rgb).into());
+            let size = px(tokens::SPACE_16XL * scale);
+            let swatch = crate::ui::swatch::swatch(id, fill, chosen == Some(ix), size, theme);
+            radios.option(ix, spoken, swatch).app_tooltip(name, "")
+        });
+        div()
+            .id(id)
+            .role(Role::RadioGroup)
+            .aria_label(self.label)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+            .gap(px(tokens::SPACE_3XL * scale))
+            // Room for the focus ring, which the scroller would clip.
+            .p(px(4.))
+            .children(swatches.collect::<Vec<_>>())
+    }
 }
 
 impl Viewer {
@@ -1829,72 +1884,11 @@ impl Viewer {
                 true,
             ));
 
-            let selected_ix = SWATCHES
-                .iter()
-                .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
-            let mut row = div()
-                .id("settings-colors")
-                .role(Role::RadioGroup)
-                .aria_label(color_label.clone())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .gap(px(tokens::SPACE_3XL * scale))
-                // Room for the focus ring, which the scroller would clip.
-                .p(px(4.));
-            for (ix, swatch) in SWATCHES.into_iter().enumerate() {
-                let selected = selected_ix == Some(ix);
-                let handle = page.swatches[ix]
-                    .clone()
-                    .tab_stop(ix == selected_ix.unwrap_or(0));
-                let handles = page.swatches.clone();
-                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
-                let name =
-                    super::super::editor::color_name(swatch).map_or_else(|| swatch.to_owned(), t);
-                let aria = t("settings.annotationColorLabel").replace("{color}", &name);
-                let choose = move |ix: usize, cx: &mut App| {
-                    if can_edit_settings(cx) {
-                        Settings::set_preference(
-                            PreferenceEdit::DefaultAnnotationColor(SWATCHES[ix].to_owned()),
-                            cx,
-                        );
-                    }
-                };
-                let id = SharedString::from(format!("settings-color-{}", &swatch[1..]));
-                #[expect(clippy::disallowed_methods, reason = "to move: colour")]
-                let fill = Some(gpui::rgb(hex_val).into());
-                let size = px(tokens::SPACE_16XL * scale);
-                let theme = crate::shell::theme::Theme::new(settings.active.dark);
-                row = row.child(
-                    crate::ui::swatch::swatch(id, fill, selected, size, theme)
-                        .role(Role::RadioButton)
-                        .aria_label(aria)
-                        .app_tooltip(name, "")
-                        .aria_selected(selected)
-                        .aria_toggled(if selected {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .track_focus(&handle)
-                        .on_click(move |_: &ClickEvent, _, cx| choose(ix, cx))
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            let len = SWATCHES.len();
-                            let next = match event.keystroke.key.as_str() {
-                                "right" | "down" => (ix + 1) % len,
-                                "left" | "up" => (ix + len - 1) % len,
-                                "home" => 0,
-                                "end" => len - 1,
-                                _ => return,
-                            };
-                            cx.stop_propagation();
-                            window.focus(&handles[next], cx);
-                            choose(next, cx);
-                        }),
-                );
-            }
-            viewer_rows.push(form_row(color_label, row.into_any_element(), None));
+            let colors = AnnotationColors {
+                label: color_label.clone().into(),
+                scale,
+            };
+            viewer_rows.push(form_row(color_label, colors.into_any_element(), None));
 
             sections.push(section_band(
                 "settings-section-viewer",
@@ -3317,12 +3311,8 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("swatch-check-3b82f6").is_some());
-        let handles = cx.update(|_, cx| {
-            let page = view.read(cx).settings_page();
-            page.unwrap().swatches.clone()
-        });
-        cx.update(|window, cx| window.focus(&handles[6], cx));
-        cx.run_until_parked();
+        let chosen = cx.debug_bounds("swatch-check-3b82f6").unwrap();
+        cx.simulate_click(chosen.center(), gpui::Modifiers::none());
         let saved = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
                 cx.global::<Settings>()
@@ -3334,15 +3324,14 @@ mod tests {
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
         assert_eq!(saved(cx), "#8b5cf6");
-        assert!(cx.update(|window, _| handles[7].is_focused(window)));
         cx.simulate_keystrokes("end right");
         cx.run_until_parked();
         assert_eq!(saved(cx), "#111827");
         // Tab leaves the group instead of stepping through its colours.
-        cx.update(|window, cx| {
-            window.focus_next(cx);
-            assert!(!handles.iter().any(|handle| handle.is_focused(window)));
-        });
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(saved(cx), "#111827");
         let _ = std::fs::remove_dir_all(dir);
     }
 

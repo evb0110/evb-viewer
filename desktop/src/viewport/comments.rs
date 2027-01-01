@@ -55,11 +55,11 @@ struct ShapeStyle {
 impl ShapeStyle {
     fn label(&self, strings: &Strings) -> String {
         if let Some(tenths) = self.stroke_width_tenths {
-            let formatted = if tenths.is_multiple_of(10) {
-                format!("{}", tenths / 10)
-            } else {
-                format!("{}.{}", tenths / 10, tenths % 10)
-            };
+            let formatted = crate::ui::format_localized_number(
+                f64::from(tenths) / 10.,
+                1,
+                strings.decimal_separator(),
+            );
             format!("{} {formatted} pt", strings.text("annotations.stroke"))
         } else if self.fill_color.is_some() {
             strings.text("annotationProperties.fill").to_owned()
@@ -483,9 +483,8 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
             .any(|(author, text)| has(author) || has(text))
         || has(&row.author)
         || has(kind)
-        || [format!("p{page}"), format!("page {page}")]
-            .iter()
-            .any(|token| token.contains(query))
+        || format!("p{page}").contains(query)
+        || has(&format!("{} {page}", strings.text("annotations.page")))
 }
 
 impl super::Document {
@@ -507,12 +506,9 @@ impl super::Document {
                 if entity.kind == Kind::TextMarkup {
                     let lines: Vec<Rect> =
                         serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
-                    let lines: Vec<_> = lines
-                        .into_iter()
-                        .filter_map(|line| line.pdf(page).ok())
-                        .collect();
-                    let words = self.text.words_in(number, &lines);
-                    if !words.is_empty() {
+                    let words = self.text.resident(number);
+                    let words = words.map(|text| text.words_under(page, &lines));
+                    if let Some(words) = words.filter(|words| !words.is_empty()) {
                         heading = format!("{heading} · {words}");
                     }
                 }
@@ -2895,6 +2891,11 @@ mod tests {
         assert_eq!(style.stroke_width_tenths, Some(25));
         assert_eq!(style.fill_color, Some([0xfd, 0xe0, 0x47]));
         assert!(style.label(&strings).contains("2.5 pt"));
+        let german = Strings::new(crate::shell::catalog::language("de"));
+        assert!(style.label(&german).contains("2,5 pt"));
+        for query in ["p3", "seite 3", "2,5"] {
+            assert!(matches(&found, query, "", &german), "{query}");
+        }
     }
 
     #[test]

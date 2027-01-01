@@ -6,15 +6,16 @@
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
 use crate::{
-    ControlStates as _, Look, Press, Theme, contrast, press::refuse, segmented, state, tokens,
+    ControlStates as _, Look, Press, Theme, contrast,
+    press::refuse,
+    radio::{GroupFocus, Radios},
+    state, tokens,
 };
 use gpui::{
-    App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Toggled, Window, div, font, prelude::FluentBuilder, px,
-    relative, rgba, svg,
+    App, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Toggled, Window, div, font, prelude::FluentBuilder, px, relative, rgba, svg,
 };
-use std::rc::Rc;
 
 /// Colour tone matching Stable's `AppBadge`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -254,6 +255,8 @@ pub struct RadioCard<T> {
     /// Trailing fixed-width metadata such as estimated size (`~1.2 MB`) or DPI (`300 DPI`).
     pub size_text: Option<SharedString>,
     pub icon: Option<&'static str>,
+    /// The icon's own colour, for a mark that has one.
+    pub icon_ink: Option<Hsla>,
     pub refused: bool,
     pub reason: Option<SharedString>,
 }
@@ -268,6 +271,7 @@ impl<T> RadioCard<T> {
             badge: None,
             size_text: None,
             icon: None,
+            icon_ink: None,
             refused: false,
             reason: None,
         }
@@ -295,6 +299,11 @@ impl<T> RadioCard<T> {
 
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_ink(mut self, ink: Hsla) -> Self {
+        self.icon_ink = Some(ink);
         self
     }
 
@@ -327,7 +336,7 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     indicator: RadioIndicator,
     compact: bool,
     spaced: bool,
-    controlled_focus: Option<(FocusHandle, bool)>,
+    focus: GroupFocus,
     reveal_selected: Option<gpui::ScrollHandle>,
     press: Press<T>,
 }
@@ -350,7 +359,7 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             indicator: RadioIndicator::Start,
             compact: false,
             spaced: false,
-            controlled_focus: None,
+            focus: GroupFocus::Options,
             reveal_selected: None,
             press: Press::Refused(None),
         }
@@ -393,11 +402,8 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
         self
     }
 
-    /// Keeps focus on a caller-owned handle (such as a dialog surface) instead of creating
-    /// per-card focus handles, reporting `aria_active_descendant` and painting the focus ring
-    /// on the selected card whenever `active` is true.
-    pub fn controlled_focus(mut self, focus: FocusHandle, active: bool) -> Self {
-        self.controlled_focus = Some((focus, active));
+    pub fn focus(mut self, focus: GroupFocus) -> Self {
+        self.focus = focus;
         self
     }
 
@@ -430,30 +436,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
         let field_border: Hsla = rgba(palette.field_border).into();
         let group_refused = self.press.refused();
-        let refused: Rc<[bool]> = (self.options.iter())
-            .map(|option| group_refused || option.refused)
-            .collect();
-        let selected_ix = self
-            .selected
-            .as_ref()
-            .and_then(|sel| self.options.iter().position(|o| &o.value == sel))
-            .or_else(|| self.options.iter().position(|o| !o.refused))
-            .unwrap_or(0);
-
-        let controlled_focus = self.controlled_focus;
-        let handles: Option<Vec<FocusHandle>> = controlled_focus.is_none().then(|| {
-            (0..self.options.len())
-                .map(|ix| {
-                    let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
-                    let is_tab_stop = !refused[ix] && ix == selected_ix;
-                    window
-                        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
-                        .read(cx)
-                        .clone()
-                        .tab_stop(is_tab_stop)
-                })
-                .collect()
-        });
+        let chosen = (self.options.iter()).position(|o| Some(&o.value) == self.selected.as_ref());
+        let radios = Radios::new(
+            &self.id,
+            (self.options.iter()).map(|o| (o.value.clone(), o.refused)),
+            chosen,
+            self.press.clone(),
+            self.focus,
+            window,
+            cx,
+        );
 
         let is_table = self.variant == RadioCardVariant::Table;
         let compact_table = is_table && self.compact;
@@ -490,8 +482,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .when(has_gap, |el| el.gap(s(tokens::SPACE_3XL)));
 
         if let Some(scroll) = self.reveal_selected {
+            let shown = chosen.or(radios.stop).unwrap_or(0);
             list = list.on_children_prepainted(move |rows, window, cx| {
-                let Some(row) = rows.get(selected_ix) else {
+                let Some(row) = rows.get(shown) else {
                     return;
                 };
                 let viewport = scroll.bounds();
@@ -510,37 +503,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         }
 
         let count = self.options.len();
-        let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
         for (ix, opt) in self.options.iter().enumerate() {
-            let is_selected = self.selected.as_ref() == Some(&opt.value);
-            let item_disabled = refused[ix];
-            let (focused, active_descendant) = match (&controlled_focus, &handles) {
-                (Some((owner, active)), _) => (
-                    *active
-                        && is_selected
-                        && owner.is_focused(window)
-                        && window.last_input_was_keyboard(),
-                    *active && is_selected && !item_disabled,
-                ),
-                (None, Some(handles)) => (
-                    handles[ix].is_focused(window) && window.last_input_was_keyboard(),
-                    false,
-                ),
-                (None, None) => (false, false),
-            };
-            let value = opt.value.clone();
-            let press = self.press.clone();
-            let controlled_click_focus = controlled_focus.as_ref().map(|(owner, _)| owner.clone());
-            let own_handle = handles.as_ref().map(|handles| handles[ix].clone());
-            let own_key_state = handles.as_ref().map(|handles| {
-                (
-                    self.press.clone(),
-                    values.clone(),
-                    refused.clone(),
-                    handles.clone(),
-                )
-            });
-
+            let is_selected = chosen == Some(ix);
+            let item_disabled = radios.refused(ix);
             let (bg, border) = if is_selected {
                 (
                     theme.raised.on,
@@ -569,21 +534,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             }
             let a11y_desc = (!a11y_desc_parts.is_empty()).then(|| a11y_desc_parts.join(". "));
 
-            let mut card = div()
+            let card = div()
                 .id((self.id.clone(), SharedString::from(ix.to_string())))
-                .debug_selector(|| format!("{}-{ix}", self.id))
-                .role(Role::RadioButton)
-                .aria_label(opt.title.clone())
-                .aria_selected(is_selected)
-                .aria_toggled(if is_selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
+                .debug_selector(|| format!("{}-{ix}", self.id));
+            let mut card = radios
+                .option(ix, opt.title.clone(), card)
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
-                .when(active_descendant, |el| el.aria_active_descendant())
-                .when(item_disabled, refuse)
-                .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
                 .when_else(
@@ -624,51 +580,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     el.control_states(theme.raised, is_selected)
                         .text_color(theme.text)
                 })
-                .when(focused && !item_disabled, |el| {
+                .when(radios.ring(ix, window), |el| {
                     el.shadow(state::focus_ring(theme, scale, None))
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| {
-                    if item_disabled {
-                        return;
-                    }
-                    if let Some(owner) = &controlled_click_focus {
-                        window.focus(owner, cx);
-                        press.go(&value, window, cx);
-                        return;
-                    }
-                    if let Some(click_focus) = &own_handle {
-                        window.focus(click_focus, cx);
-                    }
-                    if !is_selected {
-                        press.go(&value, window, cx);
-                    }
-                })
-                .when_some(
-                    own_key_state,
-                    |el, (press, values, refused, nav_handles)| {
-                        el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            let key = event.keystroke.key.as_str();
-                            if matches!(key, "space" | "enter") {
-                                if !item_disabled {
-                                    cx.stop_propagation();
-                                    if !is_selected {
-                                        press.go(&values[ix], window, cx);
-                                    }
-                                }
-                                return;
-                            }
-                            let target = segmented::key_target(key, ix, &refused);
-                            if let Some(next_ix) = target {
-                                cx.stop_propagation();
-                                window.focus(&nav_handles[next_ix], cx);
-                                if next_ix != ix || !is_selected {
-                                    press.go(&values[next_ix], window, cx);
-                                }
-                            }
-                        })
-                    },
-                );
+                });
 
             if self.indicator == RadioIndicator::Start {
                 let circle = div()
@@ -728,11 +642,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         .path(icon)
                         .size(s(tokens::CONTROL_ICON_SM))
                         .flex_none()
-                        .text_color(if is_selected {
+                        .text_color(opt.icon_ink.unwrap_or(if is_selected {
                             theme.strong
                         } else {
                             theme.text
-                        }),
+                        })),
                 );
             }
 

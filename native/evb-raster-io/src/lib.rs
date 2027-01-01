@@ -1821,7 +1821,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
     let mut exif_metadata = None;
     let mut palette = None;
     let mut trns = None;
-    let mut indexed_transparency_seen = false;
+    let mut trns_seen = false;
     let mut transparency = None;
     loop {
         let mut chunk_header = [0u8; 8];
@@ -1870,17 +1870,6 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
                 palette = Some(data);
             }
-            b"tRNS" if matches!(mode, WalkMode::Decode(_)) => {
-                if trns.is_some() || length == 0 || length > 256 {
-                    return Err(RasterError::invalid("Invalid PNG transparency table"));
-                }
-                let parsed_header =
-                    header.ok_or_else(|| RasterError::invalid("PNG tRNS appeared before IHDR"))?;
-                let mut data = vec![0; length];
-                read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
-                transparency = parse_transparency_key(parsed_header, &data)?;
-                trns = Some(data);
-            }
             b"eXIf"
                 if length <= MAX_EXIF_BYTES
                     && exif_metadata.is_none()
@@ -1928,19 +1917,13 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 if idat_len != 0 {
                     return Err(RasterError::invalid("PNG tRNS appeared after IDAT"));
                 }
-                if transparency.is_some()
-                    || (matches!(parsed_header.color_type, PngColorType::Indexed)
-                        && indexed_transparency_seen)
-                {
+                if trns_seen {
                     return Err(RasterError::invalid("Duplicate PNG tRNS chunk"));
                 }
                 if matches!(parsed_header.color_type, PngColorType::Indexed) {
                     if length == 0 || length > 256 {
                         return Err(RasterError::invalid("Invalid PNG transparency table"));
                     }
-                    let mut data = vec![0; length];
-                    read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
-                    indexed_transparency_seen = true;
                 } else {
                     let expected_length = match parsed_header.color_type {
                         PngColorType::Gray8 => 2,
@@ -1951,9 +1934,13 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                     if length != expected_length {
                         return Err(RasterError::invalid("Invalid PNG tRNS length"));
                     }
-                    let mut data = vec![0; length];
-                    read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
-                    transparency = parse_transparency_key(parsed_header, &data)?;
+                }
+                let mut data = vec![0; length];
+                read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
+                transparency = parse_transparency_key(parsed_header, &data)?;
+                trns_seen = true;
+                if matches!(mode, WalkMode::Decode(_)) {
+                    trns = Some(data);
                 }
             }
             b"IDAT" => {

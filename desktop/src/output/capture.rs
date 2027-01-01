@@ -94,6 +94,7 @@ impl Plan {
                         width,
                         height,
                         exact_placement: false,
+                        exact_scans: false,
                         preview: false,
                         view: None,
                         opaque: true,

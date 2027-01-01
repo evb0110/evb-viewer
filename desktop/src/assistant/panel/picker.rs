@@ -9,7 +9,7 @@ use super::{
     provider_icon::{instance_badge, render_provider_icon},
     selected_instance, sign_in_needed, text,
 };
-use crate::ui::Button;
+use crate::ui::{Button, Press};
 use crate::ui::{ControlStates as _, Held};
 use crate::{
     assistant::{
@@ -51,7 +51,6 @@ pub struct PickerState {
     pub trigger_focus: FocusHandle,
     pub rail_focus: HashMap<String, FocusHandle>,
     pub effort_focus: Vec<FocusHandle>,
-    pub speed_focus: [FocusHandle; 2],
 }
 
 impl PickerState {
@@ -65,10 +64,6 @@ impl PickerState {
             trigger_focus: cx.focus_handle().tab_stop(true),
             rail_focus: HashMap::new(),
             effort_focus: Vec::new(),
-            speed_focus: [
-                cx.focus_handle().tab_stop(true),
-                cx.focus_handle().tab_stop(true),
-            ],
         }
     }
 }
@@ -956,7 +951,6 @@ fn render_picker_content(
 
     let bg_rail = theme.bg_muted.opacity(0.30);
     let bg_column = theme.bg_muted.opacity(0.40);
-    let bg_speed_track = theme.bg_accented.opacity(0.40);
     let warning_color: Hsla = theme.warning;
 
     let panel = &cx.global::<Assistant>().panels[owner];
@@ -1847,7 +1841,7 @@ fn render_picker_content(
         .child(effort_body);
 
     // ── Reserved Speed Footer (grey when Fast is unavailable) ─────────────
-    let speed_handles = panel.picker_state.speed_focus.clone();
+    let speed_owner = owner.clone();
     let speed_enabled = snapshot.supports_fast;
     let is_fast = speed_enabled && snapshot.selected_fast;
     let footer = div()
@@ -1862,100 +1856,21 @@ fn render_picker_content(
         .border_color(theme.border)
         .bg(bg_column)
         .child(
-            div()
-                .id("assistant-picker-speed")
-                .debug_selector(|| "assistant-picker-speed".to_owned())
-                .role(A11y::RadioGroup)
-                .aria_label(SharedString::from(text(cx, "assistant.speedMode")))
-                .flex()
-                .items_center()
-                .p(px(tokens::SPACE_3XS))
-                .rounded(px(tokens::RADIUS_2XL))
-                .bg(bg_speed_track)
-                .when(!speed_enabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .when(speed_enabled, |el| {
-                    let key_owner = owner.clone();
-                    let nav_handles = speed_handles.clone();
-                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers.modified() {
-                            return;
-                        }
-                        if matches!(
-                            event.keystroke.key.as_str(),
-                            "left" | "right" | "up" | "down"
-                        ) {
-                            let next_fast = !is_fast;
-                            choose(&key_owner, cx, |c| c.fast = next_fast);
-                            window.focus(&nav_handles[usize::from(next_fast)], cx);
-                            cx.stop_propagation();
-                        }
-                    })
-                })
-                .child(
-                    div()
-                        .id("assistant-speed-standard")
-                        .role(A11y::RadioButton)
-                        .aria_label(SharedString::from(text(cx, "assistant.speedStandard")))
-                        .aria_toggled(gpui::Toggled::from(!is_fast))
-                        .h(ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
-                        .px(px(tokens::SPACE_3XL))
-                        .rounded_l(px(tokens::RADIUS_MD))
-                        .flex()
-                        .items_center()
-                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
-                        .text_color(theme.muted)
-                        .when(!speed_enabled, |el| {
-                            el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        })
-                        .when(speed_enabled, |el| {
-                            let std_owner = owner.clone();
-                            el.track_focus(&speed_handles[0])
-                                .keyboard_control(theme)
-                                .control_states(theme.raised.lifting(theme.text), !is_fast)
-                                .on_click(move |_: &ClickEvent, _, cx| {
-                                    choose(&std_owner, cx, |c| c.fast = false);
-                                })
-                        })
-                        .child(text(cx, "assistant.speedStandard")),
+            div().flex_none().child(
+                ui::SegmentedControl::new(
+                    "assistant-picker-speed",
+                    text(cx, "assistant.speedMode"),
+                    vec![
+                        ui::SegmentOption::new(false, text(cx, "assistant.speedStandard")),
+                        ui::SegmentOption::new(true, text(cx, "assistant.speedFast"))
+                            .icon("ph:lightning-fill"),
+                    ],
+                    is_fast,
                 )
-                .child(
-                    div()
-                        .id("assistant-speed-fast")
-                        .role(A11y::RadioButton)
-                        .aria_label(SharedString::from(text(cx, "assistant.speedFast")))
-                        .aria_toggled(gpui::Toggled::from(is_fast))
-                        .h(ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
-                        .px(px(tokens::SPACE_3XL))
-                        .rounded_r(px(tokens::RADIUS_MD))
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_SM))
-                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
-                        .text_color(theme.muted)
-                        .when(!speed_enabled, |el| {
-                            el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        })
-                        .when(speed_enabled, |el| {
-                            let fast_owner = owner.clone();
-                            el.track_focus(&speed_handles[1])
-                                .keyboard_control(theme)
-                                .control_states(theme.raised.lifting(theme.text), is_fast)
-                                .on_click(move |_: &ClickEvent, _, cx| {
-                                    choose(&fast_owner, cx, |c| c.fast = true);
-                                })
-                        })
-                        .child(
-                            svg()
-                                .path("ph:lightning-fill")
-                                .size(px(tokens::SPACE_9XL))
-                                .flex_none()
-                                .text_color(if is_fast { theme.primary } else { theme.muted }),
-                        )
-                        .child(text(cx, "assistant.speedFast")),
-                ),
+                .press(Press::when(speed_enabled, move |&fast, _, cx| {
+                    choose(&speed_owner, cx, |c| c.fast = fast);
+                })),
+            ),
         );
 
     let jump_owner = owner.clone();

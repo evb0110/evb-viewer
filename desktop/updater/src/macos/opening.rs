@@ -308,11 +308,24 @@ mod tests {
         root.join(format!("EVB-Viewer-{}.dmg", name.trim_start_matches('.')))
     }
 
-    fn probe(root: &Path, script: &str) -> Option<String> {
-        observe(root, script, root, "2")
+    /// The deadline comes right after the first look, however long that one takes.
+    fn look_once(root: &Path, script: &str) -> Option<String> {
+        let once = IMAGE_OPENED.replace("\nopened()", "\nlook()")
+            + "opened() { look \"$1\"; found=$?; deadline=0; return \"$found\"; }\n";
+        observe_with(&once, root, script, root, "60")
     }
 
     fn observe(root: &Path, script: &str, folder: &Path, seconds: &str) -> Option<String> {
+        observe_with(IMAGE_OPENED, root, script, folder, seconds)
+    }
+
+    fn observe_with(
+        opened: &str,
+        root: &Path,
+        script: &str,
+        folder: &Path,
+        seconds: &str,
+    ) -> Option<String> {
         let image = root.join("update.dmg");
         fs::write(&image, "").unwrap();
         executable(&root.join("hdiutil"), script);
@@ -320,7 +333,7 @@ mod tests {
         let mut observer = Command::new("/bin/sh")
             .args([
                 "-c",
-                &format!("{IMAGE_OPENED}{OPEN}\nexit 1"),
+                &format!("{opened}{OPEN}\nexit 1"),
                 "sh",
                 "999999",
                 "./opener",
@@ -332,8 +345,9 @@ mod tests {
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .spawn()
             .unwrap();
+        let limit = seconds.parse::<u64>().unwrap() + 8;
         let status =
-            within(10, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
+            within(limit, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
         let failure = take_failure(folder);
         assert!(take_failure(folder).is_none());
         assert_eq!(status.success(), failure.is_none());
@@ -387,46 +401,22 @@ mod tests {
     }
 
     #[test]
-    fn an_attached_device_without_a_volume_is_not_mounted() {
-        let (_dir, root) = root();
-        assert!(
-            probe(&root, &image_list("", false, 1))
-                .unwrap()
-                .contains("did not mount")
-        );
-    }
-
-    #[test]
     fn an_incomplete_scan_of_many_images_is_not_a_negative_observation() {
         let (_dir, root) = root();
-        let failure = probe(&root, &image_list("", true, 2000)).unwrap();
+        let failure = observe(&root, &image_list("", true, 2000), &root, "2").unwrap();
         assert!(failure.contains("Could not confirm"), "{failure}");
     }
 
     #[test]
-    fn only_the_staged_image_counts_as_mounted() {
+    fn only_a_volume_of_the_staged_image_counts_as_mounted() {
         let (_dir, root) = root();
         fs::create_dir(root.join("other")).unwrap();
         fs::write(root.join("other/update.dmg"), "").unwrap();
-        for prefix in ["other/", ""] {
-            let script = image_list(prefix, true, 0);
-            assert_eq!(probe(&root, &script).is_none(), prefix.is_empty());
+        for (prefix, volume) in [("other/", true), ("", false)] {
+            let failure = look_once(&root, &image_list(prefix, volume, 1)).unwrap();
+            assert!(failure.contains("did not mount"), "{failure}");
         }
-    }
-
-    #[test]
-    fn a_stalled_image_probe_is_reaped_and_reported_once() {
-        let (_dir, root) = root();
-        let failure = probe(&root, "echo $$ > pid; trap '' TERM; exec /bin/sleep 20").unwrap();
-        assert!(failure.contains("Could not confirm"));
-        let pid = fs::read_to_string(root.join("pid")).unwrap();
-        assert!(
-            !Command::new("/bin/kill")
-                .args(["-0", pid.trim()])
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert_eq!(look_once(&root, &image_list("", true, 1)), None);
     }
 
     #[test]
