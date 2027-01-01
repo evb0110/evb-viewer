@@ -384,7 +384,7 @@ mod tests {
     #[gpui::test]
     fn segmented_control_click_and_proportional_spanish_layout(cx: &mut TestAppContext) {
         use gpui::{Modifiers, point};
-        use std::cell::Cell;
+        use std::{cell::Cell, rc::Rc};
 
         struct ScaleHarness {
             selected: &'static str,

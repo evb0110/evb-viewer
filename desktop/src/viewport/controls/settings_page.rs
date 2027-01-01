@@ -36,9 +36,8 @@ use crate::{
 };
 use evb_ui::Look;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative, rgba, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
