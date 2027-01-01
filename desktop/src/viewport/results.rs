@@ -17,16 +17,17 @@ use crate::{
     ui::{tokens, tooltip::TooltipExt as _},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
-    MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, Role, SharedString, Stateful, StyledText, Window,
+    canvas, div, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, ops::Range};
 use unicode_bidi::{BidiClass, bidi_class};
 
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
-const PAGE_ROW: f32 = 36.;
-const HIT_ROW: f32 = 100.;
+pub(super) const PAGE_ROW: f32 = 36.;
+pub(super) const HIT_ROW: f32 = 100.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
 /// Rows built beyond each edge of the list.
@@ -123,7 +124,7 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     (text.replace(['\n', '\r', '\t'], " "), matched)
 }
 
-pub(super) fn preview_element(
+fn preview_element(
     block: gpui::Stateful<gpui::Div>,
     (text, matched): (String, Range<usize>),
     highlight: Hsla,
@@ -245,9 +246,137 @@ fn record_cut(
     }
 }
 
+/// The header over a group of matches: a page of this document, or one of all open documents.
+pub(super) struct Header {
+    pub(super) icon: Option<&'static str>,
+    pub(super) title: String,
+    pub(super) count: Option<String>,
+    pub(super) open: bool,
+    /// The title did not fit when it was last drawn.
+    pub(super) cut: bool,
+}
+
+impl Header {
+    pub(super) fn row(
+        self,
+        id: impl Into<ElementId>,
+        keys: bool,
+        theme: Theme,
+        scale: f32,
+        record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
+    ) -> Stateful<Div> {
+        let Self { title, open, .. } = self;
+        let icon = |color| {
+            svg()
+                .size(px(tokens::ICON_SIZE_MD * scale))
+                .flex_none()
+                .text_color(color)
+        };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_expanded(open)
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_MD * scale))
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .border_2()
+            .border_color(if keys { theme.primary } else { theme.border })
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .bg(theme.bg_muted)
+            .control_states(theme.bar, false)
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.text)
+            .child(crate::ui::motion::caret(icon(theme.text), open))
+            .children(self.icon.map(|path| icon(theme.muted).path(path)))
+            .child(
+                div()
+                    .id("title")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(self.cut, |d| d.app_tooltip(title.clone(), ""))
+                    .child(cut_probe(vec![(title.clone().into(), 0..0)], 1, record))
+                    .child(title),
+            )
+            .children(self.count.map(|count| {
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SIZE_META * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted)
+                    .child(count)
+            }))
+    }
+}
+
+/// A match in either list: where it is, and the text around it.
+pub(super) struct Match {
+    pub(super) title: String,
+    pub(super) excerpt: (String, Range<usize>),
+    pub(super) current: bool,
+    /// The text did not fit when it was last drawn.
+    pub(super) cut: bool,
+}
+
+impl Match {
+    pub(super) fn row(
+        self,
+        id: (&'static str, usize),
+        keys: bool,
+        theme: Theme,
+        scale: f32,
+        record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
+        cx: &gpui::App,
+    ) -> Stateful<Div> {
+        let current = self.current;
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+        let highlight: Hsla = rgba(if current {
+            palette.search_highlight_current_bg
+        } else {
+            palette.document_search_result_highlight_bg
+        })
+        .into();
+        crate::ui::panel::row(id, &theme, current, keys)
+            .role(Role::ListItem)
+            .aria_selected(current)
+            // AccessKit counts positions from 0 and reads the size from the list.
+            .aria_position_in_set(id.1)
+            .flex_col()
+            .gap(px(tokens::SPACE_SM * scale))
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .py(px(tokens::SPACE_2XL * scale))
+            .map(crate::ui::navigation_cursor)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SIZE_META * scale))
+                    .line_height(px(16. * scale))
+                    .font_weight(hit_title_weight(current))
+                    .text_color(if current { theme.primary } else { theme.muted })
+                    .child(self.title),
+            )
+            .child(preview_element(
+                div()
+                    .id("excerpt")
+                    .debug_selector(move || format!("search-excerpt-{}", id.1)),
+                self.excerpt,
+                highlight,
+                theme,
+                scale,
+                self.cut,
+                record,
+            ))
+    }
+}
+
 /// Measure with the parent's font and width. The owner records clipping and, for
 /// variable-height rows, the number of visible lines. Redraw only on a change.
-pub(super) fn cut_probe(
+fn cut_probe(
     parts: Vec<(SharedString, Range<usize>)>,
     lines: usize,
     record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
@@ -852,65 +981,28 @@ impl Viewer {
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
-        let muted: Hsla = theme.bg_muted;
         let open = !found.folded.contains(&page);
         let cursor = found.header == Some(page);
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        div()
-            .id(("search-page", page as usize))
+        let key = format!("page-{page}");
+        let header = Header {
+            icon: None,
+            title: title.clone(),
+            count: None,
+            open,
+            cut: found.cut.contains(&key),
+        };
+        header
+            .row(
+                ("search-page", page as usize),
+                cursor && ring,
+                theme,
+                scale,
+                record_cut(cx.entity(), key, None),
+            )
             .debug_selector(move || format!("search-page-{page}"))
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_expanded(open)
+            .aria_label(title)
             .when(cursor, |row| row.aria_active_descendant())
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_MD * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .border_2()
-            .border_color(theme.border)
-            .when(cursor && ring, |row| row.border_color(theme.primary))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .bg(muted)
-            .control_states(theme.bar, false)
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.text)
-            .child(crate::ui::motion::caret(
-                svg()
-                    .size(px(tokens::ICON_SIZE_MD * scale))
-                    .flex_none()
-                    .text_color(theme.text),
-                open,
-            ))
-            .child({
-                let key = format!("page-{page}");
-                div()
-                    .id(("search-page-label", page as usize))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(found.cut.contains(&key), |d| {
-                        d.app_tooltip(title.clone(), "")
-                    })
-                    .child(cut_probe(
-                        vec![(title.clone().into(), 0..0)],
-                        1,
-                        record_cut(cx.entity(), key, None),
-                    ))
-                    .child(title)
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &list_focus {
-                    window.focus(focus, cx);
-                }
-            })
+            .on_mouse_down(MouseButton::Left, self.focus_results())
             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 viewer.input("search-page", json!({"page": page}));
                 viewer.fold_page(page, open, cx);
@@ -932,74 +1024,52 @@ impl Viewer {
         let hit = &found.results[index];
         let current = found.current == Some(index);
         let cursor = current && found.header.is_none();
-        let dark = cx.global::<Settings>().active.dark;
-        let palette = crate::ui::contrast::palette(dark);
-        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
-        let highlight: Hsla = rgba(if current {
-            palette.search_highlight_current_bg
-        } else {
-            palette.document_search_result_highlight_bg
-        })
-        .into();
         let title = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
         let page = strings
             .text("searchResults.page")
             .replace("{page}", &hit.page_number.to_string());
-        let (excerpt, matched) = preview(&hit.excerpt);
+        let excerpt = preview(&hit.excerpt);
+        let label = format!("{page}, {title}: {}", excerpt.0);
         let ordinal = hit.match_index;
         let key = format!("hit-{ordinal}");
-        let list_focus = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|sidebar| sidebar.focuses.list.clone());
-        let focused = list_focus.clone();
-        crate::ui::panel::row(("search-result", ordinal), &theme, current, cursor && ring)
-            .debug_selector(move || format!("search-hit-{ordinal}"))
-            .role(Role::ListItem)
-            .aria_label(format!("{page}, {title}: {excerpt}"))
-            .aria_selected(current)
-            // AccessKit counts positions from 0 and reads the size from the list.
-            .aria_position_in_set(ordinal)
-            .when(cursor, |row| row.aria_active_descendant())
-            .flex_col()
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .py(px(tokens::SPACE_2XL * scale))
-            .map(crate::ui::navigation_cursor)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .line_height(px(16. * scale))
-                    .font_weight(hit_title_weight(current))
-                    .text_color(if current { theme.primary } else { theme.muted })
-                    .child(title),
-            )
-            .child(preview_element(
-                div()
-                    .id(("search-excerpt", ordinal))
-                    .debug_selector(move || format!("search-excerpt-{ordinal}")),
-                (excerpt, matched),
-                highlight,
-                theme,
-                scale,
-                found.cut.contains(&key),
-                record_cut(cx.entity(), key, Some(index)),
-            ))
-            // The list takes the keys after a click.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &focused {
-                    window.focus(focus, cx);
-                }
-            })
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                viewer.input("search-row", json!({"index": index}));
-                viewer.select_match(index, cx)
-            }))
-            .into_any_element()
+        let row = Match {
+            title,
+            excerpt,
+            current,
+            cut: found.cut.contains(&key),
+        };
+        row.row(
+            ("search-result", ordinal),
+            cursor && ring,
+            theme,
+            scale,
+            record_cut(cx.entity(), key, Some(index)),
+            cx,
+        )
+        .debug_selector(move || format!("search-hit-{ordinal}"))
+        .aria_label(label)
+        .when(cursor, |row| row.aria_active_descendant())
+        .on_mouse_down(MouseButton::Left, self.focus_results())
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+            viewer.input("search-row", json!({"index": index}));
+            viewer.select_match(index, cx)
+        }))
+        .into_any_element()
+    }
+
+    /// The list of results takes the keys after a press on one of its rows.
+    pub(super) fn focus_results(
+        &self,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + use<> {
+        let sidebar = self.tab.sidebar.as_ref();
+        let list = sidebar.map(|sidebar| sidebar.focuses.list.clone());
+        move |_, window, cx| {
+            if let Some(list) = &list {
+                window.focus(list, cx);
+            }
+        }
     }
 
     /// Folds or unfolds a page's matches; unfolding brings them into view.
