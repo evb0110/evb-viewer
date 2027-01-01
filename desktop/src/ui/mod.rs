@@ -30,7 +30,9 @@ pub mod switch;
 pub mod toast;
 pub mod tooltip;
 
-pub use evb_ui::{handle, motion, panel, scrollbar, state, stop_place, swatch, tokens};
+pub use evb_ui::{
+    RowDrag, drag, handle, motion, panel, scrollbar, state, stop_place, swatch, tokens,
+};
 
 #[allow(unused_imports)]
 pub use button::{Button, ButtonLook};
