@@ -17,29 +17,7 @@
       </p>
 
       <div class="section-actions">
-        <LandingButton
-          :label="t('home.hero.openInBrowser')"
-          to="/app"
-          target="_blank"
-          rel="noreferrer"
-          icon="i-ph-globe"
-        />
-        <LandingButton
-          :label="t('home.hero.chromeExtension')"
-          :to="CHROME_WEB_STORE_URL"
-          target="_blank"
-          rel="noreferrer"
-          color="neutral"
-          variant="outline"
-          icon="i-ph-google-chrome-logo"
-        />
-        <LandingButton
-          :label="t('home.hero.browseInstallers')"
-          :to="`${localePath('/')}#installers`"
-          color="neutral"
-          variant="outline"
-          trailing-icon="i-ph-arrow-right"
-        />
+        <BrowserActions />
       </div>
     </section>
 
@@ -125,35 +103,10 @@
         <p>{{ t('features.platforms.description') }}</p>
       </div>
 
-      <LandingCard class="table-card">
-        <div class="table-wrap">
-          <table class="platform-table">
-            <thead>
-              <tr>
-                <th scope="col">
-                  {{ t('features.platforms.colOs') }}
-                </th>
-                <th scope="col">
-                  {{ t('features.platforms.colArch') }}
-                </th>
-                <th scope="col">
-                  {{ t('features.platforms.colInstallers') }}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="row in platformRows"
-                :key="row.id"
-              >
-                <td>{{ row.os }}</td>
-                <td>{{ row.architectures }}</td>
-                <td>{{ row.installerTypes }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </LandingCard>
+      <TableCard
+        :columns="[t('features.platforms.colOs'), t('features.platforms.colArch'), t('features.platforms.colInstallers')]"
+        :rows="platformRows"
+      />
       <p class="table-note">
         {{ t('features.platforms.unsupportedNote') }}
       </p>
@@ -162,11 +115,8 @@
 </template>
 
 <script setup lang="ts">
-import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
-
 const { t } = useTypedI18n();
 const hasAndroid = useAndroidAvailability();
-const localePath = useLocalePath();
 const pageDescription = computed(() => t('features.seo.ogDescription'));
 
 const entryPointCards = computed(() => [
@@ -238,7 +188,7 @@ const featureCards = computed(() => [
   },
   {
     id: 'exports',
-    icon: 'i-ph-folder-open',
+    icon: 'i-ph-export',
     title: t('features.cards.exports.title'),
     description: t('features.cards.exports.description'),
   },
@@ -270,41 +220,29 @@ const workflowSteps = computed(() => [
 const platformRows = computed(() => [
   {
     id: 'web',
-    os: t('features.platforms.web'),
-    architectures: t('features.platforms.webArch'),
-    installerTypes: t('features.platforms.webInstallers'),
+    cells: [t('features.platforms.web'), t('features.platforms.webArch'), t('features.platforms.webInstallers')],
   },
   {
     id: 'chrome-extension',
-    os: t('features.platforms.chromeExtension'),
-    architectures: t('features.platforms.chromeArch'),
-    installerTypes: t('features.platforms.chromeInstallers'),
+    cells: [t('features.platforms.chromeExtension'), t('features.platforms.chromeArch'), t('features.platforms.chromeInstallers')],
   },
   {
     id: 'macos',
-    os: t('features.platforms.macOs'),
-    architectures: t('features.platforms.macArch'),
-    installerTypes: t('features.platforms.macInstallers'),
+    cells: [t('features.platforms.macOs'), t('features.platforms.macArch'), t('features.platforms.macInstallers')],
   },
   {
     id: 'windows',
-    os: t('features.platforms.windows'),
-    architectures: t('features.platforms.winArch'),
-    installerTypes: t('features.platforms.winInstallers'),
+    cells: [t('features.platforms.windows'), t('features.platforms.winArch'), t('features.platforms.winInstallers')],
   },
   {
     id: 'linux',
-    os: t('features.platforms.linux'),
-    architectures: t('features.platforms.linuxArch'),
-    installerTypes: t('features.platforms.linuxInstallers'),
+    cells: [t('features.platforms.linux'), t('features.platforms.linuxArch'), t('features.platforms.linuxInstallers')],
   },
   ...(hasAndroid.value
     ? [
         {
           id: 'android',
-          os: t('features.platforms.android'),
-          architectures: t('features.platforms.androidArch'),
-          installerTypes: t('features.platforms.androidInstallers'),
+          cells: [t('features.platforms.android'), t('features.platforms.androidArch'), t('features.platforms.androidInstallers')],
         },
       ]
     : []),

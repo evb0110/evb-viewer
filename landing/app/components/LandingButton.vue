@@ -1,8 +1,7 @@
 <template>
-  <NuxtLink
-    v-if="to !== undefined"
-    :to="to"
-    v-bind="linkAttributes"
+  <component
+    :is="to === undefined ? 'button' : NuxtLink"
+    v-bind="elementAttributes"
     class="landing-button"
     :class="buttonClasses"
     data-slot="base"
@@ -27,38 +26,12 @@
       class="landing-button__icon"
       data-slot="trailingIcon"
     />
-  </NuxtLink>
-  <button
-    v-else
-    type="button"
-    class="landing-button"
-    :class="buttonClasses"
-    data-slot="base"
-  >
-    <slot name="leading">
-      <AppIcon
-        v-if="icon"
-        :name="icon"
-        class="landing-button__icon"
-        data-slot="leadingIcon"
-      />
-    </slot>
-    <span
-      v-if="label"
-      class="landing-button__label"
-      data-slot="label"
-      >{{ label }}</span
-    >
-    <AppIcon
-      v-if="trailingIcon"
-      :name="trailingIcon"
-      class="landing-button__icon"
-      data-slot="trailingIcon"
-    />
-  </button>
+  </component>
 </template>
 
 <script setup lang="ts">
+import { NuxtLink } from '#components';
+
 const {
   label = undefined,
   icon = undefined,
@@ -87,11 +60,16 @@ const {
   external?: boolean | undefined;
 }>();
 
-const linkAttributes = computed(() => ({
-  ...(target === undefined ? {} : { target }),
-  ...(rel === undefined ? {} : { rel }),
-  ...(external === undefined ? {} : { external }),
-}));
+const elementAttributes = computed(() =>
+  to === undefined
+    ? { type: 'button' as const }
+    : {
+        to,
+        ...(target === undefined ? {} : { target }),
+        ...(rel === undefined ? {} : { rel }),
+        ...(external === undefined ? {} : { external }),
+      },
+);
 
 const buttonClasses = computed(() => [
   `landing-button--${color}`,

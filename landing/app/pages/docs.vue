@@ -24,29 +24,7 @@
           variant="outline"
           icon="i-ph-play-fill"
         />
-        <LandingButton
-          :label="t('home.hero.openInBrowser')"
-          to="/app"
-          target="_blank"
-          rel="noreferrer"
-          icon="i-ph-globe"
-        />
-        <LandingButton
-          :label="t('home.hero.chromeExtension')"
-          :to="CHROME_WEB_STORE_URL"
-          target="_blank"
-          rel="noreferrer"
-          color="neutral"
-          variant="outline"
-          icon="i-ph-google-chrome-logo"
-        />
-        <LandingButton
-          :label="t('home.hero.browseInstallers')"
-          :to="`${localePath('/')}#installers`"
-          color="neutral"
-          variant="outline"
-          trailing-icon="i-ph-arrow-right"
-        />
+        <BrowserActions />
       </div>
     </section>
 
@@ -388,56 +366,14 @@
           class="docs-section"
         >
           <h2>{{ t('docs.menusShortcuts.heading') }}</h2>
-          <LandingCard class="table-card">
-            <div class="table-wrap">
-              <table class="platform-table">
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      {{ t('docs.menusShortcuts.menuCol') }}
-                    </th>
-                    <th scope="col">
-                      {{ t('docs.menusShortcuts.menuActionsCol') }}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="row in menuMap"
-                    :key="row.id"
-                  >
-                    <td>{{ row.menu }}</td>
-                    <td>{{ row.actions }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </LandingCard>
-          <LandingCard class="table-card">
-            <div class="table-wrap">
-              <table class="platform-table">
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      {{ t('docs.menusShortcuts.actionCol') }}
-                    </th>
-                    <th scope="col">
-                      {{ t('docs.menusShortcuts.shortcutCol') }}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="shortcut in shortcuts"
-                    :key="shortcut.id"
-                  >
-                    <td>{{ shortcut.action }}</td>
-                    <td>{{ shortcut.keys }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </LandingCard>
+          <TableCard
+            :columns="[t('docs.menusShortcuts.menuCol'), t('docs.menusShortcuts.menuActionsCol')]"
+            :rows="menuMap"
+          />
+          <TableCard
+            :columns="[t('docs.menusShortcuts.actionCol'), t('docs.menusShortcuts.shortcutCol')]"
+            :rows="shortcuts"
+          />
           <p>
             {{ t('docs.menusShortcuts.contextMenuNote') }}
           </p>
@@ -472,7 +408,7 @@
 </template>
 
 <script setup lang="ts">
-import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
+import { CHROME_WEB_STORE_URL } from '~~/shared/seo';
 
 const { t } = useTypedI18n();
 const hasAndroid = useAndroidAvailability();
@@ -554,126 +490,102 @@ const guideCards = computed(() => [
 const shortcuts = computed(() => [
   {
     id: 'open-file',
-    action: t('docs.menusShortcuts.shortcutOpenFile'),
-    keys: 'Cmd/Ctrl + O',
+    cells: [t('docs.menusShortcuts.shortcutOpenFile'), 'Cmd/Ctrl + O'],
   },
   {
     id: 'save',
-    action: t('docs.menusShortcuts.shortcutSave'),
-    keys: 'Cmd/Ctrl + S',
+    cells: [t('docs.menusShortcuts.shortcutSave'), 'Cmd/Ctrl + S'],
   },
   {
     id: 'save-as',
-    action: t('docs.menusShortcuts.shortcutSaveAs'),
-    keys: 'Cmd/Ctrl + Shift + S',
+    cells: [t('docs.menusShortcuts.shortcutSaveAs'), 'Cmd/Ctrl + Shift + S'],
   },
   {
     id: 'export-docx',
-    action: t('docs.menusShortcuts.shortcutExportDocx'),
-    keys: 'Cmd/Ctrl + Shift + E',
+    cells: [t('docs.menusShortcuts.shortcutExportDocx'), 'Cmd/Ctrl + Shift + E'],
   },
   {
     id: 'new-tab',
-    action: t('docs.menusShortcuts.shortcutNewTab'),
-    keys: 'Cmd/Ctrl + T',
+    cells: [t('docs.menusShortcuts.shortcutNewTab'), 'Cmd/Ctrl + T'],
   },
   {
     id: 'close-tab',
-    action: t('docs.menusShortcuts.shortcutCloseTab'),
-    keys: 'Cmd/Ctrl + W',
+    cells: [t('docs.menusShortcuts.shortcutCloseTab'), 'Cmd/Ctrl + W'],
   },
   {
     id: 'undo',
-    action: t('docs.menusShortcuts.shortcutUndo'),
-    keys: 'Cmd/Ctrl + Z',
+    cells: [t('docs.menusShortcuts.shortcutUndo'), 'Cmd/Ctrl + Z'],
   },
   {
     id: 'redo',
-    action: t('docs.menusShortcuts.shortcutRedo'),
-    keys: 'Cmd + Shift + Z (macOS) / Ctrl + Y (Windows/Linux)',
+    cells: [t('docs.menusShortcuts.shortcutRedo'), 'Cmd + Shift + Z (macOS) / Ctrl + Y (Windows/Linux)'],
   },
   {
     id: 'zoom-in',
-    action: t('docs.menusShortcuts.shortcutZoomIn'),
-    keys: 'Cmd/Ctrl + =',
+    cells: [t('docs.menusShortcuts.shortcutZoomIn'), 'Cmd/Ctrl + ='],
   },
   {
     id: 'zoom-out',
-    action: t('docs.menusShortcuts.shortcutZoomOut'),
-    keys: 'Cmd/Ctrl + -',
+    cells: [t('docs.menusShortcuts.shortcutZoomOut'), 'Cmd/Ctrl + -'],
   },
   {
     id: 'actual-size',
-    action: t('docs.menusShortcuts.shortcutActualSize'),
-    keys: 'Cmd/Ctrl + 0',
+    cells: [t('docs.menusShortcuts.shortcutActualSize'), 'Cmd/Ctrl + 0'],
   },
   {
     id: 'fit-width',
-    action: t('docs.menusShortcuts.shortcutFitWidth'),
-    keys: 'Cmd/Ctrl + 1',
+    cells: [t('docs.menusShortcuts.shortcutFitWidth'), 'Cmd/Ctrl + 1'],
   },
   {
     id: 'fit-height',
-    action: t('docs.menusShortcuts.shortcutFitHeight'),
-    keys: 'Cmd/Ctrl + 2',
+    cells: [t('docs.menusShortcuts.shortcutFitHeight'), 'Cmd/Ctrl + 2'],
   },
   {
     id: 'split-editor',
-    action: t('docs.menusShortcuts.shortcutSplitEditor'),
-    keys: 'Cmd/Ctrl + \\',
+    cells: [t('docs.menusShortcuts.shortcutSplitEditor'), 'Cmd/Ctrl + \\'],
   },
   {
     id: 'find',
-    action: t('docs.menusShortcuts.shortcutFind'),
-    keys: 'Cmd/Ctrl + F',
+    cells: [t('docs.menusShortcuts.shortcutFind'), 'Cmd/Ctrl + F'],
   },
   {
     id: 'cycle-tabs',
-    action: t('docs.menusShortcuts.shortcutCycleTabs'),
-    keys: 'Ctrl + Tab / Ctrl + Shift + Tab',
+    cells: [t('docs.menusShortcuts.shortcutCycleTabs'), 'Ctrl + Tab / Ctrl + Shift + Tab'],
   },
 ]);
 
 const menuMap = computed(() => [
   {
     id: 'file',
-    menu: t('docs.menusShortcuts.menuFile'),
-    actions: t('docs.menusShortcuts.menuFileActions'),
+    cells: [t('docs.menusShortcuts.menuFile'), t('docs.menusShortcuts.menuFileActions')],
   },
   {
     id: 'actions',
-    menu: t('docs.menusShortcuts.menuActions'),
-    actions: t('docs.menusShortcuts.menuActionsActions'),
+    cells: [t('docs.menusShortcuts.menuActions'), t('docs.menusShortcuts.menuActionsActions')],
   },
   {
     id: 'pages',
-    menu: t('docs.menusShortcuts.menuPages'),
-    actions: t('docs.menusShortcuts.menuPagesActions'),
+    cells: [t('docs.menusShortcuts.menuPages'), t('docs.menusShortcuts.menuPagesActions')],
   },
   {
     id: 'view',
-    menu: t('docs.menusShortcuts.menuView'),
-    actions: t('docs.menusShortcuts.menuViewActions'),
+    cells: [t('docs.menusShortcuts.menuView'), t('docs.menusShortcuts.menuViewActions')],
   },
   {
     id: 'annotate',
-    menu: t('docs.menusShortcuts.menuAnnotate'),
-    actions: t('docs.menusShortcuts.menuAnnotateActions'),
+    cells: [t('docs.menusShortcuts.menuAnnotate'), t('docs.menusShortcuts.menuAnnotateActions')],
   },
   {
     id: 'scan-ocr',
-    menu: t('docs.menusShortcuts.menuScanOcr'),
-    actions: t('docs.menusShortcuts.menuScanOcrActions'),
+    cells: [t('docs.menusShortcuts.menuScanOcr'), t('docs.menusShortcuts.menuScanOcrActions')],
   },
   {
     id: 'window',
-    menu: t('docs.menusShortcuts.menuWindow'),
-    actions: t('docs.menusShortcuts.menuWindowActions'),
+    cells: [t('docs.menusShortcuts.menuWindow'), t('docs.menusShortcuts.menuWindowActions')],
   },
   {
     id: 'help',
-    menu: t('docs.menusShortcuts.menuHelp'),
-    actions: t('docs.menusShortcuts.menuHelpActions'),
+    cells: [t('docs.menusShortcuts.menuHelp'), t('docs.menusShortcuts.menuHelpActions')],
   },
 ]);
 

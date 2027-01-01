@@ -1,34 +1,5 @@
-import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
-
-function resolveLandingUsageConfig() {
-    const pub = useRuntimeConfig().public;
-    return parseUsageAnalyticsConfig({
-        enabled: pub.analyticsEnabled,
-        endpoint: pub.analyticsEndpoint,
-        websiteId: pub.analyticsWebsiteId,
-    });
-}
-
-function sendLandingPageview(path: string, referrer?: string) {
-    const config = resolveLandingUsageConfig();
-    if (!config || typeof window === 'undefined') {
-        return;
-    }
-
-    const payload = buildUmamiPayload({
-        websiteId: config.websiteId,
-        hostname: window.location.hostname,
-        path,
-        referrer,
-        language: navigator.language,
-        screen: `${window.screen.width}x${window.screen.height}`,
-    });
-    void sendUsageEvent(config.endpoint, payload);
-}
-
 export default defineNuxtPlugin(() => {
-    const config = resolveLandingUsageConfig();
-    if (!config || typeof window === 'undefined') {
+    if (!resolveLandingUsageConfig()) {
         return;
     }
 
@@ -40,7 +11,7 @@ export default defineNuxtPlugin(() => {
             return;
         }
         initialSent = true;
-        sendLandingPageview(router.currentRoute.value.fullPath || window.location.pathname, document.referrer);
+        sendLandingUsage({ path: router.currentRoute.value.fullPath || window.location.pathname, referrer: document.referrer });
     };
 
     if (typeof onNuxtReady === 'function') {
@@ -55,6 +26,6 @@ export default defineNuxtPlugin(() => {
         } else if (to.path === from.path) {
             return;
         }
-        sendLandingPageview(to.fullPath || to.path);
+        sendLandingUsage({ path: to.fullPath || to.path });
     });
 });

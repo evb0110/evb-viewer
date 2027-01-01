@@ -33,8 +33,6 @@
   body {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    color: var(--landing-control-text);
-    background-color: var(--landing-control-bg);
     color-scheme: light;
   }
 
