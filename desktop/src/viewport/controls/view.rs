@@ -147,7 +147,7 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
         format!(
             "{}  ·  {}",
             entry.file_name,
-            text(cx, "emptyState.fileUnavailable")
+            text(cx, "assistant.statusUnavailable")
         )
     } else {
         entry.file_name.clone()
@@ -1902,7 +1902,7 @@ impl Viewer {
                     } else {
                         super::FocusReturn::None
                     };
-                    viewer.commit_zoom_popover(return_focus, window, cx);
+                    viewer.commit_zoom_popover(return_focus, false, window, cx);
                 }),
             )
             .child(body);
@@ -2648,7 +2648,7 @@ impl Viewer {
             if self.page_undo_available(notice, cx) {
                 let undo = weak.clone();
                 toast = toast.action(
-                    ToastAction::new("undo", text(cx, "menu.undo"), move |window, cx| {
+                    ToastAction::new("undo", text(cx, "toolbar.undo"), move |window, cx| {
                         let _ = undo.update(cx, |viewer, cx| {
                             if !viewer.current_undo_notice(notice, cx) {
                                 clear(viewer, cx);
@@ -3227,7 +3227,7 @@ impl Viewer {
         let compact_table = recent_table_is_compact(main_width, scale);
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
-        let clear_aria = text(cx, "emptyState.clearRecentFiles");
+        let clear_aria = text(cx, "menu.clearRecentFiles");
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
 
@@ -3608,7 +3608,7 @@ impl Viewer {
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
-            let unavailable_label = text(cx, "emptyState.fileUnavailable");
+            let unavailable_label = text(cx, "assistant.statusUnavailable");
 
             let busy = self.opening_in_progress(cx);
             let held = self.controls.recent_click.as_ref().and_then(|(path, id)| {
@@ -3675,7 +3675,7 @@ impl Viewer {
                                     .flex_none()
                                     .text_color(theme.warning),
                             )
-                            .child(text(cx, "emptyState.fileUnavailable")),
+                            .child(text(cx, "assistant.statusUnavailable")),
                     );
                 }
                 if compact_table {
@@ -3982,7 +3982,7 @@ impl Viewer {
             self.controls.start_page_shown = true;
         }
         let action = Action::Reader(Command::OpenFile);
-        let open_label = text(cx, "emptyState.openFileEllipsis");
+        let open_label = text(cx, "toolbar.openPdf");
         let open_aria = text(cx, action.descriptor().1);
         let subtitle = text(cx, "emptyState.openSubtitle");
         let start_layout = self.start_layout(scale, window, cx);
@@ -4148,7 +4148,7 @@ impl Viewer {
                         entity.update(cx, |viewer, cx| viewer.submit_print_confirm(window, cx))
                     }
                 };
-                let mut modal = crate::ui::Dialog::new(&dialog.focus, text(cx, "print.title"))
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, text(cx, "toolbar.print"))
                     .keyboard(false)
                     .close_ring(queues.is_empty())
                     .selected(*footer_selected)
@@ -4210,7 +4210,7 @@ impl Viewer {
                         dismiss_footer,
                     ))
                     .button(
-                        crate::ui::DialogButton::primary(text(cx, "print.title"), submit_print)
+                        crate::ui::DialogButton::primary(text(cx, "toolbar.print"), submit_print)
                             .icon("ph:printer"),
                     );
                 Some(modal.into_any_element())
@@ -4315,7 +4315,7 @@ impl Viewer {
                         text(cx, "emptyState.clearHistoryConfirmDescription"),
                         vec![
                             text(cx, "common.cancel"),
-                            text(cx, "emptyState.clearHistoryConfirmAction"),
+                            text(cx, "emptyState.clearHistory"),
                         ],
                     ),
                     Panel::AgentSave(question) => question.copy(cx),
@@ -5412,7 +5412,7 @@ mod tests {
 
         let strings = crate::shell::catalog::Strings::default();
         let reveal = strings.text("status.showInFolder");
-        let unavailable = strings.text("emptyState.fileUnavailable");
+        let unavailable = strings.text("assistant.statusUnavailable");
         assert_eq!(
             recent_reveal_presentation(&abs_str, false, reveal, unavailable),
             (
@@ -5877,11 +5877,21 @@ mod tests {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-popover-custom", cx);
         cx.run_until_parked();
 
+        use crate::viewport::Zoom;
+        view.update(cx, |v, _| v.zoom_to(Zoom::FitWidth, v.centre()));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
         });
         cx.run_until_parked();
-
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.controls.zoom_popover_field().is_none());
+            assert!(matches!(v.zoom, Zoom::FitWidth), "{:?}", v.zoom);
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_zoom_popover(window, cx)));
+        cx.run_until_parked();
         // Opens with current zoom % selected.
         let field = cx.update(|window, cx| {
             let viewer = view.read(cx);

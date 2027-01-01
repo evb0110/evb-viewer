@@ -669,7 +669,7 @@ function resolveLabelProjection(position: number) {
         processed,
         attentionText: !isActive && !processed ? attentionText(page, override) : '',
         detectionPending,
-        summary: detectionPending ? t('scanCleanup.pages.detecting') : statusSummary(page, override),
+        summary: detectionPending ? t('assistant.checking') : statusSummary(page, override),
     };
 }
 

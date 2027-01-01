@@ -354,7 +354,7 @@ fn dpi_label(s: &Strings, (min, max): (u32, u32), sub: u32) -> String {
 
 fn orientation_key(orientation: Orientation) -> &'static str {
     match orientation {
-        Orientation::Auto => "print.orientationAuto",
+        Orientation::Auto => "settings.uiScaleAuto",
         Orientation::Portrait => "print.orientationPortrait",
         Orientation::Landscape => "print.orientationLandscape",
     }
@@ -483,50 +483,31 @@ impl OutputDialog {
             Target::ExportPdf => "print.exportPdf",
             Target::File(Format::Pdf) => "djvu.convertDialog.title",
             Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
-            Target::Print(_) => "print.title",
+            Target::Print(_) => "toolbar.print",
             Target::File(_) => "dialogs.exportImages",
         }
     }
 
     fn caption(&self, row: Row, s: &Strings) -> String {
-        let print = matches!(self.target, Target::Print(_));
         match row {
             Row::Close => s.text("common.close").to_owned(),
             Row::All => s
-                .text(if print {
-                    "print.scopeAll"
-                } else {
-                    "export.scopeAll"
-                })
+                .text("print.scopeAll")
                 .replace("{count}", &s.format_uint(u64::from(self.total))),
             Row::Current => s
-                .text(if print {
-                    "print.scopeCurrent"
-                } else {
-                    "export.scopeCurrent"
-                })
+                .text("print.scopeCurrent")
                 .replace("{page}", &self.current_caption),
             Row::Selected => s
-                .text(if print {
-                    "print.scopeSelected"
-                } else {
-                    "export.scopeSelected"
-                })
+                .text("print.scopeSelected")
                 .replace("{count}", &s.format_uint(self.selection.len() as u64)),
-            Row::Range => s
-                .text(if print {
-                    "print.scopeRange"
-                } else {
-                    "export.scopeRange"
-                })
-                .to_owned(),
+            Row::Range => s.text("print.scopeRange").to_owned(),
             Row::Format => match self.target {
                 Target::File(Format::Png) => "PNG",
                 Target::File(Format::Jpeg) => "JPEG",
                 _ => "TIFF",
             }
             .to_owned(),
-            Row::Layout => s.text("print.layoutLabel").to_owned(),
+            Row::Layout => s.text("zoom.sectionLayout").to_owned(),
             Row::Orientation => s.text("print.orientationLabel").to_owned(),
             Row::Scale => s.text("print.scaleLabel").to_owned(),
             Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
@@ -551,9 +532,9 @@ impl OutputDialog {
                     Target::ExportPdf => "dialogs.savePdf",
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
                     Target::File(Format::Pdf) => "common.convert",
-                    Target::Print(_) => "print.action",
+                    Target::Print(_) => "menu.print",
                     Target::Split => "print.split",
-                    Target::File(_) => "export.exportImagesAction",
+                    Target::File(_) => "dialogs.exportImages",
                 })
                 .to_owned(),
             Row::Cancel => s.text("common.cancel").to_owned(),
@@ -583,10 +564,11 @@ impl OutputDialog {
         }
     }
 
-    fn range_has_syntax_error(&self, cx: &App) -> bool {
-        self.scope == Row::Range
-            && !self.field.read(cx).text().trim().is_empty()
-            && self.pages(cx).is_none()
+    fn conversion_ready(&self, source: Option<SourceEstimate>) -> bool {
+        source.is_none_or(|source| {
+            self.djvu_info.current().is_some_and(Result::is_ok)
+                && djvu_convert::preset_allowed(source, self.conversion)
+        })
     }
 
     fn print_options(
@@ -696,7 +678,7 @@ impl OutputDialog {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                group("print-layout-group", "print.layoutLabel", layouts)
+                group("print-layout-group", "zoom.sectionLayout", layouts)
                     .when(wide, |el| el.col_span(2)),
             )
             .child(group(
@@ -751,12 +733,12 @@ impl OutputDialog {
         Some((dpi, dpi))
     }
 
-    fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
-        let selected = self.pages(cx);
-        let selected_slice = selected
-            .as_deref()
-            .filter(|p| p.len() < self.total as usize);
-        match self.djvu_info_ok() {
+    fn djvu_source(&self, selected: Option<&[u32]>) -> Option<SourceEstimate> {
+        if self.target != Target::File(Format::Pdf) {
+            return None;
+        }
+        let selected_slice = selected.filter(|p| p.len() < self.total as usize);
+        Some(match self.djvu_info_ok() {
             Some(info) => djvu_convert::estimate_source(
                 info.page_count,
                 info.source_dpi,
@@ -770,22 +752,12 @@ impl OutputDialog {
                 self.fallback_page_metrics.as_deref(),
                 selected_slice,
             ),
-        }
-    }
-
-    fn djvu_effective_page_count(&self, cx: &App) -> u32 {
-        let total = self
-            .djvu_info_ok()
-            .map_or(self.total, |info| info.page_count);
-        self.pages(cx)
-            .map_or(total, |pages| (pages.len() as u32).max(1))
+        })
     }
 
     fn djvu_preset_allowed(&self, preset: Conversion, cx: &App) -> bool {
-        if !matches!(self.target, Target::File(Format::Pdf)) {
-            return true;
-        }
-        djvu_convert::preset_allowed(self.djvu_source_estimate(cx), preset)
+        self.djvu_source(self.pages(cx).as_deref())
+            .is_none_or(|source| djvu_convert::preset_allowed(source, preset))
     }
 
     fn export_summary(&self, s: &Strings, cx: &App) -> String {
@@ -893,11 +865,7 @@ impl Viewer {
             .global::<Settings>()
             .active
             .strings
-            .text(if print {
-                "print.scopeRange"
-            } else {
-                "export.scopeRange"
-            })
+            .text("print.scopeRange")
             .to_owned();
         let field = cx.new(|cx| Field::range(label, cx).with_inline_style());
         // The input is there before Range is selected. Like PdfPageScopeRadioGroup,
@@ -1612,11 +1580,6 @@ impl Viewer {
                 Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
                 Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
                 Row::Apply | Row::PrintLayout => {
-                    let is_djvu = d.target == Target::File(Format::Pdf);
-                    if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
-                        cx.notify();
-                        return;
-                    }
                     let Some(pages) = d.pages(cx).filter(|pages| !pages.is_empty()) else {
                         if d.scope == Row::Range {
                             d.range_touched = true;
@@ -1625,11 +1588,10 @@ impl Viewer {
                         cx.notify();
                         return;
                     };
-                    let conversion = if is_djvu && !d.djvu_preset_allowed(d.conversion, cx) {
-                        Conversion::CompactArchival
-                    } else {
-                        d.conversion
-                    };
+                    if !d.conversion_ready(d.djvu_source(Some(&pages))) {
+                        return;
+                    }
+                    let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
@@ -1828,19 +1790,16 @@ impl Viewer {
             .then(|| rows.get(dialog.selected).copied())
             .flatten();
         let selected_pages = d.pages(cx);
-        let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
-        let conversion_allowed =
-            djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
-        let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
+        let djvu_source = d.djvu_source(selected_pages.as_deref());
         let can_apply = selected_pages.as_ref().is_some_and(|p| !p.is_empty())
-            && conversion_allowed
-            && djvu_ready;
-        let show_range_error = if pdf {
-            selected_pages.is_none()
-        } else {
-            d.range_has_syntax_error(cx)
-                && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window))
-        };
+            && d.conversion_ready(djvu_source);
+        let show_range_error = selected_pages.is_none()
+            && (pdf
+                || (d.scope == Row::Range
+                    && !d.field.read(cx).text().trim().is_empty()
+                    && (!print
+                        || d.range_touched
+                        || !d.field.focus_handle(cx).is_focused(window))));
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
@@ -1892,7 +1851,7 @@ impl Viewer {
             let max_label_w = dialog_inner_w * 0.5;
             let label_w = [
                 "djvu.convertDialog.file",
-                "djvu.convertDialog.pages",
+                "sidebar.pages",
                 "djvu.convertDialog.sourceResolution",
             ]
             .into_iter()
@@ -1960,11 +1919,7 @@ impl Viewer {
                         "djvu.convertDialog.file",
                         d.file_name.clone(),
                     ))
-                    .child(meta_row(
-                        "djvu-meta-pages",
-                        "djvu.convertDialog.pages",
-                        pages_text,
-                    ))
+                    .child(meta_row("djvu-meta-pages", "sidebar.pages", pages_text))
                     .child(meta_row(
                         "djvu-meta-dpi",
                         "djvu.convertDialog.sourceResolution",
@@ -2037,7 +1992,7 @@ impl Viewer {
         let mut scope = ui::RadioGroup::new(
             "output-scope-group",
             s.text(if print || split || d.layout.combine {
-                "print.scopeLabel"
+                "sidebar.pages"
             } else {
                 "export.scopeLabel"
             })
@@ -2069,12 +2024,7 @@ impl Viewer {
                 ui::text_field(
                     &d.field,
                     "output-range-input",
-                    s.text(if print {
-                        "print.rangePlaceholder"
-                    } else {
-                        "export.rangePlaceholder"
-                    })
-                    .to_owned(),
+                    s.text("print.rangePlaceholder").to_owned(),
                     cx,
                 )
                 .invalid(show_range_error),
@@ -2092,12 +2042,7 @@ impl Viewer {
                     })
                     .replace("{total}", &d.total.to_string())
                 } else {
-                    s.text(if print {
-                        "print.invalidRange"
-                    } else {
-                        "export.invalidRange"
-                    })
-                    .to_owned()
+                    s.text("print.invalidRange").to_owned()
                 },
             )
         } else if let Target::Print(options) = d.target {
@@ -2159,9 +2104,9 @@ impl Viewer {
 
         // DjVu Convert dialog: shared RadioCardGroup (table variant), Disclosure for
         // Advanced raster presets with lazy size estimates, and shared Checkbox for bookmarks.
-        if djvu {
+        if let Some(source) = djvu_source {
             let method_label = s.text("djvu.convertDialog.method").to_owned();
-            let recommended_word = s.text("djvu.convertDialog.recommended").to_owned();
+            let recommended_word = s.text("optimizePdf.recommended").to_owned();
             let size_note = s
                 .text("djvu.convertDialog.sourceDetailCompactSizeNote")
                 .to_owned();
@@ -2205,9 +2150,10 @@ impl Viewer {
             });
 
             let adv_label = s.text("djvu.convertDialog.advancedRaster").to_owned();
-            let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
-            let eff_pages = d.djvu_effective_page_count(cx);
             let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
+            let eff_pages = selected_pages
+                .as_ref()
+                .map_or(total_pages, |pages| (pages.len() as u32).max(1));
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
                 .into_iter()
@@ -2656,13 +2602,7 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
-        let apply_disabled = if pdf {
-            !can_apply || !ready
-        } else if djvu {
-            !djvu_ready || (!can_apply && d.scope != Row::Range)
-        } else {
-            !can_apply && (print || d.scope != Row::Range)
-        };
+        let apply_disabled = !can_apply || (pdf && !ready);
         let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
             apply.update(cx, |viewer, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
@@ -3654,7 +3594,7 @@ mod tests {
         assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
         assert_eq!(cx.debug_bounds("scope-range"), Some(field));
         assert_eq!(cx.debug_bounds("dialog-button-0"), Some(cancel));
-        // Submit stays clickable and keeps the dialog with its error.
+        // A press on disabled Apply keeps the dialog and its error.
         let apply = cx.debug_bounds("dialog-button-1").unwrap();
         cx.simulate_click(apply.center(), Modifiers::none());
         cx.run_until_parked();
@@ -4237,6 +4177,38 @@ mod tests {
             // Keep Next's page range in DjVu Convert:
             assert!(out.rows().contains(&Row::Range));
         });
+
+        for id in [
+            "output-row-1-indicator",
+            "djvu-direct-presets-0",
+            "output-row-0-indicator",
+        ] {
+            let point = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.read(|cx| {
+            let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else {
+                panic!()
+            };
+            assert_eq!(d.conversion, Conversion::Original);
+            assert!(!d.djvu_preset_allowed(d.conversion, cx));
+        });
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(d) = &dialog.panel else {
+                panic!()
+            };
+            assert_eq!(d.rows()[dialog.selected], Row::Apply);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.dialog.is_some() && !view.read(cx).exporting()),
+            "a grey Convert must not start"
+        );
 
         // Header and footer remain inside viewport on normal (1120x820), low (960x460), and
         // narrow (480x640 at 125%) windows, and wheel scrolling inside dialog-body moves content.

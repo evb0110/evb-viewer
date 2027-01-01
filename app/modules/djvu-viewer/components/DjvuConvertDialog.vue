@@ -19,7 +19,7 @@
                         <dd class="convert-info-value">{{ fileName }}</dd>
                     </div>
                     <div class="convert-info-row">
-                        <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
+                        <dt class="convert-info-label">{{ t('sidebar.pages') }}</dt>
                         <dd class="convert-info-value">
                             <span class="convert-page-count">
                                 <span>{{ pageCountLabel }}</span>
@@ -70,7 +70,7 @@
                                     variant="subtle"
                                     class="convert-preset-badge"
                                 >
-                                    {{ t('djvu.convertDialog.recommended') }}
+                                    {{ t('optimizePdf.recommended') }}
                                 </AppBadge>
                             </span>
                         </template>
@@ -134,7 +134,7 @@
                                                 variant="subtle"
                                                 class="convert-preset-badge"
                                             >
-                                                {{ t('djvu.convertDialog.recommended') }}
+                                                {{ t('optimizePdf.recommended') }}
                                             </AppBadge>
                                         </span>
                                     </template>
@@ -300,7 +300,7 @@ const recommendedPresets = computed<IResolvedPreset[]>(() => [
     {
         value: DJVU_COMPACT_ARCHIVAL_PRESET_VALUE,
         label: t('djvu.convertDialog.fullQuality'),
-        description: t('djvu.convertDialog.original'),
+        description: t('scanCleanup.preview.original'),
         note: t('djvu.convertDialog.sourceDetailCompactSizeNote'),
     },
 ]);
@@ -365,7 +365,7 @@ function resolveEstimateLabel(subsample: number) {
 function resolveEstimateDescription(subsample: number) {
     switch (subsample) {
         case 1:
-            return t('djvu.convertDialog.original');
+            return t('scanCleanup.preview.original');
         case 2:
             return t('djvu.convertDialog.halfResolution');
         default:

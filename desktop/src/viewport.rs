@@ -4376,8 +4376,8 @@ impl Viewer {
         if let Some(held) = zoom_held_places {
             // A match on the held page is sought where the page now lies, so
             // the picture waits once, for the final place.
-            if let Some(page) = self.page_to_reveal_in_scope(cx)
-                && held.iter().any(|place| place.number == page)
+            if let Some(mark) = self.mark_to_reveal(cx)
+                && held.iter().any(|place| place.number == mark.page)
             {
                 let seen = visible_places();
                 self.place_text_with_clips(seen, bounds, read_notes);
@@ -7052,7 +7052,7 @@ impl Render for Viewer {
                         cx.global::<Settings>()
                             .active
                             .strings
-                            .text("scanCleanup.workspaceTitle")
+                            .text("scanCleanup.button")
                             .to_owned()
                     } else {
                         cx.global::<Settings>()
@@ -10802,7 +10802,7 @@ mod tests {
                     assert!(viewer.page_turn_hold.is_none(), "{name}");
                     assert_ne!(shown(&new), old, "{name}");
                     assert_eq!(viewer.scroll, landing, "{name}: the picture moved twice");
-                    assert!(viewer.page_to_reveal().is_none(), "{name}");
+                    assert!(viewer.mark_to_reveal(cx).is_none(), "{name}");
                     if !continuous && name.starts_with("search") {
                         // Select A again while the cold B still holds A's text and picture.
                         let hit = find::tests::hit(3, 1, 0, "A");
@@ -13558,7 +13558,7 @@ mod tests {
             .enumerate()
             .max_by_key(|(ix, _)| {
                 let s = Strings::new(*ix);
-                s.text("settings.title").len()
+                s.text("toolbar.settings").len()
                     + s.text("pageNumbering.numberPages").len()
                     + s.text("ocr.languagePicker.groups.installed").len()
                     + s.text("annotations.drawThickness").len()

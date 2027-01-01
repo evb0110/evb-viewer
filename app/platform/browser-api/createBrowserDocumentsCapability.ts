@@ -95,8 +95,8 @@ function hasSelectedPagesForExtract(pages: TPageOpsPageSelection) {
 }
 
 const BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS = {
-    documents: 'browser.filePicker.documents',
-    images: 'browser.filePicker.images',
+    documents: 'dialogs.documentsFilter',
+    images: 'dialogs.imagesFilter',
     pdfDocuments: 'browser.filePicker.pdfDocuments',
     wordDocuments: 'browser.filePicker.wordDocuments',
     jpegImages: 'browser.filePicker.jpegImages',

@@ -52,7 +52,7 @@ describe('browser document lifecycle UI', () => {
 
             expect(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count()).toBe(0);
             for (const button of [
-                dialog.getByRole('button', { name: 'Print...', exact: true }),
+                dialog.getByRole('button', { name: 'Print…', exact: true }),
                 dialog.getByRole('button', { name: 'Close', exact: true }),
             ]) {
                 const bounds = await button.boundingBox();
@@ -315,7 +315,7 @@ describe('browser document lifecycle UI', () => {
                     messages.print.layoutSingle,
                     messages.print.layoutFacing,
                     messages.print.layoutFacingFirstSingle,
-                    messages.print.orientationAuto,
+                    messages.settings.uiScaleAuto,
                     messages.print.orientationPortrait,
                     messages.print.orientationLandscape,
                 ];
@@ -393,7 +393,7 @@ describe('browser document lifecycle UI', () => {
             });
             await page
                 .getByRole('button', {
-                    name: 'Print...',
+                    name: 'Print…',
                     exact: true,
                 })
                 .click();
@@ -590,7 +590,7 @@ describe('browser document lifecycle UI', () => {
                 const submitPrintDialog = async (chooseScope: () => Promise<void>) => {
                     await page.getByRole('button', { name: 'Print', exact: true }).click();
                     await chooseScope();
-                    await page.getByRole('button', { name: 'Print...', exact: true }).click();
+                    await page.getByRole('button', { name: 'Print…', exact: true }).click();
                     return readSheets();
                 };
 

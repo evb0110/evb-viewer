@@ -199,7 +199,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     assert!(lines.contains(&"File 3 of 4"), "{lines:?}");
     assert_eq!(
         lines[lines.len() - 2..],
-        ["Writing the PDF…", "Opening document..."]
+        ["Writing the PDF…", "Opening document…"]
     );
     let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_| {})
         .unwrap()

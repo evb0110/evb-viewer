@@ -1409,7 +1409,7 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
         StateSummary::Checking if !owner.checking_quietly() => {
             strings.text("updates.checkingStatus").to_owned()
         }
-        StateSummary::Stopping => strings.text("taskManager.jobStopping").to_owned(),
+        StateSummary::Stopping => strings.text("assistant.stopping").to_owned(),
         StateSummary::Downloading { version, percent } => strings
             .text("updates.downloadingDescription")
             .replace("{version}", version)
@@ -3155,7 +3155,7 @@ mod tests {
                 "updates.nightly",
                 "updates.availableTitle",
                 "updates.availableDescription",
-                "settings.close",
+                "common.close",
                 "common.close",
                 "common.cancel",
                 "updates.downloadingTitle",

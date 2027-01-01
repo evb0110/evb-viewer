@@ -516,6 +516,49 @@ fn ocr_refuses_a_partial_scan() {
     }
 }
 
+fn single_page_pdf(objects: [Vec<u8>; 5]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let start = pdf.len();
+    write!(pdf, "xref\n0 6\n0000000000 65535 f \n").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+    )
+    .unwrap();
+    pdf
+}
+
+fn tile(scan: &Scan, intent: &str) -> Value {
+    scan.run(json!({"kind": "pdf-operation", "options": {
+        "operation": "renderPageTile", "pages": [1],
+        "payload": {
+            "width": 60, "height": 60, "opaque": true,
+            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": intent},
+        },
+    }}))
+}
+
+fn compressed_gray_square() -> (usize, Vec<u8>) {
+    let side = 64usize;
+    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let row = vec![0x66u8; side];
+    for _ in 0..side {
+        compressed.write_all(&row).unwrap();
+    }
+    let data = compressed.finish().unwrap();
+    (side, data)
+}
+
 #[test]
 fn display_only_endobj_recovery_draws_on_screen_and_is_refused_by_export_print_ocr_and_scan_cleanup(
 ) {
@@ -525,13 +568,7 @@ fn display_only_endobj_recovery_draws_on_screen_and_is_refused_by_export_print_o
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
-    let side = 64usize;
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-    let row = vec![0x66u8; side];
-    for _ in 0..side {
-        compressed.write_all(&row).unwrap();
-    }
-    let data = compressed.finish().unwrap();
+    let (side, data) = compressed_gray_square();
     let points = 144usize;
     let content = format!("q {points} 0 0 {points} 0 0 cm /I Do Q");
     // /Contents stream has wrong /Length and NO `endstream` (ends directly at `endobj`):
@@ -553,35 +590,12 @@ fn display_only_endobj_recovery_draws_on_screen_and_is_refused_by_export_print_o
             &data,
         ),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
-        pdf.extend_from_slice(object);
-        pdf.extend_from_slice(b"\nendobj\n");
-    }
-    let start = pdf.len();
-    write!(pdf, "xref\n0 6\n0000000000 65535 f \n").unwrap();
-    for offset in offsets {
-        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
-    }
-    write!(
-        pdf,
-        "trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
-    )
-    .unwrap();
+    let pdf = single_page_pdf(objects);
     fs::write(dir.join("scan.pdf"), pdf).unwrap();
     let scan = Scan { dir, data };
 
     // 1. Screen display draws the surviving page and flags partial: true.
-    let display = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "display"},
-        },
-    }}));
+    let display = tile(&scan, "display");
     assert_eq!(display["type"], "result", "display must draw: {display}");
     assert_eq!(
         display["result"]["report"]["data"]["partial"], true,
@@ -604,13 +618,7 @@ fn display_only_endobj_recovery_draws_on_screen_and_is_refused_by_export_print_o
         print_raster["type"], "error",
         "print raster must refuse Display-only sole-endobj recovery: {print_raster}"
     );
-    let print_tile = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "print"},
-        },
-    }}));
+    let print_tile = tile(&scan, "print");
     assert_eq!(
         print_tile["type"], "error",
         "print tile must refuse Display-only sole-endobj recovery: {print_tile}"
@@ -705,13 +713,7 @@ fn complete_user_pdf_with_foreign_evb_partial_exports_prints_ocrs_and_scans_norm
         std::env::temp_dir().join(format!("evb-foreign-partial-marker-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
-    let side = 64usize;
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-    let row = vec![0x66u8; side];
-    for _ in 0..side {
-        compressed.write_all(&row).unwrap();
-    }
-    let data = compressed.finish().unwrap();
+    let (side, data) = compressed_gray_square();
     let points = 144usize;
     let content = format!("q {points} 0 0 {points} 0 0 cm /I Do Q");
     let objects = [
@@ -731,35 +733,12 @@ fn complete_user_pdf_with_foreign_evb_partial_exports_prints_ocrs_and_scans_norm
             &data,
         ),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
-        pdf.extend_from_slice(object);
-        pdf.extend_from_slice(b"\nendobj\n");
-    }
-    let start = pdf.len();
-    write!(pdf, "xref\n0 6\n0000000000 65535 f \n").unwrap();
-    for offset in offsets {
-        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
-    }
-    write!(
-        pdf,
-        "trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
-    )
-    .unwrap();
+    let pdf = single_page_pdf(objects);
     fs::write(dir.join("scan.pdf"), &pdf).unwrap();
     let scan = Scan { dir, data };
 
     // 1. Display tile draws with partial=false.
-    let display = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "display"},
-        },
-    }}));
+    let display = tile(&scan, "display");
     assert_eq!(display["type"], "result", "display must draw: {display}");
     assert_ne!(
         display["result"]["report"]["data"]["partial"], true,
@@ -782,13 +761,7 @@ fn complete_user_pdf_with_foreign_evb_partial_exports_prints_ocrs_and_scans_norm
         print_raster["type"], "result",
         "print raster must ignore foreign /EVBPartial: {print_raster}"
     );
-    let print_tile = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "print"},
-        },
-    }}));
+    let print_tile = tile(&scan, "print");
     assert_eq!(
         print_tile["type"], "result",
         "print tile must ignore foreign /EVBPartial: {print_tile}"
@@ -826,13 +799,7 @@ fn warmed_session_outputs_refuse_unverified_objstm_ancestors() {
         std::env::temp_dir().join(format!("evb-warmed-session-objstm-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
-    let side = 64usize;
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-    let row = vec![0x66u8; side];
-    for _ in 0..side {
-        compressed.write_all(&row).unwrap();
-    }
-    let data = compressed.finish().unwrap();
+    let (side, data) = compressed_gray_square();
     let points = 144usize;
     let content = format!("q {points} 0 0 {points} 0 0 cm /I Do Q");
 
@@ -905,13 +872,7 @@ fn warmed_session_outputs_refuse_unverified_objstm_ancestors() {
     let scan = Scan { dir, data };
 
     // 1. Display tile draws and flags partial: true.
-    let display = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "display"},
-        },
-    }}));
+    let display = tile(&scan, "display");
     assert_eq!(display["type"], "result", "display must draw: {display}");
     assert_eq!(
         display["result"]["report"]["data"]["partial"], true,
@@ -934,13 +895,7 @@ fn warmed_session_outputs_refuse_unverified_objstm_ancestors() {
         print_raster["type"], "error",
         "warmed-session print raster must refuse unverified /ObjStm ancestor: {print_raster}"
     );
-    let print_tile = scan.run(json!({"kind": "pdf-operation", "options": {
-        "operation": "renderPageTile", "pages": [1],
-        "payload": {
-            "width": 60, "height": 60, "opaque": true,
-            "matrix": [0.1, 0, 0, -0.1, 0, 60], "slice": {"intent": "print"},
-        },
-    }}));
+    let print_tile = tile(&scan, "print");
     assert_eq!(
         print_tile["type"], "error",
         "print tile must refuse unverified /ObjStm ancestor: {print_tile}"

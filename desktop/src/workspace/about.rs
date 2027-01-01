@@ -135,7 +135,7 @@ impl gpui::Render for AboutWindow {
         }
         let nightly_label = strings.text("updates.nightly").to_owned();
         let copyright = strings.text("about.copyright").to_owned();
-        let acknowledgements_label = strings.text("about.acknowledgementsHeading").to_owned();
+        let acknowledgements_label = strings.text("menu.acknowledgements").to_owned();
         let close_label = strings.text("common.close").to_owned();
 
         let version_row = div()

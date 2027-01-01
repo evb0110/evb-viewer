@@ -19,7 +19,7 @@ const SCAN_CLEANUP_ERROR_MESSAGE_KEYS = {
     'tools-unavailable': 'scanCleanup.errors.toolsUnavailable',
     'source-missing': 'scanCleanup.errors.sourceMissing',
     'insufficient-scratch': 'scanCleanup.errors.insufficientScratch',
-    canceled: 'scanCleanup.errors.canceled',
+    canceled: 'scanCleanup.canceled',
     'all-blank': 'scanCleanup.runDisabled.allBlank',
     'detection-results-unavailable': 'scanCleanup.errors.detectionResultsUnavailable',
     internal: 'scanCleanup.errors.internal',

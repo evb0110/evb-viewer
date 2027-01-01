@@ -8,12 +8,12 @@ type TAnnotationLabelKey = Extract<
     | 'annotations.squiggleLabel'
     | 'annotations.strikeOutLabel'
     | 'annotations.popUpNoteLabel'
-    | 'annotations.inlineNoteLabel'
+    | 'annotations.text'
     | 'annotations.freehandLineLabel'
-    | 'annotations.lineLabel'
-    | 'annotations.arrowLabel'
+    | 'annotations.line'
+    | 'annotations.arrow'
     | 'annotations.rectangleLabel'
-    | 'annotations.circleLabel'
+    | 'annotations.circle'
     | 'annotations.polygonLabel'
     | 'annotations.stamp'
     | 'annotations.imageLabel'
@@ -42,19 +42,19 @@ const annotationKindLabelBySubtype = new Map<string, IAnnotationKindLabelDescrip
     ['strikeout', createAnnotationKindLabelDescriptor('annotations.strikeOutLabel', 'Strike Out')],
     ['text', createAnnotationKindLabelDescriptor('annotations.popUpNoteLabel', 'Note')],
     ['note-linked', createAnnotationKindLabelDescriptor('annotations.popUpNoteLabel', 'Note')],
-    ['freetext', createAnnotationKindLabelDescriptor('annotations.inlineNoteLabel', 'Text Box')],
-    ['typewriter', createAnnotationKindLabelDescriptor('annotations.inlineNoteLabel', 'Text Box')],
-    ['note-inline', createAnnotationKindLabelDescriptor('annotations.inlineNoteLabel', 'Text Box')],
+    ['freetext', createAnnotationKindLabelDescriptor('annotations.text', 'Text Box')],
+    ['typewriter', createAnnotationKindLabelDescriptor('annotations.text', 'Text Box')],
+    ['note-inline', createAnnotationKindLabelDescriptor('annotations.text', 'Text Box')],
     ['ink', createAnnotationKindLabelDescriptor('annotations.freehandLineLabel', 'Freehand Line')],
-    ['line', createAnnotationKindLabelDescriptor('annotations.lineLabel', 'Line')],
-    ['arrow', createAnnotationKindLabelDescriptor('annotations.arrowLabel', 'Arrow')],
-    ['straight-line', createAnnotationKindLabelDescriptor('annotations.lineLabel', 'Line')],
+    ['line', createAnnotationKindLabelDescriptor('annotations.line', 'Line')],
+    ['arrow', createAnnotationKindLabelDescriptor('annotations.arrow', 'Arrow')],
+    ['straight-line', createAnnotationKindLabelDescriptor('annotations.line', 'Line')],
     ['square', createAnnotationKindLabelDescriptor('annotations.rectangleLabel', 'Rectangle')],
     ['geomsquare', createAnnotationKindLabelDescriptor('annotations.rectangleLabel', 'Rectangle')],
     ['rectangle', createAnnotationKindLabelDescriptor('annotations.rectangleLabel', 'Rectangle')],
-    ['circle', createAnnotationKindLabelDescriptor('annotations.circleLabel', 'Circle')],
-    ['geomcircle', createAnnotationKindLabelDescriptor('annotations.circleLabel', 'Circle')],
-    ['ellipse', createAnnotationKindLabelDescriptor('annotations.circleLabel', 'Circle')],
+    ['circle', createAnnotationKindLabelDescriptor('annotations.circle', 'Circle')],
+    ['geomcircle', createAnnotationKindLabelDescriptor('annotations.circle', 'Circle')],
+    ['ellipse', createAnnotationKindLabelDescriptor('annotations.circle', 'Circle')],
     ['polygon', createAnnotationKindLabelDescriptor('annotations.polygonLabel', 'Polygon')],
     ['polyline', createAnnotationKindLabelDescriptor('annotations.freehandLineLabel', 'Freehand Line')],
     ['stamp', createAnnotationKindLabelDescriptor('annotations.imageLabel', 'Image')],

@@ -2,7 +2,7 @@ import { useTypedI18n } from '@app/composables/useTypedI18n';
 
 const { t } = useTypedI18n();
 
-t('export.scopeAll', { count: 2 });
+t('print.scopeAll', { count: 2 });
 t('searchResults.resultCount', 3);
 t('pageNumbering.pageWord', 3);
 t('print.summary', {
@@ -17,7 +17,7 @@ t('searchResults.pageWithCount', {
 t('toolbar.openPdf');
 
 // @ts-expect-error placeholder params are required for pluralized renderer messages
-t('export.scopeAll');
+t('print.scopeAll');
 
 // @ts-expect-error count is required even when the pluralized leaf has no {count} placeholder
 t('pageNumbering.pageWord');

@@ -20,14 +20,14 @@
 
         <main class="gallery-main">
             <section class="app-inspector-section">
-                <h2 class="app-inspector-title">{{ t('scanCleanup.settings.title') }}</h2>
+                <h2 class="app-inspector-title">{{ t('toolbar.settings') }}</h2>
 
                 <div class="gallery-tabs">
                     <AppSegmentedControl
                         v-model="scopeTab"
                         variant="tabs"
                         :items="options.scope"
-                        :group-label="t('scanCleanup.settings.title')"
+                        :group-label="t('toolbar.settings')"
                     />
                 </div>
 
@@ -48,11 +48,11 @@
                         </div>
 
                         <div class="app-inspector-row">
-                            <span class="gallery-label">{{ t('scanCleanup.settings.rotation') }}</span>
+                            <span class="gallery-label">{{ t('annotations.rotation') }}</span>
                             <AppSegmentedControl
                                 v-model="rotation"
                                 :items="options.rotation"
-                                :group-label="t('scanCleanup.settings.rotation')"
+                                :group-label="t('annotations.rotation')"
                             />
                         </div>
 
@@ -81,7 +81,7 @@
                                     class="gallery-number"
                                     :aria-label="t('scanCleanup.margins.all')"
                                 />
-                                <span class="gallery-value">{{ t('scanCleanup.margins.unit') }}</span>
+                                <span class="gallery-value">{{ t('crop.unitMillimeters') }}</span>
                             </div>
                         </div>
 
@@ -258,7 +258,7 @@
                     <AppSegmentedControl
                         model-value="90"
                         :items="options.rotation"
-                        :group-label="t('scanCleanup.settings.rotation')"
+                        :group-label="t('annotations.rotation')"
                         disabled
                     />
                     <AppSlider
@@ -308,7 +308,7 @@
                         color="neutral"
                         variant="outline"
                         size="sm"
-                        :label="t('settings.title')"
+                        :label="t('toolbar.settings')"
                         data-gallery-open-modal
                         @click="modalOpen = true"
                     />
@@ -389,7 +389,7 @@
 
                 <AppModal
                     v-model:open="modalOpen"
-                    :title="t('settings.title')"
+                    :title="t('toolbar.settings')"
                     :description="t('scanCleanup.output.description.auto')"
                 >
                     <template #body>
@@ -473,7 +473,7 @@ onScopeDispose(() => {
 });
 
 useHead(() => ({
-    title: `${t('app.title')} · ${t('settings.title')}`,
+    title: `${t('app.title')} · ${t('toolbar.settings')}`,
     meta: [{ name: 'robots', content: 'noindex, nofollow' }],
 }));
 
@@ -495,7 +495,7 @@ const authorName = ref('');
 const toast = useToast();
 
 function showToast() {
-    toast.add({ color: 'info', icon: 'i-ph-info', title: t('settings.title'), description: t('scanCleanup.output.description.auto') });
+    toast.add({ color: 'info', icon: 'i-ph-info', title: t('toolbar.settings'), description: t('scanCleanup.output.description.auto') });
 }
 
 const options = computed(() => ({
@@ -505,10 +505,10 @@ const options = computed(() => ({
     ],
     scope: [
         { value: 'document', label: t('scanCleanup.settings.tabs.document') },
-        { value: 'page', label: t('scanCleanup.settings.tabs.page', { page: 1 }) },
+        { value: 'page', label: t('searchResults.page', { page: 1 }) },
     ],
     output: [
-        { value: 'auto', label: t('scanCleanup.output.autoShort') },
+        { value: 'auto', label: t('settings.uiScaleAuto') },
         { value: 'bw', label: t('scanCleanup.output.bw') },
         { value: 'grayscale', label: t('scanCleanup.output.grayscale') },
         { value: 'color', label: t('scanCleanup.output.color') },
@@ -517,7 +517,7 @@ const options = computed(() => ({
     tools: [
         { value: 'hand', icon: 'i-ph-hand', tooltip: t('zoom.handTool') },
         { value: 'text', icon: 'i-ph-cursor-text', tooltip: t('zoom.textSelect') },
-        { value: 'annotate', icon: 'i-ph-highlighter', tooltip: t('toolbar.annotations') },
+        { value: 'annotate', icon: 'i-ph-highlighter', tooltip: t('sidebar.annotations') },
     ],
     layout: [
         { value: 'single', label: t('zoom.singleShort') },
@@ -527,7 +527,7 @@ const options = computed(() => ({
     menu: [
         [
             { label: t('toolbar.save'), icon: 'i-ph-floppy-disk' },
-            { label: t('menu.closeTab'), icon: 'i-ph-x', disabled: true },
+            { label: t('tabs.closeTab'), icon: 'i-ph-x', disabled: true },
         ],
         [{ label: t('common.dismiss'), icon: 'i-ph-trash', color: 'error' as const }],
     ],

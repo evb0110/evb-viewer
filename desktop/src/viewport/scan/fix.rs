@@ -225,7 +225,7 @@ impl Viewer {
             )
         })
         .child(
-            button("scan-fix-undo", "menu.undo", false, !undo).when(undo, |el| {
+            button("scan-fix-undo", "toolbar.undo", false, !undo).when(undo, |el| {
                 el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.scan_step(false, cx)))
             }),
         )

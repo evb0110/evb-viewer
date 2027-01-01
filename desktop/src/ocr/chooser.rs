@@ -242,12 +242,7 @@ pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
 
 /// `pages` as a reader types them.
 pub fn page_list(pages: impl IntoIterator<Item = u32>) -> String {
-    let spans = page_range::runs(pages).into_iter();
-    let spans = spans.map(|(first, last)| match first == last {
-        true => first.to_string(),
-        false => format!("{first}-{last}"),
-    });
-    spans.collect::<Vec<_>>().join(", ")
+    page_range::format_runs(page_range::runs(pages), "-", ", ", |n| n.to_string())
 }
 
 impl Settings {

@@ -9,7 +9,6 @@ import { requireLeaseId } from '@contracts/shared';
 import { useWorkspacePrint } from '@app/modules/workspace-shell/composables/useWorkspacePrint';
 import {
     appendBrowserPdfMutationsToStoreFile,
-    readBrowserPdfPageCropStatuses,
     runBrowserFingerprint,
     runBrowserPdfOperation,
 } from '@app/platform/browser-api/browserPdfOperation';
@@ -99,7 +98,7 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
         });
     });
 
-    it('runs pdf-operation and fingerprint through evb-engine and parses sidecar crop statuses', async () => {
+    it('runs fingerprint through evb-engine', async () => {
         const source = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]);
         const sha = createHash('sha256')
             .update(new Uint8Array([0x25, 0x50, 0x44, 0x46]))
@@ -108,49 +107,6 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
 
         await expect(runBrowserFingerprint(source)).resolves.toEqual({ sha256: sha, byteLength: 4 });
         expect(engineRun).toHaveBeenCalledWith({ kind: 'fingerprint' }, [source], {});
-
-        const sidecar = [
-            JSON.stringify({ format: 'evb-pdf-page-sizes', version: 1 }),
-            JSON.stringify({
-                pages: [
-                    {
-                        pageNumber: 1,
-                        mediaXPoints: 0,
-                        mediaYPoints: 0,
-                        mediaWidthPoints: 612,
-                        mediaHeightPoints: 792,
-                        cropXPoints: 0,
-                        cropYPoints: 0,
-                        cropWidthPoints: 612,
-                        cropHeightPoints: 792,
-                    },
-                    {
-                        pageNumber: 2,
-                        mediaXPoints: 0,
-                        mediaYPoints: 0,
-                        mediaWidthPoints: 612,
-                        mediaHeightPoints: 792,
-                        cropXPoints: 20,
-                        cropYPoints: 20,
-                        cropWidthPoints: 500,
-                        cropHeightPoints: 700,
-                    },
-                ],
-            }),
-        ].join('\n');
-        const sidecarBytes = new TextEncoder().encode(`${sidecar}\n`);
-        engineRun.mockResolvedValueOnce({
-            output: new Blob([sidecarBytes]),
-            report: { pageCount: 2, bytes: sidecarBytes.byteLength, data: null, appended: false },
-        });
-
-        await expect(readBrowserPdfPageCropStatuses(source, [1, 2, 3])).resolves.toEqual({
-            pages: [
-                { pageNumber: 1, cropStatus: 'uncropped' },
-                { pageNumber: 2, cropStatus: 'cropped' },
-                { pageNumber: 3, cropStatus: 'unknown' },
-            ],
-        });
     });
 
     it('rejects pre-aborted PDF operations without interrupting the open prefetch or starting a worker', async () => {

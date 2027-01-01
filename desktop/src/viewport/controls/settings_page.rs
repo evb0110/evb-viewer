@@ -1415,7 +1415,7 @@ impl Viewer {
         };
         if let Some(legal) = &page.legal {
             let back = back(t(if page.about.is_some() {
-                "about.title"
+                "menu.about"
             } else {
                 "toolbar.settings"
             }));
@@ -1497,12 +1497,12 @@ impl Viewer {
                                     div()
                                         .id("settings-about-title")
                                         .heading(2)
-                                        .aria_label(t("about.title"))
+                                        .aria_label(t("menu.about"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(theme.strong)
-                                        .child(t("about.title")),
+                                        .child(t("menu.about")),
                                 )
                                 .child(version_row),
                         )
@@ -3940,9 +3940,9 @@ mod tests {
     #[test]
     fn every_settings_and_start_page_key_exists_in_all_nine_locales() {
         let keys = [
-            "settings.title",
+            "toolbar.settings",
             "settings.search",
-            "settings.close",
+            "common.close",
             "settings.general",
             "settings.theme",
             "settings.themeLight",
@@ -3996,7 +3996,7 @@ mod tests {
             "settings.performanceModeMedium",
             "settings.performanceModeHigh",
             "settings.performanceRestartNotice",
-            "settings.assistantPanel",
+            "assistant.title",
             "settings.assistantPanelDescription",
             "settings.assistantPanelToggle",
             "settings.agentMcp",
@@ -4020,7 +4020,7 @@ mod tests {
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.eyebrow",
-            "about.title",
+            "menu.about",
             "about.backTo",
             "about.legalHeading",
             "about.licenseLinkLabel",
@@ -4030,7 +4030,7 @@ mod tests {
             "errors.settings.fileUnusable",
             "errors.settings.save",
             "djvu.bannerHint",
-            "djvu.convertToPdf",
+            "menu.convertToPdf",
             "common.close",
             "menu.cut",
             "menu.copy",
@@ -4051,7 +4051,7 @@ mod tests {
             "search.clearSearchLabel",
             "searchResults.noResults",
             "emptyState.start",
-            "emptyState.openFileEllipsis",
+            "toolbar.openPdf",
             "emptyState.openSubtitle",
             "emptyState.recentFiles",
             "emptyState.clearHistory",

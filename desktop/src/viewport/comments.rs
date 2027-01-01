@@ -317,32 +317,6 @@ fn highlighted_wrapped_text(
     bidi.into_any_element()
 }
 
-/// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
-fn kind_label(entity: &Entity) -> &'static str {
-    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
-    match entity.kind {
-        Kind::TextMarkup => match field("subtype") {
-            Some("Highlight") => "annotations.highlightLabel",
-            Some("Underline") => "annotations.underlineLabel",
-            Some("Squiggly") => "annotations.squiggleLabel",
-            Some("StrikeOut") => "annotations.strikeOutLabel",
-            _ => "annotations.annotationLabel",
-        },
-        Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.text",
-        Kind::PlacedImage => "annotations.imageLabel",
-        Kind::Shape => match field("tool") {
-            Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.lineLabel",
-            Some("arrow") => "annotations.arrowLabel",
-            Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circleLabel",
-            Some("polygon") => "annotations.polygonLabel",
-            _ => "annotations.annotationLabel",
-        },
-    }
-}
-
 fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     if entity.kind != Kind::Shape || !text.is_empty() {
         return None;
@@ -447,7 +421,7 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
     Row {
         id: entity.identity.id.clone(),
         page: entity.page_index + 1,
-        kind: kind_label(entity),
+        kind: crate::shell::catalog::annotation_kind_key(entity),
         color: kinds::rgb(entity.fields.get(if entity.kind == Kind::Shape {
             "strokeColor"
         } else {
@@ -558,29 +532,20 @@ impl super::Document {
 
 /// Compact one-based page list for the incomplete-inventory notice (e.g. `2, 4–6`).
 fn format_unreadable_pages(pages: &[u32], compact: bool) -> String {
-    let mut sorted: Vec<u32> = pages.iter().map(|page| page.saturating_add(1)).collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < sorted.len() {
-        let start = sorted[i];
-        let mut end = start;
-        while i + 1 < sorted.len() && sorted[i + 1] == end.saturating_add(1) {
-            i += 1;
-            end = sorted[i];
-        }
-        runs.push(if start == end {
-            start.to_string()
-        } else {
-            format!("{start}\u{2013}{end}")
-        });
-        i += 1;
+    let runs = crate::page_range::runs(pages.iter().map(|&p| p.saturating_add(1)));
+    let limit = if compact && runs.len() > 8 {
+        8
+    } else {
+        runs.len()
+    };
+    let list = crate::page_range::format_runs(runs.iter().take(limit).copied(), "–", ", ", |n| {
+        n.to_string()
+    });
+    if limit < runs.len() {
+        let count: usize = runs.iter().map(|&(a, b)| (b - a) as usize + 1).sum();
+        return format!("{list} … ({count})");
     }
-    if compact && runs.len() > 8 {
-        return format!("{} … ({})", runs[..8].join(", "), sorted.len());
-    }
-    runs.join(", ")
+    list
 }
 
 pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings, compact: bool) -> String {

@@ -36,7 +36,7 @@
             /></button>
             <button
                 type="button"
-                :aria-label="t('mobile.annotationStyle')"
+                :aria-label="t('annotations.style')"
                 @click="emit('style')"
                 ><AppIcon name="i-ph-sliders-horizontal"
             /></button>
@@ -55,7 +55,7 @@
             class="compact-mode-exit"
             @click="emit('exit')"
         >
-            {{ t(mode === 'crop' || mode === 'capture' ? 'common.cancel' : 'mobile.modeDone') }}
+            {{ t(mode === 'crop' || mode === 'capture' ? 'common.cancel' : 'ocr.done') }}
         </button>
     </div>
 </template>
@@ -85,7 +85,7 @@ const selectedTool = computed(() => ANNOTATION_MENU_TOOLS.find((entry) => entry.
 const toolLabel = computed(() => t(selectedTool.value?.label ?? 'mobile.annotate'));
 const toolIcon = computed(() => selectedTool.value?.icon ?? 'i-ph-pen-nib');
 const reviewChoices = computed(() => [
-    { value: 'page', label: t('mobile.viewPage') },
+    { value: 'page', label: t('optimizePdf.preview.page') },
     { value: 'text', label: t('mobile.viewText') },
 ]);
 function selectReviewPane(value: string) {

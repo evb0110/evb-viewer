@@ -118,11 +118,7 @@ fn row_icon(kind: ProcessKind) -> &'static str {
 fn classify_job(kind: &str) -> (ProcessKind, &'static str, bool) {
     match kind {
         "ocr" | "ocr-pages" | "ocr-write" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
-        "scan-detect" | "scan-convert" => (
-            ProcessKind::ScanCleanupJob,
-            "taskManager.jobScanCleanup",
-            true,
-        ),
+        "scan-detect" | "scan-convert" => (ProcessKind::ScanCleanupJob, "scanCleanup.button", true),
         "optimize" => (ProcessKind::OptimizeJob, "taskManager.jobOptimize", true),
         // The last one makes an exported PDF smaller.
         "image-export" | "djvu-to-pdf" | "pdf-structure" => {
@@ -319,7 +315,7 @@ fn collect_sampling_inputs(
             });
             let activity = match job.phase {
                 jobs::Phase::Queued => strings.text("taskManager.jobQueued").to_owned(),
-                jobs::Phase::Stopping => strings.text("taskManager.jobStopping").to_owned(),
+                jobs::Phase::Stopping => strings.text("assistant.stopping").to_owned(),
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
@@ -365,11 +361,9 @@ fn collect_sampling_inputs(
                 ),
                 None => strings.text("taskManager.assistantStreaming").to_owned(),
             },
-            assistant::chat::Status::Stopping => {
-                strings.text("taskManager.assistantStopping").to_owned()
-            }
+            assistant::chat::Status::Stopping => strings.text("assistant.stopping").to_owned(),
             assistant::chat::Status::Idle | assistant::chat::Status::Blocked(_) => {
-                strings.text("taskManager.assistantReady").to_owned()
+                strings.text("assistant.stateReady").to_owned()
             }
         };
         let label = fill_placeholders(
@@ -823,7 +817,7 @@ impl Viewer {
                     .font_family(display_font)
                     .text_size(s(22.0))
                     .text_color(theme.strong)
-                    .child(text(cx, "taskManager.title")),
+                    .child(text(cx, "menu.taskManager")),
             )
             .child(
                 div()
@@ -1456,21 +1450,21 @@ impl Viewer {
                     ("total", strings.format_bytes(total)),
                 ],
             ),
-            _ => strings.text("taskManager.computerMemoryUnknown").to_owned(),
+            _ => strings.text("settings.agentMcpUnavailable").to_owned(),
         };
         let perf_mode_value = performance_mode_label(caches.performance_mode, &strings);
 
         let settings_link = div()
             .id("tm-open-settings")
             .role(Role::Button)
-            .aria_label(text(cx, "taskManager.openSettings"))
+            .aria_label(text(cx, "toolbar.settings"))
             .keyboard_control(theme)
             .text_size(s(tokens::FONT_SIZE_XS))
             .text_color(theme.primary)
             .px(s(4.0))
             .rounded(s(3.0))
             .control_states(theme.raised, false)
-            .child(text(cx, "taskManager.openSettings"))
+            .child(text(cx, "toolbar.settings"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(super::super::TabEvent::Workspace(Action::Reader(
                     crate::shell::catalog::Command::Settings,
@@ -1536,7 +1530,7 @@ impl Viewer {
                     .child(
                         div()
                             .text_color(theme.muted)
-                            .child(text(cx, "taskManager.performanceMode")),
+                            .child(text(cx, "settings.performanceMode")),
                     )
                     .child(
                         div()
@@ -1602,7 +1596,7 @@ mod tests {
     fn every_task_manager_key_exists_in_all_nine_locales_and_avoids_page_jargon() {
         let visible_keys = [
             "menu.taskManager",
-            "taskManager.title",
+            "menu.taskManager",
             "taskManager.freeMemory",
             "taskManager.copyReport",
             "taskManager.reportCopied",
@@ -1627,9 +1621,9 @@ mod tests {
             "taskManager.cacheGraphics",
             "taskManager.computerMemory",
             "taskManager.computerMemoryValue",
-            "taskManager.computerMemoryUnknown",
-            "taskManager.performanceMode",
-            "taskManager.openSettings",
+            "settings.agentMcpUnavailable",
+            "settings.performanceMode",
+            "toolbar.settings",
             "taskManager.sortPausedHint",
             "taskManager.appSubtitle",
             "taskManager.pageReaderSubtitlePdf",

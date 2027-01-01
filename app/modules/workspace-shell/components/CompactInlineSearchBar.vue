@@ -70,7 +70,7 @@ const position = computed(() => {
         return session.error.value;
     }
     if (total.value > 0) {
-        return t(session.isTruncated.value ? 'search.matchPositionTruncated' : 'search.matchPosition', {
+        return t(session.isTruncated.value ? 'search.matchPositionTruncated' : 'mobile.pageProgress', {
             current: (session.results.value[session.currentResultIndex.value]?.matchIndex ?? -1) + 1,
             total: total.value,
         });

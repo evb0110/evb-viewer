@@ -6,7 +6,7 @@
         variant="panel"
         min-width="var(--app-context-menu-preferred-width)"
         z-index="var(--app-z-menu)"
-        :accessible-label="t('contextMenu.outlineMenu')"
+        :accessible-label="t('bookmarks.actions')"
     >
         <template v-if="bookmark">
             <button

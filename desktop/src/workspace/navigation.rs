@@ -68,12 +68,7 @@ impl Rows {
 
     /// `getRowIndex`.
     fn index(self, page: usize) -> usize {
-        let page = self.clamp(page);
-        match self.mode {
-            ViewMode::Single => page - 1,
-            ViewMode::Facing => (page - 1) / 2,
-            ViewMode::FacingFirstSingle => page / 2,
-        }
+        self.mode.row_index(page, self.total)
     }
 
     pub(crate) fn same(self, a: usize, b: usize) -> bool {

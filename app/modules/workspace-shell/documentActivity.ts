@@ -107,7 +107,7 @@ function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateF
         case 'docx-export':
             return t('export.statusDocx');
         case 'share-pdf':
-            return t('localPdf.preparingShare');
+            return t('ocr.progressStage.pdfPrep');
         case 'print-materialize':
             return t('print.preparing');
         case 'ocr-apply':
@@ -259,7 +259,7 @@ function describePageOperationTitle(operation: IPageOperationPresentation, t: TT
             case 'rotate':
                 return operation.direction === 'ccw' ? t('pageOps.rotateCcw') : t('pageOps.rotateCw');
             case 'crop':
-                return t('crop.dialogTitle');
+                return t('toolbar.crop');
             case 'removeCrop':
                 return t('crop.removeCrop');
         }
@@ -313,7 +313,7 @@ export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
         }
         const current = progress.value;
         if (!current) {
-            return elapsed.value ? t('pageOps.elapsed', { time: elapsed.value }) : '';
+            return elapsed.value ? t('scanCleanup.activity.elapsed', { time: elapsed.value }) : '';
         }
         const count = t('activity.count', {
             completed: displayProcessedCount(current.processed, current.total),
@@ -379,7 +379,7 @@ export function describeRasterExportActivity(
         id: 'raster-export',
         kind: 'raster-export',
         label,
-        detail: runningExport.canceling ? t('export.canceling') : progress,
+        detail: runningExport.canceling ? t('pageOps.canceling') : progress,
         percent: percent ?? null,
         ...(runningExport.canceling ? {} : { cancel }),
         surface: 'chip',
@@ -398,7 +398,7 @@ export function describeSharePdfActivity(
     return {
         id: 'share-pdf',
         kind: 'share-pdf',
-        label: t('localPdf.preparingShare'),
+        label: t('ocr.progressStage.pdfPrep'),
         ...(cancel ? { cancel } : {}),
         surface: 'chip',
     };

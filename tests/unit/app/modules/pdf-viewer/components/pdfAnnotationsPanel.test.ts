@@ -153,7 +153,7 @@ afterEach(() => {
 describe('PdfAnnotationsPanel inline inspector', () => {
     it('offers all drawing tools and returns to the selected item when a creation tool is toggled off', async () => {
         const { host, tools } = mountPanel();
-        const buttons = [...host.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="annotations.annotations"] button')];
+        const buttons = [...host.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="sidebar.annotations"] button')];
         expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
             'annotations.select',
             'annotations.draw',

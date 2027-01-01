@@ -346,9 +346,9 @@ fn clipboard_item_for_copy(
 
 fn direction_options(cx: &App, auto_direction: Option<Direction>) -> Vec<ui::SelectOption<Choice>> {
     let auto_label = match auto_direction {
-        Some(Direction::Rtl) => format!("{} · RTL", text(cx, "textReview.auto")),
-        Some(Direction::Ltr) => format!("{} · LTR", text(cx, "textReview.auto")),
-        None => text(cx, "textReview.auto"),
+        Some(Direction::Rtl) => format!("{} · RTL", text(cx, "settings.uiScaleAuto")),
+        Some(Direction::Ltr) => format!("{} · LTR", text(cx, "settings.uiScaleAuto")),
+        None => text(cx, "settings.uiScaleAuto"),
     };
     vec![
         ui::SelectOption::new(Choice::Auto, auto_label),
@@ -2783,7 +2783,7 @@ pub(super) mod tests {
             "textReview.resize",
             "textReview.draft",
             "textReview.direction",
-            "textReview.auto",
+            "settings.uiScaleAuto",
             "textReview.reset",
             "textReview.paragraph",
             "textReview.copyParagraph",
@@ -3098,7 +3098,7 @@ pub(super) mod tests {
                 // No active paragraph: Auto option has no detected suffix.
                 assert_eq!(
                     direction_options(cx, None)[0].label.as_ref(),
-                    text(cx, "textReview.auto")
+                    text(cx, "settings.uiScaleAuto")
                 );
                 let select = viewer.ensure_direction_select(cx);
                 assert_eq!(select.read(cx).selected(), Some(&Choice::Auto));
@@ -3505,6 +3505,51 @@ pub(super) mod tests {
             Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => panic!("expected review state to be Ready"),
         }
+    }
+
+    /// Save waits while a correction is typed, so its button must not look ready and then do nothing.
+    #[gpui::test]
+    fn the_save_button_is_grey_while_a_correction_is_typed(cx: &mut TestAppContext) {
+        let (root, view, cx) = tab::tests::editable_tab("review-save-button", cx);
+        cx.simulate_accessibility_activation();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .create(
+                    crate::history::annotations::Kind::Note,
+                    0,
+                    serde_json::json!({"contents": "A mark"}),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        let clickable = |cx: &mut gpui::VisualTestContext| {
+            Viewer::assert_save_label(cx, "status.saveChanges");
+            cx.update(|window, cx| {
+                let strings = &cx.global::<Settings>().active.strings;
+                crate::ui::a11y_nodes(window).values().any(|node| {
+                    node["aria"]["label"] == strings.text("status.saveChanges")
+                        && node["aria"]["on_action"]
+                            .as_array()
+                            .is_some_and(|actions| actions.iter().any(|a| a == "Click"))
+                })
+            })
+        };
+        let page = seeded_paragraphs_page(&["A word"]);
+        let field = view.update(cx, |viewer, cx| {
+            viewer.first_review_field_for_test(page, cx)
+        });
+        assert!(clickable(cx), "a changed PDF can be saved");
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.simulate_input("x");
+        assert!(field.read_with(cx, |field, _| field.text().contains('x')));
+        assert!(
+            !clickable(cx),
+            "Save is refused while a correction is typed"
+        );
+        cx.update(|window, cx| window.blur(cx));
+        assert!(clickable(cx), "Save is back once the caret leaves it");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]

@@ -445,6 +445,56 @@ fn save_as_requires_the_document_format_before_committing_edits() {
     assert_eq!(fs::read(copy).unwrap(), ORIGINAL);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn save_as_leaves_another_whiteboard_intact() {
+    let fixture = Fixture::new("save-as-board");
+    if std::env::var_os("EVB_BOARD_SAVE_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("XDG_CONFIG_HOME", &fixture.base)
+            .env("EVB_BOARD_SAVE_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let boards = crate::application::profile_root()
+        .unwrap()
+        .join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    fs::create_dir_all(&boards).unwrap();
+    let own = boards.join("Whiteboard 1999-01-02 03.03.pdf");
+    let other = boards.join("Whiteboard 1999-01-02 03.04.pdf");
+    let alias = boards.join("alias.pdf");
+    for (path, bytes) in [(&own, ORIGINAL), (&other, EXTERNAL)] {
+        use std::io::Write as _;
+        fs::File::create_new(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    fs::hard_link(&other, &alias).unwrap();
+    let mut doc = fixture.open_from(&own);
+    append(&mut doc, EDIT_A);
+    let save_to = |doc: &mut DocumentDirectory, target: &Path| {
+        doc.save(SaveOptions {
+            expected: doc.state().current.map(|rev| rev.id),
+            save_as: Some(target),
+            save_as_expected: Expected::Version(witness::approval(target).unwrap().unwrap()),
+            ..SaveOptions::default()
+        })
+    };
+    for target in [&other, &alias] {
+        let result = save_to(&mut doc, target);
+        assert_eq!(fs::read(target).unwrap(), EXTERNAL, "{result:?}");
+        assert!(matches!(result, Err(StoreError::ReservedTarget(_))) && doc.state().dirty);
+    }
+    assert_saved(&save_to(&mut doc, &own).unwrap());
+    assert_eq!(fs::read(&own).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&other).unwrap(), EXTERNAL);
+    assert!(!doc.state().dirty);
+}
+
 #[cfg(unix)]
 #[test]
 fn save_as_refuses_a_non_utf8_filename() {
@@ -487,6 +537,32 @@ fn an_edit_saves_exactly_once_and_reopens_clean() {
     let reopened = fixture.reopen();
     assert!(!reopened.state().dirty);
     assert_eq!(current_bytes(&reopened), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
+fn a_short_base_cannot_be_committed_after_undo() {
+    let fixture = Fixture::new("short-base");
+    let (_, mut doc) = fixture.book();
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[1]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    doc.retain(&[1, first.id]).unwrap();
+    doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
+        .unwrap();
+    let path = fixture.doc_dir().join(&first.file);
+    hooks::on("s2-drafts-written", move || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(first.length - 1)
+    });
+    let result = doc.mutate(Some(first.id), Mutation::new(Change::Append(EDIT_B)));
+    hooks::clear();
+    assert!(
+        matches!(&result, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{result:?}"
+    );
+    assert_eq!(doc.state().current.unwrap().id, first.id);
 }
 
 #[test]

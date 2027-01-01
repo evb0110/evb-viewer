@@ -386,7 +386,7 @@ fn output_description_key(mode: OutputMode) -> &'static str {
 
 pub(super) fn short_mode_key(mode: OutputMode) -> &'static str {
     match mode {
-        OutputMode::Auto => "scanCleanup.output.autoShort",
+        OutputMode::Auto => "settings.uiScaleAuto",
         OutputMode::Bw => "scanCleanup.output.bwShort",
         OutputMode::Mixed => "scanCleanup.output.mixedShort",
         OutputMode::Grayscale => "scanCleanup.output.grayscaleShort",
@@ -577,7 +577,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<String> {
         (
             rotation != defaults.page_override_defaults.rotation_degrees,
             item(
-                "scanCleanup.settings.rotation",
+                "annotations.rotation",
                 &fill(
                     strings.text("scanCleanup.settings.rotationDegrees"),
                     &[("value", rotation.to_string())],
@@ -728,7 +728,7 @@ fn format_matched_size_driver_page(page: u32, half: Half, strings: &Strings) -> 
             ],
         ),
         Half::Full => fill(
-            strings.text("scanCleanup.pageSize.driverPage"),
+            strings.text("annotations.onPage"),
             &[("page", page.to_string())],
         ),
     }
@@ -1621,7 +1621,7 @@ fn diagnostic_groups(
         DiagnosticGroup {
             heading: "scanCleanup.pages.diagnostics.geometry",
             rows: vec![(
-                "scanCleanup.pages.diagnostics.layout",
+                "scanCleanup.groups.layout",
                 fill(
                     strings.text("scanCleanup.pages.diagnostics.layoutValue"),
                     &[
@@ -2387,7 +2387,7 @@ impl Viewer {
             .id("scan-settings")
             .debug_selector(|| "scan-settings".into())
             .role(Role::Region)
-            .aria_label(SharedString::from(text(cx, "scanCleanup.settings.title")))
+            .aria_label(SharedString::from(text(cx, "toolbar.settings")))
             .flex()
             .flex_col()
             .bg(theme.chrome)
@@ -2540,7 +2540,7 @@ impl Viewer {
                     t("common.increment"),
                     cx,
                 )
-                .unit_suffix(t("scanCleanup.margins.unit")),
+                .unit_suffix(t("crop.unitMillimeters")),
             )
         };
         let block = if linked {
@@ -2632,7 +2632,7 @@ impl Viewer {
 
         let info_pop = handles.output_info_popover.clone();
         let notice = t("scanCleanup.imageOnly");
-        let details = t("scanCleanup.details");
+        let details = t("activity.details");
         let tip = t("scanCleanup.rasterNotice");
         let output_details_trigger = div()
             .id("scan-output-details-btn")
@@ -2721,7 +2721,7 @@ impl Viewer {
                     popover(
                         &handles.output_info_popover,
                         "scan-output-info-popover",
-                        t("scanCleanup.details"),
+                        t("activity.details"),
                         output_details_trigger,
                         output_info_body,
                         cx,
@@ -2762,7 +2762,7 @@ impl Viewer {
             .collect();
         let doc_rotation_control = SegmentedControl::new(
             "scan-doc-rotation",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             doc_rotation_options,
             doc_rotation,
         )
@@ -2782,7 +2782,7 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .whitespace_normal()
-                .child(t("scanCleanup.settings.rotation"))
+                .child(t("annotations.rotation"))
                 .into_any_element(),
             div()
                 .id("scan-doc-rotation-control")
@@ -3353,9 +3353,7 @@ impl Viewer {
                                 div()
                                     .id("scan-doc-reset-confirm")
                                     .role(Role::Button)
-                                    .aria_label(SharedString::from(t(
-                                        "scanCleanup.pages.resetAction",
-                                    )))
+                                    .aria_label(SharedString::from(t("textReview.reset")))
                                     .px(s(tokens::SPACE_6XL))
                                     .py(s(tokens::SPACE_SM))
                                     .rounded(s(tokens::CONTROL_RADIUS))
@@ -3379,7 +3377,7 @@ impl Viewer {
                                         });
                                         pop_confirm.update(cx, |p, cx| p.close(true, window, cx));
                                     })
-                                    .child(t("scanCleanup.pages.resetAction")),
+                                    .child(t("textReview.reset")),
                             ),
                     );
 
@@ -3660,7 +3658,7 @@ impl Viewer {
             .collect();
         let page_rotation_label = setting_label(
             "scan-page-rotation",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             false,
             rotation_overridden,
             false,
@@ -3678,7 +3676,7 @@ impl Viewer {
         );
         let page_rotation_seg = SegmentedControl::new(
             "scan-page-rotation-seg",
-            t("scanCleanup.settings.rotation"),
+            t("annotations.rotation"),
             rotation_options,
             rotation_selected,
         )
@@ -4162,7 +4160,7 @@ impl Viewer {
         let viewer_tech = cx.entity();
         let mut disclosure = Disclosure::new(
             "scan-page-technical-details",
-            t("scanCleanup.pages.technicalDetails"),
+            t("errors.runtime.details"),
             self.scan.technical_details_open,
             move |open, _, cx| {
                 viewer_tech.update(cx, |viewer, cx| {
@@ -5315,7 +5313,7 @@ mod tests {
             let name = format!(
                 "{} {}",
                 strings.text("scanCleanup.imageOnly"),
-                strings.text("scanCleanup.details")
+                strings.text("activity.details")
             );
             let nodes = crate::ui::a11y_nodes(window);
             assert_eq!(
@@ -5438,7 +5436,7 @@ mod tests {
                 };
                 let rotation = needed(
                     cx,
-                    "scanCleanup.settings.rotation",
+                    "annotations.rotation",
                     tokens::TEXT_SIZE_SECONDARY,
                     FontWeight::MEDIUM,
                 );

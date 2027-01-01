@@ -61,7 +61,7 @@
                     :flash-rect="regionSnip.flashRect.value"
                     :badge-position="regionSnip.badgePosition.value"
                     :hint-label="t('toolbar.captureHint')"
-                    :copied-label="t('toolbar.captureCopied')"
+                    :copied-label="t('errors.runtime.copied')"
                     @pointer-start="regionSnip.onPointerStart"
                     @pointer-move="regionSnip.onPointerMove"
                     @pointer-end="regionSnip.onPointerEnd"

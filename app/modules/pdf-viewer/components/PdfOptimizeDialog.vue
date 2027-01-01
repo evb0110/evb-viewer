@@ -393,7 +393,7 @@
                                 />
 
                                 <div class="app-inspector-row optimize-inspector-row">
-                                    <span class="optimize-row-label">{{ t('optimizePdf.custom.advanced') }}</span>
+                                    <span class="optimize-row-label">{{ t('scanCleanup.advanced.title') }}</span>
                                     <div class="optimize-advanced-list">
                                         <AppCheckbox
                                             v-for="option in advancedOptions"
@@ -845,7 +845,7 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
             modelValue: current.mode,
             density: 'compact',
             items: [
-                item('mode', 'lossless', t('optimizePdf.custom.modeLossless')),
+                item('mode', 'lossless', t('optimizePdf.presets.lossless.label')),
                 item('mode', 'lossy', t('optimizePdf.custom.modeLossy')),
             ],
             onSelect: (value: string) => {
@@ -896,7 +896,7 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
                 return item(
                     'scale',
                     String(percent),
-                    scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('optimizePdf.custom.scaleOption', { percent }),
+                    scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('activity.percent', { percent }),
                 );
             }),
             onSelect: (value: string) => {
@@ -912,13 +912,13 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
         },
         {
             id: 'color',
-            label: t('optimizePdf.custom.color'),
+            label: t('annotationProperties.color'),
             disabled: lossless,
             modelValue: current.colorMode,
             density: 'fluid',
             items: [
-                item('color', 'original', t('optimizePdf.custom.colorOriginal')),
-                item('color', 'grayscale', t('optimizePdf.custom.colorGrayscale')),
+                item('color', 'original', t('optimizePdf.custom.keepOriginal')),
+                item('color', 'grayscale', t('scanCleanup.output.grayscale')),
                 item('color', 'blackAndWhite', t('optimizePdf.custom.colorBlackAndWhite')),
             ],
             onSelect: (value: string) => {
@@ -938,7 +938,7 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
         },
         {
             id: 'scope',
-            label: t('optimizePdf.custom.scope'),
+            label: t('crop.applyTo'),
             disabled: lossless,
             modelValue: current.scope,
             density: 'wide',
@@ -1042,7 +1042,7 @@ const noticeAction = computed(() => {
     }
     const labels = {
         switchToHighQuality: t('optimizePdf.notice.tryHighQuality'),
-        openCustom: t('optimizePdf.notice.customize'),
+        openCustom: t('optimizePdf.custom.toggle'),
     };
     return {
         suggestion,
@@ -1073,7 +1073,7 @@ const documentFacts = computed(() => {
             t,
             locale: locale.value,
         }),
-        t('optimizePdf.summary.pages', { count: data.pageCount }),
+        t('export.pageCount', { count: data.pageCount }),
     ].join(' · ');
 });
 
@@ -1256,11 +1256,11 @@ const progressStatus = computed(() => {
     }
     switch (progress?.phase ?? 'preparing') {
         case 'preparing':
-            return t('optimizePdf.progress.preparing');
+            return t('djvu.overlayPreparing');
         case 'rendering':
             return t('optimizePdf.progress.rendering');
         case 'assembling':
-            return t('optimizePdf.progress.assembling');
+            return t('djvu.overlayAssembling');
         case 'compressingImages':
             return t('optimizePdf.progress.compressingImages');
         case 'optimizing':

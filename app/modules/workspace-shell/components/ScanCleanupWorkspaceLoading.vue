@@ -6,7 +6,7 @@
     >
         <header
             class="toolbar scan-cleanup-loading-toolbar"
-            :aria-label="t('scanCleanup.workspaceTitle')"
+            :aria-label="t('scanCleanup.button')"
             aria-busy="true"
         >
             <div class="scan-cleanup-loading-toolbar-left">
@@ -23,7 +23,7 @@
             '--scan-cleanup-loading-settings-width': settingsColumnWidth,
             '--scan-cleanup-loading-page-list-width': pageListColumnWidth,
         }"
-        :aria-label="t('scanCleanup.workspaceTitle')"
+        :aria-label="t('scanCleanup.button')"
         aria-busy="true"
         role="status"
     >
