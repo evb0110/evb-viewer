@@ -306,6 +306,7 @@ pub struct ViewState {
     /// Only live views carry the open workspace across a move or split.
     scan: bool,
     scan_review: Option<ScanCheckpoint>,
+    chats: Option<Vec<crate::assistant::chat::Kept>>,
 }
 
 impl ViewState {
@@ -369,6 +370,7 @@ impl ViewState {
             query: Default::default(),
             search: None,
             scan_review: tab.scan_review.clone(),
+            chats: tab.chats.clone(),
             scan: false,
         }
     }
@@ -388,6 +390,7 @@ impl ViewState {
             view_rotation: Some(self.rotation),
             anchor: self.anchor,
             panels: Some(self.panels),
+            chats: self.chats.clone(),
             ..TabState::default()
         }
     }
@@ -407,6 +410,7 @@ impl ViewState {
             search: None,
             scan: false,
             scan_review: None,
+            chats: None,
         }
     }
 }
@@ -1547,6 +1551,7 @@ impl Viewer {
             search: None,
             scan: self.scan_open(),
             scan_review: None,
+            chats: None,
         }
     }
 
@@ -1648,6 +1653,7 @@ impl Viewer {
             }
         };
         view.scan_review = None;
+        view.chats = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1995,6 +2001,10 @@ impl Viewer {
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
+            }
+            if let Some(chats) = view.chats {
+                let owner = crate::assistant::chat::DocumentTab::of(self.tab.id.clone(), self, cx);
+                crate::assistant::runtime::restore_chats(&owner, chats, cx);
             }
             if let Some((_, panel)) = view.panels.sidebar {
                 let (text, scope) = view.query;
