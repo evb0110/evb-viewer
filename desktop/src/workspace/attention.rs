@@ -472,8 +472,10 @@ pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
 pub(super) fn put_back(cx: &mut App) {
     #[cfg(target_os = "macos")]
     {
+        // They were opened in the order of their last use. The messages of the system about which
+        // one is active may still be under way, so the live order is not reliable yet.
         let mut windows = Vec::new();
-        for handle in super::session::by_last_use(cx) {
+        for handle in super::session::workspaces(cx) {
             let below = handle.update(cx, |workspace, _, _| workspace.below.take());
             windows.extend(below.ok().flatten().map(|below| (below, handle)));
         }
