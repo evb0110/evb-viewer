@@ -684,12 +684,13 @@ fn build_hidden_layer_pdf(layer_name: &str, text: &str, dangling_config: bool) -
         )
         .into_bytes(),
     ));
+    let properties = doc.add_object(dictionary! { "L" => ocg_id });
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page", "Parent" => pages_id,
         "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
         "Resources" => dictionary! {
             "Font" => dictionary! { "F1" => font_id },
-            "Properties" => dictionary! { "L" => ocg_id },
+            "Properties" => properties,
         },
         "Contents" => content,
     });
@@ -892,7 +893,32 @@ fn l10_merge_and_insert_preserve_hidden_layers_for_plain_and_layered_primaries()
         }
     }
 
+    // A page can name a layer in its own resources without a catalog entry.
+    secondary_layered
+        .catalog_mut()
+        .unwrap()
+        .remove(b"OCProperties");
+    secondary_layered.save(&secondary_path).unwrap();
+    let merged = temp_path("l10-page-layer", "pdf");
+    assert!(run_merge(&[&primary_path, &secondary_path], &merged).is_ok());
+    let out = Document::load(&merged).unwrap();
+    let props = out
+        .catalog()
+        .unwrap()
+        .get_deref(b"OCProperties", &out)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let groups = props.get(b"OCGs").unwrap().as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    let config = props.get(b"D").unwrap().as_dict().unwrap();
+    assert_eq!(
+        config.get(b"OFF").unwrap().as_array().unwrap(),
+        &groups[..1]
+    );
+
     for f in [
+        merged,
         plain_path,
         primary_path,
         secondary_path,

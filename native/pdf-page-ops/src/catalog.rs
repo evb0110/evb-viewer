@@ -633,12 +633,8 @@ struct ParsedOcSource {
     configs: Vec<ParsedAltConfig>,
 }
 
-fn collect_source_resource_ocgs(
-    document: &Document,
-    catalog_id: ObjectId,
-) -> Result<Vec<ObjectId>> {
+fn collect_source_resource_ocgs(document: &Document) -> Result<Vec<ObjectId>> {
     let mut seen_objects = HashSet::new();
-    let mut seen_ocgs = HashSet::new();
     let mut ocgs = Vec::new();
     let mut visited_nodes = 0usize;
     let pages =
@@ -657,7 +653,6 @@ fn collect_source_resource_ocgs(
             }
         }
     }
-    let _ = catalog_id;
     while let Some((object, depth)) = stack.pop() {
         if visited_nodes >= MAX_OC_GRAPH_NODES {
             break;
@@ -666,53 +661,34 @@ fn collect_source_resource_ocgs(
         if depth > MAX_OC_GRAPH_DEPTH {
             continue;
         }
-        match object {
-            Object::Reference(id) => {
-                if !seen_objects.insert(*id) {
+        let object = if let Object::Reference(id) = object {
+            if !seen_objects.insert(*id) {
+                continue;
+            }
+            let Some(referenced) = document.objects.get(id) else {
+                continue;
+            };
+            if let Object::Dictionary(dict) = referenced {
+                if is_ocg_dictionary(document, dict)? {
+                    ocgs.push(*id);
                     continue;
                 }
-                let Some(referenced) = document.objects.get(id) else {
+                if matches!(
+                    dict.get(b"Type").and_then(Object::as_name),
+                    Ok(b"Page" | b"Pages" | b"Catalog")
+                ) {
                     continue;
-                };
-                if let Object::Dictionary(dict) = referenced {
-                    if is_ocg_dictionary(document, dict)? {
-                        if seen_ocgs.insert(*id) {
-                            ocgs.push(*id);
-                        }
-                        continue;
-                    }
-                    if matches!(
-                        dict.get(b"Type").and_then(Object::as_name),
-                        Ok(b"Page" | b"Pages" | b"Catalog")
-                    ) {
-                        continue;
-                    }
-                    for (key, value) in dict.iter() {
-                        if matches!(
-                            key.as_slice(),
-                            b"Properties"
-                                | b"XObject"
-                                | b"Resources"
-                                | b"OC"
-                                | b"OCGs"
-                                | b"VE"
-                                | b"AP"
-                                | b"N"
-                                | b"R"
-                                | b"D"
-                        ) {
-                            stack.push((value, depth + 1));
-                        }
-                    }
-                } else if let Object::Stream(stream) = referenced {
-                    for (key, value) in stream.dict.iter() {
-                        if matches!(key.as_slice(), b"Resources" | b"OC") {
-                            stack.push((value, depth + 1));
-                        }
-                    }
-                } else if let Object::Array(items) = referenced {
-                    for item in items {
-                        stack.push((item, depth + 1));
+                }
+            }
+            referenced
+        } else {
+            object
+        };
+        match object {
+            Object::Stream(stream) => {
+                for (key, value) in stream.dict.iter() {
+                    if matches!(key.as_slice(), b"Resources" | b"OC") {
+                        stack.push((value, depth + 1));
                     }
                 }
             }
@@ -1092,7 +1068,7 @@ pub(crate) fn merge_optional_content(
     if !absent_indices.is_empty() {
         for pos in absent_indices {
             let source = &sources[pos];
-            let resource_ocgs = collect_source_resource_ocgs(source.document, source.catalog_id)?;
+            let resource_ocgs = collect_source_resource_ocgs(source.document)?;
             if !resource_ocgs.is_empty() {
                 parsed.push(ParsedOcSource {
                     source_index: source.index,
