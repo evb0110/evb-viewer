@@ -687,7 +687,7 @@ describe('EVB Viewer Nightly delivery', () => {
         expect(service.state().created).toBe(false);
     });
 
-    it('starts platform-breakpoint in parallel without waiting, enforces the two-phase freeze, and ends FREEZE OVER when the draft is ready', async () => {
+    it('starts platform-breakpoint in parallel without waiting, enforces the two-phase freeze, and signals FREEZE OVER when the draft is ready', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
         let breakpointDispatched = false;
         let breakpointRunPolls = 0;
@@ -768,6 +768,9 @@ describe('EVB Viewer Nightly delivery', () => {
             if (line.startsWith('gh workflow run release.yml')) {
                 dispatchedArgs = args;
                 return '';
+            }
+            if (line.endsWith('/actions/runs/777')) {
+                return JSON.stringify({ status: 'completed', conclusion: 'success' });
             }
             if (line.includes('/777/jobs?')) {
                 gatePolls++;
@@ -1047,6 +1050,33 @@ describe('EVB Viewer Nightly delivery', () => {
         ).rejects.toThrow(/draft job \(Verify and draft EVB Viewer Nightly\) concluded 'failure'/u);
         expect(failedDraftStderr.join('')).toContain('APP MERGES OK:');
         expect(failedDraftStderr.join('')).not.toContain('FREEZE OVER');
+
+        // The signed smoke fails after the draft is available, across a lost connection.
+        gatePolls = 0;
+        const smokeStderr: string[] = [];
+        let runPolls = 0;
+        await expect(
+            buildNightly({
+                date,
+                execute: (command, args) => {
+                    if (!args.at(-1)?.endsWith('/actions/runs/777')) {
+                        return execute(command, args);
+                    }
+                    expect(smokeStderr.join('')).toContain('FREEZE OVER');
+                    runPolls++;
+                    if (runPolls === 1) {
+                        throw new Error('connection reset');
+                    }
+                    return JSON.stringify(runPolls === 2 ? { status: 'in_progress' } : { status: 'completed', conclusion: 'failure' });
+                },
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                stderr: { write: (chunk) => smokeStderr.push(chunk) },
+            }),
+        ).rejects.toThrow(/release run 777.*concluded 'failure'/u);
+        expect(smokeStderr.join('').match(/FREEZE OVER/gu)).toHaveLength(1);
 
         // Early packaging-leg failure fails fast without printing FREEZE OVER.
         const failedPkgStderr: string[] = [];
