@@ -806,64 +806,6 @@ pub(crate) fn set_text_box_metadata(
     }
 }
 
-pub(crate) fn has_valid_normal_appearance(
-    source: &impl PdfObjectSource,
-    annotation: &Dictionary,
-) -> bool {
-    let Some(appearances) = annotation
-        .get(b"AP")
-        .ok()
-        .and_then(|value| source.resolved(value).ok())
-        .and_then(|value| value.as_dict().ok())
-    else {
-        return false;
-    };
-    let Some(normal) = appearances
-        .get(b"N")
-        .ok()
-        .and_then(|value| source.resolved(value).ok())
-    else {
-        return false;
-    };
-    let Some(stream) = normal.as_stream().ok().or_else(|| {
-        let state = annotation
-            .get(b"AS")
-            .ok()
-            .and_then(|value| source.resolved(value).ok())
-            .and_then(|value| value.as_name().ok())?;
-        normal
-            .as_dict()
-            .ok()?
-            .get(state)
-            .ok()
-            .and_then(|value| source.resolved(value).ok())
-            .and_then(|value| value.as_stream().ok())
-    }) else {
-        return false;
-    };
-    let Some(bbox) = stream
-        .dict
-        .get(b"BBox")
-        .ok()
-        .and_then(|value| annotation_numbers(source, value))
-        .filter(|values| values.len() == 4)
-    else {
-        return false;
-    };
-    if !bbox.iter().all(|v| v.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
-        return false;
-    }
-    if let Ok(matrix) = stream.dict.get(b"Matrix") {
-        let Some(m) = annotation_numbers(source, matrix).filter(|values| values.len() == 6) else {
-            return false;
-        };
-        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
-            return false;
-        }
-    }
-    true
-}
-
 fn attach_pdf_2_0_note_appearance_to_dict(
     document: &mut impl PdfObjectStore,
     annotation: &mut Dictionary,

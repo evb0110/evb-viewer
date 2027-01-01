@@ -6,6 +6,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::{toast::popup_shadows, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, FontFeatures, FontWeight, Pixels, SharedString, Size,
     Window, div, point, prelude::*, px,
@@ -183,7 +184,7 @@ impl Strip {
         cx: &mut App,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let (dark, scale) = (active.dark, active.scale());
+        let (dark, scale) = (active.dark, Look::of(cx).scale(window));
         let theme = Theme::new(dark);
         // The card stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());

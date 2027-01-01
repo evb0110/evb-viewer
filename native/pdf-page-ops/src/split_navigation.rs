@@ -8,7 +8,6 @@ use crate::catalog::{
 use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local, remap_action_root,
     remap_open_action, remap_resolved_destination, split_destination_in_view, NamedDestinations,
-    ResolvedDestinationMode,
 };
 use crate::split_catalog::SplitCatalog;
 use lopdf::dictionary;
@@ -659,22 +658,7 @@ pub(crate) fn split_destination_mapper<'a>(
             return Ok(None);
         };
         if matches!(kind, SplitCatalog::Halves) {
-            let (x, y) = match resolved.mode {
-                ResolvedDestinationMode::Xyz { left, top, .. } => (left, top),
-                ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => {
-                    (None, top)
-                }
-                ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => {
-                    (left, None)
-                }
-                ResolvedDestinationMode::FitR {
-                    left,
-                    bottom,
-                    right,
-                    top,
-                } => (Some((left + right) / 2.0), Some((bottom + top) / 2.0)),
-                ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => (None, None),
-            };
+            let (x, y) = resolved.view.point();
             let outside = |at: Option<f64>, low: f64, high: f64| {
                 at.map_or(0.0, |at| (low - at).max(at - high).max(0.0))
             };

@@ -523,10 +523,10 @@ export default {
             menuScanOcr: 'Scan en OCR',
             menuScanOcrActions: 'Scan opschonen, Tekst herkennen (OCR), Tekst controleren',
             menuWindow: 'Venster',
-            menuWindowActions: 'Een tabblad naar een nieuw of bestaand venster verplaatsen of vensters samenvoegen',
+            menuWindowActions: 'Een tabblad naar een nieuw of bestaand venster verplaatsen of vensters samenvoegen, en Taakbeheer openen',
             menuHelp: 'Help',
             menuHelpActions:
-                'Gebruikershandleiding, Sneltoetsen, Probleem melden, Probleemoplossing (Taakbeheer en logboeken), Erkenningen en Controleren op updates / Over EVB Viewer (Windows/Linux)',
+                'Gebruikershandleiding, Sneltoetsen, Probleem melden, Probleemoplossing (logboeken), Erkenningen en Controleren op updates / Over EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Bestand openen',
             shortcutSave: 'Opslaan',
             shortcutSaveAs: 'Opslaan als',

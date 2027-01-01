@@ -372,6 +372,8 @@ function fileItems(): ICommand[] {
         isAnySaving: info.isAnySaving,
         isHistoryBusy: info.isHistoryBusy,
     });
+    const rasterExportDisabled =
+        !(hasPdf || info.isDjvuMode) || documentBusy || info.isMutationLocked || info.isAnySaving || info.isHistoryBusy;
     const items: ICommand[] = [
         command(t('toolbar.print'), getReaderCommandMenuIcon('print'), () => emit('print'), { disabled: printDisabled }),
         command(t('menu.printCurrentPage'), getReaderCommandMenuIcon('print-current-page'), () => emit('print-current-page'), {
@@ -384,8 +386,8 @@ function fileItems(): ICommand[] {
             () => emit('export-docx'),
             { disabled: !info.isExportingDocx && (locked.value || !info.canExportDocx), searchText: 'Word DOCX' },
         ),
-        command(t('menu.exportImages'), 'i-ph-image', () => emit('export-images'), { disabled: locked.value }),
-        command(t('menu.exportMultiPageTiff'), 'i-ph-images', () => emit('export-tiff'), { disabled: locked.value }),
+        command(t('menu.exportImages'), 'i-ph-image', () => emit('export-images'), { disabled: rasterExportDisabled }),
+        command(t('menu.exportMultiPageTiff'), 'i-ph-images', () => emit('export-tiff'), { disabled: rasterExportDisabled }),
     ];
     if (info.viewerCapabilities.repairSave) {
         items.push(
@@ -442,7 +444,11 @@ function viewItems(): ICommand[] {
     return [
         command(t('zoom.zoomIn'), 'i-ph-plus', () => emit('zoom-in'), { disabled }),
         command(t('zoom.zoomOut'), 'i-ph-minus', () => emit('zoom-out'), { disabled }),
-        command(t('zoom.actualSize'), 'i-ph-corners-in', () => emit('actual-size'), { disabled }),
+        command(t('zoom.actualSize'), 'i-ph-frame-corners', () => emit('actual-size'), {
+            radioGroup: 'fit',
+            checked: info.zoomMode === 'custom' && Math.abs(info.effectiveZoom - 1) < 0.0001,
+            disabled,
+        }),
         command(t('zoom.fitWidth'), getReaderCommandMenuIcon('fit-width'), () => emit('fit-width'), {
             radioGroup: 'fit',
             checked: info.isFitWidthActive,

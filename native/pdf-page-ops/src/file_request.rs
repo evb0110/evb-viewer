@@ -1014,8 +1014,16 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         if sources != 1 || !tail.is_empty() {
             return Err("Attached files take one source and no payload".into());
         }
-        let pdf = SourcePdf::open_attachments(self.source(0), self.source_len(0)?)?;
-        let (files, damaged) = crate::page_structure_edit::listed_attachments(&pdf.document)?;
+        let read = |pages| -> Result<_> {
+            let pdf = SourcePdf::open_attachments(self.source(0), self.source_len(0)?, pages)?;
+            let list = crate::page_structure_edit::listed_attachments(&pdf.document, pages)?;
+            Ok((pdf, list))
+        };
+        let (mut pdf, (mut files, mut damaged)) = read(places.is_empty())?;
+        // The files of paper clips follow the document's own. Only they need the pages.
+        if places.iter().any(|&place| place as usize > files.len()) {
+            (pdf, (files, damaged)) = read(true)?;
+        }
         if places.is_empty() {
             return FileReport::json(serde_json::to_vec(
                 &serde_json::json!({ "files": files, "damaged": damaged }),

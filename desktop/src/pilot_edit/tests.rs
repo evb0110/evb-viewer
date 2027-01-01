@@ -477,10 +477,10 @@ fn an_overlapping_highlight_of_the_same_colour_merges_as_one_command() {
     let first = [[30., 100., 110., 100., 30., 90., 110., 90.]];
     let wider = [[30., 100., 160., 100., 30., 90., 160., 90.]];
     let id = edits
-        .markup("Highlight", 0, page(), &first, "#ffd400", 0.35)
+        .markup("Highlight", 0, page(), &first, "#ffdd00", 0.35)
         .unwrap();
     let merged = edits
-        .markup("Highlight", 0, page(), &wider, "#ffd400", 0.35)
+        .markup("Highlight", 0, page(), &wider, "#FD0", 0.35)
         .unwrap();
     assert_eq!(merged, id, "the existing highlight takes the union");
     let live: Vec<_> = edits.live().collect();

@@ -1322,25 +1322,36 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
     }
 }
 
-/// None while busy, otherwise whether all windows are in the background.
-pub(crate) fn idle_restart_background(cx: &mut App) -> Option<bool> {
-    let mut background = true;
-    let quiet = can_restart(cx)
-        && !is_changing(cx)
-        && !unsaved(cx)
-        && about_window(cx).is_none()
-        && workspaces(cx).into_iter().all(|w| {
+/// Whether a restart now would take something from the reader: work that is not saved, what they are
+/// in the middle of, or what lives in memory alone. Only the restart nobody asked for heeds it. The
+/// reading position, Back and Forward, zoom, panels, tabs and page choices of a scan come back.
+fn restart_loses_something(cx: &mut App) -> bool {
+    !can_restart(cx)
+        || is_changing(cx)
+        || unsaved(cx)
+        || about_window(cx).is_some()
+        || crate::assistant::runtime::has_conversation(cx)
+        || workspaces(cx).into_iter().any(|w| {
             w.update(cx, |workspace, window, cx| {
-                background &= !attention::is_front_window(window, cx);
-                !crate::shell::fullscreen(window)
-                    && !workspace.has_dialog(window, cx)
-                    && !workspace
+                crate::shell::fullscreen(window)
+                    || workspace.has_dialog(window, cx)
+                    || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo)
+                    || workspace
                         .owned_tabs()
-                        .any(|(_, v)| v.read(cx).shows_unsaved(cx))
+                        .any(|(_, v)| v.read(cx).keeps_only_in_memory(cx))
             })
-            .unwrap_or(false)
-        });
-    quiet.then_some(background)
+            .unwrap_or(true)
+        })
+}
+
+/// None while the reader would lose something, otherwise whether all windows are in the background.
+pub(crate) fn idle_restart_background(cx: &mut App) -> Option<bool> {
+    (!restart_loses_something(cx)).then(|| {
+        workspaces(cx).into_iter().all(|w| {
+            w.update(cx, |_, window, cx| !attention::is_front_window(window, cx))
+                .unwrap_or(false)
+        })
+    })
 }
 
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab.

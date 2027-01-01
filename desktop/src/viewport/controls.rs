@@ -25,6 +25,7 @@ use crate::{
         session,
     },
 };
+use evb_ui::Look;
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription,
     Window, prelude::*,
@@ -316,7 +317,7 @@ pub(super) struct Controls {
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
     /// Cached shaped widths for the two toolbar task triggers ("Annotate", "Scan & OCR").
-    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, display_scale)`
+    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, scale_factor)`
     /// and cleared by `Controls::clear_caches` on Free Memory.
     pub(super) task_label_widths: std::cell::Cell<Option<TaskLabelWidths>>,
     /// The document whose XFA notice the reader closed: it is told once per open.
@@ -629,6 +630,28 @@ impl Viewer {
         } else {
             RestartState::Ready
         }
+    }
+
+    /// Whether this view has something that no start brings back. See
+    /// `session::restart_loses_something`.
+    pub(crate) fn keeps_only_in_memory(&self, cx: &App) -> bool {
+        self.shows_unsaved(cx)
+            || self.scan_open()
+            || self.capture.active()
+            || self.editor.selected().is_some()
+            || !self.rail.selection.pages.is_empty()
+            || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
+            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                !sidebar.text.is_empty()
+                    || sidebar.numbering_open
+                    || sidebar.outline.rename.is_some()
+            })
+            || self.owner().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                // It would ask for its password again. The steps of Undo go with a saved file's copy.
+                shared.protected
+                    || (shared.edits.as_ref()).is_some_and(|e| e.can_undo() || e.can_redo())
+            })
     }
 
     pub(crate) fn can_restart(&self, cx: &App) -> bool {
@@ -1993,8 +2016,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, "annotations.page");
         let compact = f32::from(window.viewport_size().width) <= 520.0;
         let align = if compact {
@@ -2112,7 +2134,7 @@ impl Viewer {
         }
         self.close_menu(window, cx);
         self.commit_inline_editors(window, cx);
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, "zoom.custom");
         let percent = self.zoom_percent().to_string();
         let field = cx.new(|cx| Field::inline_zoom(percent.clone(), label, scale, cx));
