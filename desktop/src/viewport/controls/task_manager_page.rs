@@ -1578,9 +1578,8 @@ impl Viewer {
                 div()
                     .id("task-manager-scroll")
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll_handle)
-                    .child(content),
+                    .child(content)
+                    .map(|body| crate::ui::scroll_area(body, &scroll_handle)),
             )
             .into_any_element()
     }

@@ -1192,7 +1192,6 @@ impl Viewer {
         let unit = eq.unit;
         let unit_label = text(cx, unit_label_key(unit));
         let decimal_sep = decimal_separator(cx);
-        let palette = crate::ui::contrast::palette(active.dark);
         let apply_count = eq.apply_page_count();
         let target_valid = eq.target_size().is_some();
 
@@ -1449,7 +1448,6 @@ impl Viewer {
                     const MAX_VISIBLE_ROWS: usize = 6;
                     let row_h = 26.0 * scale;
                     let list_h = (bucket_count.min(MAX_VISIBLE_ROWS) as f32) * row_h;
-                    let has_more = bucket_count > MAX_VISIBLE_ROWS;
                     let unit_lbl = unit_label.clone();
                     let list = uniform_list(
                         ("equalize-cat-sizes", cat_idx),
@@ -1518,43 +1516,13 @@ impl Viewer {
                     .min_w_0()
                     .h(px(list_h));
 
-                    let mut list_box = div()
+                    let list_box = div()
+                        .id(("equalize-list", cat_idx))
                         .w_full()
                         .h(px(list_h))
                         .flex()
-                        .items_stretch()
-                        .gap(pad(tokens::SPACE_SM))
-                        .child(list);
-
-                    if has_more {
-                        let base = &cat.scroll.0.borrow().base_handle;
-                        let max_y = f32::from(base.max_offset().y).max(1.0);
-                        let cur_y = (-f32::from(base.offset().y)).clamp(0.0, max_y);
-                        let thumb_h = (list_h * (MAX_VISIBLE_ROWS as f32 / bucket_count as f32))
-                            .clamp(18.0 * scale, list_h);
-                        let thumb_top = (list_h - thumb_h) * (cur_y / max_y);
-                        let thumb_color: gpui::Hsla = gpui::rgba(palette.scrollbar_thumb).into();
-                        let track_color = theme.border.opacity(0.35);
-                        list_box = list_box.child(
-                            div()
-                                .flex_none()
-                                .relative()
-                                .w(pad(6.))
-                                .h(px(list_h))
-                                .rounded(pad(3.))
-                                .bg(track_color)
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .top(px(thumb_top))
-                                        .h(px(thumb_h))
-                                        .rounded(pad(3.))
-                                        .bg(thumb_color),
-                                ),
-                        );
-                    }
+                        .child(list)
+                        .child(ui::list_bar(&cat.scroll));
 
                     disclosure = disclosure.child(
                         div()

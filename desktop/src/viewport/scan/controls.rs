@@ -2368,8 +2368,6 @@ impl Viewer {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&handles.scroll)
             .child(
                 column
                     .element()
@@ -2378,15 +2376,12 @@ impl Viewer {
                     .pb(s(tokens::SPACE_10XL))
                     .child(body_content),
             );
-        let scroll_body = crate::ui::vertical_scrollbar(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(scroll_body),
-            &handles.scroll,
-        );
+        let scroll_body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(crate::ui::scroll_area(scroll_body, &handles.scroll));
 
         div()
             .id("scan-settings")

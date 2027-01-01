@@ -427,7 +427,6 @@ impl Viewer {
                     .id("search-empty")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .child(
                         div()
                             .id("search-status")
@@ -436,6 +435,7 @@ impl Viewer {
                             .child(empty_state(icon, title, description, theme, scale, column)),
                     )
                     .children(way_on)
+                    .map(crate::ui::scroll_y)
                     .into_any_element(),
             )
         };
@@ -836,15 +836,15 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(Self::list_key))
-            .child(
-                crate::ui::panel::list("search-results-rows", &handle).child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(total * scale))
-                        .children(built),
-                ),
-            )
+            .child(crate::ui::panel::list(
+                "search-results-rows",
+                &handle,
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(total * scale))
+                    .children(built),
+            ))
             .into_any_element()
     }
 

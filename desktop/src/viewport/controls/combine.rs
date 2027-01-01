@@ -39,7 +39,6 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, SharedString, Window, div,
     prelude::*, px, relative, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::{
     cmp::Ordering,
@@ -1432,9 +1431,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .py(bleed)
-                .overflow_y_scroll()
-                .track_scroll(&page.scroll);
+                .py(bleed);
 
             let list_bounds = page.scroll.bounds();
             let pointer = window.mouse_position();
@@ -1940,8 +1937,7 @@ impl Viewer {
                         .flex_auto()
                         .h(floor)
                         .min_h(floor)
-                        .child(list)
-                        .vertical_scrollbar(&page.scroll),
+                        .child(ui::scroll_area(list, &page.scroll)),
                 ))
                 .children(progress_el)
                 .child(options_el)

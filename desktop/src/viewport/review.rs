@@ -29,7 +29,6 @@ use gpui::{
     Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
     SharedString, Subscription, Window, canvas, div, prelude::*, px, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
@@ -2411,7 +2410,7 @@ impl Viewer {
                         list = list.child(block);
                     }
                 }
-                list.overflow_y_scrollbar().into_any_element()
+                list.map(crate::ui::scroll_y).into_any_element()
             }
             (shown, _) => {
                 let key = match shown {
@@ -2431,7 +2430,7 @@ impl Viewer {
                     .flex_col()
                     .children(key.map(|k| text(cx, k)))
                     .children(previous)
-                    .overflow_y_scrollbar()
+                    .map(crate::ui::scroll_y)
                     .into_any_element()
             }
         };

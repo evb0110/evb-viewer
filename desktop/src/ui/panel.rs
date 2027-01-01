@@ -150,15 +150,19 @@ pub(crate) fn title(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
 }
 
 /// The list fills the pane independently of the controls above it.
-pub(crate) fn list(id: &'static str, scroll: &gpui::ScrollHandle) -> gpui::Stateful<Div> {
+pub(crate) fn list(
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    content: impl IntoElement,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
         .px(px(15.))
+        .child(content)
+        .map(|d| super::scroll_area(d, scroll))
 }
 
 /// Keep the outline in the layout even when focus or selection changes.
