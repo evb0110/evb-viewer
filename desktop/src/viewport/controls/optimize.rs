@@ -11,7 +11,7 @@
 use super::{Dialog, Panel, Viewer, output::PdfRevision};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::{Button, ButtonLook, Press};
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::{
     engine::Error,
     jobs::{self, Ran, Stop, files},
@@ -1843,12 +1843,14 @@ impl Viewer {
                         .hide_legend(true)
                         .variant(RadioCardVariant::Table)
                         .compact(true)
-                        .disabled(is_running)
-                        .on_change(move |index, window, cx| {
-                            preset_entity.update(cx, |viewer, cx| {
-                                viewer.optimize_select_preset(index, window, cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            !is_running,
+                            move |&index, window, cx| {
+                                preset_entity.update(cx, |viewer, cx| {
+                                    viewer.optimize_select_preset(index, window, cx);
+                                });
+                            },
+                        )),
                     ),
             );
 
@@ -2134,12 +2136,11 @@ impl Viewer {
                 ],
                 values.lossy,
             )
-            .disabled(is_running)
-            .on_change(move |lossy, _, cx| {
+            .press(Press::when(!is_running, move |&lossy, _, cx| {
                 mode_entity.update(cx, |viewer, cx| {
                     viewer.optimize_update_custom(|_, v| v.lossy = lossy, cx);
                 });
-            });
+            }));
 
             // Max DPI
             let dpi_entity = entity.clone();
@@ -2165,40 +2166,42 @@ impl Viewer {
                 dpi_options,
                 dpi_choice,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |choice, window, cx| {
-                dpi_entity.update(cx, |viewer, cx| {
-                    let mut sync_dpi = None;
-                    viewer.optimize_update_custom(
-                        |dialog, v| match choice {
-                            DpiChoice::Original => {
-                                dialog.custom_dpi_chosen = false;
-                                v.max_dpi = None;
-                            }
-                            DpiChoice::Preset(dpi) => {
-                                dialog.custom_dpi_chosen = false;
-                                v.max_dpi = Some(dpi);
-                                sync_dpi = Some(dpi);
-                            }
-                            DpiChoice::Custom => {
-                                dialog.custom_dpi_chosen = true;
-                                let dpi = v.max_dpi.unwrap_or(DEFAULT_CUSTOM_DPI);
-                                v.max_dpi = Some(dpi);
-                                sync_dpi = Some(dpi);
-                            }
-                        },
-                        cx,
-                    );
-                    if let Some(dpi) = sync_dpi
-                        && let Some((_, dialog)) = viewer.optimize_dialog()
-                    {
-                        let field = dialog.dpi_field.clone();
-                        field.update(cx, |f, cx| {
-                            f.set_value(Some(f64::from(dpi)), Some(window), cx);
-                        });
-                    }
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&choice, window, cx| {
+                    dpi_entity.update(cx, |viewer, cx| {
+                        let mut sync_dpi = None;
+                        viewer.optimize_update_custom(
+                            |dialog, v| match choice {
+                                DpiChoice::Original => {
+                                    dialog.custom_dpi_chosen = false;
+                                    v.max_dpi = None;
+                                }
+                                DpiChoice::Preset(dpi) => {
+                                    dialog.custom_dpi_chosen = false;
+                                    v.max_dpi = Some(dpi);
+                                    sync_dpi = Some(dpi);
+                                }
+                                DpiChoice::Custom => {
+                                    dialog.custom_dpi_chosen = true;
+                                    let dpi = v.max_dpi.unwrap_or(DEFAULT_CUSTOM_DPI);
+                                    v.max_dpi = Some(dpi);
+                                    sync_dpi = Some(dpi);
+                                }
+                            },
+                            cx,
+                        );
+                        if let Some(dpi) = sync_dpi
+                            && let Some((_, dialog)) = viewer.optimize_dialog()
+                        {
+                            let field = dialog.dpi_field.clone();
+                            field.update(cx, |f, cx| {
+                                f.set_value(Some(f64::from(dpi)), Some(window), cx);
+                            });
+                        }
+                    });
+                },
+            ));
             let mut dpi_col = div()
                 .flex()
                 .flex_col()
@@ -2218,7 +2221,7 @@ impl Viewer {
                     )
                     .density(NumberDensity::Compact)
                     .width(s(tokens::CROP_DIALOG_INPUT_WIDTH))
-                    .disabled(is_running || is_lossless),
+                    .access(Access::when(!is_running && !is_lossless)),
                 );
             }
             dpi_col = dpi_col.child(
@@ -2260,15 +2263,17 @@ impl Viewer {
                         scale_options,
                         scale_index,
                     )
-                    .disabled(is_running || is_lossless)
-                    .on_change(move |ix, _, cx| {
-                        scale_entity.update(cx, |viewer, cx| {
-                            viewer.optimize_update_custom(
-                                |_, v| v.image_scale = SCALE_CHOICES[ix],
-                                cx,
-                            );
-                        });
-                    }),
+                    .press(Press::when(
+                        !is_running && !is_lossless,
+                        move |&ix, _, cx| {
+                            scale_entity.update(cx, |viewer, cx| {
+                                viewer.optimize_update_custom(
+                                    |_, v| v.image_scale = SCALE_CHOICES[ix],
+                                    cx,
+                                );
+                            });
+                        },
+                    )),
                 )
                 .child(
                     div()
@@ -2299,16 +2304,18 @@ impl Viewer {
                             .text("optimizePdf.custom.colorBlackAndWhite")
                             .to_owned(),
                     )
-                    .disabled(!values.all),
+                    .refused(!values.all),
                 ],
                 values.color,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |color, _, cx| {
-                color_entity.update(cx, |viewer, cx| {
-                    viewer.optimize_update_custom(|_, v| v.color = color, cx);
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&color, _, cx| {
+                    color_entity.update(cx, |viewer, cx| {
+                        viewer.optimize_update_custom(|_, v| v.color = color, cx);
+                    });
+                },
+            ));
 
             // Scope
             let scope_entity = entity.clone();
@@ -2326,16 +2333,18 @@ impl Viewer {
                             .text("optimizePdf.custom.scopeEmbeddedImagesOnly")
                             .to_owned(),
                     )
-                    .disabled(values.color == 2),
+                    .refused(values.color == 2),
                 ],
                 values.all,
             )
-            .disabled(is_running || is_lossless)
-            .on_change(move |all, _, cx| {
-                scope_entity.update(cx, |viewer, cx| {
-                    viewer.optimize_update_custom(|_, v| v.all = all, cx);
-                });
-            });
+            .press(Press::when(
+                !is_running && !is_lossless,
+                move |&all, _, cx| {
+                    scope_entity.update(cx, |viewer, cx| {
+                        viewer.optimize_update_custom(|_, v| v.all = all, cx);
+                    });
+                },
+            ));
 
             // JPEG Quality slider + fixed-width monospace value readout
             let slider_wrap = div()

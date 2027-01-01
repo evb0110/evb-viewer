@@ -2,7 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, ButtonLook, Press};
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -2169,7 +2169,7 @@ impl Viewer {
                     };
                     let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
-                        .disabled(disabled);
+                        .refused(disabled);
                     if let Some(range) = dpi_range {
                         card = card.title_meta(dpi_label(&s, range, sub));
                     }
@@ -2182,9 +2182,8 @@ impl Viewer {
                         );
                     }
                     if !allowed {
-                        card = card.disabled_reason(
-                            s.text("djvu.convertDialog.directDisabledReason").to_owned(),
-                        );
+                        card = card
+                            .reason(s.text("djvu.convertDialog.directDisabledReason").to_owned());
                     }
                     card
                 })
@@ -2338,7 +2337,7 @@ impl Viewer {
                         div().min_w_0().flex_1().child(
                             ui::select(&select.field, ("pdf-select", row as usize), label, cx)
                                 .whole_label()
-                                .disabled(row == Row::Marks && d.layout.imposed()),
+                                .access(Access::when(row != Row::Marks || !d.layout.imposed())),
                         ),
                     ),
             )

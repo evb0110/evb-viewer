@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{Button, Press};
+use crate::ui::{Access, Button, Press};
 use crate::{
     field::Field,
     ocr::{
@@ -1913,7 +1913,7 @@ impl Viewer {
                         )
                         .compact()
                         .fit_content()
-                        .disabled(!editable || active_paragraph.is_none()),
+                        .access(Access::when(editable && active_paragraph.is_some())),
                     ),
                 Tool::Direction,
             );

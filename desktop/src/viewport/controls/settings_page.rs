@@ -1680,17 +1680,12 @@ impl Viewer {
                 active.dark,
             )
             .equal_widths(true)
-            .disabled(!editable)
-            .on_change(move |dark, _, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::Dark(dark), cx);
-                }
-            })
+            .press(choose(editable, PreferenceEdit::Dark))
             .into_any_element();
             general_rows.push(form_row(theme_label, control, None));
 
             let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
-                .disabled(!editable)
+                .access(Access::when(editable))
                 .into_any_element();
             general_rows.push(form_row(lang_label, control, None));
 
@@ -1706,12 +1701,7 @@ impl Viewer {
                 options,
                 current_scale_idx,
             )
-            .disabled(!editable)
-            .on_change(move |idx, _, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::UiScale(idx), cx);
-                }
-            })
+            .press(choose(editable, PreferenceEdit::UiScale))
             .into_any_element();
             general_rows.push(form_row(scale_label, control, None));
 
@@ -1814,7 +1804,7 @@ impl Viewer {
             let mut viewer_rows: Vec<AnyElement> = Vec::new();
 
             let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
-                .disabled(!editable)
+                .access(Access::when(editable))
                 .into_any_element();
             viewer_rows.push(form_row(zoom_label, control, None));
 
@@ -1824,7 +1814,7 @@ impl Viewer {
                 view_mode_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             viewer_rows.push(form_row(view_mode_label, control, None));
 
@@ -1834,7 +1824,7 @@ impl Viewer {
                 scroll_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             viewer_rows.push(form_row(scroll_label, control, None));
 
@@ -2005,7 +1995,7 @@ impl Viewer {
                 mem_label.clone(),
                 cx,
             )
-            .disabled(!editable)
+            .access(Access::when(editable))
             .into_any_element();
             let needs_restart = cx.global::<Settings>().active.performance_mode
                 != crate::ledger::resources::start_mode();
@@ -2022,7 +2012,7 @@ impl Viewer {
                         perf_label.clone(),
                         cx,
                     )
-                    .disabled(!editable),
+                    .access(Access::when(editable)),
                 )
                 .child(
                     div()

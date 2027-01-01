@@ -268,8 +268,8 @@ pub struct RadioCard<T> {
     /// Trailing fixed-width metadata such as estimated size (`~1.2 MB`) or DPI (`300 DPI`).
     pub size_text: Option<SharedString>,
     pub icon: Option<&'static str>,
-    pub disabled: bool,
-    pub disabled_reason: Option<SharedString>,
+    pub refused: bool,
+    pub reason: Option<SharedString>,
 }
 
 #[allow(dead_code)]
@@ -283,8 +283,8 @@ impl<T> RadioCard<T> {
             badge: None,
             size_text: None,
             icon: None,
-            disabled: false,
-            disabled_reason: None,
+            refused: false,
+            reason: None,
         }
     }
 
@@ -313,18 +313,18 @@ impl<T> RadioCard<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// It cannot be chosen now: the group never gives its value.
+    pub fn refused(mut self, refused: bool) -> Self {
+        self.refused = refused;
         self
     }
 
-    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
-        self.disabled_reason = Some(reason.into());
+    /// Why it is refused, shown on the card.
+    pub fn reason(mut self, reason: impl Into<SharedString>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
 }
-
-type CardChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 /// Stable's framed radio card / table group (`AppRadioGroup variant="card" | "table"`).
 ///
@@ -343,10 +343,9 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     indicator: RadioIndicator,
     compact: bool,
     spaced: bool,
-    disabled: bool,
     controlled_focus: Option<(FocusHandle, bool)>,
     reveal_selected: Option<gpui::ScrollHandle>,
-    on_change: Option<CardChangeHandler<T>>,
+    press: Press<T>,
 }
 
 #[allow(dead_code)]
@@ -368,10 +367,9 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             indicator: RadioIndicator::Start,
             compact: false,
             spaced: false,
-            disabled: false,
             controlled_focus: None,
             reveal_selected: None,
-            on_change: None,
+            press: Press::Refused(None),
         }
     }
 
@@ -412,11 +410,6 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     /// Keeps focus on a caller-owned handle (such as a dialog surface) instead of creating
     /// per-card focus handles, reporting `aria_active_descendant` and painting the focus ring
     /// on the selected card whenever `active` is true.
@@ -431,45 +424,16 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
         self
     }
 
-    pub fn on_change(mut self, handler: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
+    /// What a newly chosen value does, or that none can be chosen now.
+    pub fn press(mut self, press: Press<T>) -> Self {
+        self.press = press;
         self
     }
-}
 
-#[allow(dead_code)]
-fn next_enabled_card<T>(
-    options: &[RadioCard<T>],
-    current: usize,
-    delta: isize,
-    group_disabled: bool,
-) -> Option<usize> {
-    if group_disabled || options.is_empty() {
-        return None;
-    }
-    let len = options.len();
-    for step in 1..=len {
-        let idx = ((current as isize + delta * step as isize).rem_euclid(len as isize)) as usize;
-        if !options[idx].disabled {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-#[allow(dead_code)]
-fn edge_enabled_card<T>(
-    options: &[RadioCard<T>],
-    last: bool,
-    group_disabled: bool,
-) -> Option<usize> {
-    if group_disabled {
-        return None;
-    }
-    if last {
-        options.iter().rposition(|o| !o.disabled)
-    } else {
-        options.iter().position(|o| !o.disabled)
+    pub fn on_change(self, action: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(move |value: &T, window, cx| {
+            action(value.clone(), window, cx)
+        }))
     }
 }
 
@@ -485,12 +449,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
-        let group_disabled = self.disabled;
+        let group_refused = self.press.refused();
+        let refused: Rc<[bool]> = (self.options.iter())
+            .map(|option| group_refused || option.refused)
+            .collect();
         let selected_ix = self
             .selected
             .as_ref()
             .and_then(|sel| self.options.iter().position(|o| &o.value == sel))
-            .or_else(|| self.options.iter().position(|o| !o.disabled))
+            .or_else(|| self.options.iter().position(|o| !o.refused))
             .unwrap_or(0);
 
         let controlled_focus = self.controlled_focus;
@@ -498,8 +465,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             (0..self.options.len())
                 .map(|ix| {
                     let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
-                    let is_tab_stop =
-                        !group_disabled && !self.options[ix].disabled && ix == selected_ix;
+                    let is_tab_stop = !refused[ix] && ix == selected_ix;
                     window
                         .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
                         .read(cx)
@@ -564,10 +530,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         }
 
         let count = self.options.len();
-        let all_options = self.options;
-        for (ix, opt) in all_options.iter().enumerate() {
+        let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
+        for (ix, opt) in self.options.iter().enumerate() {
             let is_selected = self.selected.as_ref() == Some(&opt.value);
-            let item_disabled = group_disabled || opt.disabled;
+            let item_disabled = refused[ix];
             let (focused, active_descendant) = match (&controlled_focus, &handles) {
                 (Some((owner, active)), _) => (
                     *active
@@ -583,12 +549,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 (None, None) => (false, false),
             };
             let value = opt.value.clone();
-            let on_click = self.on_change.clone();
+            let press = self.press.clone();
             let controlled_click_focus = controlled_focus.as_ref().map(|(owner, _)| owner.clone());
             let own_handle = handles.as_ref().map(|handles| handles[ix].clone());
-            let own_key_state = handles
-                .as_ref()
-                .map(|handles| (self.on_change.clone(), all_options.clone(), handles.clone()));
+            let own_key_state = handles.as_ref().map(|handles| {
+                (
+                    self.press.clone(),
+                    values.clone(),
+                    refused.clone(),
+                    handles.clone(),
+                )
+            });
 
             let (bg, border) = if is_selected {
                 (
@@ -613,7 +584,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             if let Some(size_text) = &opt.size_text {
                 a11y_desc_parts.push(size_text.as_ref());
             }
-            if item_disabled && let Some(reason) = &opt.disabled_reason {
+            if item_disabled && let Some(reason) = &opt.reason {
                 a11y_desc_parts.push(reason.as_ref());
             }
             let a11y_desc = (!a11y_desc_parts.is_empty()).then(|| a11y_desc_parts.join(". "));
@@ -685,54 +656,41 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     }
                     if let Some(owner) = &controlled_click_focus {
                         window.focus(owner, cx);
-                        if let Some(handler) = &on_click {
-                            handler(value.clone(), window, cx);
-                        }
+                        press.go(&value, window, cx);
                         return;
                     }
                     if let Some(click_focus) = &own_handle {
                         window.focus(click_focus, cx);
                     }
-                    if !is_selected && let Some(handler) = &on_click {
-                        handler(value.clone(), window, cx);
+                    if !is_selected {
+                        press.go(&value, window, cx);
                     }
                 })
-                .when_some(own_key_state, |el, (on_key, nav_options, nav_handles)| {
-                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if group_disabled {
-                            return;
-                        }
-                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                            if !item_disabled {
+                .when_some(
+                    own_key_state,
+                    |el, (press, values, refused, nav_handles)| {
+                        el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let key = event.keystroke.key.as_str();
+                            if matches!(key, "space" | "enter") {
+                                if !item_disabled {
+                                    cx.stop_propagation();
+                                    if !is_selected {
+                                        press.go(&values[ix], window, cx);
+                                    }
+                                }
+                                return;
+                            }
+                            let target = super::segmented::key_target(key, ix, &refused);
+                            if let Some(next_ix) = target {
                                 cx.stop_propagation();
-                                if !is_selected && let Some(handler) = &on_key {
-                                    handler(nav_options[ix].value.clone(), window, cx);
+                                window.focus(&nav_handles[next_ix], cx);
+                                if next_ix != ix || !is_selected {
+                                    press.go(&values[next_ix], window, cx);
                                 }
                             }
-                            return;
-                        }
-                        let target = match event.keystroke.key.as_str() {
-                            "down" | "right" => {
-                                next_enabled_card(&nav_options, ix, 1, group_disabled)
-                            }
-                            "up" | "left" => {
-                                next_enabled_card(&nav_options, ix, -1, group_disabled)
-                            }
-                            "home" => edge_enabled_card(&nav_options, false, group_disabled),
-                            "end" => edge_enabled_card(&nav_options, true, group_disabled),
-                            _ => None,
-                        };
-                        if let Some(next_ix) = target {
-                            cx.stop_propagation();
-                            window.focus(&nav_handles[next_ix], cx);
-                            if (next_ix != ix || !is_selected)
-                                && let Some(handler) = &on_key
-                            {
-                                handler(nav_options[next_ix].value.clone(), window, cx);
-                            }
-                        }
-                    })
-                });
+                        })
+                    },
+                );
 
             if self.indicator == RadioIndicator::Start {
                 let circle = div()
@@ -883,7 +841,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 );
             }
 
-            if item_disabled && let Some(reason) = &opt.disabled_reason {
+            if item_disabled && let Some(reason) = &opt.reason {
                 body = body.child(
                     div()
                         .min_w_0()
@@ -903,7 +861,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
-            .when(group_disabled, |el| {
+            .when(group_refused, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
             .flex()
@@ -1309,8 +1267,8 @@ mod tests {
                                 .size_text("~680 KB"),
                             RadioCard::new(Preset::Lossless, "Lossless")
                                 .description("No image recompression")
-                                .disabled(true)
-                                .disabled_reason("Already minimal"),
+                                .refused(true)
+                                .reason("Already minimal"),
                         ],
                         Some(self.selected),
                     )
