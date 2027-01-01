@@ -3581,6 +3581,21 @@ impl Viewer {
                     now_ms,
                     strings,
                 );
+                let progress =
+                    entry
+                        .stopped_at()
+                        .filter(|_| !entry.unavailable())
+                        .map(|(page, total)| {
+                            strings
+                                .text("scanCleanup.preview.page")
+                                .replace("{page}", &strings.format_uint(page as u64))
+                                .replace("{total}", &strings.format_uint(total as u64))
+                        });
+                let details: Vec<_> = compact_table
+                    .then(|| opened.clone())
+                    .into_iter()
+                    .chain(progress.clone())
+                    .collect();
                 let tip = entry.original_path.clone();
                 let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
@@ -3634,14 +3649,19 @@ impl Viewer {
                             .child(text(cx, "assistant.statusUnavailable")),
                     );
                 }
-                if compact_table {
+                if !details.is_empty() {
                     name_details = name_details.child(
                         div()
+                            .debug_selector(|| format!("recent-details-{index}"))
                             .text_size(px(tokens::TEXT_SIZE_META * scale))
                             .text_color(theme.muted)
                             .truncate()
-                            .child(opened.clone()),
+                            .child(details.join(" · ")),
                     );
+                }
+                // Two lines fit beside the file icon, so the row keeps its height.
+                if !compact_table && progress.is_some() {
+                    name_details = name_details.line_height(gpui::relative(tokens::LINE_HEIGHT_XS));
                 }
 
                 let name_cell = div()
@@ -3691,7 +3711,13 @@ impl Viewer {
                     .debug_selector(|| format!("recent-row-{index}"))
                     .role(Role::Button)
                     .keyboard_control(theme)
-                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
+                    .aria_label(
+                        [name, location.clone(), opened.clone()]
+                            .into_iter()
+                            .chain(progress)
+                            .collect::<Vec<_>>()
+                            .join("  ·  "),
+                    )
                     .aria_description(shown_path.clone())
                     .app_tooltip(shown_path.clone(), "")
                     .flex()
@@ -4509,13 +4535,29 @@ mod tests {
     #[gpui::test]
     fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
-        use crate::workspace::recent::Recent;
+        use crate::workspace::recent::{ReadingView, Recent};
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sample.pdf");
         std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         let mut recent = Recent::load(None, false).unwrap();
-        assert!(recent.opened(&file).unwrap());
+        let unread = dir.path().join("unread.pdf");
+        std::fs::write(&unread, b"%PDF-1.4\n").unwrap();
+        for (path, page) in [(&unread, 1), (&file, 34)] {
+            assert!(recent.opened(path).unwrap());
+            let fact = crate::store::witness::path_fact(path).unwrap().unwrap();
+            let view = ReadingView {
+                current_page: page,
+                page_count: 210,
+                zoom: 1.,
+                zoom_mode: "width".into(),
+                view_mode: "single".into(),
+                continuous_scroll: true,
+                view_rotation: 0,
+                anchor: None,
+            };
+            assert!(recent.remember(path, &fact, view).unwrap());
+        }
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -4537,6 +4579,11 @@ mod tests {
             let name_left = (frame.left() + px((15. + tokens::SPACE_13XL) * scale)).round();
             assert_eq!((row.left(), row.right()), (frame.left(), frame.right()));
             assert_eq!(cx.debug_bounds("recent-name-0").unwrap().left(), name_left);
+            // The page a reader stopped at takes no extra height, and an unread file shows none.
+            let unread = cx.debug_bounds("recent-row-1").unwrap();
+            assert_eq!(row.size.height, unread.size.height);
+            assert!(cx.debug_bounds("recent-details-0").is_some());
+            assert_eq!(cx.debug_bounds("recent-details-1").is_some(), compact);
             let header = cx.debug_bounds("recent-table-head");
             assert_eq!(header.is_none(), compact);
             if let Some(header) = header {
