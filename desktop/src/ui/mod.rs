@@ -22,6 +22,7 @@ pub(crate) mod panel;
 pub mod popover;
 pub mod progress_bar;
 pub mod sash;
+pub mod scrollbar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -73,6 +74,7 @@ pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverS
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
+pub use scrollbar::Scrollbar;
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,

@@ -699,34 +699,6 @@ fn whiteboard_initial_zoom(default_zoom: Zoom, viewport: (f64, f64)) -> Zoom {
     }
 }
 
-/// A thumb on the right edge of a scrolled block, shown only while some of it is out of sight.
-fn scroll_hint(scroll: gpui::ScrollHandle, color: gpui::Hsla) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let hidden = scroll.max_offset().y;
-            if hidden <= px(0.5) {
-                return;
-            }
-            let height = bounds.size.height;
-            let thumb = height * (height / (height + hidden));
-            let top = (height - thumb) * (-scroll.offset().y / hidden).clamp(0., 1.);
-            window.paint_quad(
-                gpui::fill(
-                    gpui::Bounds::new(
-                        gpui::point(bounds.right() - px(3.), bounds.top() + top),
-                        gpui::size(px(3.), thumb),
-                    ),
-                    color.opacity(0.65),
-                )
-                .corner_radii(px(1.5)),
-            );
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
 impl Viewer {
     fn join_picture(&mut self, group: Rc<session::PictureGroup>, cx: &mut Context<Self>) {
         let tab = cx.weak_entity();
@@ -1484,13 +1456,13 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<f64>) {
-        self.rail.set_thumb_drag_for_test(grab);
+    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<ui::scrollbar::Grip>) {
+        self.rail.grip = grab;
     }
 
     #[cfg(test)]
-    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<f64> {
-        self.rail.thumb_drag_for_test()
+    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<ui::scrollbar::Grip> {
+        self.rail.grip
     }
 
     #[cfg(test)]
@@ -3245,7 +3217,7 @@ impl Viewer {
                                             .child(form),
                                     ),
                             )
-                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                            .child(ui::scrollbar::overlay(&scroll)),
                     )
                 })
                 .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))

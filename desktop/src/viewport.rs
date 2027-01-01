@@ -211,7 +211,7 @@ pub(crate) struct TaskManagerDocInfo {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     /// Pointer offset from the start of the scrollbar thumb.
-    Thumb(scrollbar::Axis, f64),
+    Thumb(gpui::Axis, crate::ui::scrollbar::Grip),
     /// The hand tool or middle mouse button moves the pages with the pointer (A04). Last, where the
     /// press was.
     Pan(gpui::Point<Pixels>, MouseButton, gpui::Point<Pixels>),
@@ -6907,7 +6907,7 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if viewer.document.is_some() {
-                            viewer.paint_scrollbar(_area, theme, window);
+                            viewer.paint_scrollbar(window, cx);
                         }
                         if viewer.capture.active() {
                             viewer.paint_capture(_area, theme, dark, window);
@@ -9136,7 +9136,7 @@ mod tests {
                 cx,
             );
 
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
             let asks = viewer.engine_asks(cx);
@@ -9231,7 +9231,7 @@ mod tests {
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.drag = None;

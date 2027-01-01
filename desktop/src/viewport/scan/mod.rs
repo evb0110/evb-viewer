@@ -714,7 +714,7 @@ impl Viewer {
     pub(super) fn scan_cancel_pointer(&mut self) {
         self.scan_clear_compare_original();
         self.scan_cancel_drag();
-        self.scan.rail.thumb_drag = None;
+        self.scan.rail.grip = None;
     }
 
     /// Escape during a drag on the preview ends only that drag: nothing is committed on
@@ -2203,7 +2203,7 @@ mod tests {
                     .copied()
                     .find(|&(p, _, _)| p == 12)
                     .unwrap();
-                viewer.scan.rail.scroll = page12_top as f32;
+                viewer.scan.rail.scroll = page12_top;
                 viewer.prepare_scan_rail(narrow, 1.0, cx);
                 assert_eq!(
                     viewer

@@ -241,7 +241,7 @@ impl Strip {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, scrollbar, tab::tests::editable_tab, tests::deliver_tiles};
+    use super::super::{Drag, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
     use crate::tiles::TileKey;
@@ -645,7 +645,7 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         view.update(cx, |viewer, cx| {
             book(viewer, 600, &mut 1000, cx);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
         });
         for n in 0..12 {
             cx.executor().advance_clock(TICK);
@@ -2070,7 +2070,7 @@ mod tests {
             doc.text.lost_in_flight();
             viewer.health = Default::default();
             viewer.zoom = super::super::Zoom::Manual(2.0);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
             (opened, events_rx)
         });
 
