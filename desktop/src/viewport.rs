@@ -11424,6 +11424,7 @@ mod tests {
                         ..Default::default()
                     },
                     touch_phase: gpui::TouchPhase::Moved,
+                    ..Default::default()
                 };
                 let before = v.zoom;
                 v.hear(&event, cx);
