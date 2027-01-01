@@ -3808,7 +3808,7 @@ mod tests {
         let [row, form] = tops(cx);
         let middle = cx.debug_bounds("settings-provider-row-claude").unwrap();
         for step in 1..=3_u8 {
-            cx.simulate_event(gpui::ScrollWheelEvent {
+            cx.simulate_event(gpui::ScrollEvent {
                 position: middle.center(),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-50.))),
                 ..Default::default()
@@ -3870,7 +3870,7 @@ mod tests {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
         let first = rig.state(cx);
-        let second = cx.update(|window, cx| AssistantSettingsState::new(window, cx));
+        let second = cx.update(AssistantSettingsState::new);
         // Edits the variable of that name, or the new row.
         let write = |page: &Entity<AssistantSettingsState>,
                      name: &str,
