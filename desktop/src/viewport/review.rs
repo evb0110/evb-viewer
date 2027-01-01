@@ -1810,7 +1810,7 @@ impl Viewer {
         let highlight_tool = |el: gpui::Div, tool: Tool| {
             el.when(keyboard && selected_tool == Some(tool), |el| {
                 el.rounded(px(tokens::CONTROL_RADIUS))
-                    .shadow(ui::state::focus_ring(theme, None))
+                    .shadow(ui::state::focus_ring(theme, scale, None))
             })
         };
 

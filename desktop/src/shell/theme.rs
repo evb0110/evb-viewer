@@ -54,7 +54,7 @@ pub trait KeyboardControl: StatefulInteractiveElement {
     fn keyboard_control(self, theme: Theme) -> Self {
         self.focusable()
             .tab_stop(true)
-            .focus_visible(move |style| style.shadow(focus_ring(theme, None)))
+            .focus_visible(move |style| style.shadow(focus_ring(theme, 1., None)))
     }
 
     /// Keyboard focus ring paired with a soft background fill for quiet editable
@@ -62,7 +62,7 @@ pub trait KeyboardControl: StatefulInteractiveElement {
     fn keyboard_control_fill(self, theme: Theme, fill: Hsla) -> Self {
         self.focusable()
             .tab_stop(true)
-            .focus_visible(move |style| style.bg(fill).shadow(focus_ring(theme, None)))
+            .focus_visible(move |style| style.bg(fill).shadow(focus_ring(theme, 1., None)))
     }
 }
 

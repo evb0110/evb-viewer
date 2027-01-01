@@ -214,7 +214,7 @@ impl RenderOnce for Disclosure {
                     handler(!open, window, cx);
                 }
             })
-            .keeps_press_keys();
+            .when(!disabled, |el| el.keeps_press_keys());
 
         match self.caret_side {
             CaretSide::Leading => {

@@ -191,10 +191,10 @@ impl StateColors {
 /// The keyboard's one ring. It lies inside the control over every state, so it moves nothing and
 /// no scroll area cuts it off. On a solid fill, which may be as blue as the ring, a second line
 /// in the `ink` of the control shows it.
-pub fn focus_ring(theme: Theme, ink: Option<Hsla>) -> Vec<BoxShadow> {
+pub fn focus_ring(theme: Theme, scale: f32, ink: Option<Hsla>) -> Vec<BoxShadow> {
     let line = |color, width| {
         BoxShadow::new(px(0.), px(0.), color)
-            .spread_radius(px(width))
+            .spread_radius(px(width * scale))
             .inset()
     };
     let inner = ink.map(|ink| line(ink, 4.));

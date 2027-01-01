@@ -600,7 +600,7 @@ impl Dialog {
                         tokens::CONTROL_HEIGHT_SM
                     }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
-                    .when(ring, |button| button.shadow(focus_ring(theme, None)))
+                    .when(ring, |button| button.shadow(focus_ring(theme, scale, None)))
                     .when(back, crate::ui::navigation_cursor)
                     .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

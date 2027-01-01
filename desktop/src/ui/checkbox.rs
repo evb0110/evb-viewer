@@ -255,7 +255,7 @@ impl RenderOnce for Checkbox {
                     handler(state.next_checked(), window, cx);
                 }
             })
-            .keeps_press_keys()
+            .when(!disabled, |el| el.keeps_press_keys())
             .child(
                 div()
                     .flex()

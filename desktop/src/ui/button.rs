@@ -264,7 +264,7 @@ impl RenderOnce for Button {
             gpui::transparent_black()
         };
         let (height, side, text, icon_size) = if self.small { SMALL } else { NORMAL };
-        let ring = focus_ring(theme, fill.map(|_| ink));
+        let ring = focus_ring(theme, self.scale, fill.map(|_| ink));
         let held = match self.opens {
             Some(true) => Held::Open,
             _ => Held::Off,
@@ -273,7 +273,7 @@ impl RenderOnce for Button {
         let description = self.tooltip.clone().filter(|text| *text != name);
         let tooltip = self
             .tooltip
-            .or_else(|| self.icon_only.then(|| self.label.clone()));
+            .or_else(|| self.icon_only.then(|| name.clone()));
         let icon = |name| motion::icon(name, s(icon_size), ink);
         let selector = self.id.to_string();
         let el = div()
@@ -319,16 +319,21 @@ impl RenderOnce for Button {
             .children(self.stops.then_some(super::stop_place::StopPlace))
             .when_some(tooltip, |el, tooltip| el.app_tooltip(tooltip, ""));
         let el = match self.hosted {
-            Some(ringed) => el.when(ringed && window.last_input_was_keyboard(), |el| {
-                el.shadow(ring)
-            }),
+            // A press on the panel around it may move that choice before the click comes.
+            Some(ringed) => el
+                .when(ringed && window.last_input_was_keyboard(), |el| {
+                    el.shadow(ring)
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
             // A focused button that turns grey keeps the focus; Tab skips it from then on.
             None => el
                 .when_some(self.focus, |el, focus| el.track_focus(&focus))
                 .focusable()
                 .tab_stop(!self.disabled)
-                .focus_visible(move |style| style.shadow(ring))
-                .keeps_press_keys(),
+                .focus_visible(move |style| style.shadow(ring)),
         };
         if self.disabled {
             return el
@@ -339,6 +344,7 @@ impl RenderOnce for Button {
             ButtonLook::Outline | ButtonLook::Quiet => el.control_states(theme.row, held),
             _ => el.hover(move |style| style.bg(hover)),
         }
+        .keeps_press_keys()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .when_some(self.on_click, |el, on_click| el.on_click(on_click))
     }
@@ -355,6 +361,8 @@ mod tests {
         disabled: bool,
         pressed: usize,
         reached_the_form: usize,
+        hosted: bool,
+        pressed_the_panel: usize,
     }
 
     impl Render for Host {
@@ -362,17 +370,22 @@ mod tests {
             div()
                 .flex()
                 .on_key_down(cx.listener(|host, _, _, _| host.reached_the_form += 1))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|host, _, _, _| host.pressed_the_panel += 1),
+                )
                 .child(
                     Button::primary("go", "Go", Theme::new(false), 1.)
                         .focus_handle(&self.focus)
                         .disabled(self.disabled)
+                        .when(self.hosted, |button| button.hosted(true))
                         .on_click(cx.listener(|host, _, _, _| host.pressed += 1)),
                 )
         }
     }
 
     /// Holding Enter presses once, the form around the button never sees the key, a grey button
-    /// does nothing, and the ring moves nothing.
+    /// leaves it to the form, a panel that hosts the button does not hear the mouse on it, and the ring moves nothing.
     #[gpui::test]
     fn the_keyboard_presses_once_and_its_ring_moves_nothing(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -384,6 +397,8 @@ mod tests {
             disabled: false,
             pressed: 0,
             reached_the_form: 0,
+            hosted: false,
+            pressed_the_panel: 0,
         });
         let bounds = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -394,7 +409,7 @@ mod tests {
             let focus = host.read(cx).focus.clone();
             window.focus(&focus, cx);
         });
-        for (disabled, pressed) in [(false, 2), (true, 2)] {
+        for (disabled, pressed, reached) in [(false, 2, 0), (true, 2, 6)] {
             host.update(cx, |host, cx| {
                 host.disabled = disabled;
                 cx.notify();
@@ -412,8 +427,17 @@ mod tests {
                 cx.simulate_event(KeyUpEvent { keystroke });
             }
             host.read_with(cx, |host, _| {
-                assert_eq!((host.pressed, host.reached_the_form), (pressed, 0));
+                assert_eq!((host.pressed, host.reached_the_form), (pressed, reached));
             });
         }
+        host.update(cx, |host, cx| {
+            (host.disabled, host.hosted) = (false, true);
+            cx.notify();
+        });
+        let center = bounds(cx).center();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        host.read_with(cx, |host, _| {
+            assert_eq!((host.pressed, host.pressed_the_panel), (3, 0));
+        });
     }
 }

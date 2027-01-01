@@ -876,7 +876,7 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
             let bar = cx.debug_bounds("scan-toolbar").unwrap();
             let btn = cx
                 .debug_bounds("scan-run-button")
-                .unwrap_or_else(|| panic!("{locale} {width}: scan-cleanup missing"));
+                .unwrap_or_else(|| panic!("{locale} {width}: scan-run-button missing"));
             let back = cx.debug_bounds("scan-back").unwrap();
             let switch = cx
                 .debug_bounds("scan-advanced")

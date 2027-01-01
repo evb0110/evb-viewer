@@ -1149,7 +1149,9 @@ impl Viewer {
                     .mx(-pad(tokens::SPACE_3XL))
                     .px(pad(tokens::SPACE_3XL))
                     .hover(move |s| s.bg(theme.raised.hover))
-                    .when(selected, |s| s.shadow(ui::state::focus_ring(theme, None)))
+                    .when(selected, |s| {
+                        s.shadow(ui::state::focus_ring(theme, scale, None))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -1225,7 +1227,7 @@ impl Viewer {
             .control_states(theme.raised, false)
             .when(selected, |s| {
                 s.aria_active_descendant()
-                    .shadow(ui::state::focus_ring(theme, None))
+                    .shadow(ui::state::focus_ring(theme, scale, None))
             })
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                 window.prevent_default()
@@ -2102,7 +2104,7 @@ impl Viewer {
                                     })
                                     .when(row_selected, |row| {
                                         row.aria_active_descendant()
-                                            .shadow(ui::state::focus_ring(theme, None))
+                                            .shadow(ui::state::focus_ring(theme, scale, None))
                                     })
                                     .child(div().flex_1().min_w_0().child(checkbox))
                                     .when_some(state_badge, |row, (st_text, is_error)| {
