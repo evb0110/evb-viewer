@@ -55,6 +55,16 @@ interface IPageShortcutsDeps {
     handlePasteImageFile: (file: File) => void;
 }
 
+// A dialog owns the keys pressed in it; the document behind it does not act.
+// The sidebar a narrow window lays over the page still belongs to the document.
+export function isInDialog(target: EventTarget | null) {
+    return (
+        typeof Element !== 'undefined' &&
+        target instanceof Element &&
+        target.closest('[role="dialog"]:not(.sidebar-wrapper), [role="alertdialog"]') !== null
+    );
+}
+
 export function isEditingText(target: EventTarget | null) {
     if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
         return false;
@@ -287,13 +297,6 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         }
     }
 
-    // A dialog owns the keys pressed in it; the document behind it does not act.
-    function isInDialog(target: EventTarget | null) {
-        return (
-            typeof Element !== 'undefined' && target instanceof Element && target.closest('[role="dialog"], [role="alertdialog"]') !== null
-        );
-    }
-
     function handleCapturedWebMenuAccelerator(event: KeyboardEvent) {
         if (event.isComposing || isInDialog(event.target)) {
             return;
@@ -330,10 +333,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleKeyboardShortcut(event: KeyboardEvent) {
-        if (event.defaultPrevented || event.isComposing) {
-            return;
-        }
-        if (isInDialog(event.target)) {
+        if (event.defaultPrevented || event.isComposing || isInDialog(event.target)) {
             return;
         }
         suppressBrowserDefaultForConflictingAccelerator(event);
