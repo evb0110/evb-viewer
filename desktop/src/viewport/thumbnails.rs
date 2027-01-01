@@ -425,6 +425,8 @@ pub(super) struct Rail {
     programmatic_guard_until: Option<Instant>,
     /// Where the list stood in the last `SPEED_WINDOW`.
     passed: VecDeque<(Instant, f64)>,
+    /// Draws the rows left out of a moving list once it slows down or stops.
+    catch_up_task: Option<Task<()>>,
     origin: Point<Pixels>,
     items: Vec<Item>,
     /// Visible thumbnails ordered by current page first, then reading order (SB-T4).
@@ -524,6 +526,7 @@ impl Rail {
         self.wanted_overscan.clear();
         self.finish_reorder();
         self.follow_settle_task = None;
+        self.catch_up_task = None;
         self.grip = None;
         self.reveal.reset();
         self.stretched.clear();
@@ -1249,7 +1252,19 @@ impl Viewer {
             .fade_rows(self.document.as_ref(), items, scale_factor, cx)
     }
 
-    pub(super) fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn catch_up_rail(&mut self, cx: &mut Context<Self>) {
+        self.rail.catch_up_task.get_or_insert_with(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SPEED_WINDOW / 2).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    viewer.rail.catch_up_task = None;
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
         if self.rail.follow_settle_task.is_some() {
             return;
         }
