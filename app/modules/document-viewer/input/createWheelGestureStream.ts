@@ -18,26 +18,9 @@ export interface IWheelGesturePacket {
     readonly momentum?: boolean | undefined;
 }
 
-export interface IWheelGestureStreamOptions {
-    /**
-     * Returns true while the host still has `sequenceId` open, keeping a
-     * cancelable tail packet inside that sequence across a delivery gap.
-     */
-    readonly isSequenceOpen?: ((sequenceId: number) => boolean) | undefined;
-}
-
 export interface IWheelGestureObservation {
     /** The user's intent. Changes with the sequence, and on a reversal inside one. */
     readonly gestureId: number;
-    /** The browser's scroll sequence, which is what a host boundary refers to. */
-    readonly sequenceId: number;
-    readonly startsSequence: boolean;
-    /**
-     * True when a cancelable packet was joined to the sequence by timing alone.
-     * Such a local sequence spans several browser sequences, so a host boundary
-     * for one of them says nothing about the gesture.
-     */
-    readonly joinedByTiming: boolean;
 }
 
 /**
@@ -79,9 +62,8 @@ export interface IWheelGestureObservation {
  * its sequence. A reversal is a packet pointing against the previous one; a
  * diagonal tail whose larger axis alternates is still travelling the same way.
  */
-export function createWheelGestureStream(options: IWheelGestureStreamOptions = {}) {
+export function createWheelGestureStream() {
     let gestureId = 0;
-    let sequenceId = 0;
     let lastPacket: IWheelGesturePacket | null = null;
     let lastDelta: {
         x: number;
@@ -101,17 +83,14 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
         return sinceLastPacketMs >= 0 && sinceLastPacketMs < WHEEL_GESTURE_IDLE_MS;
     }
 
-    function continuesSequence(packet: IWheelGesturePacket, hostSequenceOpen: boolean, hasDelta: boolean) {
+    function continuesSequence(packet: IWheelGesturePacket, hasDelta: boolean) {
         if (lastPacket === null) {
             return false;
         }
         if (!packet.cancelable) {
             return packet.momentum === true || (!(coasting && hasDelta) && (cancelableSeen || isWithinIdleGap(packet.timeStamp)));
         }
-        return (
-            lastPacket.cancelable &&
-            (packet.momentum === true || (!(coasting && hasDelta) && (hostSequenceOpen || isWithinIdleGap(packet.timeStamp))))
-        );
+        return lastPacket.cancelable && (packet.momentum === true || (!(coasting && hasDelta) && isWithinIdleGap(packet.timeStamp)));
     }
 
     return {
@@ -119,16 +98,12 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
         isLive: isWithinIdleGap,
         hasPackets: () => lastPacket !== null,
         getGestureId: () => gestureId,
-        getSequenceId: () => sequenceId,
         observe(packet: IWheelGesturePacket): IWheelGestureObservation {
             const hasDelta = packet.deltaX !== 0 || packet.deltaY !== 0;
-            const hostSequenceOpen = lastPacket !== null && (options.isSequenceOpen?.(sequenceId) ?? false);
-            const startsSequence = !continuesSequence(packet, hostSequenceOpen, hasDelta);
-            const joinedByTiming = !startsSequence && packet.cancelable && packet.momentum !== true && !hostSequenceOpen;
+            const startsSequence = !continuesSequence(packet, hasDelta);
             const reverses =
                 !startsSequence && hasDelta && lastDelta !== null && packet.deltaX * lastDelta.x + packet.deltaY * lastDelta.y < 0;
             if (startsSequence) {
-                sequenceId += 1;
                 lastDelta = null;
                 coasting = false;
             }
@@ -146,9 +121,6 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
             lastPacket = packet;
             return {
                 gestureId,
-                sequenceId,
-                startsSequence,
-                joinedByTiming,
             };
         },
     };

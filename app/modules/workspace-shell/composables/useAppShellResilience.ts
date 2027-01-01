@@ -1,11 +1,13 @@
 import type { Ref } from 'vue';
-import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import {
+    getDocumentWorkspace,
+    type IWorkspaceDocumentController,
+} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import type { useEditorPanesManager } from '@app/modules/workspace-shell/composables/useEditorPanesManager';
 import { tryOnScopeDispose } from '@vueuse/core';
 import { withTimeout } from 'es-toolkit/promise';
 import { getSystemCapability } from '@app/utils/getSystemCapability';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { useWorkspaceCrashCheckpoint } from '@app/modules/workspace-shell/checkpoint/useWorkspaceCrashCheckpoint';
 import { useBrowserWorkspaceRecovery } from '@app/modules/workspace-shell/checkpoint/useBrowserWorkspaceRecovery';
 
 interface IAppShellResilienceOptions {
@@ -18,27 +20,28 @@ interface IAppShellResilienceOptions {
 const SHUTDOWN_CHECKPOINT_WRITE_TIMEOUT_MS = 1_000;
 
 export const useAppShellResilience = (options: IAppShellResilienceOptions, isStartupOpenClaimPending: Ref<boolean>) => {
-    const crashCheckpoint = useWorkspaceCrashCheckpoint({
-        ...options.editorPanesManager,
-        ...options,
-        enabled: ref(false),
-        isStartupOpenClaimPending,
-    });
     useBrowserWorkspaceRecovery({
         ...options.editorPanesManager,
         ...options,
         enabled: computed(() => !isStartupOpenClaimPending.value),
     });
-    // A termination signal can arrive while a document's drafts commit or inside
-    // the layout's debounce window. Finish both before the process exits. A user
-    // Quit closes its windows through the Save/Discard decision first, so this
-    // flush reaches no renderer then. The write is capped below the renderer
-    // flush budget, and a failed write is logged rather than reported as a
-    // failed flush, so it never holds the shutdown.
+    // A termination signal can arrive while a document's drafts commit. Finish
+    // committing drafts before the process exits. The flush is capped below the
+    // renderer flush budget, and a failed write is logged rather than reported
+    // as a failed flush, so it never holds the shutdown.
     tryOnScopeDispose(
         getSystemCapability().onShutdownSaveFlushRequest(async () => {
             try {
-                await withTimeout(() => crashCheckpoint.flushNow(), SHUTDOWN_CHECKPOINT_WRITE_TIMEOUT_MS);
+                await withTimeout(
+                    () =>
+                        Promise.all(
+                            // Linked tabs share one document, which commits its drafts once.
+                            [...new Set(Object.values(options.documentSessionsByTabId.value))].map((session) =>
+                                getDocumentWorkspace(session)?.commitDocumentDrafts?.(),
+                            ),
+                        ),
+                    SHUTDOWN_CHECKPOINT_WRITE_TIMEOUT_MS,
+                );
             } catch (error) {
                 BrowserLogger.error(
                     'workspace',
@@ -50,5 +53,4 @@ export const useAppShellResilience = (options: IAppShellResilienceOptions, isSta
             return {};
         }),
     );
-    return crashCheckpoint;
 };

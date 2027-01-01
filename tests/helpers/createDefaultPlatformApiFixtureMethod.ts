@@ -49,7 +49,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         outputPath: '/tmp/fixture.tiff',
         outputPaths: ['/tmp/fixture.tiff'],
     },
-    'windowTabs.saveWorkspaceCheckpoint': true,
     'windowTabs.setDocumentDrafts': true,
     'windowTabs.discardWorkspaceCheckpoint': '1',
     'windowTabs.resumeWorkspaceCheckpoint': undefined,

@@ -615,7 +615,6 @@ export interface IDocumentsFileCapability {
         requestId?: TRequestId,
         options?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => Promise<TOpenFileResult | null>;
-    cancelOpenDocumentDirectBatch?: (requestId: TRequestId) => Promise<boolean>;
     /** Dismisses the notice that a file was kept beside this PDF, so later opens stop showing it. */
     forgetKeptOriginal?: (originalPath: TDocumentRef) => Promise<void>;
     savePdfAs: (
@@ -857,7 +856,7 @@ export interface IDocumentsPickerCapability extends Pick<
 
 export interface IDocumentsOpenCapability extends Pick<
     IDocumentsFileCapability,
-    'openDocumentDirect' | 'openDocumentDirectBatch' | 'cancelOpenDocumentDirectBatch' | 'forgetKeptOriginal'
+    'openDocumentDirect' | 'openDocumentDirectBatch' | 'forgetKeptOriginal'
 > {
     onOpenDocumentDirectBatchProgress: (callback: (progress: TOpenDocumentDirectBatchProgress) => void) => TMenuEventUnsubscribe;
 }
