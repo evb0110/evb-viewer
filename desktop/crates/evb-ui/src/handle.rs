@@ -1,6 +1,6 @@
 //! The one owner for draggable handles on pages and floating frames: look, catching size,
 //! hover feedback, and direction-to-resize-cursor mapping.
-use crate::ui::tokens;
+use crate::tokens;
 use gpui::{
     BorderStyle, Bounds, Corners, CursorStyle, Div, Edges, ElementId, Hsla, Pixels, Point,
     Stateful, Window, div, point, prelude::*, px, quad, rgba, size,

@@ -1,6 +1,6 @@
 //! A track in window coordinates and a position in content coordinates.
 //! Keep the latter in f64 even when one pixel of travel spans thousands of rows.
-use crate::shell::theme::Theme;
+use crate::theme::Theme;
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
@@ -99,12 +99,12 @@ impl Scrollbar {
         self.offset
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn range(self) -> f64 {
         self.range
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn track(self) -> Bounds<Pixels> {
         self.track
     }
@@ -215,10 +215,7 @@ impl<H: ScrollbarHandle> Drop for Drag<H> {
 }
 
 #[track_caller]
-pub(super) fn overlay<H: ScrollbarHandle + Clone>(
-    handle: &H,
-    axis: Axis,
-) -> impl IntoElement + use<H> {
+pub fn overlay<H: ScrollbarHandle + Clone>(handle: &H, axis: Axis) -> impl IntoElement + use<H> {
     let id = gpui::ElementId::CodeLocation(*std::panic::Location::caller());
     let handle = handle.clone();
     canvas(
@@ -244,7 +241,12 @@ pub(super) fn overlay<H: ScrollbarHandle + Clone>(
             // GPUI scopes this key by the enclosing list's element id.
             let grip = window.use_keyed_state(id, cx, |_, _| None::<Drag<H>>);
             let held = grip.read(cx).is_some();
-            bar.paint(held, &super::colors(cx), window.scale_factor(), window);
+            bar.paint(
+                held,
+                &crate::Look::of(cx).theme(),
+                window.scale_factor(),
+                window,
+            );
             let set = move |h: &H, to: f64| {
                 h.set_offset(h.offset().apply_along(axis, |_| px(-to as f32)))
             };

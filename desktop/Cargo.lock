@@ -1656,6 +1656,7 @@ dependencies = [
  "evb-pointer",
  "evb-test-choice",
  "evb-test-gpui",
+ "evb-ui",
  "evb-updater",
  "flate2",
  "futures",
@@ -1719,6 +1720,21 @@ version = "0.1.0"
 dependencies = [
  "evb-test-choice",
  "gpui",
+]
+
+[[package]]
+name = "evb-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-base",
+ "gpui_platform",
+ "objc2-app-kit 0.3.2",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "windows-sys 0.61.2",
+ "zbus 6.7.0",
 ]
 
 [[package]]

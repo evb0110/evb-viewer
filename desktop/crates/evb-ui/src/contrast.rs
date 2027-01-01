@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{App, HighlightStyle, rgba};
+use gpui::{HighlightStyle, Hsla, Rgba, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -54,31 +54,18 @@ pub fn active() -> bool {
     ACTIVE.get().is_some()
 }
 
-/// Draw with the colours of a contrast theme, or with the app's own again.
-pub fn set(colors: Option<SystemColors>, cx: &mut App) {
-    if ACTIVE.replace(colors) != colors {
-        // The library's own colours come back only when it loads its theme again.
-        if cx.has_global::<gpui_component::Theme>() {
-            let mode = gpui_component::Theme::global(cx).mode;
-            gpui_component::Theme::change(mode, None, cx);
-        }
-        super::sync(cx);
-        cx.refresh_windows();
-    }
+/// Draw with the colours of a contrast theme, or with the app's own again. Whether that changes
+/// anything: then draw the windows again.
+pub fn set(colors: Option<SystemColors>) -> bool {
+    ACTIVE.replace(colors) != colors
 }
 
-/// Follows the system. Call it at start, when the system reports new colours and when a window
-/// comes to the front.
-pub fn follow_system(cx: &mut App) {
-    // Tests decide for themselves, on any machine.
-    if cfg!(test) {
-        return;
-    }
+/// The colours of the system's contrast theme, while one is on.
+pub fn system() -> Option<SystemColors> {
     #[cfg(windows)]
-    let colors = windows::colors();
+    return windows::colors();
     #[cfg(not(windows))]
-    let colors = None;
-    set(colors, cx);
+    None
 }
 
 fn channels(color: u32) -> [f32; 3] {
@@ -86,7 +73,7 @@ fn channels(color: u32) -> [f32; 3] {
     [r, g, b].map(f32::from)
 }
 
-pub(crate) fn luminance(color: u32) -> f32 {
+pub fn luminance(color: u32) -> f32 {
     let [r, g, b] = channels(color).map(|channel| {
         let c = channel / 255.;
         if c <= 0.04045 {
@@ -99,9 +86,21 @@ pub(crate) fn luminance(color: u32) -> f32 {
 }
 
 /// WCAG's contrast ratio of two opaque colours.
-pub(crate) fn ratio(a: u32, b: u32) -> f32 {
+pub fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
+}
+
+/// `top` as it shows over the opaque `under`.
+pub fn over(top: Hsla, under: Hsla) -> u32 {
+    let (top, under) = (Rgba::from(top), Rgba::from(under));
+    let mix = |t: f32, u: f32| ((t * top.a + u * (1. - top.a)) * 255.).round() as u8;
+    u32::from_be_bytes([
+        mix(top.r, under.r),
+        mix(top.g, under.g),
+        mix(top.b, under.b),
+        0xff,
+    ])
 }
 
 /// `own` as the ink on `fill` when it is readable there, else black or white.
@@ -118,7 +117,7 @@ fn ink_on(fill: u32, own: u32) -> u32 {
 }
 
 impl SystemColors {
-    fn is_dark(self) -> bool {
+    pub fn is_dark(self) -> bool {
         luminance(self.window) < luminance(self.text)
     }
 
@@ -269,7 +268,7 @@ mod windows {
     };
 
     /// The colours of the contrast theme, if one is on.
-    pub(super) fn colors() -> Option<SystemColors> {
+    pub fn colors() -> Option<SystemColors> {
         let size = size_of::<HIGHCONTRASTW>() as u32;
         let mut contrast = HIGHCONTRASTW {
             cbSize: size,
@@ -298,161 +297,45 @@ mod windows {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::shell::{settings::Settings, theme::Theme};
-    use gpui::{Hsla, Rgba, TestAppContext};
-
-    const fn theme(
-        window: u32,
-        text: u32,
-        gray: u32,
-        highlight: u32,
-        highlight_text: u32,
-    ) -> SystemColors {
-        SystemColors {
-            window,
-            text,
-            gray,
-            highlight,
-            highlight_text,
-        }
+const fn theme(
+    window: u32,
+    text: u32,
+    gray: u32,
+    highlight: u32,
+    highlight_text: u32,
+) -> SystemColors {
+    SystemColors {
+        window,
+        text,
+        gray,
+        highlight,
+        highlight_text,
     }
+}
 
-    pub(crate) const AQUATIC: SystemColors =
-        theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
-    /// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
-    /// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
-    pub(crate) const THEMES: [SystemColors; 8] = [
-        AQUATIC,
-        theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
-        theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
-        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xd6b4fdff, 0x2b2b2bff),
-        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
-        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
-        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
-        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x505050ff, 0xffffffff),
-    ];
+pub const AQUATIC: SystemColors = theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
+/// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
+/// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
+pub const THEMES: [SystemColors; 8] = [
+    AQUATIC,
+    theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
+    theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
+    theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xd6b4fdff, 0x2b2b2bff),
+    theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
+    theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
+    theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
+    theme(0xffffffff, 0x000000ff, 0x595959ff, 0x505050ff, 0xffffffff),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Theme;
 
     fn hex(color: Hsla) -> u32 {
         let color = Rgba::from(color);
         let byte = |c: f32| (c * 255.).round() as u8;
         u32::from_be_bytes([byte(color.r), byte(color.g), byte(color.b), byte(color.a)])
-    }
-
-    #[gpui::test]
-    fn a_contrast_theme_replaces_both_palettes_and_leaves_again(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            let own = [false, true].map(Theme::new);
-            let danger = |cx: &App| {
-                let library = gpui_component::Theme::global(cx);
-                [
-                    library.danger,
-                    library.danger_foreground,
-                    library.button_danger_foreground,
-                ]
-                .map(hex)
-            };
-            let own_danger = danger(cx);
-            for colors in THEMES {
-                set(Some(colors), cx);
-                for dark in [false, true] {
-                    let theme = Theme::new(dark);
-                    assert_eq!(hex(theme.chrome), colors.window);
-                    assert_eq!(hex(theme.text), colors.text);
-                    assert_eq!(hex(theme.border), colors.text);
-                    assert_eq!(hex(theme.page), 0xffffffff, "a page keeps its paper");
-                    let note = Theme::note(dark, Some([0xf5, 0x9e, 0x0b]));
-                    let blue_note = Theme::note(dark, Some([0x25, 0x63, 0xeb]));
-                    assert_eq!(
-                        note, blue_note,
-                        "contrast themes keep system note colours regardless of accent"
-                    );
-                    assert_eq!(
-                        (
-                            hex(note.bg),
-                            hex(note.title_bg),
-                            hex(note.border),
-                            hex(note.pin_bg),
-                            hex(note.text),
-                            hex(note.pin_fg),
-                        ),
-                        (
-                            colors.window,
-                            colors.window,
-                            colors.text,
-                            colors.window,
-                            colors.text,
-                            colors.text,
-                        )
-                    );
-                    assert!(ratio(hex(note.text), hex(note.bg)) >= 4.5);
-                    assert!(ratio(hex(note.pin_fg), hex(note.pin_selected_bg)) >= 4.5);
-                    // Header button hover/pressed states stay >= 4.5 in every contrast theme.
-                    for (state, fill) in [
-                        ("hover", note.button_states.hover),
-                        ("pressed", note.button_states.pressed),
-                    ] {
-                        let c = ratio(hex(note.button_fg), hex(fill));
-                        assert!(
-                            c >= 4.5,
-                            "button {state} contrast {c:.2} < 4.5 in {colors:x?}"
-                        );
-                    }
-                    // Pin edges, dashed connectors, and card outer edge stay >= 3.0 on white/cream paper.
-                    let blend = |fg: Hsla, bg: u32| {
-                        let fg = Rgba::from(fg);
-                        let a = fg.a.clamp(0.0, 1.0);
-                        let [br, bg_c, bb, _] = bg.to_be_bytes();
-                        let mix = |f: f32, b: u8| {
-                            ((f * a + (b as f32 / 255.0) * (1.0 - a)).clamp(0.0, 1.0) * 255.0)
-                                .round() as u8
-                        };
-                        u32::from_be_bytes([mix(fg.r, br), mix(fg.g, bg_c), mix(fg.b, bb), 0xff])
-                    };
-                    let card_paper_edge = note.card_outer_border.unwrap_or(note.border);
-                    for (paper_name, paper) in [
-                        ("white", 0xffffffff),
-                        ("cream", 0xf4ecd8ff),
-                        ("aged-cream", 0xefe6d0ff),
-                    ] {
-                        for (edge_name, edge) in [
-                            ("pin_border", note.pin_border),
-                            (
-                                "pin_selected_border",
-                                note.pin_selected_border.opacity(0.92),
-                            ),
-                            ("card_paper_edge", card_paper_edge),
-                        ] {
-                            let c = ratio(blend(edge, paper), paper);
-                            assert!(
-                                c >= 3.0,
-                                "{edge_name} on {paper_name} contrast {c:.2} < 3.0 in {colors:x?}"
-                            );
-                        }
-                    }
-                }
-                let library = gpui_component::Theme::global(cx);
-                assert_eq!(hex(library.background), colors.window);
-                assert_eq!(library.mode.is_dark(), colors.is_dark());
-                let [fill, inks @ ..] = danger(cx);
-                for ink in inks {
-                    assert!(ratio(ink, fill) >= 4.5, "danger of {colors:x?}");
-                }
-            }
-            set(None, cx);
-            assert_eq!([false, true].map(Theme::new), own);
-            assert!(!gpui_component::Theme::global(cx).mode.is_dark());
-            assert_eq!(danger(cx), own_danger);
-            // Also when the contrast theme was as light as the app.
-            set(Some(THEMES[1]), cx);
-            assert!(!gpui_component::Theme::global(cx).mode.is_dark());
-            set(None, cx);
-            assert_eq!(danger(cx), own_danger);
-        });
     }
 
     #[test]
@@ -492,52 +375,18 @@ pub(crate) mod tests {
         }
     }
 
-    #[gpui::test]
-    fn the_icon_on_the_error_colour_reads_in_every_palette(cx: &mut TestAppContext) {
-        cx.update(|cx| {
+    #[test]
+    fn the_icon_on_the_error_colour_reads_in_every_palette() {
+        {
             for colors in [None].into_iter().chain(THEMES.map(Some)) {
-                set(colors, cx);
+                set(colors);
                 for dark in [false, true] {
                     let theme = Theme::new(dark);
                     let ratio = ratio(hex(theme.on_error), hex(theme.error));
                     assert!(ratio >= 4.5, "{ratio}, dark: {dark}, {colors:x?}");
                 }
             }
-            set(None, cx);
-        });
-    }
-
-    /// A light or dark palette named directly would ignore the contrast theme.
-    #[test]
-    fn only_this_module_chooses_a_palette() {
-        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    visit(&path, found);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && !path.ends_with("ui/contrast.rs")
-                {
-                    let source = std::fs::read_to_string(&path).unwrap();
-                    let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
-                    found.extend(
-                        code.lines()
-                            .filter(|line| line.contains(concat!("tokens::", "DARK")))
-                            .filter(|line| !line.trim_start().starts_with("//"))
-                            .map(|line| format!("{}: {}", path.display(), line.trim())),
-                    );
-                }
-            }
+            set(None);
         }
-        let mut found = Vec::new();
-        visit(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
-        assert!(
-            found.is_empty(),
-            "use ui::contrast::palette:\n{}",
-            found.join("\n")
-        );
     }
 }

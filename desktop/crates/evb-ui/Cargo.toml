@@ -1,0 +1,37 @@
+# The parts of an interface that know no application: tokens, theme, states, text layout, motion,
+# the scrollbar. Builds on GPUI from crates.io; an application hands in its choices (`Look`),
+# texts, icons and fonts.
+[package]
+name = "evb-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+publish = false
+
+[features]
+# What the tests of an application set by hand.
+test-support = []
+
+[dependencies]
+gpui = "=0.3.0"
+gpui-base = "=1.1.0"
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[lints.rust]
+warnings = "deny"

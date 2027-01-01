@@ -489,6 +489,7 @@ const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
     'desktop/.cargo/**',
     'desktop/rust-toolchain*',
     'desktop/vendor/**',
+    'desktop/crates/**',
 ]);
 
 const CANONICAL_DESKTOP_CRATES = Object.freeze(['evb-desktop', 'evb-updater']);

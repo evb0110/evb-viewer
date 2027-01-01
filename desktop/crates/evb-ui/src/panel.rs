@@ -6,20 +6,20 @@ use gpui::{AnyElement, Div, div, prelude::*, px};
 const COLUMN_WIDTH: f32 = 400.0;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Column {
+pub struct Column {
     inset: f32,
-    pub(crate) inner: f32,
+    pub inner: f32,
     scale: f32,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Divider {
+pub enum Divider {
     Top,
     Bottom,
 }
 
 impl Column {
-    pub(crate) fn new(width: f32, scale: f32) -> Self {
+    pub fn new(width: f32, scale: f32) -> Self {
         let width = width.min(COLUMN_WIDTH * scale);
         let inset = if width < 220. * scale {
             tokens::SPACE_5XL
@@ -33,7 +33,7 @@ impl Column {
         }
     }
 
-    pub(crate) fn element(self) -> Div {
+    pub fn element(self) -> Div {
         div()
             .w_full()
             .max_w(px(COLUMN_WIDTH * self.scale))
@@ -43,9 +43,9 @@ impl Column {
 
     /// Full-width wrapper carrying the panel divider, with the limited-width
     /// column inside it so dividers never stop at `COLUMN_WIDTH`.
-    pub(crate) fn band<E: IntoElement>(
+    pub fn band<E: IntoElement>(
         self,
-        theme: &crate::shell::theme::Theme,
+        theme: &crate::theme::Theme,
         divider: Divider,
         build: impl FnOnce(Div) -> E,
     ) -> Div {
@@ -60,9 +60,9 @@ impl Column {
         }
     }
 
-    pub(crate) fn toolbar<E: IntoElement>(
+    pub fn toolbar<E: IntoElement>(
         self,
-        theme: &crate::shell::theme::Theme,
+        theme: &crate::theme::Theme,
         build: impl FnOnce(Div) -> E,
     ) -> Div {
         let gap = px(tokens::SPACE_3XL * self.scale);
@@ -72,23 +72,21 @@ impl Column {
         .flex_none()
     }
 
-    pub(crate) fn stacked(self) -> bool {
+    pub fn stacked(self) -> bool {
         self.inner < 272. * self.scale
     }
 
-    pub(crate) fn number(
-        self,
-        field: super::number_field::NumberFieldElement,
-    ) -> super::number_field::NumberFieldElement {
-        field.tight_steppers(self.inner < NUMBER_WIDTH * self.scale)
+    /// Whether a number field has room for its steppers beside the unit.
+    pub fn fits_number(self) -> bool {
+        self.inner >= NUMBER_WIDTH * self.scale
     }
 }
 
 /// Space for two steppers, a three-digit number and its unit.
-pub(crate) const NUMBER_WIDTH: f32 = 116.;
+pub const NUMBER_WIDTH: f32 = 116.;
 
 /// Size a field or action to its contents, retaining wrapping at the column edge.
-pub(crate) fn control(child: impl IntoElement) -> Div {
+pub fn control(child: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -100,7 +98,7 @@ pub(crate) fn control(child: impl IntoElement) -> Div {
 /// Shared row layout for short label + control pairs (Rotation, linked Margins):
 /// places label and control side by side when there is room, and stacks the label
 /// above the control when `stacked` is true (Stable `.scan-cleanup-row` / `< 19rem`).
-pub(crate) fn setting_row(
+pub fn setting_row(
     stacked: bool,
     label: AnyElement,
     control: AnyElement,
@@ -130,7 +128,7 @@ pub(crate) fn setting_row(
     }
 }
 
-pub(crate) fn section(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
+pub fn section(theme: &crate::theme::Theme, scale: f32) -> Div {
     div()
         .flex()
         .flex_col()
@@ -142,7 +140,7 @@ pub(crate) fn section(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
         .gap(px(tokens::SPACE_3XL * scale))
 }
 
-pub(crate) fn title(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
+pub fn title(theme: &crate::theme::Theme, scale: f32) -> Div {
     div()
         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -150,7 +148,7 @@ pub(crate) fn title(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
 }
 
 /// The list fills the pane independently of the controls above it.
-pub(crate) fn list(
+pub fn list(
     id: &'static str,
     scroll: &gpui::ScrollHandle,
     content: impl IntoElement,
@@ -166,9 +164,9 @@ pub(crate) fn list(
 }
 
 /// Keep the outline in the layout even when focus or selection changes.
-pub(crate) fn row(
+pub fn row(
     id: impl Into<gpui::ElementId>,
-    theme: &crate::shell::theme::Theme,
+    theme: &crate::theme::Theme,
     selected: bool,
     focused: bool,
 ) -> gpui::Stateful<Div> {
