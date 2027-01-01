@@ -1680,7 +1680,6 @@ mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
         });
-        cx.simulate_accessibility_activation();
         let seen = Rc::new(RefCell::new(Vec::new()));
         let leaked_keys = Rc::new(RefCell::new(0));
         let (host, cx) = cx.add_window_view(|_, cx| NativeHost {
@@ -1689,6 +1688,7 @@ mod tests {
             seen: seen.clone(),
             leaked_keys: leaked_keys.clone(),
         });
+        cx.simulate_accessibility_activation();
 
         let focused_label = |cx: &mut VisualTestContext| -> Option<String> {
             cx.update(|window, cx| {
