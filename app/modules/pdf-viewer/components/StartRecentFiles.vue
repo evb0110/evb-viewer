@@ -23,7 +23,7 @@
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <AppButton
-                    v-if="recentFiles.length"
+                    :disabled="recentFiles.length === 0"
                     class="recent-clear"
                     color="neutral"
                     variant="ghost"
