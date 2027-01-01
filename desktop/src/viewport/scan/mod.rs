@@ -1332,7 +1332,7 @@ mod tests {
         }))
         .unwrap();
         let line = summary_text(&summary, false, &strings);
-        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert_eq!(line.matches(": \u{2068}2–5\u{2069}.").count(), 1, "{line}");
         assert!(line.contains("annotations"), "{line}");
         assert!(!summary.lost_source_content());
     }
