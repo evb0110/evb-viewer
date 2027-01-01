@@ -977,6 +977,24 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn a_large_new_picture_is_decoded_at_most_as_large_as_a_saved_one() {
+        let large = image::RgbImage::from_pixel(4000, 3000, image::Rgb([42, 90, 121]));
+        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            large.write_to(&mut bytes, format).unwrap();
+            let shown = draft_pixels(bytes.get_ref()).unwrap();
+            assert!(f64::from(shown.width() * shown.height()) <= MAX_READ_PIXELS);
+            assert_eq!(shown.width() * 3, shown.height() * 4);
+            let pixel = shown.get_pixel(shown.width() - 1, shown.height() - 1);
+            let close = |(a, b): (&u8, u8)| a.abs_diff(b) <= 2;
+            assert!(
+                pixel.0.iter().zip([42, 90, 121, 255]).all(close),
+                "{pixel:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn picture_picker_does_not_spend_decoder_reveal_grace(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("picture-picker-grace", cx);
