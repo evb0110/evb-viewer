@@ -30,7 +30,7 @@ use gpui::{
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 pub(super) mod annotations;
@@ -74,6 +74,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
+    asked: Option<Instant>,
     estimate: Option<eta::Countdown>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
@@ -480,6 +481,7 @@ impl Viewer {
                 }
                 viewer.export.running =
                     Some((Running::Docx(approved.0.clone()), 0, selected_count));
+                viewer.export.asked = Some(Instant::now());
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some(approved)
@@ -495,7 +497,13 @@ impl Viewer {
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
@@ -603,6 +611,12 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if !stopped
+                    && !matches!(event, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
+                }
                 cx.notify();
             });
         }));
@@ -1407,6 +1421,7 @@ impl Viewer {
                     && viewer.targets_current(generation, cx) {
                     let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
                     viewer.export.running = Some((Running::Engine(approved.0.clone(), format), 0, total));
+                    viewer.export.asked = Some(Instant::now());
                     viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
                     return Some(approved);
                 }
@@ -1448,7 +1463,13 @@ impl Viewer {
             let (answer, ()) = futures::join!(queue.file(work), progress);
             let (result, opened) = answer.unwrap_or((output::Outcome::Cancelled, None));
             let _ = viewer.update_in(cx, |viewer, window, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 viewer.finish_pdf(
                     attempt,
                     !matches!(&result, output::Outcome::Saved { .. }),
@@ -1561,6 +1582,12 @@ impl Viewer {
                     reveal,
                 });
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
+                if !stopped
+                    && !matches!(outcome, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
+                }
                 cx.notify();
             });
         }));
@@ -3925,4 +3952,154 @@ fn lost_text_is_named_by_page_in_every_language() {
             "{locale}: {message}"
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_exports_give_one_sign_only_behind_another_program(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::{
+        attention::{self, Event as AttentionEvent},
+        session::{Session, tests::test_session, workspaces},
+        window::{self, Seed},
+    };
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    let root = crate::store::testing::scratch("export-job-sign");
+    let out = root.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let book = root.join("book.pdf");
+    fs::write(&book, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store =
+            Some(crate::store::Store::open(&root.join("store")).unwrap());
+        attention::testing::record(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(book.clone(), crate::viewport::tab::tests::PAGE);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let viewer = handle
+        .update(&mut view, |workspace, _, _| {
+            workspace.active_viewer().unwrap().clone()
+        })
+        .unwrap();
+    let sign = vec![AttentionEvent::RequestAttention(Some(handle.window_id()))];
+    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+    let wait_until = |view: &mut gpui::VisualTestContext, ready: &dyn Fn(&gpui::App) -> bool| {
+        for _ in 0..400 {
+            view.run_until_parked();
+            if view.read(ready) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for export state");
+    };
+
+    let guard = Arc::new(Mutex::new(files::testing::Guard::new(
+        2,
+        Duration::from_secs(3600),
+    )));
+    let run_case = |view: &mut gpui::VisualTestContext,
+                    index: usize,
+                    format: Option<output::Format>,
+                    in_front: bool,
+                    seconds: u64,
+                    cancel: bool|
+     -> Vec<AttentionEvent> {
+        if in_front {
+            view.update(|window, _| window.activate_window());
+        } else {
+            view.deactivate_window();
+        }
+        view.run_until_parked();
+        view.update(|_, cx| attention::testing::take_events(cx));
+
+        let suffix = format.map_or("docx", output::Format::suffix);
+        let dest = out.join(format!("out-{index}.{suffix}"));
+        let hold_target = if format.is_some() {
+            book.clone()
+        } else {
+            dest.clone()
+        };
+        let hold_guard = guard.clone();
+        crate::store::drill::testing::on("export:chosen", move || {
+            hold_guard.lock().unwrap().hold(hold_target.clone());
+            Ok(())
+        });
+
+        viewer.update_in(view, |viewer, window, cx| {
+            let generation = viewer.shown_generation();
+            match format {
+                None => viewer.export_docx_pages(vec![1], generation, cx),
+                Some(format) => {
+                    let request = output::Export {
+                        format,
+                        pages: vec![1],
+                        conversion: Default::default(),
+                        bookmarks: false,
+                    };
+                    viewer.choose_output(request, generation, window, cx);
+                }
+            }
+        });
+        view.simulate_new_path_selection(|_| Some(dest.clone()));
+        wait_until(view, &|cx| viewer.read(cx).export.asked.is_some());
+        crate::store::drill::testing::clear();
+
+        viewer.update(view, |viewer, cx| {
+            viewer.export.asked = Some(ago(seconds));
+            if cancel {
+                viewer.cancel_export(cx);
+            }
+        });
+        guard.lock().unwrap().release();
+        wait_until(view, &|cx| !viewer.read(cx).exporting());
+        view.update(|_, cx| attention::testing::take_events(cx))
+    };
+
+    for (index, format) in [
+        None,
+        Some(output::Format::Png),
+        Some(output::Format::MultipageTiff),
+        Some(output::Format::Pdf),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            run_case(&mut view, index * 4, format, true, 31, false).is_empty(),
+            "in front: {format:?}"
+        );
+        assert_eq!(
+            run_case(&mut view, index * 4 + 1, format, false, 31, false),
+            sign,
+            "long behind: {format:?}"
+        );
+        assert!(
+            !view.update(|window, _| window.is_window_active()),
+            "window must stay behind: {format:?}"
+        );
+        assert!(
+            run_case(&mut view, index * 4 + 2, format, false, 5, false).is_empty(),
+            "short behind: {format:?}"
+        );
+        assert!(
+            run_case(&mut view, index * 4 + 3, format, false, 31, true).is_empty(),
+            "cancelled behind: {format:?}"
+        );
+    }
+
+    drop(guard);
+    let _ = fs::remove_dir_all(root);
 }
