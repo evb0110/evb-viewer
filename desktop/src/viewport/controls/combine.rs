@@ -20,12 +20,7 @@ use crate::{
         combine::{self, Checked},
         combine_progress::{self, Progress},
     },
-    shell::{
-        catalog::Strings,
-        icons,
-        settings::Settings,
-        theme::{KeyboardControl, Theme},
-    },
+    shell::{catalog::Strings, icons, settings::Settings, theme::Theme},
     store::reach,
     ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     worker,
@@ -1405,73 +1400,43 @@ impl Viewer {
                 let tone = if is_fault { theme.error } else { theme.muted };
                 let file_kind = super::view::FileTypeKind::from_name(&file.name);
 
-                let row_icon_btn =
-                    |id: (&'static str, u64), icon: &'static str, label: String, enabled: bool| {
-                        div()
-                            .id(id)
-                            .role(Role::Button)
-                            .aria_label(label.clone())
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(26.0 * scale))
-                            .rounded(px(tokens::RADIUS_SM))
-                            .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                            .app_tooltip(label, "")
-                            .keyboard_button(theme, theme.row, enabled.then_some(ui::Held::Off))
-                    };
-
-                let up_btn = row_icon_btn(
-                    ("combine-up", file.id),
-                    "ph:caret-up",
-                    move_up_label.clone(),
-                    can_up,
-                )
-                .when(can_up, |b| {
-                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        let strings = cx.global::<Settings>().active.strings.clone();
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.move_file(index, index - 1, &strings)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
-
-                let down_btn = row_icon_btn(
-                    ("combine-down", file.id),
-                    "ph:caret-down",
-                    move_down_label.clone(),
-                    can_down,
-                )
-                .when(can_down, |b| {
-                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        let strings = cx.global::<Settings>().active.strings.clone();
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.move_file(index, index + 1, &strings)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
-
-                let remove_btn = row_icon_btn(
-                    ("combine-remove", file.id),
-                    "ph:x",
-                    remove_label.clone(),
-                    !locked,
-                )
-                .when(!locked, |b| {
-                    b.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                        if crate::ui::press::first_click(event.click_count())
-                            && let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.remove_file(index)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
+                let row_button = |id: &'static str, icon: &'static str, label: &String| {
+                    ui::IconButton::new((id, file.id), icon, label.clone())
+                        .size(px(26.0 * scale))
+                        .icon_size(px(13.5 * scale))
+                        .radius(px(tokens::RADIUS_SM))
+                        .icon_color(theme.muted)
+                        .hover_fg(theme.muted)
+                        .states(theme.row)
+                };
+                let move_to = |may: bool, to: usize| {
+                    Press::when(
+                        may,
+                        cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            let strings = cx.global::<Settings>().active.strings.clone();
+                            if let Some(page) = viewer.controls.combine_page.as_mut()
+                                && page.move_file(index, to, &strings)
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                };
+                let up_btn = row_button("combine-up", "ph:caret-up", &move_up_label)
+                    .press(move_to(can_up, index.saturating_sub(1)));
+                let down_btn = row_button("combine-down", "ph:caret-down", &move_down_label)
+                    .press(move_to(can_down, index + 1));
+                let remove_btn =
+                    row_button("combine-remove", "ph:x", &remove_label).press(Press::once(
+                        !locked,
+                        cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            if let Some(page) = viewer.controls.combine_page.as_mut()
+                                && page.remove_file(index)
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    ));
 
                 let grip = div()
                     .id(("combine-drag", file.id))
