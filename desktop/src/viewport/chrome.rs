@@ -117,7 +117,14 @@ impl SharedChrome {
     }
 
     /// The window body: the sidebar in its place and the halves beside or under it.
-    pub(crate) fn with_sidebar(&self, halves: AnyElement, window: &Window, cx: &mut App) -> Div {
+    /// `first` is the width of the half at the left, the only one it lies over if it fits.
+    pub(crate) fn with_sidebar(
+        &self,
+        halves: AnyElement,
+        first: gpui::Pixels,
+        window: &Window,
+        cx: &mut App,
+    ) -> Div {
         let row = div().relative().flex().flex_row().size_full();
         let halves = div().flex_1().min_w_0().h_full().child(halves);
         let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
@@ -147,6 +154,7 @@ impl SharedChrome {
                 .id("sidebar-overlay")
                 .absolute()
                 .inset_0()
+                .when(first > place.width, |over| over.right_auto().w(first))
                 .flex()
                 .flex_row()
                 .occlude()
@@ -723,7 +731,7 @@ impl Render for ChromeViewerHost {
         pane.width -= self.chrome.place_sidebar(body, 1, window, cx);
         self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
         let halves = self.viewer.clone().into_any_element();
-        let body = self.chrome.with_sidebar(halves, window, cx);
+        let body = self.chrome.with_sidebar(halves, body.width, window, cx);
         let body = crate::ui::dialog::modal_host(div().flex_1().min_h_0().child(body), window, cx);
         div()
             .size_full()

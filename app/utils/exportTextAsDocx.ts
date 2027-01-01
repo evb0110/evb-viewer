@@ -6,10 +6,10 @@ import type { TTranslateFn } from '@i18n-app';
 import type { IDocxExportFileCapability, IDocxExportStreamBeginResult } from '@contracts/docxExport';
 import type { TSessionId } from '@contracts/shared';
 import { resolveDocxParagraphDirection, type TDocxParagraphDirection } from '@app/utils/docxParagraphDirection';
-import type { TDocxTextPage, TDocxTextPageSource } from '@app/utils/docxStreaming';
+import type { TDocxTextPageSource } from '@app/utils/docxStreaming';
 import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
 import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
-import { type ITextExportOptions, loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';
+import { type ITextExportOptions, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { createSavedFileActions, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
 
@@ -21,22 +21,6 @@ type TDocxChunkBuilder = (
 
 function throwIfAborted(signal?: AbortSignal) {
     signal?.throwIfAborted();
-}
-
-function* getNonEmptyPages(catalogPages: ReadonlyArray<Exclude<TDocxTextPage, string>> | null): Generator<TDocxTextPage> {
-    for (const page of catalogPages ?? []) {
-        const text = page.text.trim();
-        if (text) {
-            yield {
-                text,
-                ...(page.layout === undefined ? {} : { layout: page.layout }),
-            };
-        }
-    }
-}
-
-function hasNonEmptyPage(catalogPages: ReadonlyArray<{ text: string }> | null) {
-    return (catalogPages ?? []).some((page) => page.text.trim().length > 0);
 }
 
 async function writeDocxChunksThroughSerialTransport(
@@ -148,55 +132,33 @@ export async function exportTextAsDocx(params: {
             const pageCount = params.pdfDocument?.numPages;
             const knownPageCount =
                 typeof pageCount === 'number' && Number.isSafeInteger(pageCount) && pageCount > 0 ? pageCount : undefined;
-            if (params.workingCopyPath && params.documentRevisionToken && knownPageCount !== undefined) {
-                const textPages = await prepareDocumentTextCatalogTextPages(
-                    params.workingCopyPath,
-                    params.documentRevisionToken,
-                    knownPageCount,
-                    params.signal,
-                    noteUnavailable,
-                    params.textOptions,
-                );
-                if (!textPages) {
-                    throwIfAborted(params.signal);
-                    params.setError(params.t('errors.ocr.noText'));
-                    return false;
-                }
-                const docxChunks =
-                    params.signal === undefined
-                        ? await params.buildDocxChunks(textPages, direction)
-                        : await params.buildDocxChunks(textPages, direction, params.signal);
-                await writeDocxChunksThroughSerialTransport(documentFiles, outPath, docxChunks, params.signal);
-            } else {
-                const catalogPages =
-                    params.workingCopyPath && params.documentRevisionToken
-                        ? params.signal === undefined
-                            ? await loadDocumentTextCatalogPages(params.workingCopyPath, params.documentRevisionToken, knownPageCount)
-                            : await loadDocumentTextCatalogPages(
-                                  params.workingCopyPath,
-                                  params.documentRevisionToken,
-                                  knownPageCount,
-                                  params.signal,
-                              )
-                        : null;
-                if (!hasNonEmptyPage(catalogPages)) {
-                    throwIfAborted(params.signal);
-                    params.setError(params.t('errors.ocr.noText'));
-                    return false;
-                }
-                for (const page of catalogPages ?? []) {
-                    if (page.textUnavailable || page.incompleteText) {
-                        noteUnavailable(page.pageNumber);
-                    }
-                }
-                documentHasRtlLanguage ||= hasRtlOcrLanguage((catalogPages ?? []).flatMap((page) => page.languages ?? []));
-
-                const docxChunks =
-                    params.signal === undefined
-                        ? await params.buildDocxChunks(getNonEmptyPages(catalogPages), direction)
-                        : await params.buildDocxChunks(getNonEmptyPages(catalogPages), direction, params.signal);
-                await writeDocxChunksThroughSerialTransport(documentFiles, outPath, docxChunks, params.signal);
+            const textPages =
+                params.workingCopyPath && params.documentRevisionToken
+                    ? await prepareDocumentTextCatalogTextPages(
+                          params.workingCopyPath,
+                          params.documentRevisionToken,
+                          knownPageCount,
+                          params.signal,
+                          noteUnavailable,
+                          {
+                              ...params.textOptions,
+                              onLanguages: (languages) => {
+                                  documentHasRtlLanguage ||= hasRtlOcrLanguage(languages);
+                                  params.textOptions?.onLanguages?.(languages);
+                              },
+                          },
+                      )
+                    : null;
+            if (!textPages) {
+                throwIfAborted(params.signal);
+                params.setError(params.t('errors.ocr.noText'));
+                return false;
             }
+            const docxChunks =
+                params.signal === undefined
+                    ? await params.buildDocxChunks(textPages, direction)
+                    : await params.buildDocxChunks(textPages, direction, params.signal);
+            await writeDocxChunksThroughSerialTransport(documentFiles, outPath, docxChunks, params.signal);
             const actions = createSavedFileActions(outPath, {
                 t: params.t,
                 toast: params.toast,

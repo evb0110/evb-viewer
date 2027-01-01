@@ -52,14 +52,6 @@ static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mut
 #[cfg(test)]
 static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn image_format_options() -> Vec<SelectOption<Format>> {
-    vec![
-        SelectOption::new(Format::Png, "PNG"),
-        SelectOption::new(Format::Jpeg, "JPEG"),
-        SelectOption::new(Format::Tiff, "TIFF"),
-    ]
-}
-
 fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
         .iter()
@@ -145,6 +137,7 @@ enum Setting {
     Size(Paper),
     Turn(Orientation),
     Marks(bool),
+    Format(Format),
 }
 
 const LAYOUTS: [ViewMode; 3] = [
@@ -174,7 +167,7 @@ struct PdfSelect {
     _sub: gpui::Subscription,
 }
 impl PdfSelect {
-    fn new(row: Row, stacked: bool, cx: &mut Context<Viewer>) -> Self {
+    fn new(row: Row, stacked: bool, target: Target, cx: &mut Context<Viewer>) -> Self {
         let s = &cx.global::<Settings>().active.strings;
         let option = |setting, key| SelectOption::new(setting, s.text(key).to_owned());
         let options = match row {
@@ -212,9 +205,20 @@ impl PdfSelect {
                 option(Setting::Marks(false), "print.editable"),
                 option(Setting::Marks(true), "print.printable"),
             ],
+            Row::Format => [
+                (Format::Png, "PNG"),
+                (Format::Jpeg, "JPEG"),
+                (Format::Tiff, "TIFF"),
+            ]
+            .map(|(v, label)| SelectOption::new(Setting::Format(v), label))
+            .to_vec(),
             _ => unreachable!(),
         };
-        let field = Select::new(options, None, cx);
+        let initial = match (row, target) {
+            (Row::Format, Target::File(format)) => Some(Setting::Format(format)),
+            _ => None,
+        };
+        let field = Select::new(options, initial, cx);
         let sub = cx.subscribe(&field, move |v, _, event: &SelectChanged<Setting>, cx| {
             let Some(Dialog {
                 panel: Panel::Output(d),
@@ -230,6 +234,7 @@ impl PdfSelect {
                 Setting::Size(paper) => d.layout.paper = paper,
                 Setting::Turn(turn) => d.layout.print.orientation = turn,
                 Setting::Marks(marks) => d.layout.marks = marks,
+                Setting::Format(format) => d.target = Target::File(format),
             }
             if let Some(index) = d.rows().iter().position(|r| *r == row) {
                 *selected = index;
@@ -243,13 +248,19 @@ impl PdfSelect {
             _sub: sub,
         }
     }
-    fn sync(&self, l: PdfLayout, cx: &mut App) {
+    fn sync(&self, target: Target, l: PdfLayout, cx: &mut App) {
         let value = match self.row {
             Row::Layout => Setting::Layout(l.print.layout),
             Row::Order => Setting::Order(l.direction),
             Row::Paper => Setting::Size(l.paper),
             Row::Orientation => Setting::Turn(l.print.orientation),
             Row::Marks => Setting::Marks(l.imposed() || l.marks),
+            Row::Format => {
+                let Target::File(format) = target else {
+                    return;
+                };
+                Setting::Format(format)
+            }
             _ => unreachable!(),
         };
         self.field
@@ -294,8 +305,6 @@ pub(super) struct OutputDialog {
     /// The generation of the bytes the pages above were chosen on (T3).
     generation: u64,
     field: Entity<Field>,
-    format_select: Option<Entity<Select<Format>>>,
-    _format_sub: Option<gpui::Subscription>,
     conversion: Conversion,
     advanced_open: bool,
     bookmarks: bool,
@@ -918,16 +927,6 @@ impl Viewer {
                 },
                 None => (None, false, None),
             };
-        let (format_select, format_sub) = match target {
-            Target::File(format @ (Format::Png | Format::Jpeg | Format::Tiff)) => {
-                let select = Select::new(image_format_options(), Some(format), cx);
-                let sub = cx.subscribe(&select, |viewer, _, event: &SelectChanged<Format>, cx| {
-                    viewer.set_image_format(event.0, cx);
-                });
-                (Some(select), Some(sub))
-            }
-            _ => (None, None),
-        };
         let file_name = self
             .shared()
             .map(|doc| doc.read(cx).name())
@@ -960,10 +959,11 @@ impl Viewer {
                     Row::Marks,
                 ][..],
                 Target::Split => &[Row::Order],
+                Target::File(Format::Png | Format::Jpeg | Format::Tiff) => &[Row::Format],
                 _ => &[],
             }
             .iter()
-            .map(|&row| PdfSelect::new(row, layout.combine || split, cx))
+            .map(|&row| PdfSelect::new(row, layout.combine || split, target, cx))
             .collect(),
             sizes: self
                 .document
@@ -986,8 +986,6 @@ impl Viewer {
             selection,
             generation,
             field,
-            format_select,
-            _format_sub: format_sub,
             total,
             current,
             current_caption,
@@ -1056,22 +1054,6 @@ impl Viewer {
                 ..
             }) if dialog.djvu_info.current().is_some_and(Result::is_ok)
         )
-    }
-
-    fn set_image_format(&mut self, format: Format, cx: &mut Context<Self>) {
-        if let Some(Dialog {
-            panel: Panel::Output(dialog),
-            ..
-        }) = &mut self.controls.dialog
-            && matches!(
-                dialog.target,
-                Target::File(Format::Png | Format::Jpeg | Format::Tiff)
-            )
-            && matches!(format, Format::Png | Format::Jpeg | Format::Tiff)
-        {
-            dialog.target = Target::File(format);
-            cx.notify();
-        }
     }
 
     fn output_dialog_mut(&mut self) -> Option<&mut OutputDialog> {
@@ -1164,7 +1146,7 @@ impl Viewer {
         };
         if d.target != Target::ExportPdf {
             for select in &d.selects {
-                select.sync(d.layout, cx);
+                select.sync(d.target, d.layout, cx);
             }
             return;
         }
@@ -1175,7 +1157,7 @@ impl Viewer {
             d.layout.print.orientation = Orientation::Auto;
         }
         for select in &d.selects {
-            select.sync(d.layout, cx);
+            select.sync(d.target, d.layout, cx);
         }
         let Some(pages) = d.pages(cx) else {
             d.sheet = 1;
@@ -1474,7 +1456,6 @@ impl Viewer {
     }
 
     fn choose_row(&mut self, row: Row, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut sync_format: Option<(Entity<Select<Format>>, Format)> = None;
         let mut toggle_advanced: Option<bool> = None;
         let mut start_estimates = false;
         {
@@ -1507,16 +1488,6 @@ impl Viewer {
                     d.scope = row;
                     if row == Row::Range {
                         window.focus(&d.field.focus_handle(cx), cx);
-                    }
-                }
-                Row::Format => {
-                    let Target::File(format) = &mut d.target else {
-                        unreachable!()
-                    };
-                    *format =
-                        chooser::step(&[Format::Png, Format::Jpeg, Format::Tiff], *format, delta);
-                    if let Some(select) = &d.format_select {
-                        sync_format = Some((select.clone(), *format));
                     }
                 }
                 Row::Layout | Row::Orientation | Row::Scale => {
@@ -1561,7 +1532,7 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
-                Row::Paper | Row::Order | Row::Marks => return,
+                Row::Format | Row::Paper | Row::Order | Row::Marks => return,
                 Row::FirstSingle => {
                     d.layout.print.layout = match d.layout.print.layout {
                         ViewMode::FacingFirstSingle => ViewMode::Facing,
@@ -1673,9 +1644,6 @@ impl Viewer {
                     return;
                 }
             }
-        }
-        if let Some((select, format)) = sync_format {
-            select.update(cx, |s, cx| s.set_selected(Some(format), cx));
         }
         if let Some(open) = toggle_advanced {
             self.set_advanced_open(open, cx);
@@ -2285,7 +2253,7 @@ impl Viewer {
         }
 
         // Format picker for raster image export (`ui::Select`) + live export summary for DOCX / Images / TIFF.
-        if let Some(select) = &d.format_select {
+        if let Some(select) = d.selects.iter().find(|f| f.row == Row::Format) {
             let format_label = s.text("export.format").to_owned();
             body = body.child(
                 div()
@@ -2305,7 +2273,7 @@ impl Viewer {
                             .child(format_label.clone()),
                     )
                     .child(div().w(pad(140.0)).child(ui::select(
-                        select,
+                        &select.field,
                         "output-image-format",
                         format_label,
                         cx,
@@ -3171,7 +3139,7 @@ mod tests {
                 view.update(cx, |v, cx| {
                     v.view_mode = ViewMode::FacingFirstSingle;
                     v.right_to_left = Some(true);
-                    v.rail.selection.pages = [1].into();
+                    v.rail.selection.set([1]);
                     v.open_output(action, w, cx);
                     let d = v.output_dialog_mut().unwrap();
                     let order = d.selects.iter().find(|f| f.row == Row::Order).unwrap();
@@ -3197,7 +3165,7 @@ mod tests {
                 let d = v.output_dialog_mut().unwrap();
                 assert!(d.layout.print.layout == ViewMode::Facing);
                 v.dismiss(w, cx);
-                v.rail.selection.pages = [1, 3].into();
+                v.rail.selection.set([1, 3]);
                 v.open_output(action, w, cx);
                 assert!(v.output_dialog_mut().unwrap().scope == Row::Selected);
             });
@@ -3216,7 +3184,7 @@ mod tests {
             for page in [0, 3] {
                 pages[page].view_box = [0., 0., 200., 300.];
             }
-            v.rail.selection.pages = [1].into();
+            v.rail.selection.set([1]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert_eq!(
@@ -3229,7 +3197,7 @@ mod tests {
             assert!(d.scope == Row::All);
             assert_eq!(d.pages(cx), Some(vec![2]));
             v.dismiss(w, cx);
-            v.rail.selection.pages = [1, 3].into();
+            v.rail.selection.set([1, 3]);
             v.open_output(Action::SplitPages, w, cx);
             let d = v.output_dialog_mut().unwrap();
             assert!(d.scope == Row::Selected);
@@ -3619,7 +3587,7 @@ mod tests {
     fn the_page_menu_exports_its_own_page(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             assert_eq!(viewer.page, 1);
-            assert!(viewer.rail.selection.pages.is_empty());
+            assert!(viewer.rail.selection.is_empty());
             let targets = Targets {
                 pages: vec![2],
                 generation: viewer.shown_generation(),
@@ -4258,24 +4226,68 @@ mod tests {
             cx.debug_bounds("output-format-row").is_some(),
             "Export Images must render the ui::Select format row"
         );
-        cx.update(|_, cx| {
-            let select = {
+        let format_select = |cx: &gpui::App| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("export dialog open");
+            };
+            out.selects
+                .iter()
+                .find(|s| s.row == Row::Format)
+                .expect("format select")
+                .field
+                .clone()
+        };
+        // Tab onto the Format row; Enter opens the dropdown instead of silently cycling it,
+        // and while open the dropdown owns Down/Enter rather than the dialog stealing them.
+        for _ in 0..8 {
+            let on_format = cx.read(|cx| {
                 let Some(Dialog {
                     panel: Panel::Output(out),
+                    selected,
                     ..
                 }) = &view.read(cx).controls.dialog
                 else {
-                    panic!("export dialog open");
+                    return false;
                 };
-                out.format_select.clone().expect("format select")
-            };
-            select.update(cx, |sel, cx| {
-                sel.set_selected(Some(Format::Jpeg), cx);
-                cx.emit(SelectChanged(Format::Jpeg));
+                out.rows().get(*selected) == Some(&Row::Format)
             });
-        });
+            if on_format {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| format_select(cx).read(cx).is_open()),
+            "Enter on Format row must open the Select dropdown"
+        );
+        assert!(
+            cx.read(|cx| matches!(
+                view.read(cx).controls.dialog,
+                Some(Dialog {
+                    panel: Panel::Output(ref out),
+                    ..
+                }) if matches!(out.target, Target::File(Format::Png))
+            )),
+            "opening Format must not cycle the value"
+        );
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.read(|cx| {
+            let sel = format_select(cx);
+            assert!(!sel.read(cx).is_open(), "Enter picks the option and closes");
+            assert!(
+                matches!(sel.read(cx).selected(), Some(Setting::Format(Format::Jpeg))),
+                "Select must reflect JPEG"
+            );
             let Some(Dialog {
                 panel: Panel::Output(out),
                 ..
@@ -4285,12 +4297,16 @@ mod tests {
             };
             assert!(matches!(out.target, Target::File(Format::Jpeg)));
         });
-        // Keyboard cycling updates both Target and Select in lockstep.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::Format, 1, window, cx)
-            });
-        });
+        // Space also opens the dropdown, and Escape closes only the dropdown.
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| format_select(cx).read(cx).is_open()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| format_select(cx).read(cx).is_open()));
+        assert!(cx.read(|cx| view.read(cx).controls.dialog.is_some()));
+        // Right arrow cycles both Target and Select in lockstep.
+        cx.simulate_keystrokes("right");
         cx.run_until_parked();
         cx.read(|cx| {
             let Some(Dialog {
@@ -4301,11 +4317,12 @@ mod tests {
                 panic!("export dialog open");
             };
             assert!(matches!(out.target, Target::File(Format::Tiff)));
-            assert_eq!(
-                out.format_select
-                    .as_ref()
-                    .and_then(|s| s.read(cx).selected().copied()),
-                Some(Format::Tiff)
+            assert!(
+                matches!(
+                    format_select(cx).read(cx).selected(),
+                    Some(Setting::Format(Format::Tiff))
+                ),
+                "Select must reflect TIFF"
             );
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4566,7 +4583,7 @@ mod tests {
                 ];
 
                 for &(sel_name, sel_one_based, sel_zero) in selections {
-                    viewer.rail.selection.pages = sel_one_based.iter().copied().collect();
+                    viewer.rail.selection.set(sel_one_based.iter().copied());
                     let sel_or_cur: &[u32] = if sel_zero.is_empty() { &[1] } else { sel_zero };
                     let page_menu_4: &[u32] = if sel_one_based.contains(&4) {
                         sel_zero

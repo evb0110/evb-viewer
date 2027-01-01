@@ -375,6 +375,30 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn save_as_completes_a_name_and_asks_before_it_replaces_that_file(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("save-as-ending", cx);
+    let taken = dir.join("taken.pdf");
+    fs::write(&taken, b"other").unwrap();
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.read(|cx| {
+        let notice = view.read(cx).editor.feedback_state().map(|n| n.key());
+        assert_eq!(notice, Some("errors.export.nameTaken"));
+    });
+    assert_eq!(fs::read(&taken).unwrap(), b"other");
+    cx.simulate_new_path_selection(|_| Some(dir.join("copy v1.2")));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let target = view.read(cx).editor.last_publish_target.clone();
+        assert_eq!(target, Some(Some(dir.join("copy v1.2.pdf"))));
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (dir, view, cx) = editable_tab("save-languages", cx);

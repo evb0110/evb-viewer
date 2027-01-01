@@ -14,7 +14,7 @@ mod reading;
 pub(in crate::selection) mod structure;
 
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
-use link::{FileName, Target};
+use link::{Files, Target};
 pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{
@@ -135,6 +135,8 @@ enum Annotation {
         #[serde(rename = "contentsObj")]
         contents: Option<Contents>,
     },
+    /// Also a paper clip: the list of attached files says what it opens.
+    #[serde(alias = "FileAttachment")]
     Link {
         id: String,
         rect: [f64; 4],
@@ -339,14 +341,17 @@ fn clipped_pdf_rect(
 }
 
 impl Page {
-    /// Makes the names of attached files in the text links, after the page's own, which win.
-    fn link_files(&mut self, files: &[FileName]) {
+    /// Gives paper clips and links to attached files their target, and makes the names of the files
+    /// in the text links, after the page's own, which win.
+    fn link_files(&mut self, files: &Files) {
+        for link in Arc::make_mut(&mut self.links) {
+            if let Some(file) = files.links.get(&link.id) {
+                link.target = Target::Ready(file.clone());
+            }
+        }
         let State::Ready(text) = &self.state else {
             return;
         };
-        if files.is_empty() {
-            return;
-        }
         for (rect, file) in link::named_files(text, files) {
             let [l, b, r, t] = rect;
             let centre = [(l + r) / 2., (b + t) / 2.];
@@ -437,8 +442,8 @@ enum Drag {
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
-    /// The attached files whose names in the text are links, once their list is read.
-    files: Option<Arc<[FileName]>>,
+    /// What opens the attached files on a page, once their list is read.
+    files: Option<Arc<Files>>,
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
     retained: BTreeMap<usize, Arc<Inventory>>,
@@ -547,19 +552,19 @@ impl Layer {
         }
     }
 
-    /// The names of the document's attached files. A changed document gets a new layer.
-    pub fn link_files<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+    /// The document's attached files. A changed document gets a new layer.
+    pub fn link_files(&mut self, files: &[crate::output::attachments::Attachment]) {
         if self.files.is_some() {
             return;
         }
-        let files = link::file_names(names);
+        let files = Files::new(files);
         for page in self.pages.values_mut() {
             // The others follow when their own links are read.
             if page.link_index.is_none() {
                 page.link_files(&files);
             }
         }
-        self.files = Some(files.into());
+        self.files = Some(Arc::new(files));
     }
 
     /// This view has read all the text on `number`, and there is some. A page it has not read, or only

@@ -7659,10 +7659,7 @@ mod tests {
                 doc.reader = crate::viewport::reader::Readers::default()
                     .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
                     .reader;
-                viewer
-                    .rail
-                    .selection
-                    .click(1, gpui::Modifiers::secondary_key(cx));
+                viewer.rail.selection.toggle(1);
                 viewer.sync_loading_delays(cx);
             });
         });

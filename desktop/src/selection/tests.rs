@@ -1475,16 +1475,18 @@ fn the_whole_name_of_an_attached_file_in_the_text_is_a_link() {
     );
 
     // The list comes after the text.
-    text.link_files(
-        [
-            "data.csv",
-            "twice.txt",
-            "02-Office.mp4",
-            "twice.txt",
-            "notes.txt",
-        ]
-        .into_iter(),
-    );
+    let names = [
+        "data.csv",
+        "twice.txt",
+        "02-Office.mp4",
+        "twice.txt",
+        "notes.txt",
+    ];
+    text.link_files(&names.map(|name| crate::output::attachments::Attachment {
+        name: name.to_owned(),
+        size: None,
+        links: Vec::new(),
+    }));
     let file = |at, name: &str| Some(layer::LinkTarget::Attachment(at, name.to_owned()));
     let office = file(2, "02-Office.mp4");
     let found = [

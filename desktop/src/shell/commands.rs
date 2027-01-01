@@ -360,6 +360,23 @@ pub struct State {
 }
 
 impl Action {
+    /// Plain words a search also finds this command by.
+    pub fn search_terms(self, strings: &super::catalog::Strings) -> String {
+        match self {
+            Self::Reader(Command::ScanCleanup) => strings.text("scanCleanup.button").to_owned(),
+            Self::Reader(Command::Ocr) => {
+                format!("OCR {}", strings.text("toolbar.recognitionSearchTerms"))
+            }
+            Self::Reader(Command::ToggleTextReview) => strings.text("textReview.title").to_owned(),
+            Self::Reader(Command::ExportDocx) => "Word DOCX".to_owned(),
+            // The name the narrow sheet gives this row.
+            Self::Reader(Command::ToggleSidebar) => {
+                strings.text("mobile.pagesAndBookmarks").to_owned()
+            }
+            _ => String::new(),
+        }
+    }
+
     pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Reader(command) => command.descriptor(),

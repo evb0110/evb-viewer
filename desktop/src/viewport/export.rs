@@ -84,7 +84,7 @@ pub(super) struct Export {
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<serde_json::Value, String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
-    print_warning: Option<(String, String)>,
+    print_warning: Option<(u64, String, String)>,
     /// Per-open-document dismiss state for the floating DjVu banner.
     djvu_banner_dismissed: bool,
     /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
@@ -831,7 +831,8 @@ impl Viewer {
         viewer: &gpui::Entity<Viewer>,
     ) -> Option<crate::ui::ToastItem> {
         use crate::ui::{ToastItem, ToastLifetime, ToastTone};
-        let (title, description) = self.export.print_warning.as_ref()?;
+        let (seq, title, description) = self.export.print_warning.as_ref()?;
+        let seq = *seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
         Some(
@@ -842,16 +843,31 @@ impl Viewer {
             )
             .description(description.clone())
             .lifetime(ToastLifetime::Default)
+            .revision(seq)
             .on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    viewer.export.print_warning = None;
-                    cx.notify();
+                    if viewer
+                        .export
+                        .print_warning
+                        .as_ref()
+                        .is_some_and(|(s, _, _)| *s == seq)
+                    {
+                        viewer.export.print_warning = None;
+                        cx.notify();
+                    }
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    viewer.export.print_warning = None;
-                    cx.notify();
+                    if viewer
+                        .export
+                        .print_warning
+                        .as_ref()
+                        .is_some_and(|(s, _, _)| *s == seq)
+                    {
+                        viewer.export.print_warning = None;
+                        cx.notify();
+                    }
                 });
             }),
         )
@@ -1697,7 +1713,8 @@ impl Viewer {
             return None;
         }
         if prepared.omitted > 0 || !prepared.warnings.is_empty() {
-            self.export.print_warning = Some(print_warning_copy(&prepared, cx));
+            let (title, description) = print_warning_copy(&prepared, cx);
+            self.export.print_warning = Some((next_export_outcome_seq(), title, description));
             cx.notify();
         }
         Some(prepared)
@@ -3833,6 +3850,57 @@ fn print_failure_uses_localized_title_without_engine_prose(cx: &mut gpui::TestAp
         let s = &cx.global::<Settings>().active.strings;
         assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn stale_print_warning_expiry_does_not_clear_newer_warning(cx: &mut gpui::TestAppContext) {
+    let (dir, view, visual) = crate::viewport::tab::tests::editable_tab("print-warning-seq", cx);
+    let first = visual.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.export.print_warning = Some((
+                next_export_outcome_seq(),
+                "First warning".into(),
+                "Page 1".into(),
+            ));
+            viewer.print_warning_toast("t", &cx.entity()).unwrap()
+        })
+    });
+    let second = visual.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.export.print_warning = Some((
+                next_export_outcome_seq(),
+                "Second warning".into(),
+                "Page 2".into(),
+            ));
+            viewer.print_warning_toast("t", &cx.entity()).unwrap()
+        })
+    });
+    assert_ne!(
+        first.revision, second.revision,
+        "each print warning must carry its own revision"
+    );
+
+    visual.update(|window, cx| {
+        (first.on_expire.expect("on_expire"))(cx);
+        (first.on_dismiss.expect("on_dismiss"))(window, cx);
+    });
+    visual.read(|cx| {
+        let kept = view
+            .read(cx)
+            .print_warning_toast("t", &view)
+            .expect("stale print warning expiry/dismiss must not clear newer warning");
+        assert_eq!(kept.revision, second.revision);
+        assert_eq!(kept.title.as_ref(), "Second warning");
+    });
+
+    visual.update(|_, cx| {
+        (second.on_expire.expect("on_expire"))(cx);
+    });
+    visual.read(|cx| {
+        assert!(view.read(cx).print_warning_toast("t", &view).is_none());
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

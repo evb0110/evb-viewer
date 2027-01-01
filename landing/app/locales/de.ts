@@ -533,10 +533,10 @@ export default {
             menuScanOcr: 'Scan & OCR',
             menuScanOcrActions: 'Scan bereinigen, Text erkennen (OCR), Text prüfen',
             menuWindow: 'Fenster',
-            menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen',
+            menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen, Task-Manager öffnen',
             menuHelp: 'Hilfe',
             menuHelpActions:
-                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Task-Manager und Protokolle), Danksagungen sowie Nach Updates suchen und Über EVB Viewer (Windows/Linux)',
+                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Protokolle), Danksagungen sowie Nach Updates suchen und Über EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Datei öffnen',
             shortcutSave: 'Speichern',
             shortcutSaveAs: 'Speichern unter',

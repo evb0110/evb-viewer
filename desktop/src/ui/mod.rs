@@ -5,12 +5,9 @@
 mod atspi_tests;
 pub mod bidi_text;
 pub mod button;
-pub mod checkbox;
-pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
-pub mod disclosure;
 pub mod icon_button;
 pub mod kept;
 pub mod markdown;
@@ -19,10 +16,9 @@ pub mod number_field;
 pub mod popover;
 #[cfg(test)]
 mod press_tests;
-pub mod progress_bar;
-pub mod sash;
+#[cfg(test)]
+mod sash_tests;
 pub mod search_field;
-pub mod segmented;
 pub mod select;
 pub mod slider;
 #[cfg(test)]
@@ -32,26 +28,34 @@ pub mod toast;
 pub mod tooltip;
 
 pub use evb_ui::{
-    Access, Press, RowDrag, drag, handle, motion, panel, press, scrollbar, state, stop_place,
-    swatch, tokens,
+    Access, Pick, Press, RowDrag, RowMark, Selection, drag, handle, motion, panel, press,
+    scrollbar, state, stop_place, swatch, tokens,
 };
 
 #[allow(unused_imports)]
 pub use button::{Button, ButtonLook};
-#[allow(unused_imports)]
-pub use checkbox::{Checkbox, CheckboxSize, CheckboxState};
-#[allow(unused_imports)]
-pub use choice::{
-    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
-    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
-};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
-pub use disclosure::{CaretSide, Disclosure};
+pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState};
+#[allow(unused_imports)]
+pub use evb_ui::choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
+#[allow(unused_imports)]
+pub use evb_ui::disclosure::{CaretSide, Disclosure};
+#[cfg(test)]
+pub use evb_ui::sash;
+#[allow(unused_imports)]
+pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
+pub use evb_ui::{
+    progress_bar::{ProgressBar, ProgressBarVariant},
+    sash::{Sash, SashAdjacent, SashChange, SashPanel},
+};
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
 #[allow(unused_imports)]
@@ -70,16 +74,11 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
-#[allow(unused_imports)]
-pub use progress_bar::{ProgressBar, ProgressBarVariant};
-pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
 pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
-#[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
@@ -143,21 +142,23 @@ pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
     px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
 }
 
-/// Column that preserves focus-ring clearance on its left, right,
-/// and bottom edges by bleeding outward into its parent's padding by
-/// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
-/// controls aligned with siblings outside the scroll region.
+/// A scrolling column of controls. It bleeds into its parent's padding, by [`focus_ring_bleed`] for
+/// the focus rings and on the right by the width of the scrollbar, and pads back by the same
+/// amount: the bar covers no control, shown or not, and controls stay aligned with siblings outside.
 pub fn focus_ring_column(id: impl Into<gpui::ElementId>, scale: f32) -> gpui::Stateful<gpui::Div> {
     use gpui::{InteractiveElement as _, Styled as _};
     let bleed = focus_ring_bleed(scale);
+    let bar = gpui::px(Scrollbar::width());
     gpui::div()
         .id(id)
         .flex()
         .flex_col()
         .min_w_0()
         .min_h_0()
-        .mx(-bleed)
-        .px(bleed)
+        .ml(-bleed)
+        .pl(bleed)
+        .mr(-bar)
+        .pr(bar)
         .pb(bleed)
         .overflow_hidden()
 }

@@ -599,7 +599,7 @@ struct ColdTab {
     /// tab has not opened it yet.
     revision: Option<std::sync::Arc<str>>,
     view: ViewState,
-    selection: super::pages::Selection,
+    selection: crate::ui::Selection<usize>,
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
@@ -2173,7 +2173,7 @@ impl Viewer {
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, &mut self.tab.history, map);
-                        cold.selection.follow(map);
+                        super::pages::follow(&mut cold.selection, map);
                     }
                     Ok(None) => {}
                     Err(document::Forgotten) => {
@@ -2317,7 +2317,7 @@ impl Viewer {
                     let mut selection = std::mem::take(&mut viewer.rail.selection);
                     match &moved {
                         Ok(Some(map)) => {
-                            selection.follow(map);
+                            super::pages::follow(&mut selection, map);
                             Self::follow(&mut view, &mut viewer.tab.history, map);
                             if let Some(anchor) = append {
                                 view.go_to(anchor);
@@ -2396,7 +2396,7 @@ impl Viewer {
                     viewer.scan_follow_pages(&moved, new_pages, cx);
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
-                        "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
+                        "pageSelection": viewer.rail.selection.iter().collect::<Vec<_>>()}));
                     if let Some(repeat) = repeat {
                         viewer.repeat_search(repeat, cx);
                     }
@@ -3266,7 +3266,7 @@ impl Viewer {
         }
         // Keep `self.page` current before the lists read it, in fullscreen too, where no toolbar runs.
         self.fit_before_toolbar(window, cx);
-        let has_attachments = self.has_attachments();
+        let has_attachments = self.has_attachments(cx);
         let sidebar = self.sidebar_mut(cx);
         if !has_attachments && sidebar.panel == Panel::Attachments {
             sidebar.panel = Panel::Pages;
@@ -5104,31 +5104,8 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn toggle() -> gpui::Modifiers {
-        if cfg!(target_os = "macos") {
-            gpui::Modifiers {
-                platform: true,
-                ..Default::default()
-            }
-        } else {
-            gpui::Modifiers {
-                control: true,
-                ..Default::default()
-            }
-        }
-    }
-
     fn selected(viewer: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Vec<usize> {
-        cx.update(|_, cx| {
-            viewer
-                .read(cx)
-                .rail
-                .selection
-                .pages
-                .iter()
-                .copied()
-                .collect()
-        })
+        cx.update(|_, cx| viewer.read(cx).rail.selection.iter().copied().collect())
     }
 
     /// T2: pages 2 and 3 dragged to the end of four stay selected where they land, so Delete removes
@@ -5144,8 +5121,8 @@ pub(super) mod tests {
         });
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.rail.selection.click(2, toggle());
-                viewer.rail.selection.click(3, toggle());
+                viewer.rail.selection.toggle(2);
+                viewer.rail.selection.toggle(3);
                 let targets = viewer.page_targets_at(2);
                 viewer.drop_pages(targets, 4, window, cx);
             })
@@ -5502,7 +5479,7 @@ pub(super) mod tests {
             let linked = linked.read(cx);
             (linked.shared.clone(), linked.b.clone(), linked.log.clone())
         });
-        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(2, toggle())));
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.toggle(2)));
         let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         // B still shows the old bytes: its page 2 is now page 4, and page 3 sits at 2.
@@ -5576,8 +5553,8 @@ pub(super) mod tests {
         // A selected page takes the selection; another page only itself.
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.rail.selection.click(1, toggle());
-                viewer.rail.selection.click(3, toggle());
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
                 assert_eq!(viewer.page_targets_at(3).pages, [0, 2]);
                 assert_eq!(viewer.page_targets_at(4).pages, [3]);
                 viewer.page_menu(Some(4), gpui::point(px(10.), px(10.)), window, cx);
@@ -5843,7 +5820,7 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.page = 4;
-                viewer.rail.selection.click(2, toggle());
+                viewer.rail.selection.toggle(2);
                 let id = "page_ops.rotate_ccw_selected";
                 let input = json!({"range":"1,3"});
                 let input = input.as_object().unwrap();
@@ -5978,7 +5955,7 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
-                viewer.rail.selection.click(2, toggle());
+                viewer.rail.selection.toggle(2);
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
                     Action::InsertPagesAfter,
@@ -6242,7 +6219,7 @@ pub(super) mod tests {
         });
         let path = dir.join("pages.pdf");
         let away = dir.join("away.pdf");
-        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(1, toggle())));
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.toggle(1)));
         // The bytes cannot be read: B's reopen fails and it keeps showing page 1 first.
         fs::rename(&path, &away).unwrap();
         let moved = PageMap::move_pages(4, &[0], 2).unwrap();
