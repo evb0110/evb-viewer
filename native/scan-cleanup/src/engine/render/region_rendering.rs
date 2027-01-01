@@ -4298,24 +4298,23 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
             })
             .filter(|mask| mask.count_black() > 0);
     let rendered_manual_protected_mask = {
-        let manual_content =
-            options.resolved_manual_content_for(half, normalized.width(), normalized.height());
+        let manual_content = document_analysis::manual_protection_rect(
+            options,
+            half,
+            region,
+            normalized.width(),
+            normalized.height(),
+        );
         match (rendered_manual_picture_mask.as_ref(), manual_content) {
             (None, None) => None,
             (Some(picture), None) => Some(picture.clone()),
             (picture, Some(manual)) => {
-                let source_manual = Rect::new(
-                    region.x + manual.x.clamp(0.0, region.width),
-                    region.y + manual.y.clamp(0.0, region.height),
-                    manual.width.clamp(0.0, region.width),
-                    manual.height.clamp(0.0, region.height),
-                );
-                let manual_box_mask = render_binary_mask_from_source_rect(
-                    render_plan,
-                    rendered_width,
-                    rendered_height,
-                    source_manual,
-                );
+                let manual_box_mask =
+                    BinaryImage::from_fn_parallel(rendered_width, rendered_height, |x, y| {
+                        render_plan
+                            .output_to_source(Point::new(x as f64 + 0.5, y as f64 + 0.5))
+                            .is_some_and(|point| manual.contains(point))
+                    });
                 let protected = match picture {
                     Some(pic) => pic.or(&manual_box_mask),
                     None => manual_box_mask,
@@ -4348,24 +4347,6 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         rendered_manual_picture_mask,
         rendered_manual_protected_mask,
     }
-}
-
-fn render_binary_mask_from_source_rect(
-    render_plan: &ComposedRenderPlan,
-    rendered_width: usize,
-    rendered_height: usize,
-    source_rect: Rect,
-) -> BinaryImage {
-    BinaryImage::from_fn_parallel(rendered_width, rendered_height, |x, y| {
-        render_plan
-            .output_to_source(Point::new(x as f64 + 0.5, y as f64 + 0.5))
-            .is_some_and(|point| {
-                point.x >= source_rect.x
-                    && point.x <= source_rect.right()
-                    && point.y >= source_rect.y
-                    && point.y <= source_rect.bottom()
-            })
-    })
 }
 
 struct BilevelProcessingInput<'a> {

@@ -21,11 +21,10 @@ use crate::mode_select::{
 use crate::{
     auto_dewarp::detect_curves_at_dpi_with_depth,
     background::{
-        normalize_illumination_for_layout_prepared, normalize_illumination_pair_with_masks,
-        normalize_illumination_prepared_with_masks, normalize_illumination_rgb_with_masks,
-        normalize_illumination_with_masks, normalize_region_with_reusable_model,
-        normalize_rgb_region_with_reusable_model, prepare_illumination,
-        reusable_illumination_model,
+        normalize_illumination_color_with_masks, normalize_illumination_for_layout_prepared,
+        normalize_illumination_prepared_with_masks, normalize_illumination_with_masks,
+        normalize_region_with_reusable_model, normalize_rgb_region_with_reusable_model,
+        prepare_illumination, reusable_illumination_model,
     },
     bw::{
         binarize_normalized_with_diagnostics_excluding_shared,
@@ -2388,41 +2387,20 @@ fn prepare_render_planes<'a, 'b>(
     } else {
         None
     };
-    let (paired_normalized_gray, paired_normalized_color) = if !analysis_is_full
-        && normalize_color
-        && matches!(options.output_mode, OutputMode::Mixed | OutputMode::Color)
-    {
-        rotated_color_source
-            .as_ref()
-            .map(|rotated_color| {
-                normalize_illumination_pair_with_masks(
-                    &rotated_source,
-                    rotated_color,
-                    normalization_model_exclusion,
-                    semantic_preservation_alpha,
-                    photo_preservation_alpha,
-                )
-            })
-            .unzip()
-    } else {
-        (None, None)
-    };
-    let rotated_color = if let Some(normalized_color) = paired_normalized_color {
-        Some(normalized_color)
-    } else {
-        rotated_color_source.map(|rotated| {
-            if normalize_color {
-                normalize_illumination_rgb_with_masks(
-                    &rotated_source,
-                    &rotated,
-                    normalization_model_exclusion,
-                    semantic_preservation_alpha,
-                    photo_preservation_alpha,
-                )
-            } else {
-                rotated.into_owned()
-            }
-        })
+    let (paired_normalized_gray, rotated_color) = match rotated_color_source {
+        Some(rotated) if normalize_color => {
+            let (gray, rgb) = normalize_illumination_color_with_masks(
+                &rotated_source,
+                &rotated,
+                normalization_model_exclusion,
+                semantic_preservation_alpha,
+                photo_preservation_alpha,
+                !analysis_is_full
+                    && matches!(options.output_mode, OutputMode::Mixed | OutputMode::Color),
+            );
+            (gray, Some(rgb))
+        }
+        color => (None, color.map(Cow::into_owned)),
     };
     let (rotated_source, normalized, analysis_normalized) = if analysis_is_full {
         (Some(rotated_source), analysis_normalized, None)
