@@ -344,9 +344,9 @@ pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
 
 /// The first window while the locked store or the session claim still awaits a drive.
 /// This has no tabs, checkpoint, activation target or update health signal.
-struct Opening;
+struct OpeningView;
 
-impl Render for Opening {
+impl Render for OpeningView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);
@@ -363,8 +363,12 @@ impl Render for Opening {
     }
 }
 
+type OpeningTask = gpui::Task<gpui::Result<WindowHandle<ui::Root>>>;
+
 struct FirstWindow {
-    _show: gpui::Task<()>,
+    _delay: gpui::Task<()>,
+    // Own the request directly. Dropping a task awaiting it only drops its future on a later poll.
+    _open: Option<OpeningTask>,
     handle: Option<AnyWindowHandle>,
 }
 impl gpui::Global for FirstWindow {}
@@ -384,12 +388,12 @@ pub(crate) fn show_if_slow(
 ) {
     let show = cx.spawn(async move |cx| {
         cx.background_executor().timer(delay).await;
-        let task = cx.update(|cx| {
+        cx.update(|cx| {
             let place = place.or_else(|| cx.global::<Settings>().placement());
             let (display, bounds) = Placement::opening(place, size, cx);
             let options = window_options(Frame::chosen(cx), display, bounds, true);
             let activate = !options.show && options.focus;
-            cx.open_window(options, move |window, cx| {
+            let open = cx.open_window(options, move |window, cx| {
                 cx.global_mut::<FirstWindow>().handle = Some(window.window_handle());
                 if activate {
                     window.activate_window();
@@ -398,16 +402,15 @@ pub(crate) fn show_if_slow(
                     close.set(true);
                     false
                 });
-                let view = cx.new(|_| Opening);
+                let view = cx.new(|_| OpeningView);
                 cx.new(|cx| ui::root(view, window, cx))
-            })
+            });
+            cx.global_mut::<FirstWindow>()._open = Some(open);
         });
-        if let Err(error) = task.await {
-            stderr_line!("evb-viewer-next: cannot show the opening window: {error}");
-        }
     });
     cx.set_global(FirstWindow {
-        _show: show,
+        _delay: show,
+        _open: None,
         handle: None,
     });
 }
@@ -419,7 +422,7 @@ fn open_window(
     cx: &mut App,
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
-) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
+) -> OpeningTask {
     session::window_opens(cx);
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
