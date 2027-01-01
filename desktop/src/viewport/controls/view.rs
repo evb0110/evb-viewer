@@ -3155,6 +3155,7 @@ impl Viewer {
                 *key,
                 "errors.file.onlineOnly"
                     | "errors.save.originalChanged"
+                    | "errors.save.originalUnreadable"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"

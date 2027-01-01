@@ -2341,6 +2341,7 @@ impl Viewer {
             "drive-silent" => "errors.save.driveSilent",
             "choice-timed-out" => "errors.save.choiceTimedOut",
             "conflict" => "errors.save.originalChanged",
+            "original-missing" => "errors.save.originalUnreadable",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",
             "validation" | "corrupt-xref" | "invalid-request" => "errors.save.validation",

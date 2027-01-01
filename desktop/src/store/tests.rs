@@ -624,10 +624,17 @@ fn drafts_belong_to_their_revision() {
 fn a20_save_refuses_a_file_changed_elsewhere_and_keeps_the_edit() {
     let fixture = Fixture::new("a20");
     let (book, mut doc) = fixture.edited_book();
+    fs::remove_file(&book).unwrap();
+    assert!(matches!(
+        save(&mut doc),
+        SaveResult::Conflict { missing: true, .. }
+    ));
+    assert!(!book.exists() && doc.state().dirty);
     fs::write(&book, EXTERNAL).unwrap();
     assert!(matches!(
         save(&mut doc),
         SaveResult::Conflict {
+            missing: false,
             kept_original: None,
             ..
         }
