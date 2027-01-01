@@ -13,7 +13,6 @@ use std::{
     cell::Cell,
     io::{self, BufRead, Read, Write},
     sync::{Mutex, mpsc::SyncSender},
-    thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -191,7 +190,7 @@ pub(super) struct Pilot {
 impl Pilot {
     pub(super) fn start(window: &Window, cx: &Context<Viewer>) -> Self {
         let (mut tx, mut rx) = mpsc::channel(1);
-        thread::spawn(move || {
+        let _ = crate::worker::builder("evb-pilot-in").spawn(move || {
             let mut stdin = io::stdin().lock();
             for id in 1..=512 {
                 let Some(input) = read_request(&mut stdin, id) else {
@@ -203,7 +202,7 @@ impl Pilot {
             }
         });
         let (output, events) = std::sync::mpsc::sync_channel(64);
-        thread::spawn(move || {
+        let _ = crate::worker::builder("evb-pilot-out").spawn(move || {
             let mut stdout = io::stdout().lock();
             for event in events {
                 if writeln!(stdout, "{event}")

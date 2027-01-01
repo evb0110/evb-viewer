@@ -237,19 +237,9 @@ pub fn install(interactive: bool, takeover_receipt: Option<&str>, cx: &mut App) 
     sync_start_policy(takeover_receipt, cx);
     refresh_status(cx);
     #[cfg(target_os = "macos")]
-    spawn_macos_unregister_other_copies(cx);
+    let _ = crate::worker::builder("evb-mac-lsregister").spawn(macos::unregister_other_copies);
     #[cfg(windows)]
-    let _ = std::thread::Builder::new()
-        .name("evb-old-combine".into())
-        .spawn(windows::remove_old_combine_command);
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_macos_unregister_other_copies(cx: &App) {
-    let _ = cx;
-    let _ = std::thread::Builder::new()
-        .name("evb-mac-lsregister".into())
-        .spawn(macos::unregister_other_copies);
+    let _ = crate::worker::builder("evb-old-combine").spawn(windows::remove_old_combine_command);
 }
 
 /// Current cached default-app status for PDF and DjVu.
@@ -287,15 +277,13 @@ pub fn refresh_status(cx: &mut App) {
     state.pending_recheck = false;
 
     let (tx, rx) = futures::channel::oneshot::channel();
-    let spawn_result = std::thread::Builder::new()
-        .name("evb-default-app-status".into())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(platform_status).unwrap_or_else(|_| {
-                crate::app_log::error("default-app status check panicked");
-                Status::Unknown
-            });
-            let _ = tx.send(result);
+    let spawn_result = crate::worker::builder("evb-default-app-status").spawn(move || {
+        let result = std::panic::catch_unwind(platform_status).unwrap_or_else(|_| {
+            crate::app_log::error("default-app status check panicked");
+            Status::Unknown
         });
+        let _ = tx.send(result);
+    });
     if let Err(error) = spawn_result {
         crate::app_log::warn(&format!("cannot spawn default-app status worker: {error}"));
         if cx.has_global::<DefaultApp>() {
@@ -423,15 +411,13 @@ pub fn request_make_default(cx: &mut App) {
     cx.refresh_windows();
 
     let (tx, rx) = futures::channel::oneshot::channel();
-    let spawn_result = std::thread::Builder::new()
-        .name("evb-default-app-set".into())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(platform_make_default)
-                .unwrap_or_else(|_| Err("default-app registration panicked".to_owned()));
-            // The button stays held until what became of it is known.
-            let status = std::panic::catch_unwind(platform_status).unwrap_or(Status::Unknown);
-            let _ = tx.send((result, status));
-        });
+    let spawn_result = crate::worker::builder("evb-default-app-set").spawn(move || {
+        let result = std::panic::catch_unwind(platform_make_default)
+            .unwrap_or_else(|_| Err("default-app registration panicked".to_owned()));
+        // The button stays held until what became of it is known.
+        let status = std::panic::catch_unwind(platform_status).unwrap_or(Status::Unknown);
+        let _ = tx.send((result, status));
+    });
     if let Err(error) = spawn_result {
         let detail = format!("cannot spawn default-app worker: {error}");
         crate::app_log::error(&detail);

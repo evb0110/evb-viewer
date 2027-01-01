@@ -31,7 +31,7 @@ pub(super) fn unanswered() -> Failure {
 impl Line {
     pub(super) fn start() -> Self {
         let (calls, waiting) = mpsc::channel::<Call>();
-        std::thread::spawn(move || {
+        let _ = crate::worker::builder("evb-keyring").spawn(move || {
             for call in waiting {
                 call();
             }

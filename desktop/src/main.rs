@@ -43,7 +43,6 @@ extern crate evb_test_gpui as gpui;
 mod app_log;
 mod application;
 mod assistant;
-mod bounded_command;
 mod bounded_json;
 mod crash_report;
 mod default_app;
@@ -89,10 +88,14 @@ mod viewport;
 mod viewport_djvu;
 mod whiteboard;
 mod windows_job;
+// Compile the worker with refusal injection for the window tests.
+#[cfg(test)]
 mod worker;
 mod workspace;
 
-use evb_desktop::version;
+#[cfg(not(test))]
+use evb_desktop::worker;
+use evb_desktop::{bounded_command, version};
 use std::path::PathBuf;
 
 /// Whether a panic at `file` comes from the `markdown` crate, whose panics gpui-base catches.
