@@ -90,10 +90,7 @@ pub use toast::{
     toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};
 
 /// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
 pub trait Heading: StatefulInteractiveElement {

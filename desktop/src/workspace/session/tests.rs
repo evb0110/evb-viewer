@@ -7552,13 +7552,13 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
 
     let assert_no_menu_open = |context: &str, view: &mut gpui::VisualTestContext| {
         let (any_tab_open, global_open) = handle
-            .update(view, |workspace, _, cx| {
+            .update(view, |workspace, window, cx| {
                 let any_tab = workspace
                     .agent_tabs()
                     .1
                     .iter()
                     .any(|(_, _, _, v)| v.read(cx).menu_open(cx));
-                (any_tab, crate::ui::menu::any_open(cx))
+                (any_tab, crate::ui::WindowOverlays::menu_open(window, cx))
             })
             .unwrap();
         assert!(
@@ -7589,7 +7589,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         .unwrap();
     settle_and_draw(&mut view);
     assert!(
-        view.read(crate::ui::menu::any_open),
+        view.update(|window, cx| crate::ui::WindowOverlays::menu_open(window, cx)),
         "app menu must be open before choosing an item"
     );
     view.simulate_keystrokes("up"); // Help (last top-level submenu)

@@ -40,6 +40,7 @@ impl Viewer {
         &mut self,
         position: Point<Pixels>,
         pressed: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = if pressed {
@@ -56,11 +57,13 @@ impl Viewer {
             return;
         };
         self.link_tip.hovered = Some(key);
-        ui::arm_tooltips(cx);
-        self.link_tip.delay = Some(cx.spawn(async move |viewer, cx| {
+        ui::WindowOverlays::arm_tooltips(window, cx);
+        self.link_tip.delay = Some(cx.spawn_in(window, async move |viewer, cx| {
             cx.background_executor().timer(ui::TOOLTIP_DELAY).await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                if viewer.link_tip.hovered == Some(key) && !ui::is_dismissed(cx) {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
+                if viewer.link_tip.hovered == Some(key)
+                    && !ui::WindowOverlays::tooltips_dismissed(window, cx)
+                {
                     viewer.link_tip.shown = Some((key, bounds));
                     cx.notify();
                 }

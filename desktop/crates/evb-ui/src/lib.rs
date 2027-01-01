@@ -34,7 +34,4 @@ pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 pub use selection::{Pick, Selection};
 pub use state::{ControlStates, Held, StateColors};
 pub use theme::{KeyboardControl, Theme};
-pub use tooltip::{
-    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
-    note_tooltip_overlay,
-};
+pub use tooltip::{TOOLTIP_DELAY, TooltipExt, note_tooltip_overlay};

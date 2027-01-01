@@ -353,11 +353,6 @@ pub struct MenuClosed;
 /// Lets a press on `trigger` close the window's open popup and run `open` in the same update.
 pub use evb_ui::overlay::switch_on_press;
 
-/// Whether a menu or select is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
-pub fn any_open(cx: &App) -> bool {
-    evb_ui::WindowOverlays::any_menu_open(cx)
-}
-
 fn open_menu_handle<T: Clone + 'static>(
     focus: FocusHandle,
     surface_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -2907,11 +2902,11 @@ mod tests {
         open(&host, cx);
         let menu = cx.read(|cx| host.read(cx).menu.clone());
         assert!(
-            cx.read(any_open),
+            cx.update(|window, cx| evb_ui::WindowOverlays::menu_open(window, cx)),
             "a tooltip stays hidden while the menu is open"
         );
         cx.update(|window, cx| menu.update(cx, |menu, cx| menu.close(window, cx)));
-        assert!(!cx.read(any_open));
+        assert!(!cx.update(|window, cx| evb_ui::WindowOverlays::menu_open(window, cx)));
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["closed"]);
         press(cx, "enter");

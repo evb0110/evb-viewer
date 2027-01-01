@@ -29,21 +29,6 @@ const MAX_WIDTH: f32 = 352.;
 /// Paint priority for keyboard-focus tooltips (below menus at 100).
 const FOCUS_TOOLTIP_PRIORITY: usize = 95;
 
-/// Hides active tooltips in `cx` (called on Escape, press, or scroll).
-pub fn dismiss_active_tooltips(cx: &mut App) {
-    WindowOverlays::dismiss_all_tooltips(cx);
-}
-
-/// Re-arms tooltips in `cx` when pointer hover or keyboard focus moves to a new target.
-pub fn arm_tooltips(cx: &mut App) {
-    WindowOverlays::arm_all_tooltips(cx);
-}
-
-/// Whether tooltips are currently suppressed by Escape/press dismissal in `cx`.
-pub fn is_dismissed(cx: &App) -> bool {
-    WindowOverlays::any_tooltips_dismissed(cx)
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct TooltipSpec {
     label: SharedString,
@@ -752,13 +737,13 @@ mod tests {
             "hovered row should show its tooltip"
         );
 
-        cx.update(|_, cx| dismiss_active_tooltips(cx));
+        cx.update(|window, cx| WindowOverlays::dismiss_tooltips(window, cx));
         assert_eq!(
             tooltip_quads_painted(&mut cx),
             0,
             "an already-visible tooltip must hide immediately on dismiss"
         );
-        cx.update(|_, cx| arm_tooltips(cx));
+        cx.update(|window, cx| WindowOverlays::arm_tooltips(window, cx));
     }
 
     #[gpui::test]
@@ -797,12 +782,18 @@ mod tests {
         first: &mut TestAppContext,
         second: &mut TestAppContext,
     ) {
-        first.update(dismiss_active_tooltips);
-        assert!(first.read(is_dismissed));
-        assert!(
-            !second.read(is_dismissed),
-            "dismissing tooltips in one App must not hide tooltips in another App"
-        );
+        let (mut first, _) = open_probe(first, vec!["One.pdf"], true);
+        let (mut second, _) = open_probe(second, vec!["Two.pdf"], true);
+        first.update(|window, cx| {
+            WindowOverlays::dismiss_tooltips(window, cx);
+            assert!(WindowOverlays::tooltips_dismissed(window, cx));
+        });
+        second.update(|window, cx| {
+            assert!(
+                !WindowOverlays::tooltips_dismissed(window, cx),
+                "dismissing tooltips in one window must not hide tooltips in another"
+            );
+        });
     }
 
     #[gpui::test]
