@@ -7,6 +7,7 @@ pub mod contrast;
 pub mod disclosure;
 pub mod drag;
 pub mod handle;
+pub mod icon_button;
 pub mod look;
 pub mod motion;
 pub mod overlay;
