@@ -1,14 +1,17 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import {
+    bounds,
+    center,
+    chooseFiles,
+    createAppTranslator,
+    dismissInstallHint,
+    frameDetail,
+    launchChrome,
+    openViewerPage,
+    touchDrag,
+} from '../guides/browser.mjs';
 
-export const center = ([x, y, w, h]) => [Math.round(x + w / 2), Math.round(y + h / 2)];
-export async function bounds(locator) {
-    const rect = await locator.boundingBox();
-    if (!rect) {
-        throw new Error('Missing control: ' + locator);
-    }
-    return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
-}
+export { bounds, center };
 
 export async function record(slug, view, lang, task) {
     const phone = view === 'phone';
@@ -16,42 +19,21 @@ export async function record(slug, view, lang, task) {
     const story = { slug, view, lang, ...viewport, steps: [] };
     const dir = '.devkit/tutorials/' + slug + '/' + view + '/' + lang;
     await mkdir(dir, { recursive: true });
-    const browser = await chromium.launch({
-        channel: process.env.CHROME_CHANNEL || 'chrome',
-        executablePath: process.env.CHROME_EXECUTABLE,
-    });
+    const t = await createAppTranslator(lang);
+    const browser = await launchChrome();
     try {
-        const page = await browser.newPage({
-            locale: lang,
-            viewport,
-            deviceScaleFactor: 4,
-            isMobile: phone,
-            hasTouch: phone,
-            colorScheme: 'light',
-        });
-        page.setDefaultTimeout(10000);
-        await page.addInitScript(() => {
-            Reflect.set(window, 'showOpenFilePicker', undefined);
-            Reflect.set(window, 'showSaveFilePicker', undefined);
-        });
-        await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
+        const page = await openViewerPage(browser, { viewport, locale: lang, phone, timeout: 10000 });
         const button = (name) => page.getByRole('button', { name, exact: true }).first();
         const sidebar = phone
-            ? page.getByRole('menuitemcheckbox', { name: lang === 'ru' ? 'Страницы и закладки' : 'Pages and bookmarks', exact: true })
-            : button(lang === 'ru' ? 'Боковая панель' : 'Toggle Sidebar');
-        const more = button(lang === 'ru' ? 'Ещё' : 'More tools');
+            ? page.getByRole('menuitemcheckbox', { name: t('mobile.pagesAndBookmarks'), exact: true })
+            : button(t('toolbar.toggleSidebar'));
+        const more = button(t('toolbar.moreTools'));
         const act = async (locator) => (phone ? locator.tap() : locator.click());
         const open = async (path) => {
-            const chooser = page.waitForEvent('filechooser');
-            await act(button(lang === 'ru' ? 'Открыть файл' : 'Open File'));
-            await (await chooser).setFiles(path);
+            await chooseFiles(page, button(t('toolbar.openPdf')), path, phone);
             await (phone ? more : sidebar).waitFor();
             await page.locator('.page_container[data-page="1"] canvas:visible').first().waitFor();
-            const dismiss = page.getByRole('button', { name: /^Dismiss install|^Скрыть подсказку/i });
-            if (await dismiss.isVisible()) {
-                await dismiss.click();
-            }
+            await dismissInstallHint(page, t);
             await page.waitForTimeout(650);
         };
         let index = 0;
@@ -64,14 +46,7 @@ export async function record(slug, view, lang, task) {
             await page.screenshot({ path: dir + '/' + file });
             story.steps.at(-1).shots.push({ file, seconds, ...params });
         };
-        function detail([x, y, w, h], cw = 268, ch = 116) {
-            return [
-                Math.max(0, Math.min(viewport.width - cw, Math.round(x + (w - cw) / 2))),
-                Math.max(0, Math.min(viewport.height - ch, Math.round(y + (h - ch) / 2))),
-                cw,
-                ch,
-            ];
-        }
+        const detail = (box, cw = 268, ch = 116) => frameDetail(box, viewport, cw, ch);
         const target = async (locator, seconds, box, params = {}) => {
             const focus = await bounds(locator);
             if (!phone) {
@@ -87,20 +62,18 @@ export async function record(slug, view, lang, task) {
             }
         };
         const swipe = async (x, y, delta, ticks = 10) => {
-            const session = await page.context().newCDPSession(page);
-            const move = (type, top) => session.send('Input.dispatchTouchEvent', { type, touchPoints: top ? [{ x, y: top }] : [] });
-            await move('touchStart', y);
-            for (let i = 1; i <= ticks; i++) {
-                const top = Math.round(y - (i * delta) / ticks);
-                await move('touchMove', top);
-                await shot(0.1, { from: [x, Math.round(y - ((i - 1) * delta) / ticks)], pointer: [x, top], drag: true, click: false }, 35);
-            }
-            await page.waitForTimeout(140);
-            await move('touchEnd');
-            await session.detach();
-            await page.waitForTimeout(400);
+            const points = Array.from({ length: ticks + 1 }, (_, i) => [x, Math.round(y - (i * delta) / ticks)]);
+            await touchDrag(page, points, {
+                endDelay: 140,
+                settleDelay: 400,
+                onStep: async (i, pt) => {
+                    if (i > 0) {
+                        await shot(0.1, { from: points[i - 1], pointer: pt, drag: true, click: false }, 35);
+                    }
+                },
+            });
         };
-        await task({ page, dir, phone, button, more, sidebar, open, act, step, shot, detail, target, wheel, swipe });
+        await task({ page, dir, phone, t, button, more, sidebar, open, act, step, shot, detail, target, wheel, swipe });
         await writeFile(dir + '/story.json', JSON.stringify(story, null, 2) + '\n');
         console.log(
             dir,

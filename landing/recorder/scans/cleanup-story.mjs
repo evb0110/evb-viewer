@@ -1,6 +1,7 @@
 // Build the two tutorials directly from full, uncropped product captures.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
+import { frameDetail } from '../guides/browser.mjs';
 
 for (const route of process.argv.slice(2)) {
     const dir = '.devkit/scans-v2/clean-scans/' + route;
@@ -16,11 +17,8 @@ for (const route of process.argv.slice(2)) {
     const framed = (name, seconds, detail) => ({ ...still(name, seconds), focus: source[name].focus, detail });
     const target = (name, seconds, w, h, options = {}) => {
         const { focus } = source[name];
-        const [x, y, bw, bh] = focus;
-        const left = Math.round(Math.max(0, Math.min(width - w, x + (bw - w) / 2)));
-        const top = Math.round(Math.max(0, Math.min(height - h, y + (bh - h) / 2)));
-        assert(bw <= w && bh <= h && x + bw <= width && y + bh <= height);
-        return { ...framed(name, seconds, [left, top, w, h]), ...options };
+        assert(focus[2] <= w && focus[3] <= h);
+        return { ...framed(name, seconds, frameDetail(focus, { width, height }, w, h)), ...options };
     };
     const steps = [];
     const step = (id, ...shots) => steps.push({ id, shots });
