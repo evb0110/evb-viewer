@@ -18,6 +18,20 @@ impl Files {
         }
     }
 }
+fn detect_records(
+    host: &impl Host,
+    settings: &serde_json::Value,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let report = detect(
+        host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    Ok(report)
+}
+
 impl Host for Files {
     fn input_len(&self, i: usize) -> io::Result<u64> {
         Ok(fs::metadata(self.input_file(i))?.len())
@@ -670,13 +684,7 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
         };
         fs::create_dir(&host.dir)?;
         let settings = golden["settings"].clone();
-        detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
+        detect_records(&host, &settings)?;
         let report = convert(
             &host,
             &ConvertOptions {
@@ -1355,13 +1363,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     let _ = fs::remove_file(dir.join("output"));
 
     // Auto detection may propose the wider spread, but cannot accept it.
-    let _det = detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    let _det = detect_records(&host, &settings)?;
     let record_bytes = host.input(1)?;
     let offset = u64::from_le_bytes(record_bytes[..8].try_into()?) as usize;
     let record: serde_json::Value = serde_json::from_slice(&record_bytes[offset..])?;
@@ -1663,13 +1665,7 @@ fn b3_forced_single_uses_measured_content_boxes_and_rejects_stale_rotation(
             "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
             "pageOverrides": {}
         });
-        detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
+        detect_records(&host, &settings)?;
         if rotate_after_detect {
             settings["pageOverrides"] = serde_json::json!({
                 "1": { "rotationDegrees": 90 },
@@ -1802,13 +1798,7 @@ fn matched_page_size_is_independent_of_narrow_minority_crop_position(
             "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
             "pageOverrides": page_overrides
         });
-        let det = detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
+        let det = detect_records(&host, &settings)?;
         let review = det.matched_size_review.ok_or("missing matchedSizeReview")?;
         let conv = convert(
             &host,
@@ -1947,13 +1937,7 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
         "pageOverrides": page_overrides
     });
 
-    let det_report = detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    let det_report = detect_records(&host, &settings)?;
     let det_json = serde_json::to_value(&det_report)?;
     let det_review = &det_json["matchedSizeReview"];
     assert_eq!(det_review["appliedPolicy"], "cropped-matched");
@@ -2238,13 +2222,7 @@ fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
         "skipBlankPages": false,
         "pageOverrides": {}
     });
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     let report = convert(
         &host,
         &ConvertOptions {
@@ -2356,13 +2334,7 @@ fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::
         "pageAlignment": "ink",
         "pageOverrides": {}
     });
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     let original = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         convert(
             &host,
@@ -2420,13 +2392,7 @@ fn a_cleaned_preview_told_the_matched_size_reads_the_record_of_no_other_page(
         "pageAlignment": "ink",
         "pageOverrides": {}
     });
-    let detected = detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    let detected = detect_records(&host, &settings)?;
     let cleaned = |review: &serde_json::Value| {
         let report = convert(
             &host,
@@ -2528,13 +2494,7 @@ fn a_cropped_72dpi_preview_told_the_matched_size_keeps_its_margin_scale(
         dir: dir.clone(),
         src,
     };
-    let detected = detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    let detected = detect_records(&host, &settings)?;
     let cleaned = |review: &serde_json::Value| {
         let report = convert(
             &host,
@@ -4051,13 +4011,7 @@ fn cleaned_pdf(label: &str, pdf: Vec<u8>, extra: serde_json::Value) -> Checked<(
     for (key, value) in extra.as_object().unwrap() {
         settings[key] = value.clone();
     }
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     // The app converts in a folder of its own, without detection's checkpoints.
     for entry in fs::read_dir(&host.dir)? {
         let path = entry?.path();
@@ -4530,13 +4484,7 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
         "pageOverrides": {},
     });
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     for entry in fs::read_dir(&host.dir)? {
         let path = entry?.path();
         if !path.ends_with("records") && path != host.src {
@@ -4908,13 +4856,7 @@ fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
         "matchPageSize": false,
         "pageOverrides": {}
     });
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     let report = convert(
         &host,
         &ConvertOptions {
@@ -5699,13 +5641,7 @@ fn automatic_paper_keeps_the_print_origin_in_preview_and_in_both_pdfs(
         let settings = json!({"layoutMode":"auto","outputMode":"auto",
             "crop":true,"matchPageSize":true,"pageAlignment":"ink","preserveOriginalQuality":lossless,
             "marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
-        let report = detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
+        let report = detect_records(&host, &settings)?;
         let size = report.matched_size_review.unwrap();
         let options = ConvertOptions {
             settings,
@@ -5771,13 +5707,7 @@ fn automatic_paper_bounds_a4_preview_grids() -> Result<(), Box<dyn std::error::E
     let settings = json!({"layoutMode":"auto","outputMode":"bw",
         "crop":true,"matchPageSize":true,"pageAlignment":"ink",
         "marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    detect_records(&host, &settings)?;
     let mut grids = Vec::new();
     for detail in [serde_json::Value::Null, json!({"outputMode":"mixed"})] {
         let review = json!({"layoutDetectionComplete":true,"detail":detail,
@@ -6076,13 +6006,7 @@ fn check_turn_at_dpi(
         settings["outputMode"] = json!("color");
         settings["pageOverrides"]["1"] = json!({"layoutOverride":"auto","manualZones":{"picture":[{"polygon":{"rotationDegrees":0,"points":[{"xNormalized":0.96,"yNormalized":0.0},{"xNormalized":1.0,"yNormalized":0.0},{"xNormalized":1.0,"yNormalized":0.014},{"xNormalized":0.96,"yNormalized":0.014}]},"layer":"painter2"}],"fill":[]}});
     }
-    let report = detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
+    let report = detect_records(&host, &settings)?;
     let options = ConvertOptions {
         settings,
         detection: Some(true),
@@ -6359,13 +6283,7 @@ fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
                 settings["pageOverrides"]["1"] = serde_json::json!({"manualSplit":{"xNormalized":0.5,"rotationDegrees":0},
                 "manualContentBoxes":{"left":crop,"right":crop}});
             }
-            detect(
-                &host,
-                &DetectOptions {
-                    settings: settings.clone(),
-                },
-            )?;
-            host.rename("output", "records")?;
+            detect_records(&host, &settings)?;
             let report = convert(
                 &host,
                 &ConvertOptions {
@@ -6474,13 +6392,7 @@ fn closely_trimmed_printed_rules_survive_blank_filtering() -> Checked<()> {
         let settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
             "normalizeIllumination":false,"crop":false,"matchPageSize":false,
             "skipBlankPages":skip,"pageOverrides":{"1":{"manualSkewDegrees":0}}});
-        detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
+        detect_records(&host, &settings)?;
         let record = host.input(1)?;
         let offset = u64::from_le_bytes(record[..8].try_into()?) as usize;
         let verdict: serde_json::Value = serde_json::from_slice(&record[offset..])?;
