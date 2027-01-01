@@ -227,6 +227,7 @@
       "@electron/asar@3.4.1": "patches/@electron__asar@3.4.1.patch",
       "dir-compare@4.2.0": "patches/dir-compare@4.2.0.patch",
       "app-builder-lib@26.15.3": "patches/app-builder-lib@26.15.3.patch",
+      "dmg-builder@26.15.3": "patches/dmg-builder@26.15.3.patch",
       "@eslint/config-array@0.21.2": "patches/@eslint__config-array@0.21.2.patch",
       "@eslint/eslintrc@3.3.7": "patches/@eslint__eslintrc@3.3.7.patch",
       "rimraf@2.6.3": "patches/rimraf@2.6.3.patch",
