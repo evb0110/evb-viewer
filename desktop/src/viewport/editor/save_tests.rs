@@ -90,11 +90,8 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
                 .unwrap()
         })
     });
-    let readers = cx.read(|cx| {
-        cx.global::<crate::workspace::session::Session>()
-            .readers
-            .clone()
-    });
+    use crate::workspace::session::Session;
+    let readers = cx.read(|cx| cx.global::<Session>().readers.clone());
     let gate = readers.push_open_gate();
     let path = dir.join("pages.pdf");
     fs::write(&path, b"%PDF-1.4\n% saved\n").unwrap();
