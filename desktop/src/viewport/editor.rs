@@ -3158,13 +3158,14 @@ fn look_at_choice(
         let ending = path.extension()?.to_str()?.trim_end().to_lowercase();
         matches!(ending.as_str(), "pdf" | "djvu" | "djv").then_some(ending)
     };
-    let completed = ending(&path).is_none();
-    if completed {
-        let own = ending(&own).unwrap_or_else(|| "pdf".into());
-        path.as_mut_os_string().push(format!(".{own}"));
-    }
     let asked = path.clone();
     let look = move || {
+        // A file that is there was chosen as it is, such as the picture this document was made from.
+        let completed = ending(&path).is_none() && matches!(path.try_exists(), Ok(false));
+        if completed {
+            let own = ending(&own).unwrap_or_else(|| "pdf".into());
+            path.as_mut_os_string().push(format!(".{own}"));
+        }
         let version = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
