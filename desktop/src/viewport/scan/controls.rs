@@ -113,6 +113,58 @@ impl DocOutputChoice {
     }
 }
 
+const MARGIN_SIDES: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
+
+#[derive(Clone)]
+pub(super) struct MarginFields {
+    pub(super) linked: Entity<NumberField>,
+    sides: [Entity<NumberField>; 4],
+    synced_linked: Option<f64>,
+    synced_sides: [f64; 4],
+}
+
+impl MarginFields {
+    fn new(margins: Margins, strings: &Strings, cx: &mut Context<Viewer>) -> Self {
+        let config = margin_field_config();
+        let synced_linked = margins_uniform(margins);
+        let synced_sides = MARGIN_SIDES.map(|side| margin_side(margins, side));
+        Self {
+            linked: NumberField::new(
+                config,
+                synced_linked,
+                strings.text("scanCleanup.margins.all"),
+                cx,
+            ),
+            sides: std::array::from_fn(|i| {
+                NumberField::new(
+                    config,
+                    Some(synced_sides[i]),
+                    strings.text(MARGIN_SIDES[i].margin_key()),
+                    cx,
+                )
+            }),
+            synced_linked,
+            synced_sides,
+        }
+    }
+
+    fn sync(&mut self, margins: Margins, page_changed: bool, cx: &mut Context<Viewer>) {
+        let linked = margins_uniform(margins);
+        if page_changed || self.synced_linked != linked {
+            self.synced_linked = linked;
+            self.linked
+                .update(cx, |f, cx| f.set_value(linked, None, cx));
+        }
+        for (i, side) in MARGIN_SIDES.into_iter().enumerate() {
+            let value = margin_side(margins, side);
+            if page_changed || self.synced_sides[i] != value {
+                self.synced_sides[i] = value;
+                self.sides[i].update(cx, |f, cx| f.set_value(Some(value), None, cx));
+            }
+        }
+    }
+}
+
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
     scroll: ScrollHandle,
@@ -121,11 +173,7 @@ pub(super) struct ScanControlsUi {
     doc_layout: Entity<Select<LayoutMode>>,
     doc_binarization: Entity<Select<Binarization>>,
     doc_despeckle: Entity<Select<Despeckle>>,
-    pub(super) doc_margin_linked: Entity<NumberField>,
-    doc_margin_top: Entity<NumberField>,
-    doc_margin_bottom: Entity<NumberField>,
-    doc_margin_left: Entity<NumberField>,
-    doc_margin_right: Entity<NumberField>,
+    pub(super) doc_margins: MarginFields,
     doc_dewarp_depth: Entity<NumberField>,
     thickness_slider: Entity<Slider>,
     thickness_subs: Vec<Subscription>,
@@ -140,11 +188,7 @@ pub(super) struct ScanControlsUi {
     pub(super) page_layout: Entity<Select<PageLayout>>,
     pub(super) page_output: Entity<Select<Option<OutputMode>>>,
     page_skew: Entity<NumberField>,
-    page_margin_linked: Entity<NumberField>,
-    page_margin_top: Entity<NumberField>,
-    page_margin_bottom: Entity<NumberField>,
-    page_margin_left: Entity<NumberField>,
-    page_margin_right: Entity<NumberField>,
+    page_margins: MarginFields,
     page_placement_popover: Entity<Popover>,
     pub(super) apply_scope_menu: Entity<Menu<CopyScope>>,
     apply_scope_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -156,16 +200,12 @@ pub(super) struct ScanControlsUi {
     synced_doc_layout: LayoutMode,
     synced_doc_binarization: Binarization,
     synced_doc_despeckle: Despeckle,
-    synced_doc_margin_linked: Option<f64>,
-    synced_doc_margin_sides: [f64; 4],
     synced_doc_dewarp_depth: Option<f64>,
     synced_page_key: u32,
     synced_page_layout: Option<PageLayout>,
     synced_page_output: Option<Option<OutputMode>>,
     synced_page_inherited_output: Option<OutputMode>,
     synced_page_skew: Option<f64>,
-    synced_page_margin_linked: Option<f64>,
-    synced_page_margin_sides: [Option<f64>; 4],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,11 +217,7 @@ struct ControlsHandles {
     doc_layout: Entity<Select<LayoutMode>>,
     doc_binarization: Entity<Select<Binarization>>,
     doc_despeckle: Entity<Select<Despeckle>>,
-    doc_margin_linked: Entity<NumberField>,
-    doc_margin_top: Entity<NumberField>,
-    doc_margin_bottom: Entity<NumberField>,
-    doc_margin_left: Entity<NumberField>,
-    doc_margin_right: Entity<NumberField>,
+    doc_margins: MarginFields,
     doc_dewarp_depth: Entity<NumberField>,
     thickness_slider: Entity<Slider>,
     live_thickness: Option<i8>,
@@ -192,11 +228,7 @@ struct ControlsHandles {
     page_layout: Entity<Select<PageLayout>>,
     page_output: Entity<Select<Option<OutputMode>>>,
     page_skew: Entity<NumberField>,
-    page_margin_linked: Entity<NumberField>,
-    page_margin_top: Entity<NumberField>,
-    page_margin_bottom: Entity<NumberField>,
-    page_margin_left: Entity<NumberField>,
-    page_margin_right: Entity<NumberField>,
+    page_margins: MarginFields,
     page_placement_popover: Entity<Popover>,
     apply_scope_menu: Entity<Menu<CopyScope>>,
     apply_scope_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -213,30 +245,11 @@ impl ScanControlsUi {
     ) -> (bool, Option<Margins>) {
         use gpui::Focusable as _;
         let (tab, linked) = context;
-        let (mut m, linked_field, linked_old, fields, olds) = match tab {
-            SettingsTab::Document => (
-                options.margins_mm,
-                &self.doc_margin_linked,
-                self.synced_doc_margin_linked,
-                [
-                    (&self.doc_margin_top, Side::Top),
-                    (&self.doc_margin_bottom, Side::Bottom),
-                    (&self.doc_margin_left, Side::Left),
-                    (&self.doc_margin_right, Side::Right),
-                ],
-                self.synced_doc_margin_sides.map(Some),
-            ),
+        let (mut m, fields) = match tab {
+            SettingsTab::Document => (options.margins_mm, &self.doc_margins),
             SettingsTab::Page => (
                 options.page(page).margins_mm.unwrap_or(options.margins_mm),
-                &self.page_margin_linked,
-                self.synced_page_margin_linked,
-                [
-                    (&self.page_margin_top, Side::Top),
-                    (&self.page_margin_bottom, Side::Bottom),
-                    (&self.page_margin_left, Side::Left),
-                    (&self.page_margin_right, Side::Right),
-                ],
-                self.synced_page_margin_sides,
+                &self.page_margins,
             ),
         };
         let focused = |f: &Entity<NumberField>| f.read(cx).focus_handle(cx).is_focused(window);
@@ -247,18 +260,18 @@ impl ScanControlsUi {
                 .filter(|v| Some(*v) != old)
         };
         let active = if linked {
-            focused(linked_field)
+            focused(&fields.linked)
         } else {
-            fields.iter().any(|(f, _)| focused(f))
+            fields.sides.iter().any(focused)
         };
         let proposed = (|| {
             if linked {
-                m = Margins::all(live(linked_field, linked_old)?);
+                m = Margins::all(live(&fields.linked, fields.synced_linked)?);
             } else {
-                let (side, value) = fields
-                    .into_iter()
-                    .zip(olds)
-                    .find_map(|((f, side), old)| live(f, old).map(|v| (side, v)))?;
+                let (side, value) =
+                    MARGIN_SIDES.into_iter().enumerate().find_map(|(i, side)| {
+                        live(&fields.sides[i], Some(fields.synced_sides[i])).map(|v| (side, v))
+                    })?;
                 set_margin_side(&mut m, side, value);
             }
             let m = m.clamped();
@@ -285,11 +298,7 @@ impl ScanControlsUi {
             doc_layout: self.doc_layout.clone(),
             doc_binarization: self.doc_binarization.clone(),
             doc_despeckle: self.doc_despeckle.clone(),
-            doc_margin_linked: self.doc_margin_linked.clone(),
-            doc_margin_top: self.doc_margin_top.clone(),
-            doc_margin_bottom: self.doc_margin_bottom.clone(),
-            doc_margin_left: self.doc_margin_left.clone(),
-            doc_margin_right: self.doc_margin_right.clone(),
+            doc_margins: self.doc_margins.clone(),
             doc_dewarp_depth: self.doc_dewarp_depth.clone(),
             thickness_slider: self.thickness_slider.clone(),
             live_thickness: self.live_thickness,
@@ -300,11 +309,7 @@ impl ScanControlsUi {
             page_layout: self.page_layout.clone(),
             page_output: self.page_output.clone(),
             page_skew: self.page_skew.clone(),
-            page_margin_linked: self.page_margin_linked.clone(),
-            page_margin_top: self.page_margin_top.clone(),
-            page_margin_bottom: self.page_margin_bottom.clone(),
-            page_margin_left: self.page_margin_left.clone(),
-            page_margin_right: self.page_margin_right.clone(),
+            page_margins: self.page_margins.clone(),
             page_placement_popover: self.page_placement_popover.clone(),
             apply_scope_menu: self.apply_scope_menu.clone(),
             apply_scope_bounds: self.apply_scope_bounds.clone(),
@@ -899,6 +904,54 @@ fn page_output_options(
         ));
     }
     items
+}
+
+fn linked_margin_row(
+    label: AnyElement,
+    link: gpui::Div,
+    input: crate::ui::NumberFieldElement,
+    column: panel::Column,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let (label, control) = if column.stacked() {
+        (
+            margins_heading(label, link, scale),
+            input.into_any_element(),
+        )
+    } else {
+        let control = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(tokens::SPACE_SM))
+            .child(input.width(s(panel::NUMBER_WIDTH)))
+            .child(link);
+        (label, control.into_any_element())
+    };
+    setting_row(column.stacked(), label, control, scale)
+}
+
+fn margin_side_cell(
+    label: String,
+    input: impl IntoElement,
+    theme: &Theme,
+    scale: f32,
+) -> gpui::Div {
+    let s = |v: f32| px(v * scale);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(s(tokens::SPACE_3XS))
+        .child(
+            div()
+                .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                .text_color(theme.muted)
+                .child(label),
+        )
+        .child(input)
 }
 
 /// Two sides on a row, or one where two would hide their numbers behind the unit.
@@ -1637,9 +1690,6 @@ impl Viewer {
         };
         let page_skew_val = Some(own.manual_skew_degrees.unwrap_or_default());
         let margins = own.margins_mm.unwrap_or(options.margins_mm);
-        let page_margin_linked_val = margins_uniform(margins);
-        let page_margin_side_vals = [Side::Top, Side::Bottom, Side::Left, Side::Right]
-            .map(|side| Some(margin_side(margins, side)));
 
         if self.scan.controls_ui.is_none() {
             let doc_output_choice = DocOutputChoice::from_options(&options);
@@ -1657,37 +1707,7 @@ impl Viewer {
                 cx,
             );
 
-            let m_cfg = margin_field_config();
-            let doc_margin_linked = NumberField::new(
-                m_cfg,
-                margins_uniform(options.margins_mm),
-                strings.text("scanCleanup.margins.all"),
-                cx,
-            );
-            let doc_margin_top = NumberField::new(
-                m_cfg,
-                Some(options.margins_mm.top_mm),
-                strings.text(Side::Top.margin_key()),
-                cx,
-            );
-            let doc_margin_bottom = NumberField::new(
-                m_cfg,
-                Some(options.margins_mm.bottom_mm),
-                strings.text(Side::Bottom.margin_key()),
-                cx,
-            );
-            let doc_margin_left = NumberField::new(
-                m_cfg,
-                Some(options.margins_mm.left_mm),
-                strings.text(Side::Left.margin_key()),
-                cx,
-            );
-            let doc_margin_right = NumberField::new(
-                m_cfg,
-                Some(options.margins_mm.right_mm),
-                strings.text(Side::Right.margin_key()),
-                cx,
-            );
+            let doc_margins = MarginFields::new(options.margins_mm, &strings, cx);
             let doc_dewarp_depth = NumberField::new(
                 dewarp_field_config(),
                 options.auto_dewarp_depth,
@@ -1713,36 +1733,7 @@ impl Viewer {
                 strings.text("scanCleanup.settings.manualSkew"),
                 cx,
             );
-            let page_margin_linked = NumberField::new(
-                m_cfg,
-                page_margin_linked_val,
-                strings.text("scanCleanup.margins.all"),
-                cx,
-            );
-            let page_margin_top = NumberField::new(
-                m_cfg,
-                page_margin_side_vals[0],
-                strings.text(Side::Top.margin_key()),
-                cx,
-            );
-            let page_margin_bottom = NumberField::new(
-                m_cfg,
-                page_margin_side_vals[1],
-                strings.text(Side::Bottom.margin_key()),
-                cx,
-            );
-            let page_margin_left = NumberField::new(
-                m_cfg,
-                page_margin_side_vals[2],
-                strings.text(Side::Left.margin_key()),
-                cx,
-            );
-            let page_margin_right = NumberField::new(
-                m_cfg,
-                page_margin_side_vals[3],
-                strings.text(Side::Right.margin_key()),
-                cx,
-            );
+            let page_margins = MarginFields::new(margins, &strings, cx);
             let page_placement_popover = Popover::new(cx);
             let apply_scope_menu = Menu::new(cx);
             let apply_scope_bounds = Rc::new(Cell::new(Bounds::default()));
@@ -1809,28 +1800,6 @@ impl Viewer {
                 },
             ));
             subs.push(cx.subscribe(
-                &doc_margin_linked,
-                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    viewer.scan_apply_doc_margin_linked(*val, cx);
-                },
-            ));
-            for (idx, (field, side)) in [
-                (&doc_margin_top, Side::Top),
-                (&doc_margin_bottom, Side::Bottom),
-                (&doc_margin_left, Side::Left),
-                (&doc_margin_right, Side::Right),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                subs.push(cx.subscribe(
-                    field,
-                    move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                        viewer.scan_apply_doc_margin_side(idx, side, *val, cx);
-                    },
-                ));
-            }
-            subs.push(cx.subscribe(
                 &doc_dewarp_depth,
                 |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
                     viewer.scan_apply_doc_dewarp_depth(*val, cx);
@@ -1863,42 +1832,33 @@ impl Viewer {
                     viewer.scan_apply_page_skew(*val, cx);
                 },
             ));
-            subs.push(cx.subscribe(
-                &page_margin_linked,
-                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    viewer.scan_apply_page_margin_linked(*val, cx);
-                },
-            ));
-            for (idx, (field, side)) in [
-                (&page_margin_top, Side::Top),
-                (&page_margin_bottom, Side::Bottom),
-                (&page_margin_left, Side::Left),
-                (&page_margin_right, Side::Right),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (tab, fields) in [
+                (SettingsTab::Document, &doc_margins),
+                (SettingsTab::Page, &page_margins),
+            ] {
                 subs.push(cx.subscribe(
-                    field,
-                    move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                        viewer.scan_apply_page_margin_side(idx, side, *val, cx);
+                    &fields.linked,
+                    move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| match tab {
+                        SettingsTab::Document => viewer.scan_apply_doc_margin_linked(*val, cx),
+                        SettingsTab::Page => viewer.scan_apply_page_margin_linked(*val, cx),
                     },
                 ));
-            }
-
-            for field in [
-                &doc_margin_linked,
-                &doc_margin_top,
-                &doc_margin_bottom,
-                &doc_margin_left,
-                &doc_margin_right,
-                &page_margin_linked,
-                &page_margin_top,
-                &page_margin_bottom,
-                &page_margin_left,
-                &page_margin_right,
-            ] {
-                subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
+                for (i, field) in fields.sides.iter().enumerate() {
+                    subs.push(cx.subscribe(
+                        field,
+                        move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| match tab {
+                            SettingsTab::Document => {
+                                viewer.scan_apply_doc_margin_side(i, MARGIN_SIDES[i], *val, cx)
+                            }
+                            SettingsTab::Page => {
+                                viewer.scan_apply_page_margin_side(i, MARGIN_SIDES[i], *val, cx)
+                            }
+                        },
+                    ));
+                }
+                for field in std::iter::once(&fields.linked).chain(&fields.sides) {
+                    subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
+                }
             }
             let ui = ScanControlsUi {
                 scroll: ScrollHandle::new(),
@@ -1906,11 +1866,7 @@ impl Viewer {
                 doc_layout,
                 doc_binarization,
                 doc_despeckle,
-                doc_margin_linked,
-                doc_margin_top,
-                doc_margin_bottom,
-                doc_margin_left,
-                doc_margin_right,
+                doc_margins,
                 doc_dewarp_depth,
                 thickness_slider,
                 thickness_subs,
@@ -1923,11 +1879,7 @@ impl Viewer {
                 page_layout,
                 page_output,
                 page_skew,
-                page_margin_linked,
-                page_margin_top,
-                page_margin_bottom,
-                page_margin_left,
-                page_margin_right,
+                page_margins,
                 page_placement_popover,
                 apply_scope_menu,
                 apply_scope_bounds,
@@ -1937,21 +1889,12 @@ impl Viewer {
                 synced_doc_layout: options.layout_mode,
                 synced_doc_binarization: options.binarization,
                 synced_doc_despeckle: options.despeckle_level,
-                synced_doc_margin_linked: margins_uniform(options.margins_mm),
-                synced_doc_margin_sides: [
-                    options.margins_mm.top_mm,
-                    options.margins_mm.bottom_mm,
-                    options.margins_mm.left_mm,
-                    options.margins_mm.right_mm,
-                ],
                 synced_doc_dewarp_depth: options.auto_dewarp_depth,
                 synced_page_key: page_key,
                 synced_page_layout: page_layout_val,
                 synced_page_output: page_output_val,
                 synced_page_inherited_output: page_inherited_output,
                 synced_page_skew: page_skew_val,
-                synced_page_margin_linked: page_margin_linked_val,
-                synced_page_margin_sides: page_margin_side_vals,
                 _subscriptions: subs,
             };
             let handles = ui.handles();
@@ -2040,33 +1983,7 @@ impl Viewer {
                 s.set_selected(Some(options.despeckle_level), cx)
             });
         }
-        let doc_margin_linked_val = margins_uniform(options.margins_mm);
-        if ui.synced_doc_margin_linked != doc_margin_linked_val {
-            ui.synced_doc_margin_linked = doc_margin_linked_val;
-            ui.doc_margin_linked
-                .update(cx, |f, cx| f.set_value(doc_margin_linked_val, None, cx));
-        }
-        let doc_margin_side_vals = [
-            options.margins_mm.top_mm,
-            options.margins_mm.bottom_mm,
-            options.margins_mm.left_mm,
-            options.margins_mm.right_mm,
-        ];
-        if ui.synced_doc_margin_sides != doc_margin_side_vals {
-            let fields = [
-                &ui.doc_margin_top,
-                &ui.doc_margin_bottom,
-                &ui.doc_margin_left,
-                &ui.doc_margin_right,
-            ];
-            for (idx, field) in fields.into_iter().enumerate() {
-                if ui.synced_doc_margin_sides[idx] != doc_margin_side_vals[idx] {
-                    ui.synced_doc_margin_sides[idx] = doc_margin_side_vals[idx];
-                    let val = doc_margin_side_vals[idx];
-                    field.update(cx, |f, cx| f.set_value(Some(val), None, cx));
-                }
-            }
-        }
+        ui.doc_margins.sync(options.margins_mm, false, cx);
         if ui.synced_doc_dewarp_depth != options.auto_dewarp_depth {
             ui.synced_doc_dewarp_depth = options.auto_dewarp_depth;
             ui.doc_dewarp_depth
@@ -2092,26 +2009,7 @@ impl Viewer {
             ui.page_skew
                 .update(cx, |f, cx| f.set_value(page_skew_val, None, cx));
         }
-        if page_changed || ui.synced_page_margin_linked != page_margin_linked_val {
-            ui.synced_page_margin_linked = page_margin_linked_val;
-            ui.page_margin_linked
-                .update(cx, |f, cx| f.set_value(page_margin_linked_val, None, cx));
-        }
-        if page_changed || ui.synced_page_margin_sides != page_margin_side_vals {
-            let fields = [
-                &ui.page_margin_top,
-                &ui.page_margin_bottom,
-                &ui.page_margin_left,
-                &ui.page_margin_right,
-            ];
-            for (idx, field) in fields.into_iter().enumerate() {
-                if page_changed || ui.synced_page_margin_sides[idx] != page_margin_side_vals[idx] {
-                    ui.synced_page_margin_sides[idx] = page_margin_side_vals[idx];
-                    let val = page_margin_side_vals[idx];
-                    field.update(cx, |f, cx| f.set_value(val, None, cx));
-                }
-            }
-        }
+        ui.page_margins.sync(margins, page_changed, cx);
 
         ui.handles()
     }
@@ -2122,7 +2020,7 @@ impl Viewer {
         };
         let next = Margins::all(mm).clamped();
         if let Some(ui) = self.scan.controls_ui.as_mut() {
-            ui.synced_doc_margin_linked = Some(next.top_mm);
+            ui.doc_margins.synced_linked = Some(next.top_mm);
         }
         self.scan_edit(|o| o.set_document_margins(next), cx);
     }
@@ -2141,7 +2039,7 @@ impl Viewer {
         set_margin_side(&mut next, side, mm);
         let next = next.clamped();
         if let Some(ui) = self.scan.controls_ui.as_mut() {
-            ui.synced_doc_margin_sides[idx] = margin_side(next, side);
+            ui.doc_margins.synced_sides[idx] = margin_side(next, side);
         }
         self.scan_edit(|o| o.set_document_margins(next), cx);
     }
@@ -2178,7 +2076,7 @@ impl Viewer {
         };
         let next = Margins::all(mm).clamped();
         if let Some(ui) = self.scan.controls_ui.as_mut() {
-            ui.synced_page_margin_linked = Some(next.top_mm);
+            ui.page_margins.synced_linked = Some(next.top_mm);
         }
         self.scan_edit_page(|p| p.margins_mm = Some(next), cx);
     }
@@ -2195,7 +2093,7 @@ impl Viewer {
         };
         let clamped = mm.clamp(0.0, MARGIN_MAX_MM);
         if let Some(ui) = self.scan.controls_ui.as_mut() {
-            ui.synced_page_margin_sides[idx] = Some(clamped);
+            ui.page_margins.synced_sides[idx] = clamped;
         }
         let doc_margins = self.scan_options(cx).margins_mm;
         self.scan_edit_page(
@@ -2216,20 +2114,14 @@ impl Viewer {
         };
         match self.scan.settings_tab {
             SettingsTab::Document => {
-                let linked = ui.doc_margin_linked.clone();
-                let sides = [
-                    (0, Side::Top, ui.doc_margin_top.clone()),
-                    (1, Side::Bottom, ui.doc_margin_bottom.clone()),
-                    (2, Side::Left, ui.doc_margin_left.clone()),
-                    (3, Side::Right, ui.doc_margin_right.clone()),
-                ];
+                let fields = ui.doc_margins.clone();
                 let dewarp = ui.doc_dewarp_depth.clone();
-                if let Some(val) = linked.update(cx, |f, cx| f.commit_value(cx)) {
+                if let Some(val) = fields.linked.update(cx, |f, cx| f.commit_value(cx)) {
                     self.scan_apply_doc_margin_linked(val, cx);
                 }
-                for (idx, side, field) in sides {
+                for (idx, field) in fields.sides.iter().enumerate() {
                     if let Some(val) = field.update(cx, |f, cx| f.commit_value(cx)) {
-                        self.scan_apply_doc_margin_side(idx, side, val, cx);
+                        self.scan_apply_doc_margin_side(idx, MARGIN_SIDES[idx], val, cx);
                     }
                 }
                 if let Some(val) = dewarp.update(cx, |f, cx| f.commit_value(cx)) {
@@ -2238,22 +2130,16 @@ impl Viewer {
             }
             SettingsTab::Page => {
                 let skew = ui.page_skew.clone();
-                let linked = ui.page_margin_linked.clone();
-                let sides = [
-                    (0, Side::Top, ui.page_margin_top.clone()),
-                    (1, Side::Bottom, ui.page_margin_bottom.clone()),
-                    (2, Side::Left, ui.page_margin_left.clone()),
-                    (3, Side::Right, ui.page_margin_right.clone()),
-                ];
+                let fields = ui.page_margins.clone();
                 if let Some(val) = skew.update(cx, |f, cx| f.commit_value(cx)) {
                     self.scan_apply_page_skew(val, cx);
                 }
-                if let Some(val) = linked.update(cx, |f, cx| f.commit_value(cx)) {
+                if let Some(val) = fields.linked.update(cx, |f, cx| f.commit_value(cx)) {
                     self.scan_apply_page_margin_linked(val, cx);
                 }
-                for (idx, side, field) in sides {
+                for (idx, field) in fields.sides.iter().enumerate() {
                     if let Some(val) = field.update(cx, |f, cx| f.commit_value(cx)) {
-                        self.scan_apply_page_margin_side(idx, side, val, cx);
+                        self.scan_apply_page_margin_side(idx, MARGIN_SIDES[idx], val, cx);
                     }
                 }
             }
@@ -2568,6 +2454,124 @@ impl Viewer {
             .into_any_element()
     }
 
+    fn scan_margin_link(
+        &self,
+        link_id: &'static str,
+        strings: &Strings,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let s = |v: f32| px(v * scale);
+        let t = |key: &'static str| strings.text(key).to_owned();
+        let linked = self.scan.margins_linked;
+        let viewer = cx.entity();
+        div().debug_selector(move || link_id.into()).child(
+            IconButton::new(
+                link_id,
+                if linked {
+                    "ph:link-simple"
+                } else {
+                    "ph:link-simple-break"
+                },
+                t("scanCleanup.margins.link"),
+            )
+            .tooltip_text(t("scanCleanup.margins.linkTooltip"))
+            .pressed(linked)
+            .size(s(tokens::CONTROL_HEIGHT_SM))
+            .icon_size(s(tokens::ICON_SIZE_XS))
+            .on_click(move |_, _, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.scan_set_margins_linked(!viewer.scan.margins_linked, cx)
+                });
+            }),
+        )
+    }
+
+    fn scan_margin_section(
+        &self,
+        label: AnyElement,
+        handles: &ControlsHandles,
+        strings: &Strings,
+        theme: &Theme,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (fields, group, link_id, all, ids) = match self.scan.settings_tab {
+            SettingsTab::Document => (
+                &handles.doc_margins,
+                "scan-doc-margins-group",
+                "scan-doc-margins-link",
+                "scan-doc-margin-all",
+                [
+                    "scan-doc-margin-top",
+                    "scan-doc-margin-bottom",
+                    "scan-doc-margin-left",
+                    "scan-doc-margin-right",
+                ],
+            ),
+            SettingsTab::Page => (
+                &handles.page_margins,
+                "scan-page-margins-group",
+                "scan-page-margins-link",
+                "scan-page-margin-all",
+                [
+                    "scan-page-margin-top",
+                    "scan-page-margin-bottom",
+                    "scan-page-margin-left",
+                    "scan-page-margin-right",
+                ],
+            ),
+        };
+        let column = self.settings_column(scale);
+        let s = |v: f32| px(v * scale);
+        let t = |key: &'static str| strings.text(key).to_owned();
+        let linked = self.scan.margins_linked;
+        let link = self.scan_margin_link(link_id, strings, scale, cx);
+        let group = div().id(group).w_full().min_w_0().on_hover(cx.listener(
+            |viewer, entered: &bool, _, cx| {
+                if viewer.scan.margin_boundary_visible != *entered {
+                    viewer.scan.margin_boundary_visible = *entered;
+                    cx.notify();
+                }
+            },
+        ));
+        let number = |field: &Entity<NumberField>, id: &'static str, key| {
+            column.number(
+                number_field(
+                    field,
+                    id,
+                    t(key),
+                    t("common.decrement"),
+                    t("common.increment"),
+                    cx,
+                )
+                .unit_suffix(t("scanCleanup.margins.unit")),
+            )
+        };
+        let block = if linked {
+            let input = number(&fields.linked, all, "scanCleanup.margins.all");
+            group.child(linked_margin_row(label, link, input, column, scale))
+        } else {
+            let cells = std::array::from_fn(|i| {
+                let key = MARGIN_SIDES[i].margin_key();
+                margin_side_cell(t(key), number(&fields.sides[i], ids[i], key), theme, scale)
+            });
+            group
+                .flex()
+                .flex_col()
+                .gap(s(tokens::SPACE_MD))
+                .child(margins_heading(label, link, scale))
+                .child(margin_side_grid(cells, scale))
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .pt(s(tokens::SPACE_10XL))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(block)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scan_document_tab(
         &self,
@@ -2583,7 +2587,6 @@ impl Viewer {
         let t = |key: &'static str| strings.text(key).to_owned();
         let dec_label = t("common.decrement");
         let inc_label = t("common.increment");
-        let unit_mm = t("scanCleanup.margins.unit");
         let lossless = options.preserve_original_quality;
         let palette = crate::ui::contrast::palette(dark);
 
@@ -2885,33 +2888,7 @@ impl Viewer {
         // --- 3. Margins, and the crop and size settings of Advanced ---
         let viewer_crop = cx.entity();
         let viewer_match = cx.entity();
-        let viewer_link = cx.entity();
         let viewer_place = cx.entity();
-        let margins_linked = self.scan.margins_linked;
-
-        let doc_margins_link_btn = div()
-            .debug_selector(|| "scan-doc-margins-link".into())
-            .child(
-                IconButton::new(
-                    "scan-doc-margins-link",
-                    if margins_linked {
-                        "ph:link-simple"
-                    } else {
-                        "ph:link-simple-break"
-                    },
-                    t("scanCleanup.margins.link"),
-                )
-                .tooltip_text(t("scanCleanup.margins.linkTooltip"))
-                .pressed(margins_linked)
-                .size(s(tokens::CONTROL_HEIGHT_SM))
-                .icon_size(s(tokens::ICON_SIZE_XS))
-                .on_click(move |_, _, cx| {
-                    viewer_link.update(cx, |viewer, cx| {
-                        viewer.scan_set_margins_linked(!viewer.scan.margins_linked, cx);
-                    });
-                }),
-            );
-
         let doc_margins_label = div()
             .debug_selector(|| "scan-doc-margins-label".into())
             .text_size(s(tokens::TEXT_SIZE_BODY_SM))
@@ -2921,124 +2898,8 @@ impl Viewer {
             .whitespace_normal()
             .child(t("scanCleanup.margins.title"))
             .into_any_element();
-        let doc_margins_block: AnyElement = if margins_linked {
-            let input_field = column.number(
-                number_field(
-                    &handles.doc_margin_linked,
-                    "scan-doc-margin-all",
-                    t("scanCleanup.margins.all"),
-                    dec_label.clone(),
-                    inc_label.clone(),
-                    cx,
-                )
-                .unit_suffix(unit_mm),
-            );
-            let (label, control) = if stacked_rows {
-                // The number needs the whole row, so the link stands beside the label.
-                (
-                    margins_heading(doc_margins_label, doc_margins_link_btn, scale),
-                    input_field.into_any_element(),
-                )
-            } else {
-                let control = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .child(input_field.width(s(panel::NUMBER_WIDTH)))
-                    .child(doc_margins_link_btn)
-                    .into_any_element();
-                (doc_margins_label, control)
-            };
-            div()
-                .id("scan-doc-margins-group")
-                .w_full()
-                .min_w_0()
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(setting_row(stacked_rows, label, control, scale))
-                .into_any_element()
-        } else {
-            let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(s(tokens::SPACE_3XS))
-                    .child(
-                        div()
-                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                            .text_color(theme.muted)
-                            .child(t(side.margin_key())),
-                    )
-                    .child(
-                        column.number(
-                            number_field(
-                                entity,
-                                id,
-                                t(side.margin_key()),
-                                dec_label.clone(),
-                                inc_label.clone(),
-                                cx,
-                            )
-                            .unit_suffix(unit_mm.clone()),
-                        ),
-                    )
-            };
-            div()
-                .id("scan-doc-margins-group")
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(margins_heading(
-                    doc_margins_label,
-                    doc_margins_link_btn,
-                    scale,
-                ))
-                .child(margin_side_grid(
-                    [
-                        make_side_cell(&handles.doc_margin_top, "scan-doc-margin-top", Side::Top),
-                        make_side_cell(
-                            &handles.doc_margin_bottom,
-                            "scan-doc-margin-bottom",
-                            Side::Bottom,
-                        ),
-                        make_side_cell(
-                            &handles.doc_margin_left,
-                            "scan-doc-margin-left",
-                            Side::Left,
-                        ),
-                        make_side_cell(
-                            &handles.doc_margin_right,
-                            "scan-doc-margin-right",
-                            Side::Right,
-                        ),
-                    ],
-                    scale,
-                ))
-                .into_any_element()
-        };
-
-        let margins_section = div()
-            .w_full()
-            .min_w_0()
-            .pt(s(tokens::SPACE_10XL))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(doc_margins_block);
+        let margins_section =
+            self.scan_margin_section(doc_margins_label, handles, strings, theme, scale, cx);
 
         let mut crop_size = div()
             .flex()
@@ -3561,7 +3422,6 @@ impl Viewer {
         let t = |key: &'static str| strings.text(key).to_owned();
         let dec_label = t("common.decrement");
         let inc_label = t("common.increment");
-        let unit_mm = t("scanCleanup.margins.unit");
         let lossless = options.preserve_original_quality;
 
         let page = self.scan.page;
@@ -3945,9 +3805,6 @@ impl Viewer {
         // --- 5. Margins, and the content placement of Advanced ---
         let margins_overridden = page_override.margins_mm.is_some();
         let viewer_m_reset = cx.entity();
-        let viewer_m_link = cx.entity();
-        let margins_linked = self.scan.margins_linked;
-
         let page_margins_label = setting_label(
             "scan-page-margins",
             t("scanCleanup.margins.title"),
@@ -3964,147 +3821,8 @@ impl Viewer {
             theme,
             scale,
         );
-        let page_margins_link_btn = div()
-            .debug_selector(|| "scan-page-margins-link".into())
-            .child(
-                IconButton::new(
-                    "scan-page-margins-link",
-                    if margins_linked {
-                        "ph:link-simple"
-                    } else {
-                        "ph:link-simple-break"
-                    },
-                    t("scanCleanup.margins.link"),
-                )
-                .tooltip_text(t("scanCleanup.margins.linkTooltip"))
-                .pressed(margins_linked)
-                .size(s(tokens::CONTROL_HEIGHT_SM))
-                .icon_size(s(tokens::ICON_SIZE_XS))
-                .on_click(move |_, _, cx| {
-                    viewer_m_link.update(cx, |viewer, cx| {
-                        viewer.scan_set_margins_linked(!viewer.scan.margins_linked, cx);
-                    });
-                }),
-            );
-
-        let page_margins_block: AnyElement = if margins_linked {
-            let input_field = column.number(
-                number_field(
-                    &handles.page_margin_linked,
-                    "scan-page-margin-all",
-                    t("scanCleanup.margins.all"),
-                    dec_label.clone(),
-                    inc_label.clone(),
-                    cx,
-                )
-                .unit_suffix(unit_mm),
-            );
-            let (label, control) = if stacked_rows {
-                // The number needs the whole row, so the link stands beside the label.
-                (
-                    margins_heading(page_margins_label, page_margins_link_btn, scale),
-                    input_field.into_any_element(),
-                )
-            } else {
-                let control = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .child(input_field.width(s(panel::NUMBER_WIDTH)))
-                    .child(page_margins_link_btn)
-                    .into_any_element();
-                (page_margins_label, control)
-            };
-            div()
-                .id("scan-page-margins-group")
-                .w_full()
-                .min_w_0()
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(setting_row(stacked_rows, label, control, scale))
-                .into_any_element()
-        } else {
-            let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(s(tokens::SPACE_3XS))
-                    .child(
-                        div()
-                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                            .text_color(theme.muted)
-                            .child(t(side.margin_key())),
-                    )
-                    .child(
-                        column.number(
-                            number_field(
-                                entity,
-                                id,
-                                t(side.margin_key()),
-                                dec_label.clone(),
-                                inc_label.clone(),
-                                cx,
-                            )
-                            .unit_suffix(unit_mm.clone()),
-                        ),
-                    )
-            };
-            div()
-                .id("scan-page-margins-group")
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(margins_heading(
-                    page_margins_label,
-                    page_margins_link_btn,
-                    scale,
-                ))
-                .child(margin_side_grid(
-                    [
-                        make_side_cell(&handles.page_margin_top, "scan-page-margin-top", Side::Top),
-                        make_side_cell(
-                            &handles.page_margin_bottom,
-                            "scan-page-margin-bottom",
-                            Side::Bottom,
-                        ),
-                        make_side_cell(
-                            &handles.page_margin_left,
-                            "scan-page-margin-left",
-                            Side::Left,
-                        ),
-                        make_side_cell(
-                            &handles.page_margin_right,
-                            "scan-page-margin-right",
-                            Side::Right,
-                        ),
-                    ],
-                    scale,
-                ))
-                .into_any_element()
-        };
-
-        let margins_section = div()
-            .w_full()
-            .min_w_0()
-            .pt(s(tokens::SPACE_10XL))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(page_margins_block);
+        let margins_section =
+            self.scan_margin_section(page_margins_label, handles, strings, theme, scale, cx);
 
         if options.match_page_size {
             let [first, left, right] = Half::ALL.map(|half| {
@@ -4522,7 +4240,8 @@ impl Viewer {
             .controls_ui
             .as_ref()
             .expect("scan controls ui")
-            .doc_margin_linked
+            .doc_margins
+            .linked
             .read(cx)
             .field()
             .clone()
@@ -4850,7 +4569,7 @@ mod tests {
                     },
                     cx,
                 );
-                (ui.doc_layout, ui.doc_margin_linked, ui.doc_output)
+                (ui.doc_layout, ui.doc_margins.linked, ui.doc_output)
             })
         });
 
@@ -5024,7 +4743,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .doc_margin_linked
+                .doc_margins
+                .linked
                 .clone();
             linked.update(cx, |f, cx| {
                 f.set_value(Some(15.0), Some(window), cx);
@@ -5040,7 +4760,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .doc_margin_top
+                .doc_margins
+                .sides[0]
                 .clone();
             assert_eq!(top.read(cx).value(), Some(15.0));
             top.update(cx, |f, cx| f.step_by(1.0, window, cx));
@@ -5071,7 +4792,7 @@ mod tests {
             assert!(view.read(cx).scan.margins_linked);
             assert_eq!(opts.margins_mm, Margins::all(16.0));
             let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
-            assert_eq!(ui.doc_margin_linked.read(cx).value(), Some(16.0));
+            assert_eq!(ui.doc_margins.linked.read(cx).value(), Some(16.0));
         });
 
         // 3. Page tab linked commit to 10 -> side fields must update to 10, stepping + gives 11.
@@ -5086,7 +4807,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .page_margin_linked
+                .page_margins
+                .linked
                 .clone();
             linked.update(cx, |f, cx| {
                 f.set_value(Some(10.0), Some(window), cx);
@@ -5102,7 +4824,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .page_margin_top
+                .page_margins
+                .sides[0]
                 .clone();
             assert_eq!(top.read(cx).value(), Some(10.0));
             top.update(cx, |f, cx| f.step_by(1.0, window, cx));
@@ -5140,7 +4863,7 @@ mod tests {
             assert_eq!(opts.margins_mm, Margins::all(16.0));
             assert_eq!(opts.page(1).margins_mm, Some(Margins::all(11.0)));
             let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
-            assert_eq!(ui.page_margin_linked.read(cx).value(), Some(11.0));
+            assert_eq!(ui.page_margins.linked.read(cx).value(), Some(11.0));
         });
 
         // 5. Heterogeneous multi-page selection does not collapse distinct pages on relink.
@@ -5326,7 +5049,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .page_margin_linked
+                .page_margins
+                .linked
                 .clone();
             margin.update(cx, |n, cx| {
                 n.field()
@@ -5353,7 +5077,8 @@ mod tests {
                 .controls_ui
                 .as_ref()
                 .unwrap()
-                .doc_margin_linked
+                .doc_margins
+                .linked
                 .clone();
             margin.update(cx, |n, cx| {
                 n.field()
