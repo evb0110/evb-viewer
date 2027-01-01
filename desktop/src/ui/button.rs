@@ -2,11 +2,11 @@
 //! the caller says what it is for and gives the theme and the scale.
 //!
 //! The dialog's footer buttons are the model, since readers meet them most.
-use super::{ControlStates as _, TooltipExt as _, motion, state::focus_ring, tokens};
+use super::{ControlStates as _, Held, TooltipExt as _, motion, state::focus_ring, tokens};
 use crate::shell::theme::{KeyboardControl as _, Theme};
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     relative,
 };
@@ -66,10 +66,12 @@ pub struct Button {
     aria_label: Option<SharedString>,
     tooltip: Option<SharedString>,
     disabled: bool,
+    opens: Option<bool>,
     focus: Option<FocusHandle>,
     hosted: Option<bool>,
     navigates: bool,
     stops: bool,
+    place: bool,
     on_click: Option<Handler>,
 }
 
@@ -97,10 +99,12 @@ impl Button {
             aria_label: None,
             tooltip: None,
             disabled: false,
+            opens: None,
             focus: None,
             hosted: None,
             navigates: false,
             stops: false,
+            place: false,
             on_click: None,
         }
     }
@@ -130,6 +134,19 @@ impl Button {
         scale: f32,
     ) -> Self {
         Self::new(ButtonLook::Quiet, id, label, theme, scale)
+    }
+
+    /// How wide a button of the normal size gets, for a bar that decides what fits.
+    /// `words` measures its label.
+    pub fn width(
+        look: ButtonLook,
+        icons: u8,
+        scale: f32,
+        words: impl FnOnce(Pixels, FontWeight) -> f32,
+    ) -> f32 {
+        let (_, side, text, icon) = NORMAL;
+        let rest = 2. * side + f32::from(icons) * (icon + GAP);
+        2. + rest * scale + words(px(text * scale), look.weight())
     }
 
     /// 24 px high instead of 32.
@@ -185,6 +202,12 @@ impl Button {
         self
     }
 
+    /// It opens a menu or a panel, which is open now or not.
+    pub fn opens(mut self, open: bool) -> Self {
+        self.opens = Some(open);
+        self
+    }
+
     pub fn focus_handle(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -205,6 +228,12 @@ impl Button {
     /// It stops a running task: see [`super::stop_place`].
     pub fn stops(mut self, stops: bool) -> Self {
         self.stops = stops;
+        self
+    }
+
+    /// Only holds the place of a button that comes later, so that nothing moves then.
+    pub fn place(mut self) -> Self {
+        self.place = true;
         self
     }
 
@@ -235,6 +264,10 @@ impl RenderOnce for Button {
         };
         let (height, side, text, icon_size) = if self.small { SMALL } else { NORMAL };
         let ring = focus_ring(theme, fill.map(|_| ink));
+        let held = match self.opens {
+            Some(true) => Held::Open,
+            _ => Held::Off,
+        };
         let name = self.aria_label.unwrap_or_else(|| self.label.clone());
         let description = self.tooltip.clone().filter(|text| *text != name);
         let tooltip = self
@@ -270,11 +303,15 @@ impl RenderOnce for Button {
                 el.child(words.child(self.label))
             })
             .children(self.trailing.map(icon));
+        if self.place {
+            return el.invisible();
+        }
         let el = el
             .debug_selector(|| selector)
             .role(Role::Button)
             .aria_label(name)
             .when_some(description, |el, text| el.aria_description(text))
+            .when_some(self.opens, |el, open| el.aria_expanded(open))
             .when(self.hosted == Some(true), |el| el.aria_active_descendant())
             .when(self.navigates && !self.disabled, super::navigation_cursor)
             .when_some(fill, |el, fill| el.bg(fill))
@@ -296,7 +333,7 @@ impl RenderOnce for Button {
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         }
         match self.look {
-            ButtonLook::Outline | ButtonLook::Quiet => el.control_states(theme.row, false),
+            ButtonLook::Outline | ButtonLook::Quiet => el.control_states(theme.row, held),
             _ => el.hover(move |style| style.bg(hover)),
         }
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

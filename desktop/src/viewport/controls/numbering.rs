@@ -7,6 +7,7 @@
 //! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
@@ -22,7 +23,7 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
@@ -722,7 +723,6 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let primary_fg = gpui::rgba(crate::ui::contrast::palette(active.dark).primary_fg);
         let total = numbering.total;
         let selected_empty = self.rail.selection.pages.is_empty();
         let target_valid = numbering.ready().is_some();
@@ -829,36 +829,12 @@ impl Viewer {
         let clear_label = text(cx, "pageNumbering.clear");
         let apply_label = text(cx, "pageNumbering.applyNumbering");
 
-        let apply = div()
-            .id("sidebar-numbering-apply")
-            .debug_selector(|| "sidebar-numbering-apply".into())
-            .role(Role::Button)
-            .aria_label(SharedString::from(apply_label.clone()))
-            .keyboard_control(theme)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w_full()
-            .flex_none()
-            .px_2()
-            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
-            .rounded_md()
-            .bg(theme.primary)
-            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(primary_fg)
-            .when(!target_valid, |btn| {
-                btn.opacity(ui::tokens::OPACITY_DISABLED)
-            })
-            .when(target_valid, |btn| {
-                btn.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.apply_sidebar_numbering(cx);
-                }))
-            })
-            .child(apply_label);
+        let apply = Button::primary("sidebar-numbering-apply", apply_label, theme, scale)
+            .wide()
+            .disabled(!target_valid)
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                viewer.apply_sidebar_numbering(cx);
+            }));
 
         // The target line stays with Apply: it names the pages Apply will number.
         let footer = div()
