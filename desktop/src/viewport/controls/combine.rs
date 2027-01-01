@@ -28,7 +28,9 @@ use crate::{
     },
     store::reach,
     ui::{
-        self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, drag::Moved, tokens,
+        self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _,
+        drag::{self, Moved},
+        tokens,
     },
     worker,
     workspace::{
@@ -416,6 +418,16 @@ impl CombinePage {
             Some(index.min(self.files.len() - 1))
         };
         true
+    }
+
+    /// How many files stay above the carried one if it is dropped now.
+    fn drop_slot(&self) -> Option<usize> {
+        let y = self.drag.over(self.scroll.bounds())?.y - self.scroll.offset().y;
+        let above = |row: &usize| {
+            let row = self.scroll.bounds_for_item(*row);
+            row.is_some_and(|row| row.center().y < y)
+        };
+        Some((0..self.files.len()).filter(above).count())
     }
 
     pub(super) fn move_file(&mut self, from: usize, to: usize, strings: &Strings) -> bool {
@@ -813,12 +825,28 @@ impl Viewer {
         moved
     }
 
-    /// The pointer let go beside the rows: the files keep their order.
-    fn end_combine_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn carry_file(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.controls.combine_page.as_mut()
-            && page.drag.end().is_some()
+            && page.drag.moved(event) != Moved::Nothing
         {
+            let list = page.scroll.bounds();
+            page.drag.follow_edge(list, cx, Self::scroll_dragged_file);
             cx.notify();
+        }
+    }
+
+    /// Beside the list the files keep their order.
+    fn drop_file(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            let slot = page.drop_slot();
+            if let Some((id, _)) = page.drag.end() {
+                let from = page.files.iter().position(|file| file.id == id);
+                if let (Some(from), Some(slot)) = (from, slot) {
+                    page.move_file(from, slot - usize::from(slot > from), &strings);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -1380,24 +1408,10 @@ impl Viewer {
                 .min_h_0()
                 .py(bleed);
 
-            let list_bounds = page.scroll.bounds();
-            let pointer = page.drag.pointer().unwrap_or_default();
-            let content_y = crate::viewport::thumbnails::drag_content_y(
-                pointer.y.into(),
-                list_bounds.origin.y.into(),
-                -f32::from(page.scroll.offset().y),
-                page.scroll.max_offset().y.into(),
-            );
+            let drop_slot = page.drop_slot();
             for (index, file) in page.files.iter().enumerate() {
                 let selected = page.selected == Some(index);
                 let is_dragging = page.drag.row() == Some(&file.id);
-                let is_drop_target = page.drag.row().is_some()
-                    && !is_dragging
-                    && list_bounds.contains(&pointer)
-                    && page.scroll.bounds_for_item(index).is_some_and(|row| {
-                        let top = f32::from(row.origin.y - list_bounds.origin.y);
-                        (top..top + f32::from(row.size.height)).contains(&content_y)
-                    });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
                 let mut detail = file
@@ -1540,40 +1554,19 @@ impl Viewer {
                                 .bg(divider),
                         )
                     })
-                    // The drag outline is an overlay, so it never moves the row's content.
-                    .when(is_dragging || is_drop_target, |s| {
-                        s.rounded(px(tokens::CONTROL_RADIUS)).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .border_1()
-                                .border_color(theme.primary)
-                                .rounded(px(tokens::CONTROL_RADIUS)),
-                        )
+                    .when(is_dragging, |s| s.opacity(drag::CARRIED))
+                    .control_states(theme.raised, selected)
+                    .when(drop_slot == Some(index), |s| {
+                        s.child(drag::line(&theme).top_0().left_0().right_0())
                     })
-                    .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
-                    .control_states(theme.raised, selected && !is_dragging)
+                    .when(is_last && drop_slot == Some(file_count), |s| {
+                        s.child(drag::line(&theme).bottom_0().left_0().right_0())
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
                                 page.selected = Some(index);
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, _: &MouseUpEvent, _, cx| {
-                            let strings = cx.global::<Settings>().active.strings.clone();
-                            if let Some(page) = viewer.controls.combine_page.as_mut()
-                                && let Some((id, _)) = page.drag.end()
-                                && let Some(from) = page.files.iter().position(|f| f.id == id)
-                            {
-                                let _ = page.move_file(from, index, &strings);
                                 cx.notify();
                             }
                         }),
@@ -1789,17 +1782,9 @@ impl Viewer {
                 .flex_auto()
                 .min_w_0()
                 .bg(app_bg)
-                .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                    if let Some(page) = viewer.controls.combine_page.as_mut()
-                        && page.drag.moved(event) != Moved::Nothing
-                    {
-                        let list = page.scroll.bounds();
-                        page.drag.follow_edge(list, cx, Self::scroll_dragged_file);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::end_combine_drag))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_combine_drag))
+                .child(drag::pointer(cx.entity(), Self::carry_file))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::drop_file))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drop_file))
                 .child(wb_header)
                 .children(page.announcement.as_ref().map(|msg| {
                     div()

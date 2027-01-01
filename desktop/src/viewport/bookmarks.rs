@@ -20,7 +20,7 @@ use super::{Source, Viewer};
 use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
-use crate::ui::drag::{Moved, scroll_by};
+use crate::ui::drag::{self, Moved, scroll_by};
 use crate::ui::{Button, Press};
 use crate::{
     field::{self, Field},
@@ -40,6 +40,8 @@ use std::{
 };
 
 const BOOKMARK_ROW_HEIGHT: f32 = 42.0;
+/// The strip below the list where a bookmark becomes the last one.
+const BOOKMARK_DROP_END: f32 = 20.0;
 /// The longest name the reader can give a bookmark. A longer one that came with the file stays.
 const MAX_TITLE_BYTES: usize = 4_096;
 /// Matches Stable's `BOOKMARK_DROP_EDGE_ZONE_RATIO` (`DocumentBookmarkTreeItem.vue`).
@@ -3010,6 +3012,13 @@ impl Viewer {
                 handle.max_offset().y.into(),
             )
         };
+        // Beside the list and the strip below it nothing lands.
+        let mut list = outline.scroll.0.borrow().base_handle.bounds();
+        list.size.height += px(BOOKMARK_DROP_END * outline.row_height / BOOKMARK_ROW_HEIGHT);
+        if outline.drag.over(list).is_none() {
+            outline.carried.target = None;
+            return;
+        }
         let moving = &outline.carried.moving;
         outline.carried.target =
             resolve_drop_destination(source, &shown, content_y, outline.row_height).filter(
@@ -3741,9 +3750,7 @@ impl Viewer {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
-                viewer.bookmark_drag_move(event, window, cx);
-            }))
+            .child(drag::pointer(cx.entity(), Self::bookmark_drag_move))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
@@ -4141,7 +4148,7 @@ impl Viewer {
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
                                 .control_states(theme.bar, is_current || multi_selected)
                                 .when(multi_selected, |d| d.border_color(theme.strong_border))
-                                .when(is_dragging, |d| d.opacity(0.55))
+                                .when(is_dragging, |d| d.opacity(drag::CARRIED))
                                 .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
                                     d.bg(theme.bar.on).border_color(theme.primary)
@@ -4149,28 +4156,18 @@ impl Viewer {
                                 .when(ringed, |d| d.border_color(theme.primary))
                                 .when(row_drop == Some(DropPosition::Before), |d| {
                                     d.child(
-                                        div()
-                                            .id(("bookmark-drop-before", index))
-                                            .absolute()
+                                        drag::line(&theme)
                                             .left(px(4. * scale))
                                             .right(px(4. * scale))
-                                            .top_0()
-                                            .h(px(2. * scale))
-                                            .rounded_full()
-                                            .bg(theme.primary),
+                                            .top_0(),
                                     )
                                 })
                                 .when(row_drop == Some(DropPosition::After), |d| {
                                     d.child(
-                                        div()
-                                            .id(("bookmark-drop-after", index))
-                                            .absolute()
+                                        drag::line(&theme)
                                             .left(px(4. * scale))
                                             .right(px(4. * scale))
-                                            .bottom_0()
-                                            .h(px(2. * scale))
-                                            .rounded_full()
-                                            .bg(theme.primary),
+                                            .bottom_0(),
                                     )
                                 })
                                 .on_mouse_down(MouseButton::Left, press(false))
@@ -4442,17 +4439,13 @@ impl Viewer {
                             .relative()
                             .flex_none()
                             .w_full()
-                            .h(px(20. * scale))
+                            .h(px(BOOKMARK_DROP_END * scale))
                             .when(root_end_active, |d| {
                                 d.child(
-                                    div()
-                                        .absolute()
+                                    drag::line(&theme)
                                         .left(px(15. * scale))
                                         .right(px(15. * scale))
-                                        .top(px(4. * scale))
-                                        .h(px(2. * scale))
-                                        .rounded_full()
-                                        .bg(theme.primary),
+                                        .top(px(4. * scale)),
                                 )
                             }),
                     )

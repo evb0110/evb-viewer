@@ -829,7 +829,7 @@ impl Viewer {
     }
 
     /// Why no pages can go into this document now, as a catalog key.
-    fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
+    pub(super) fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
         let (Some(shared), Some(_)) = (self.shared(), self.pdf_pages()) else {
             return Some("errors.annotation.documentNotEditable");
         };
@@ -1154,6 +1154,10 @@ mod tests {
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.extend(names.iter().map(|name| dir.join(name)));
         cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        view.read_with(cx, |viewer, cx| {
+            let lands = viewer.insert_refusal(cx).is_none();
+            assert_eq!(viewer.rail.drop_line().is_some(), lands);
+        });
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         cx.run_until_parked();
         drop(watch);
