@@ -3,7 +3,7 @@
 //! keyboard modifiers keep their original meaning. `picker` carries the file
 //! types of an Open dialog the same way, `clipboard` what a paste wants, and
 //! `frames` what a scroll did to each frame.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub mod clipboard;
 pub mod frames;
@@ -30,6 +30,8 @@ pub struct PointerSample {
 
 thread_local! {
     static CURRENT: RefCell<PointerSample> = RefCell::new(PointerSample::default());
+    /// Set by a press, a key or a command: the rest of the scroll under way moves nothing more.
+    pub static SCROLL_ENDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Outside a native callback there is no tablet data.

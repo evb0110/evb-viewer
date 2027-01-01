@@ -296,3 +296,112 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
     assert!((now - start).abs() < 0.001, "resized: {now} {start}");
     let _ = std::fs::remove_dir_all(&rig.root);
 }
+
+/// One flick moved the pages, then the page list under the pointer, then the pages again.
+#[gpui::test]
+fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::{self, Ended, Moved, Started};
+    let mut rig = Rig::new("scroll-owner", vec![PAGE; 60], cx);
+    let pane = rig.front();
+    let viewer = rig.viewer(&pane);
+    viewer.update(&mut rig.view, |viewer, cx| {
+        viewer.show_place_for_test(true, Zoom::Manual(1.), 20, 0., cx)
+    });
+    rig.draw();
+    let open = |rig: &Rig| {
+        rig.view
+            .read(|cx| viewer.read(cx).view_zoom_and_sidebar_for_test().1)
+    };
+    assert!(!open(&rig));
+    let button = rig
+        .view
+        .read(|cx| viewer.read(cx).button_bounds_for_test("toggle-sidebar"))
+        .unwrap()
+        .center();
+    let (pages, list) = (
+        gpui::point(px(900.), px(500.)),
+        gpui::point(px(100.), px(500.)),
+    );
+    // What is left of the book below the view, and how far the page list has scrolled.
+    let places = |rig: &mut Rig| {
+        let below = rig.seen(&pane).below;
+        (
+            below,
+            rig.view.read(|cx| viewer.read(cx).rail_scroll_for_test()),
+        )
+    };
+    let send = |rig: &mut Rig, at, phase: TouchPhase, dy: f32| {
+        rig.view
+            .simulate_mouse_move(at, None, gpui::Modifiers::default());
+        rig.view.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            touch_phase: phase,
+            ..Default::default()
+        });
+        assert_eq!(rig.view.update(|window, _| window.mouse_position()), at);
+        rig.draw();
+        places(rig)
+    };
+
+    let before = places(&mut rig).0;
+    let begun = send(&mut rig, pages, Started, -60.).0;
+    assert!(begun < before);
+    assert!(
+        send(&mut rig, button, Moved, -60.).0 < begun,
+        "over the toolbar the pages go on"
+    );
+    rig.view.simulate_click(button, gpui::Modifiers::default());
+    rig.draw();
+    let first = places(&mut rig).1;
+    assert!(first > 0., "the list opens at the page, not at its top");
+    for _ in 0..4 {
+        rig.view
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        rig.draw();
+    }
+    assert!(open(&rig));
+    let rest = places(&mut rig);
+    for at in [list, pages] {
+        assert_eq!(send(&mut rig, at, Moved, -60.), rest, "after the click");
+    }
+
+    let listed = send(&mut rig, list, Started, -60.);
+    assert!(
+        listed.0 == rest.0 && listed.1 > rest.1,
+        "{rest:?} {listed:?}"
+    );
+    let on = send(&mut rig, pages, Moved, -60.);
+    assert!(on.0 == rest.0 && on.1 > listed.1, "{listed:?} {on:?}");
+    for shift in [true, false] {
+        rig.view.simulate_modifiers_change(gpui::Modifiers {
+            shift,
+            ..Default::default()
+        });
+    }
+    let on = send(&mut rig, pages, Moved, -10.);
+    assert!(on.1 > listed.1 + 60., "a modifier alone ends nothing");
+    rig.view.simulate_keystrokes("f7");
+    assert_eq!(send(&mut rig, list, Moved, -60.), on, "after a key");
+    send(&mut rig, list, Ended, 0.);
+
+    // A wheel without phases: a pause begins the next scroll.
+    let turned = send(&mut rig, pages, Moved, -60.);
+    assert!(turned.0 < on.0);
+    rig.view.simulate_click(pages, gpui::Modifiers::default());
+    let rest = places(&mut rig);
+    assert_eq!(send(&mut rig, pages, Moved, -60.), rest, "it spins on");
+    rig.view
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    assert!(send(&mut rig, pages, Moved, -60.).0 < rest.0);
+
+    // The window no longer reaches the place where the scroll began.
+    send(&mut rig, gpui::point(px(100.), px(820.)), Started, -10.);
+    rig.view.simulate_resize(size(px(1440.), px(600.)));
+    rig.draw();
+    let rest = places(&mut rig);
+    assert_eq!(send(&mut rig, list, Moved, -60.), rest);
+    let _ = std::fs::remove_dir_all(&rig.root);
+}
