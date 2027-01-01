@@ -146,7 +146,6 @@ function createOcrMock() {
         results,
         error,
         lastRunReport,
-        isExporting: ref(false),
         hasResults: computed(() => results.value.searchablePdfResult !== null),
         progressPercent: computed(() => 0),
         loadLanguages: vi.fn(async () => {}),
@@ -155,7 +154,6 @@ function createOcrMock() {
         clearResults,
         clearLastRunReport,
         clearRunSettingsHistory,
-        exportDocx: vi.fn(),
     };
 }
 

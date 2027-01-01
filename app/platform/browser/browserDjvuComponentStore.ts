@@ -1,5 +1,6 @@
 import { createContentHasher } from '@document-store/contentWitness';
 import { isRecord } from '@contracts/runtimeGuards';
+import { createBrowserIndexedDbStore, getBrowserIndexedDbFactory } from '@app/platform/browser/browserIndexedDbStore';
 import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { getErrorMessage } from '@app/utils/error';
 
@@ -32,10 +33,6 @@ export const browserDjvuComponentGroupLockName = (id: string) => `${DJVU_COMPONE
 
 export function extractBrowserDjvuGroupLockId(lockName: string) {
     return lockName.startsWith(DJVU_COMPONENT_GROUP_LOCK_PREFIX) ? lockName.slice(DJVU_COMPONENT_GROUP_LOCK_PREFIX.length) : null;
-}
-
-function getIndexedDbFactory() {
-    return typeof indexedDB === 'undefined' ? null : indexedDB;
 }
 
 function getLockManager() {
@@ -102,97 +99,15 @@ export async function computeDjvuIndexDigest(indexBytes: Uint8Array) {
     return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-let databaseFactory: IDBFactory | null = null;
-let database: Promise<IDBDatabase> | null = null;
+const componentStore = createBrowserIndexedDbStore({
+    dbName: DJVU_COMPONENT_DB_NAME,
+    storeName: DJVU_COMPONENT_STORE_NAME,
+    label: 'The DjVu component store',
+    wrapError: (message, cause) => new BrowserDjvuComponentStorageError(message, cause),
+});
 
-function openDatabase() {
-    const factory = getIndexedDbFactory();
-    if (!factory) {
-        throw new BrowserDjvuComponentStorageError('IndexedDB is unavailable for DjVu component storage');
-    }
-    if (databaseFactory !== factory) {
-        databaseFactory = factory;
-        database = null;
-    }
-    database ??= new Promise<IDBDatabase>((resolve, reject) => {
-        let request: IDBOpenDBRequest;
-        try {
-            request = factory.open(DJVU_COMPONENT_DB_NAME, 1);
-        } catch (error) {
-            reject(new BrowserDjvuComponentStorageError('The DjVu component store could not open', error));
-            return;
-        }
-        request.onupgradeneeded = () => {
-            if (!request.result.objectStoreNames.contains(DJVU_COMPONENT_STORE_NAME)) {
-                request.result.createObjectStore(DJVU_COMPONENT_STORE_NAME);
-            }
-        };
-        request.onsuccess = () => {
-            const db = request.result;
-            db.onclose = () => {
-                if (databaseFactory === factory) {
-                    database = null;
-                }
-            };
-            db.onversionchange = () => {
-                db.close();
-                if (databaseFactory === factory) {
-                    database = null;
-                }
-            };
-            resolve(db);
-        };
-        request.onerror = () => {
-            reject(new BrowserDjvuComponentStorageError('The DjVu component store could not open', request.error));
-        };
-        request.onblocked = () => {
-            reject(new BrowserDjvuComponentStorageError('The DjVu component store open was blocked'));
-        };
-    }).catch((error: unknown) => {
-        if (databaseFactory === factory) {
-            database = null;
-        }
-        throw error;
-    });
-    return database;
-}
-
-async function runStoreTransaction<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-    const db = await openDatabase();
-    let transaction: IDBTransaction;
-    let request: IDBRequest<T>;
-    try {
-        transaction = db.transaction(DJVU_COMPONENT_STORE_NAME, mode);
-        request = operation(transaction.objectStore(DJVU_COMPONENT_STORE_NAME));
-    } catch (error) {
-        throw new BrowserDjvuComponentStorageError('The DjVu component store refused a transaction', error);
-    }
-    return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        const fail = (message: string, cause: unknown) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            reject(new BrowserDjvuComponentStorageError(message, cause));
-        };
-        request.onerror = () => {
-            fail('The DjVu component store refused a request', request.error ?? transaction.error);
-        };
-        transaction.oncomplete = () => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            resolve(request.result);
-        };
-        transaction.onerror = () => {
-            fail('The DjVu component store refused a transaction', transaction.error ?? request.error);
-        };
-        transaction.onabort = () => {
-            fail('The DjVu component store aborted a transaction', transaction.error ?? request.error);
-        };
-    });
+function runStoreTransaction<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    return componentStore.run(mode, operation);
 }
 
 /** Replaces one indirect DjVu component group in a single readwrite transaction. */
@@ -225,7 +140,7 @@ export async function computeDjvuComponentGroupContentIdentity(
     id: string,
     options?: { background?: boolean; signal?: AbortSignal },
 ): Promise<string | null> {
-    if (!getIndexedDbFactory() || options?.signal?.aborted) {
+    if (!getBrowserIndexedDbFactory() || options?.signal?.aborted) {
         return null;
     }
     const group = await getBrowserDjvuComponentGroup(id).catch(() => null);
@@ -251,7 +166,7 @@ export async function computeDjvuComponentGroupContentIdentity(
 
 /** Key-only presence check that never materializes stored blobs. */
 export async function hasBrowserDjvuComponentGroupKey(id: string) {
-    if (!getIndexedDbFactory()) {
+    if (!getBrowserIndexedDbFactory()) {
         return false;
     }
     const key = await runStoreTransaction<IDBValidKey | undefined>('readonly', (store) => store.getKey(id));
@@ -260,7 +175,7 @@ export async function hasBrowserDjvuComponentGroupKey(id: string) {
 
 /** Key-only enumeration for clear and startup reconciliation. */
 export async function listBrowserDjvuComponentGroupKeys() {
-    if (!getIndexedDbFactory()) {
+    if (!getBrowserIndexedDbFactory()) {
         return [];
     }
     const keys = await runStoreTransaction<IDBValidKey[]>('readonly', (store) => store.getAllKeys());
@@ -268,7 +183,7 @@ export async function listBrowserDjvuComponentGroupKeys() {
 }
 
 export async function deleteBrowserDjvuComponentGroup(id: string) {
-    if (!getIndexedDbFactory()) {
+    if (!getBrowserIndexedDbFactory()) {
         return;
     }
     await runStoreTransaction('readwrite', (store) => store.delete(id));
@@ -381,7 +296,7 @@ export async function tryDeleteBrowserDjvuComponentGroup(
     id: string,
     deleteIfUnretained: (id: string, performDelete: () => Promise<void>) => Promise<boolean>,
 ) {
-    if (!getIndexedDbFactory()) {
+    if (!getBrowserIndexedDbFactory()) {
         return false;
     }
     const locks = getLockManager();
@@ -398,7 +313,7 @@ export async function tryDeleteBrowserDjvuComponentGroup(
 
 /** Rolls back a newly created group whose pick failed before entering Recent or another window. */
 export async function rollbackNewBrowserDjvuComponentGroup(id: string) {
-    if (!getIndexedDbFactory() || activeLocalReaders.has(id)) {
+    if (!getBrowserIndexedDbFactory() || activeLocalReaders.has(id)) {
         return;
     }
     const locks = getLockManager();

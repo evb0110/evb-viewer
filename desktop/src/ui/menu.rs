@@ -1087,13 +1087,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .max_h(max_height)
-            .when_some(
-                self.search.as_ref().and_then(|search| search.height),
-                |body, height| {
-                    let rows = (ROW_HEIGHT * scale).round() * SEARCH_MIN_ROWS;
-                    body.h(height.max(px(rows) + s(4. * SPACE_SM)))
-                },
-            )
+            .when_some(self.search.as_ref(), |body, search| {
+                let rows = (ROW_HEIGHT * scale).round() * SEARCH_MIN_ROWS;
+                let least = (px(rows) + s(4. * SPACE_SM)).min(max_height);
+                body.min_h(least)
+                    .when_some(search.height, |body, height| body.h(height))
+            })
             .when(toolbar, |body| {
                 body.py(s(2. * SPACE_SM))
                     .px(s(if cfg!(target_os = "macos") {
