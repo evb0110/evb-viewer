@@ -629,6 +629,9 @@ impl Viewer {
         let whole = doc.tiles.all_ready(&self.scan.demand);
         let mut kept = None;
         if whole {
+            if self.scan.entering.take().is_some() {
+                cx.notify();
+            }
             let (sheets, tiles) = (sheets.to_vec(), keys.clone());
             self.scan.held = Some(HeldStage {
                 stage,
@@ -734,6 +737,48 @@ impl Viewer {
             }
         }
         (ahead, near)
+    }
+
+    /// The reader's last picture over all but the page list, until the stage has its page whole.
+    pub(super) fn scan_entry_cover(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        self.scan.entering.as_ref()?;
+        let area = self.page_hitbox.as_ref()?.bounds;
+        let list = match self.scan_page_count() {
+            0 | 1 => 0.,
+            _ => self.scan.page_list_width,
+        };
+        let sidebar = f32::from(self.pane.width - area.size.width).max(0.);
+        let (entity, backdrop) = (cx.entity(), theme.canvas);
+        let picture = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let viewer = entity.read(cx);
+                let (Some(_), Some(frame)) = (&viewer.scan.entering, &viewer.last_complete_frame)
+                else {
+                    return;
+                };
+                window.paint_quad(gpui::fill(bounds, backdrop));
+                window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+                    for page in &frame.pages {
+                        paint_paper(window, *page, frame.zoom);
+                    }
+                    for (index, picture) in frame.images.iter().enumerate() {
+                        let clip = frame.clips.get(index);
+                        let mask = clip.map(|&bounds| gpui::ContentMask { bounds });
+                        window.with_content_mask(mask, |window| {
+                            paint_sheet(std::slice::from_ref(picture), window);
+                        });
+                    }
+                });
+            },
+        );
+        let place = div().absolute().inset_0().left(px(sidebar.min(list)));
+        Some(
+            place
+                .occlude()
+                .child(picture.size_full())
+                .into_any_element(),
+        )
     }
 
     // The reader may have only tiles of a zoomed page, not a whole-page stand-in.

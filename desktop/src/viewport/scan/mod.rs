@@ -256,6 +256,8 @@ pub(super) struct Workspace {
     pub(in crate::viewport) result: Option<preview::ResultReader>,
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
     held: Option<preview::HeldStage>,
+    /// While it runs the reader's picture stays over the workspace, which has no whole page yet.
+    entering: Option<gpui::Task<()>>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
@@ -313,6 +315,7 @@ impl Default for Workspace {
             result: None,
             demand: Vec::new(),
             held: None,
+            entering: None,
             media: None,
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
@@ -416,6 +419,15 @@ impl Viewer {
             focus: Some(focus.clone()),
             page,
             selected: ui::Selection::single(Some(page)),
+            entering: self.last_complete_frame.is_some().then(|| {
+                cx.spawn(async move |this, cx| {
+                    (cx.background_executor().timer(super::PAGE_TURN_HOLD_LIMIT)).await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.scan.entering = None;
+                        cx.notify();
+                    });
+                })
+            }),
             ..Default::default()
         };
         self.scan_refresh_preview(cx);
@@ -1122,6 +1134,7 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
+                .children(self.scan_entry_cover(&theme, cx))
                 .children(self.scan_menu_layer(window, cx))
                 .into_any_element(),
         )
