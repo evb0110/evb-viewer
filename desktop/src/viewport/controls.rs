@@ -2037,7 +2037,7 @@ impl Viewer {
             return;
         };
         if editor.field.read(cx).text() != editor.synced_text
-            && let Some(page) = self.entry_target(editor.field.read(cx))
+            && let Some(page) = self.entry_target(editor.field.read(cx).text())
         {
             self.explicit_jump(page, cx);
         }
@@ -2336,18 +2336,25 @@ impl Viewer {
     }
 
     /// A15: the page a typed printed label or ordinal names, if it exists.
-    pub(super) fn entry_target(&self, field: &Field) -> Option<usize> {
+    pub(super) fn entry_target(&self, input: &str) -> Option<usize> {
         let labels = self.document.as_ref().map(|doc| &doc.labels)?;
-        labels.find(field.entry()?, self.pages().len())
+        labels.find(input, self.pages().len())
     }
 
     /// The current page as the toolbar and the page field show it: the
     /// printed label when the document has labels.
     pub(super) fn page_text(&self) -> String {
-        self.document
-            .as_ref()
-            .and_then(|doc| doc.labels.label(self.page))
-            .unwrap_or_else(|| self.page.to_string())
+        self.page_indicator(self.page).0
+    }
+
+    pub(super) fn page_indicator(&self, page: usize) -> (String, String) {
+        let ordinal = page.to_string();
+        if let Some(label) = self.document.as_ref().and_then(|doc| doc.labels.label(page))
+            && label != ordinal
+        {
+            return (label, format!(" ({ordinal})"));
+        }
+        (ordinal, String::new())
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {

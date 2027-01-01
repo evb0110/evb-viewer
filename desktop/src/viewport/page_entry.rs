@@ -42,9 +42,9 @@ impl Viewer {
                 self.entry.digits.pop();
             }
             _ if key == "enter" => {
-                let page = self.entry.digits.parse();
+                let page = self.entry_target(&self.entry.digits);
                 self.entry.clear();
-                if let Ok(page) = page {
+                if let Some(page) = page {
                     self.explicit_jump(page, cx);
                 }
             }
@@ -71,10 +71,17 @@ impl Viewer {
     }
 
     pub(super) fn page_entry_mark(&self, cx: &App) -> Option<AnyElement> {
-        let digits = self.entry.digits.clone();
+        let digits = &self.entry.digits;
         if digits.is_empty() {
             return None;
         }
+        let digits = match self.entry_target(digits) {
+            Some(page) => {
+                let (label, ordinal) = self.page_indicator(page);
+                format!("{label}{ordinal}")
+            }
+            None => digits.clone(),
+        };
         let active = &cx.global::<Settings>().active;
         let (theme, scale) = (Theme::new(active.dark), active.scale());
         let count = self.pages().len().to_string();
@@ -82,8 +89,9 @@ impl Viewer {
             .strings
             .text("documentSourceSidebar.goToPage")
             .replace("{page}", &digits);
+        // Keep a stable slot for ordinary digits while allowing wider printed labels.
+        let digits = format!("{digits:\u{2007}>width$}", width = count.len());
         let tabular = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
-        let widest = "0".repeat(digits.len().max(count.len()));
         Some(
             div()
                 .absolute()
@@ -108,20 +116,7 @@ impl Viewer {
                         .text_color(theme.text)
                         .font_features(tabular)
                         .whitespace_nowrap()
-                        // Room for the longest number: the mark keeps its width.
-                        .child(
-                            div()
-                                .relative()
-                                .child(div().opacity(0.0).child(widest))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .flex()
-                                        .justify_end()
-                                        .child(digits),
-                                ),
-                        )
+                        .child(div().truncate().child(digits))
                         .child(div().text_color(theme.muted).child(format!(" / {count}"))),
                 )
                 .into_any_element(),
@@ -133,6 +128,29 @@ impl Viewer {
 mod tests {
     use super::super::tab::tests::editable_tab;
     use super::*;
+
+    #[gpui::test]
+    fn typed_jumps_follow_printed_numbers_after_a_preface(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("printed-jump", cx);
+        view.update_in(cx, |viewer, window, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.labels = crate::page_labels::PageLabels::from_report(
+                serde_json::json!([
+                    {"pageIndex": 0, "style": "r"},
+                    {"pageIndex": 2, "style": "D"}
+                ]),
+                doc.pages.len(),
+            );
+            window.activate_window();
+            window.focus(&viewer.focus, cx);
+        });
+        for (keys, page) in [("1 enter", 3), ("0 enter", 3), ("9 enter", 3), ("4 enter", 4)] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| view.read(cx).page), page, "{keys}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn nearby_explicit_jumps_return_to_the_reading_page(cx: &mut gpui::TestAppContext) {
