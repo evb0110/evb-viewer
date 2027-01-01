@@ -1355,6 +1355,13 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        let mut replacements = crate::store::publication::replacements();
+        cx.spawn(async move |cx| {
+            while let Some((path, before)) = replacements.next().await {
+                cx.update(|cx| crate::workspace::document::replaced(&path, &before, cx));
+            }
+        })
+        .detach();
         session::start_memory_pressure_watcher(cx);
         if diagnostic {
             session::log_folders(cx);
