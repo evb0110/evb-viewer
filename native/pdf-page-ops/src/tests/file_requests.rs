@@ -1683,19 +1683,18 @@ fn signature_only_distinguishes_a_reservation_from_a_filled_field() {
         );
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        let extracted = FileRequestRunner::new(MemoryHost::new(vec![bytes.clone()]))
+        let merged = FileRequestRunner::new(MemoryHost::new(vec![bytes.clone(), test_pdf_bytes()]))
             .execute(FileRequest {
-                operation: FileOperation::ExtractPages,
+                operation: FileOperation::MergePages,
                 after_page: 0,
-                source_count: 1,
-                pages: &[1],
+                source_count: 2,
+                pages: &[],
                 payload: &[],
             })
             .unwrap();
-        let extracted: serde_json::Value = serde_json::from_slice(&extracted.data).unwrap();
-        let removed = extracted["disabledActions"]
-            .as_array()
-            .is_some_and(|actions| actions.iter().any(|action| action["action"] == "signature"));
+        // The response has no data when the merge left nothing out.
+        let removed = serde_json::from_slice::<serde_json::Value>(&merged.data)
+            .is_ok_and(|report| report["disabledActions"][0]["action"] == "signature");
         assert_eq!(removed, signed, "{ranges:?}");
         let report = FileRequestRunner::new(MemoryHost::new(vec![bytes]))
             .execute(FileRequest {
