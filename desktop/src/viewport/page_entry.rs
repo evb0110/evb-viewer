@@ -9,6 +9,7 @@ use crate::{
     },
     ui::tokens,
 };
+use evb_ui::Look;
 use gpui::{AnyElement, App, Context, FontFeatures, IntoElement, Task, div, prelude::*, px};
 use std::{sync::Arc, time::Duration};
 
@@ -70,7 +71,7 @@ impl Viewer {
         typed
     }
 
-    pub(super) fn page_entry_mark(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn page_entry_mark(&self, window: &gpui::Window, cx: &App) -> Option<AnyElement> {
         let digits = &self.entry.digits;
         if digits.is_empty() {
             return None;
@@ -83,7 +84,7 @@ impl Viewer {
             None => digits.clone(),
         };
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let count = self.pages().len().to_string();
         let label = active
             .strings

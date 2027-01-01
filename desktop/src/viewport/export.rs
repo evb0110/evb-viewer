@@ -23,6 +23,7 @@ use crate::{
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
     workspace::close::{Job, JobKind},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, Task, Window, div, point, prelude::*, px, rgba, svg,
 };
@@ -977,7 +978,7 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let palette = crate::ui::contrast::palette(active.dark);
         #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let shadows: Vec<BoxShadow> = palette
@@ -1157,11 +1158,15 @@ impl Viewer {
     }
 
     /// One modal for the entire PDF export. Escape, Enter and Space cancel.
-    pub(super) fn conversion_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn conversion_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (done, total) = self.pdf_progress()?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let title = if self
             .document
             .as_ref()
@@ -2488,18 +2493,20 @@ mod tests {
     #[gpui::test]
     fn an_image_export_keeps_its_toast_and_a_picker_shows_none(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("image-toast", cx);
-        view.update(cx, |viewer, cx| {
-            let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
-            viewer.controls.set_picker(true);
-            assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
-            viewer.controls.set_picker(false);
-            viewer.export.running =
-                Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
-            assert_eq!(
-                viewer.collect_toasts("t", &cx.entity(), cx).len(),
-                quiet + 1
-            );
-            assert!(viewer.conversion_dialog(cx).is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
+                viewer.controls.set_picker(true);
+                assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
+                viewer.controls.set_picker(false);
+                viewer.export.running =
+                    Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
+                assert_eq!(
+                    viewer.collect_toasts("t", &cx.entity(), cx).len(),
+                    quiet + 1
+                );
+                assert!(viewer.conversion_dialog(window, cx).is_none());
+            })
         });
         let _ = fs::remove_dir_all(dir);
     }

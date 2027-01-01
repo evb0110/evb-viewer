@@ -889,7 +889,7 @@ fn render_waiting_strip(
                     label.clone(),
                     theme,
                     move |event, window, cx| {
-                        if crate::ui::icon_button::first_click(event.click_count()) {
+                        if crate::ui::press::first_click(event.click_count()) {
                             cancel_waiting(&cancel_target, &cancel_key, submission_id, window, cx)
                         }
                     },
@@ -1033,7 +1033,7 @@ fn render_stashed_strip(
                     dismiss_label.clone(),
                     theme,
                     move |event, _, cx| {
-                        if crate::ui::icon_button::first_click(event.click_count()) {
+                        if crate::ui::press::first_click(event.click_count()) {
                             dismiss_stashed(&dismiss_owner, last_idx, cx);
                         }
                     },
@@ -1365,7 +1365,7 @@ pub(super) fn render_composer(
                         })
                         .on_click(move |event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            if crate::ui::icon_button::first_click(event.click_count()) {
+                            if crate::ui::press::first_click(event.click_count()) {
                                 remove_image(&remove_owner, id, window, cx);
                             }
                         })
