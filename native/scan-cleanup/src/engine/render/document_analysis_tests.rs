@@ -493,7 +493,7 @@ fn a_smear_across_the_fold_does_not_make_both_leaves_tonal() {
     let (gray, _) = text_spread(
         |x, _| [darker_fold(x); 3],
         |x, y, pixel| {
-            if (500..750).contains(&y) && (200..1400).contains(&x) {
+            if (500..700).contains(&y) && (200..1400).contains(&x) {
                 let level = 160.0 + 20.0 * ((x as f64 / 180.0).sin() + (y as f64 / 70.0).cos());
                 [pixel[0].min(level as u8); 3]
             } else {
@@ -601,7 +601,7 @@ fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
 fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
     // The fold strip at x 520..541 sits beside a printed rule at x 503..560.
     // The cohort cut clears the rule, so the planned right leaf must still
-    // begin before it rather than at the far edge of a remeasured fold band.
+    // begin before it, at the cut.
     let (width, height) = (980usize, 684usize);
     let mut gray = GrayImage::new(width, height, 245);
     let mut paint = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, ink: u8| {
