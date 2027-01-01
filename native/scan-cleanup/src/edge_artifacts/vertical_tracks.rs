@@ -987,6 +987,7 @@ fn divider_core(
         return None;
     }
     let owned = OwnedTrack {
+        is_bar: false,
         track,
         flare: vec![],
         cap_gaps: vec![],
