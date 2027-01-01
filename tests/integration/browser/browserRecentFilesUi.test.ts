@@ -101,7 +101,7 @@ describe('browser document lifecycle UI', () => {
                         .click();
                     await page
                         .getByRole('button', {
-                            name: 'Clear History',
+                            name: 'Clear List',
                             exact: true,
                         })
                         .click();

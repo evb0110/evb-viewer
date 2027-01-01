@@ -2260,8 +2260,8 @@ impl Viewer {
                     .into_any_element()
             }
             SettingsTab::Document => {
-                let may_split = self.scan_may_split(cx);
-                self.scan_document_tab(&options, may_split, &handles, &strings, theme, scale, cx)
+                let orders_pages = self.scan_may_split(cx);
+                self.scan_document_tab(&options, orders_pages, &handles, &strings, theme, scale, cx)
             }
             SettingsTab::Page => self.scan_page_tab(&options, &handles, &strings, theme, scale, cx),
         };
@@ -2484,7 +2484,7 @@ impl Viewer {
     fn scan_document_tab(
         &self,
         options: &Options,
-        may_split: bool,
+        orders_pages: bool,
         handles: &ControlsHandles,
         strings: &Strings,
         theme: &Theme,
@@ -2650,7 +2650,7 @@ impl Viewer {
         let viewer_doc_rot = cx.entity();
         let direction = preview_records
             .as_deref()
-            .filter(|_| options.reading_order == ReadingOrder::Auto)
+            .filter(|_| orders_pages && options.reading_order == ReadingOrder::Auto)
             .map(|r| t(order_label(r.book_order.unwrap_or(ReadingOrder::Ltr))));
         let orders = ReadingOrder::ALL
             .iter()
@@ -2741,7 +2741,7 @@ impl Viewer {
                             options.reading_order,
                         )
                         .press(Press::when(
-                            may_split,
+                            orders_pages,
                             move |&order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
@@ -2835,72 +2835,77 @@ impl Viewer {
             );
 
         if options.match_page_size {
-            if let Some(summary) = matched_size_summary {
-                let mut summary_el = div()
-                    .id("scan-size-summary")
-                    .debug_selector(|| "scan-size-summary".into())
+            // Two lines keep their place also until the sizes are known.
+            let summary = matched_size_summary.unwrap_or_else(|| MatchedSizeSummaryView {
+                dimensions_text: Some("…".to_owned()),
+                drivers: Vec::new(),
+            });
+            let lines = 2.0 * tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_BODY;
+            let mut summary_el = div()
+                .id("scan-size-summary")
+                .debug_selector(|| "scan-size-summary".into())
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .min_h(s(lines + tokens::SPACE_XS))
+                .gap(s(tokens::SPACE_XS))
+                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                .text_color(theme.muted);
+            if let Some(dims) = summary.dimensions_text {
+                summary_el = summary_el.child(div().child(dims));
+            }
+            if !summary.drivers.is_empty() {
+                let mut drivers_row = div()
                     .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .gap(s(tokens::SPACE_XS))
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                    .text_color(theme.muted);
-                if let Some(dims) = summary.dimensions_text {
-                    summary_el = summary_el.child(div().child(dims));
-                }
-                if !summary.drivers.is_empty() {
-                    let mut drivers_row = div()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x(s(tokens::SPACE_SM))
+                    .gap_y(s(tokens::SPACE_XS));
+                for (idx, driver) in summary.drivers.into_iter().enumerate() {
+                    if idx > 0 {
+                        drivers_row = drivers_row.child(div().child("·"));
+                    }
+                    let viewer_jump = cx.entity();
+                    let target_page = driver.page;
+                    let page_label = driver.page_label;
+                    #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                    let child = div()
                         .flex()
                         .flex_wrap()
                         .items_baseline()
-                        .gap_x(s(tokens::SPACE_SM))
-                        .gap_y(s(tokens::SPACE_XS));
-                    for (idx, driver) in summary.drivers.into_iter().enumerate() {
-                        if idx > 0 {
-                            drivers_row = drivers_row.child(div().child("·"));
-                        }
-                        let viewer_jump = cx.entity();
-                        let target_page = driver.page;
-                        let page_label = driver.page_label;
-                        #[expect(clippy::disallowed_methods, reason = "to move: state")]
-                        let child = div()
-                            .flex()
-                            .flex_wrap()
-                            .items_baseline()
-                            .gap(s(tokens::SPACE_XS))
-                            .child(div().child(driver.prefix))
-                            .child(
-                                div()
-                                    .id(("scan-matched-size-driver", idx))
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(page_label.clone()))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.primary)
-                                    .keyboard_control(*theme)
-                                    .map(crate::ui::navigation_cursor)
-                                    .hover(|st| st.underline())
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        viewer_jump.update(cx, |viewer, cx| {
-                                            viewer.scan_select_page(
-                                                target_page,
-                                                Modifiers::default(),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child(page_label),
-                            );
-                        drivers_row = drivers_row.child(child);
-                    }
-                    summary_el = summary_el.child(drivers_row);
+                        .gap(s(tokens::SPACE_XS))
+                        .child(div().child(driver.prefix))
+                        .child(
+                            div()
+                                .id(("scan-matched-size-driver", idx))
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(page_label.clone()))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .keyboard_control(*theme)
+                                .map(crate::ui::navigation_cursor)
+                                .hover(|st| st.underline())
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(move |_, _, cx| {
+                                    viewer_jump.update(cx, |viewer, cx| {
+                                        viewer.scan_select_page(
+                                            target_page,
+                                            Modifiers::default(),
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(page_label),
+                        );
+                    drivers_row = drivers_row.child(child);
                 }
-                crop_size = crop_size.child(summary_el);
+                summary_el = summary_el.child(drivers_row);
             }
+            crop_size = crop_size.child(summary_el);
 
             let choose_doc_placement: AlignmentCallback = Arc::new(move |alignment, _, cx| {
                 viewer_place.update(cx, |viewer, cx| {

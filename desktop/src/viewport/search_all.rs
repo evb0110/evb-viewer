@@ -21,7 +21,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
@@ -1049,6 +1049,28 @@ impl AllSearch {
         });
     }
 
+    /// Takes a closed document off the list and gives its place in the queue to the next one.
+    fn remove(&mut self, key: DocKey, cx: &mut Context<Self>) {
+        let Some(pos) = self.entries.iter().position(|e| e.key == key) else {
+            return;
+        };
+        self.entries[pos].cancel_worker();
+        self.entries.remove(pos);
+        self.membership_changed = true;
+        self.drawn = Drawn::default();
+        if self.current.is_some_and(|(current, _)| current == key) {
+            self.current = None;
+        }
+        if self.header == Some(key) {
+            self.header = None;
+        }
+        if self.origin == Some(key) {
+            self.origin = None;
+        }
+        self.pump_queue(cx);
+        cx.notify();
+    }
+
     /// Synchronously cancels and purges a closed document from `AllSearch` when its
     /// last view closes (freeing the concurrency slot immediately and dropping any
     /// protected excerpts), or rebinds the viewer weak handle when another split stays open.
@@ -1067,23 +1089,7 @@ impl AllSearch {
                 if let DocKey::Shared(id) = closed_key {
                     state.drop_retained_cold_pool(id);
                 }
-                if let Some(pos) = state.entries.iter().position(|e| e.key == closed_key) {
-                    state.entries[pos].cancel_worker();
-                    state.entries.remove(pos);
-                    state.membership_changed = true;
-                    state.drawn = Drawn::default();
-                    if state.current.is_some_and(|(key, _)| key == closed_key) {
-                        state.current = None;
-                    }
-                    if state.header == Some(closed_key) {
-                        state.header = None;
-                    }
-                    if state.origin == Some(closed_key) {
-                        state.origin = None;
-                    }
-                    state.pump_queue(cx);
-                    cx.notify();
-                }
+                state.remove(closed_key, cx);
             });
             return;
         }
@@ -1284,20 +1290,7 @@ impl AllSearch {
             return;
         }
         // Document was closed: prune stale entry cleanly.
-        all_entity.update(cx, |all, cx| {
-            if let Some(pos) = all.entries.iter().position(|e| e.key == doc_key) {
-                all.entries[pos].cancel_worker();
-                all.entries.remove(pos);
-                all.drawn = Drawn::default();
-            }
-            if all.current.is_some_and(|(key, _)| key == doc_key) {
-                all.current = None;
-            }
-            if all.header == Some(doc_key) {
-                all.header = None;
-            }
-            cx.notify();
-        });
+        all_entity.update(cx, |all, cx| all.remove(doc_key, cx));
     }
 }
 
@@ -2270,9 +2263,7 @@ impl Viewer {
                 "{} {} {}",
                 strings.count("searchResults.resultCount", total_hits),
                 strings.count("searchResults.inDocuments", matching_docs),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &query_text)
+                results::for_query(&strings, &query_text)
             )
         };
         let progress = (searching && total_docs > 0).then_some((done_docs, total_docs));
@@ -2326,14 +2317,12 @@ impl Viewer {
         });
         let incomplete_notice = (!searching && any_incomplete)
             .then(|| strings.text("searchResults.incompleteText").to_owned());
-        let show_progress = searching && self.search_loading.is_shown();
-        let fraction = if show_progress {
-            progress.map_or(0., |(done, total)| {
-                (done as f32 / total.max(1) as f32).min(1.)
-            })
-        } else {
-            0.
-        };
+        let progress = results::progress_line(
+            &strings,
+            progress.map(|(done, total)| done as f32 / total as f32),
+            searching && self.search_loading.is_shown(),
+            scale,
+        );
         let has_rows = total_hits > 0 || any_errors;
         Some(
             div()
@@ -2369,18 +2358,7 @@ impl Viewer {
                             .child(text),
                     )
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(3. * scale))
-                        .when(show_progress, |bar| bar.bg(theme.border))
-                        .child(ui::motion::glide(
-                            div().h_full().bg(theme.primary),
-                            "search-fill",
-                            fraction,
-                            |fill, fraction| fill.w(gpui::relative(fraction)),
-                        )),
-                )
+                .child(progress)
                 .when(has_rows, |panel| {
                     panel.child(self.all_result_rows(&all_entity, ring, &strings, theme, scale, cx))
                 })
@@ -2547,6 +2525,16 @@ impl Viewer {
         let entry = &state.entries[doc_idx];
         let doc_key = entry.key;
         let doc_title = &entry.title;
+        // This view is being drawn, so it cannot be read through its handle.
+        let labels = if entry.viewer.entity_id() == cx.entity_id() {
+            self.page_labels()
+        } else {
+            entry
+                .viewer
+                .upgrade()
+                .map(|viewer| viewer.read(cx).page_labels())
+                .unwrap_or_default()
+        };
         let hit = &entry.results[hit_idx];
         let current = state.current == Some((doc_key, hit_idx));
         let cursor = current && state.header.is_none();
@@ -2558,7 +2546,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let page = strings
             .text("searchResults.page")
-            .replace("{page}", &hit.page_number.to_string());
+            .replace("{page}", &results::printed_page(&labels, hit.page_number));
         let match_label = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
@@ -3601,6 +3589,35 @@ mod tests {
             Some((key_b, 1))
         );
         assert_eq!(cx.read(|cx| view_b.read(cx).page), 3);
+
+        // Both books print "iv" on their first page: the one drawing the list, and the other.
+        for view in [&view_a, &view_b] {
+            cx.update(|cx| {
+                view.update(cx, |viewer, cx| {
+                    let first = crate::history::metadata::LabelRange {
+                        start_page: 1,
+                        style: Some("r".into()),
+                        prefix: String::new(),
+                        start_number: 4,
+                    };
+                    viewer.set_page_labels_for_test(crate::page_labels::PageLabels::from_ranges(
+                        &[first],
+                        3,
+                    ));
+                    cx.notify();
+                })
+            });
+        }
+        let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+        ui.simulate_accessibility_activation();
+        ui.run_until_parked();
+        ui.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for row in ["first.pdf, Page iv (1), ", "second.pdf, Page v (2), "] {
+                assert!(tree.contains(row), "missing {row} in {tree}");
+            }
+        });
 
         // A pending jump to the selected hit can still land after a wake.
         let pending = cx.read(|cx| PendingAllJump {

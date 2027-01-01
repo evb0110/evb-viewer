@@ -2016,6 +2016,39 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
 }
 
 #[gpui::test]
+fn the_picker_names_the_model_a_question_goes_to_while_the_provider_is_checked(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::runtime::Catalog;
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "saved-model");
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| {
+        let mut claude = Instance::slot(Driver::Claude, "claude");
+        claude.custom_models = vec![("mine".into(), None)];
+        cx.global_mut::<Assistant>().instances = Some(vec![claude.clone()]);
+        runtime::select_instance(&owner, "claude".into(), cx);
+        runtime::update_choice(&owner, "claude", cx, |choice| {
+            choice.model = Some("saved".into());
+        });
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("claude".into(), Catalog::Checking);
+        window.draw(cx).clear(cx);
+        let sent = runtime::settings_for(&owner, &claude, cx).model;
+        assert_eq!(sent.as_deref(), Some("saved"));
+        let nodes = crate::ui::a11y_nodes(window);
+        let label = |part: &str| {
+            nodes.values().any(|node| {
+                let label = node["aria"]["label"].as_str();
+                node["aria"]["role"] == "Button" && label.is_some_and(|l| l.contains(part))
+            })
+        };
+        assert!(label("· saved"));
+        assert!(!label("· mine"));
+    });
+}
+
+#[gpui::test]
 fn chooser_without_providers_can_leave_search(cx: &mut gpui::TestAppContext) {
     let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "empty-rail");
     open_test_picker(&owner, visual, false);
