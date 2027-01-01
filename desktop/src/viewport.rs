@@ -4537,6 +4537,11 @@ impl Viewer {
             || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
     }
 
+    /// Whether the picture before a change stays until the new one is whole.
+    pub(super) fn holds_picture(&self) -> bool {
+        self.page_turn_hold.is_some()
+    }
+
     /// The page area as last drawn, and its scale factor, once the first page is in it.
     pub(crate) fn drawn_area(&self) -> Option<(Bounds<Pixels>, f32)> {
         let area = (self.page_hitbox.as_ref()).filter(|_| matches!(self.status, Status::Open))?;
