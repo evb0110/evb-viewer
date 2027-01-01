@@ -265,32 +265,28 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     // A stop before or during the run makes nothing; an unsupported file is refused.
     let stopped = jobs::Stop::default();
     stopped.stop();
-    assert!(matches!(
-        combine(
-            &supervisor,
-            1,
-            &inputs,
-            false,
-            Scratch,
-            &stopped,
-            &mut |_| {}
-        ),
-        Err(None)
-    ));
+    let cancelled = combine(
+        &supervisor,
+        1,
+        &inputs,
+        false,
+        Scratch,
+        &stopped,
+        &mut |_| {},
+    );
+    assert!(matches!(cancelled, Err(None)));
     let text = docs.join("notes.txt");
     fs::write(&text, "x").unwrap();
-    assert!(matches!(
-        combine(
-            &supervisor,
-            1,
-            &[a, text],
-            false,
-            Scratch,
-            &stop,
-            &mut |_| {}
-        ),
-        Err(Some(_))
-    ));
+    let invalid = combine(
+        &supervisor,
+        1,
+        &[a, text],
+        false,
+        Scratch,
+        &stop,
+        &mut |_| {},
+    );
+    assert!(matches!(invalid, Err(Some(_))));
     edits.retire(true).unwrap();
 }
 
