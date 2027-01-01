@@ -6,6 +6,7 @@
 //! numeric values edit in place in their own row, and custom/fill colours open
 //! inside an anchored popover beside their swatch or fill well.
 use super::*;
+use evb_ui::Look;
 use gpui::{AnyElement, Focusable, div, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -612,7 +613,7 @@ impl Viewer {
             return div().into_any_element();
         };
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let labels = active.strings.clone();
         let (title, subtitle) = self.color_picker_heading(property, &labels);
         div()

@@ -34,6 +34,7 @@ use crate::{
     },
     viewport::unit::Unit,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, Subscription, UniformListScrollHandle, Window,
     div, prelude::*, px, uniform_list,
@@ -1126,7 +1127,11 @@ impl Viewer {
         }
     }
 
-    pub(super) fn equalize_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn equalize_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Some(dialog) = self.equalize_dialog() {
             dialog.sync_locale(cx);
         }
@@ -1138,7 +1143,7 @@ impl Viewer {
         };
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = move |s: f32| px(s * scale);
         let view = cx.entity();
         let title = text(cx, "equalizeSizes.dialogTitle");

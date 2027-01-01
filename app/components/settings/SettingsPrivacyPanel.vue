@@ -4,7 +4,7 @@
 
         <div class="settings-privacy-field">
             <AppSwitch
-                class="settings-control settings-privacy-control"
+                class="settings-control"
                 :model-value="settings.clientDiagnosticsPreference === 'granted'"
                 :label="t('settings.clientDiagnostics')"
                 size="sm"
@@ -13,7 +13,7 @@
             />
             <p
                 :id="diagnosticsHelpId"
-                class="settings-field-hint app-inspector-note settings-privacy-help"
+                class="settings-field-hint app-inspector-note"
             >
                 {{ t('settings.clientDiagnosticsDescription') }}
             </p>
@@ -46,13 +46,8 @@ const diagnosticsHelpId = useId();
 
 <style scoped>
 .settings-privacy-field {
-    font-size: var(--app-font-size-sm);
-    line-height: var(--app-line-height-sm);
-}
-
-.settings-privacy-control,
-.settings-privacy-help {
-    margin-top: var(--app-space-sm);
+    display: grid;
+    gap: var(--app-space-xs);
 }
 
 .settings-privacy-link {

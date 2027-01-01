@@ -136,6 +136,10 @@ defineExpose({ inputRef });
         box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-input-tone);
     }
 
+    .app-input__base[aria-invalid='true'] {
+        box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-error);
+    }
+
     .app-input__base:disabled {
         cursor: not-allowed;
         opacity: var(--app-input-disabled-opacity, 0.75);

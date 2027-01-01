@@ -26,6 +26,7 @@ use crate::{
     },
     workspace::document::SharedDocument,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
@@ -1334,7 +1335,7 @@ impl Viewer {
         let document = document.read(cx);
         let active = &cx.global::<Settings>().active;
         let strings = active.strings.clone();
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let pad = |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
         let session = &document.ocr;

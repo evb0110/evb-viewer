@@ -10,7 +10,9 @@
 use crate::{
     shell::theme::KeyboardControl,
     ui::{
-        ControlStates as _, Held, Press, StateColors, tokens,
+        ControlStates as _, Held, Press, StateColors,
+        press::refuse,
+        tokens,
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
@@ -243,12 +245,6 @@ impl IconButton {
         self
     }
 
-    /// For the test in `state.rs`, until evb-ui has moved that file.
-    #[cfg(test)]
-    pub fn disabled(self, disabled: bool) -> Self {
-        self.press(Press::when(!disabled, |_, _, _| {}))
-    }
-
     pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.press(Press::run(handler))
     }
@@ -260,11 +256,6 @@ impl IconButton {
     ) -> Self {
         self.press(Press::once(true, handler))
     }
-}
-
-/// A replacement under the pointer must not inherit the rest of a multi-click.
-pub(crate) fn first_click(count: usize) -> bool {
-    count < 2
 }
 
 impl RenderOnce for IconButton {
@@ -381,10 +372,12 @@ impl RenderOnce for IconButton {
 
         let states = self.states.unwrap_or(theme.bar);
         if disabled {
-            button = button
+            // A focused button that turns grey keeps the focus; Tab skips it from then on.
+            button = refuse(button)
+                .keyboard_control(theme)
+                .tab_stop(false)
                 .when(selected, |el| states.mark_on(el))
-                .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY);
         } else {
             button = button
                 .keyboard_control(theme)
