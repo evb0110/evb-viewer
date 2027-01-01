@@ -1859,11 +1859,23 @@ fn add_imported_fields(
         fields.push(Object::Reference(copy));
     }
 
-    // Preserve primary /NeedAppearances; only set true from the import path
-    // when an admitted imported terminal widget lacks an applicable stored /AP.
-    if retained_widgets
-        .iter()
-        .any(|&widget_id| !widget_has_stored_appearance(&clone_context.target, widget_id))
+    // Readers draw the values of the form again when an imported form asks for
+    // it, as its stored appearances can be older than its values, or when an
+    // imported widget stores none.
+    let asks = |input: &usize| {
+        let source = clone_context.sources[*input];
+        let form = action_dictionary(source, source.catalog().ok()?, b"AcroForm")?;
+        form.get_deref(b"NeedAppearances", source)
+            .ok()?
+            .as_bool()
+            .ok()
+    };
+    if imported_fields
+        .keys()
+        .any(|input| asks(input) == Some(true))
+        || retained_widgets
+            .iter()
+            .any(|&widget_id| !widget_has_stored_appearance(&clone_context.target, widget_id))
     {
         form.set("NeedAppearances", Object::Boolean(true));
     }
@@ -2044,49 +2056,21 @@ fn action_dictionary<'a>(
     deref_local(document, parent.get(key).ok()?)?.as_dict().ok()
 }
 
-/// Returns true when a retained terminal widget has an applicable normal
-/// appearance stream under `/AP /N`.
+/// Whether readers can show a retained widget from what it stores.
 fn widget_has_stored_appearance(document: &Document, widget_id: ObjectId) -> bool {
-    let Ok(widget) = document.get_dictionary(widget_id) else {
-        return false;
-    };
-    let Some(ap_dict) = widget
-        .get(b"AP")
-        .ok()
-        .and_then(|value| deref_local(document, value))
-        .and_then(|value| value.as_dict().ok())
-    else {
-        return false;
-    };
-    let Some(normal) = ap_dict
-        .get(b"N")
-        .ok()
-        .and_then(|value| deref_local(document, value))
-    else {
-        return false;
-    };
-    match normal {
-        Object::Stream(_) => true,
-        Object::Dictionary(states) => {
-            let active_state = widget
-                .get(b"AS")
-                .ok()
-                .and_then(|value| deref_local(document, value))
-                .and_then(|value| value.as_name().ok());
-            if let Some(state) = active_state.filter(|s| *s != b"Off") {
-                states
-                    .get(state)
-                    .ok()
-                    .and_then(|value| deref_local(document, value))
-                    .is_some_and(|obj| matches!(obj, Object::Stream(_)))
-            } else {
-                states.iter().any(|(_, value)| {
-                    deref_local(document, value).is_some_and(|obj| matches!(obj, Object::Stream(_)))
-                })
-            }
-        }
-        _ => false,
-    }
+    document.get_dictionary(widget_id).is_ok_and(|widget| {
+        let state = widget.get_deref(b"AS", document).and_then(Object::as_name);
+        has_valid_normal_appearance(document, widget)
+            // An unchecked button may store pictures for its other states only.
+            || state.unwrap_or(b"Off") == b"Off"
+                && action_dictionary(document, widget, b"AP")
+                    .and_then(|pictures| action_dictionary(document, pictures, b"N"))
+                    .is_some_and(|states| {
+                        states.iter().any(|(_, state)| {
+                            deref_local(document, state).is_some_and(|o| o.as_stream().is_ok())
+                        })
+                    })
+    })
 }
 
 fn rewrite_da_if_changed<'a>(
