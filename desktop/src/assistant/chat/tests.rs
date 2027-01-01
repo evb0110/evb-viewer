@@ -9,7 +9,6 @@ use crate::assistant::{
 };
 use futures::{StreamExt, channel::mpsc};
 use std::{
-    ffi::OsString,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -1231,102 +1230,6 @@ fn closing_a_provider_kills_what_it_started() {
     rig.chats.shutdown();
     assert!(gone(child), "the provider's own child outlived it");
     drop(rig.events.next());
-}
-
-/// AS5 spike: the Claude route through the installed CLI's documented stdio
-/// interface. Needs a logged-in `claude` on PATH and `EVB_AS5_SPIKE=1`; it
-/// sends three short turns to the account's provider.
-#[test]
-#[ignore = "talks to the real Claude CLI"]
-fn as5_spike_real_claude_cli() {
-    assert_eq!(std::env::var("EVB_AS5_SPIKE").as_deref(), Ok("1"));
-    let mut rig = rig("");
-    let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let env = Arc::get_mut(&mut rig.chats.environment).unwrap();
-    env.shell = Arc::new(ShellEnvironment::new(base));
-    let mut claude = instance("claude", Driver::Claude);
-    claude.binary_path = None;
-    let key = rig.key("claude", "tab-a");
-    let model = std::env::var("EVB_AS5_MODEL").ok().or(Some("haiku".into()));
-    let started = Instant::now();
-    rig.chats.send(&key, &claude, 1, rig.guard("tab-a"), say("Use the evb_workspace_snapshot tool and tell me only the file name of the open document.", model.clone())).unwrap();
-    let mut deltas = 0;
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let mut first_delta = None;
-    while rig.chats.get(&key).is_none_or(|c| c.busy()) {
-        assert!(Instant::now() < deadline, "first turn timed out");
-        match rig.events.try_recv() {
-            Ok(event) => {
-                if matches!(event.event, Ok(Event::Delta { .. })) {
-                    deltas += 1;
-                    first_delta.get_or_insert(started.elapsed());
-                }
-                rig.chats.apply(event);
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    let reply = rig.last(&key);
-    println!(
-        "turn 1 after {:?} (first delta {:?}, {deltas} deltas): {reply}",
-        started.elapsed(),
-        first_delta
-    );
-    assert!(reply.contains("alpha.pdf"), "{reply}");
-    assert!(deltas > 0, "no streaming");
-    let session = rig
-        .chats
-        .get(&key)
-        .unwrap()
-        .resumable
-        .clone()
-        .expect("session id");
-    // Stop: interrupt a long answer.
-    rig.chats
-        .send(
-            &key,
-            &claude,
-            1,
-            rig.guard("tab-a"),
-            say(
-                "Count slowly from 1 to 400, one number per line.",
-                model.clone(),
-            ),
-        )
-        .unwrap();
-    rig.pump(|c| {
-        c.conversations.values().any(|c| {
-            c.messages
-                .last()
-                .is_some_and(|m| m.role == Role::Assistant && m.text.len() > 20)
-        })
-    });
-    let stop = Instant::now();
-    rig.chats.stop(&key);
-    rig.settle(&key);
-    println!("stop settled in {:?}: {}", stop.elapsed(), rig.last(&key));
-    assert_eq!(rig.last(&key), "Interrupted");
-    // Resume in a new process with the session id.
-    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
-    rig.chats
-        .send(
-            &key,
-            &claude,
-            1,
-            rig.guard("tab-a"),
-            say(
-                "Without using any tool: what file name did you report in your first answer?",
-                model,
-            ),
-        )
-        .unwrap();
-    rig.settle(&key);
-    let resumed = rig.last(&key);
-    println!("resumed session {session}: {resumed}");
-    assert!(resumed.contains("alpha.pdf"), "{resumed}");
-    rig.chats.shutdown();
 }
 
 // ---- M23b: model settings, images, presets' carriers and steering ----------

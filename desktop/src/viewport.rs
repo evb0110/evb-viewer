@@ -5207,12 +5207,8 @@ impl Viewer {
             return;
         }
         if self.planned.iter().any(|key| {
-            if self
-                .scan
-                .result
-                .as_ref()
-                .is_some_and(|r| r.id == key.document)
-            {
+            let result = self.scan.result.as_ref();
+            if result.is_some_and(|r| r.id == key.document) || self.scan.keeps(key) {
                 return false;
             }
             let current = key.document == document.id

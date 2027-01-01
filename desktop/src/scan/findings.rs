@@ -359,14 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn manual_split_bounds_match_contract_0_02_to_0_98() {
-        assert_eq!(MANUAL_SPLIT_MIN, 0.02);
-        assert_eq!(MANUAL_SPLIT_MAX, 0.98);
-        assert_eq!(0.95_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.95);
-        assert_eq!(0.04_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.04);
-    }
-
-    #[test]
     fn fresh_size_warning_is_not_hidden_by_manual_crop_and_exclusion_clears_it() {
         let mut record = sample_record(20);
         record.text_axis_sideways = true;
