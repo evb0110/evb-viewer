@@ -463,6 +463,7 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
+    retry_work: Option<String>,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
     exports: Vec<crate::output::ExportReceipt>,
@@ -1138,7 +1139,13 @@ impl WorkspaceWindow {
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(notice) = &seed.notice {
-                workspace.add_persistent_notices(vec![notice.clone()], cx);
+                let retry = seed
+                    .tab
+                    .lost_work
+                    .as_ref()
+                    .filter(|_| has_document)
+                    .map(|w| w.directory.clone());
+                workspace.push_notices([(notice.clone(), None)], true, retry, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -2280,7 +2287,8 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), false, cx);
+        let plain = notices.into_iter().map(|text| (text, None));
+        self.push_notices(plain, false, None, cx);
     }
 
     pub(super) fn add_error_notice(
@@ -2347,18 +2355,20 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), true, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), true, None, cx);
     }
 
     pub(super) fn push_notices(
         &mut self,
         notices: impl IntoIterator<Item = (String, Option<crate::output::ExportReceipt>)>,
         persistent: bool,
+        retry_work: Option<String>,
         cx: &mut Context<Self>,
     ) {
         for (text, export) in notices {
             if !self.notices.iter().any(|shown| {
                 shown.text == text
+                    && (retry_work.is_none() || shown.retry_work == retry_work)
                     && match &export {
                         Some(receipt) => shown.exports.iter().any(|r| r.same_receipts(receipt)),
                         None => shown.exports.is_empty(),
@@ -2370,6 +2380,7 @@ impl WorkspaceWindow {
                     id,
                     text,
                     persistent,
+                    retry_work: retry_work.clone(),
                     exports: export.into_iter().collect(),
                     ..Default::default()
                 };
@@ -2564,6 +2575,21 @@ impl WorkspaceWindow {
                 cx.notify();
             });
         });
+        if let Some(directory) = notice.retry_work.clone() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let label = strings.text("common.retry").to_owned();
+            item = item.action(ui::ToastAction::new("retry-work", label, move |_, cx| {
+                let directory = directory.clone();
+                cx.defer(move |cx| {
+                    if let Some((_, viewer)) = session::tabs_waiting_for(&directory, cx)
+                        .into_iter()
+                        .find(|(_, v)| v.read(cx).retry_file(cx).is_some())
+                    {
+                        session::ask_drive_again(&viewer, cx);
+                    }
+                });
+            }));
+        }
         if let Some(folder) = &notice.unproved {
             let strings = &cx.global::<Settings>().active.strings;
             let show = strings.text("status.showInFolder").to_owned();
@@ -3066,7 +3092,16 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn recovered_notice(&mut self, directory: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .notices
+            .iter()
+            .position(|n| n.retry_work.as_deref() == Some(directory))
+        {
+            self.dismiss_notice(index, cx);
+        }
+    }
+
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
             self.toasts.update(cx, |host, cx| {
