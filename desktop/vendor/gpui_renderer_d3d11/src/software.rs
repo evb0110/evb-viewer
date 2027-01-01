@@ -1,7 +1,7 @@
 //! Drawing without the graphics driver, after it failed (EVB Viewer).
 use std::{
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant},
@@ -15,7 +15,6 @@ const LOSS_WINDOW: Duration = Duration::from_secs(5 * 60);
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
 static ON_FAILURE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static ON_ADAPTER: OnceLock<Box<dyn Fn(Option<&str>) + Send + Sync>> = OnceLock::new();
-static ACTIVE_DRIVER: Mutex<Option<String>> = Mutex::new(None);
 static DRILL: AtomicU8 = AtomicU8::new(0);
 
 /// Uses Windows' own software adapter for every device made from now on.
@@ -38,21 +37,10 @@ pub fn on_adapter_driver(notify: impl Fn(Option<&str>) + Send + Sync + 'static) 
     let _ = ON_ADAPTER.set(Box::new(notify));
 }
 
-/// Identity (`vendor:device:a.b.c.d`) of the hardware adapter `get_adapter` last selected.
-pub fn active_driver() -> Option<String> {
-    ACTIVE_DRIVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
-
 pub(crate) fn note_adapter_driver(driver: Option<String>) {
     if let Some(notify) = ON_ADAPTER.get() {
         notify(driver.as_deref());
     }
-    *ACTIVE_DRIVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = driver;
 }
 
 /// Gives the driver up. False when software drawing has failed itself.

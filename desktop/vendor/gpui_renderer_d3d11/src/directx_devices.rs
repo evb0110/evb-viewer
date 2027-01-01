@@ -25,13 +25,13 @@ use windows::core::Interface;
 
 /// Version of a DXGI adapter's D3D driver, formatted as `a.b.c.d`.
 pub(crate) fn adapter_driver_version(adapter: &IDXGIAdapter1) -> Result<String> {
-    let version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }?;
+    let v = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }?;
     Ok(format!(
         "{}.{}.{}.{}",
-        version >> 48,
-        (version >> 32) & 0xFFFF,
-        (version >> 16) & 0xFFFF,
-        version & 0xFFFF
+        v >> 48,
+        (v >> 32) & 0xFFFF,
+        (v >> 16) & 0xFFFF,
+        v & 0xFFFF
     ))
 }
 
@@ -41,10 +41,7 @@ fn adapter_identity(adapter: &IDXGIAdapter1, desc: &DXGI_ADAPTER_DESC1) -> Optio
         return None;
     }
     let version = adapter_driver_version(adapter).ok()?;
-    Some(format!(
-        "{:04x}:{:04x}:{version}",
-        desc.VendorId, desc.DeviceId
-    ))
+    Some(format!("{:04x}:{:04x}:{version}", desc.VendorId, desc.DeviceId))
 }
 
 /// Identities (`vendor:device:a.b.c.d`) of all hardware DXGI adapters, without creating a device.
@@ -52,21 +49,11 @@ pub fn driver_versions() -> Vec<String> {
     let Ok(factory) = get_dxgi_factory(false) else {
         return Vec::new();
     };
-    let mut drivers = Vec::new();
-    for index in 0.. {
-        let Ok(adapter) = (unsafe { factory.EnumAdapters(index) }) else {
-            break;
-        };
-        let Ok(adapter) = adapter.cast::<IDXGIAdapter1>() else {
-            continue;
-        };
-        if let Ok(desc) = unsafe { adapter.GetDesc1() }
-            && let Some(identity) = adapter_identity(&adapter, &desc)
-        {
-            drivers.push(identity);
-        }
-    }
-    drivers
+    (0..)
+        .map_while(|i| unsafe { factory.EnumAdapters(i) }.ok())
+        .filter_map(|adapter| adapter.cast::<IDXGIAdapter1>().ok())
+        .filter_map(|adapter| adapter_identity(&adapter, &unsafe { adapter.GetDesc1() }.ok()?))
+        .collect()
 }
 
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {

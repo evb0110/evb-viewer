@@ -32,9 +32,9 @@ const KEEP: &str = "keep";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Draw {
-    /// Try the graphics card. `retry` is true on the second chance after one failure.
+    /// Try the graphics card. `prior` names the driver that failed once before this retry.
     WithDriver {
-        retry: bool,
+        prior: Option<String>,
     },
     InSoftware {
         notice: bool,
@@ -42,9 +42,19 @@ enum Draw {
 }
 
 fn record(marker: &Path, tag: &str, driver: Option<&str>) {
-    let line = format!("{tag} {}", driver.unwrap_or(""));
-    if let Err(error) = fs::write(marker, line) {
+    if let Err(error) = fs::write(marker, format!("{tag} {}", driver.unwrap_or(""))) {
         crate::app_log::error(&format!("the start of drawing is not recorded: {error}"));
+    }
+}
+
+/// Tag to write when `current` fails after `prior`. Unknown or different drivers never lock.
+fn failure_tag(prior: Option<&str>, current: Option<&str>, hard: bool) -> &'static str {
+    let same = prior.is_some() && prior == current;
+    match (same, hard) {
+        (true, true) => TWICE,
+        (true, false) => KEEP,
+        (false, true) => ONCE,
+        (false, false) => SOFT,
     }
 }
 
@@ -53,41 +63,36 @@ fn record(marker: &Path, tag: &str, driver: Option<&str>) {
 /// no DXGI cost.
 fn begin(marker: &Path, current_drivers: impl FnOnce() -> Vec<String>) -> Draw {
     let Ok(found) = fs::read_to_string(marker) else {
-        return Draw::WithDriver { retry: false };
+        return Draw::WithDriver { prior: None };
     };
     let Some((tag, stored)) = found.split_once(' ') else {
         let _ = fs::remove_file(marker);
-        return Draw::WithDriver { retry: false };
+        return Draw::WithDriver { prior: None };
     };
-    let same = !stored.is_empty()
-        && matches!(tag, ONCE | SOFT | RETRY | TWICE | KEEP)
-        && current_drivers().iter().any(|driver| driver == stored);
+    let known = !stored.is_empty();
+    let valid = matches!(tag, ONCE | SOFT | RETRY | TWICE | KEEP);
+    let installed = valid && known && current_drivers().iter().any(|driver| driver == stored);
     match tag {
-        ONCE if stored.is_empty() || same => {
-            record(marker, RETRY, (!stored.is_empty()).then_some(stored));
-            Draw::InSoftware { notice: true }
+        ONCE | SOFT if !known || installed => {
+            record(marker, RETRY, known.then_some(stored));
+            Draw::InSoftware {
+                notice: tag == ONCE,
+            }
         }
-        SOFT if stored.is_empty() || same => {
-            record(marker, RETRY, (!stored.is_empty()).then_some(stored));
-            Draw::InSoftware { notice: false }
-        }
-        RETRY if stored.is_empty() || same => {
+        RETRY if !known || installed => {
             let _ = fs::remove_file(marker);
-            Draw::WithDriver { retry: true }
+            Draw::WithDriver {
+                prior: known.then(|| stored.to_owned()),
+            }
         }
-        TWICE if same => {
+        TWICE if installed => {
             record(marker, KEEP, Some(stored));
             Draw::InSoftware { notice: true }
         }
-        KEEP if same => Draw::InSoftware { notice: false },
-        TWICE if stored.is_empty() => {
-            // Without a driver version we cannot tell when it changes, so do not lock forever.
-            record(marker, RETRY, None);
-            Draw::InSoftware { notice: true }
-        }
+        KEEP if installed => Draw::InSoftware { notice: false },
         _ => {
             let _ = fs::remove_file(marker);
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         }
     }
 }
@@ -116,11 +121,17 @@ pub(super) fn prepare(
         ));
         let marker = MARKER.get_or_init(|| profile.join(FILE));
         match begin(marker, fallback::driver_versions) {
-            Draw::WithDriver { retry } => {
-                let crash_tag = if retry { TWICE } else { ONCE };
-                crash::watch(marker, crash_tag);
-                fallback::on_adapter_driver(move |driver| crash::set_driver(crash_tag, driver));
-                on_failure = Some((marker.clone(), retry));
+            Draw::WithDriver { prior } => {
+                crash::watch(marker);
+                let prior_for_adapter = prior.clone();
+                fallback::on_adapter_driver(move |driver| {
+                    crash::set_driver(
+                        failure_tag(prior_for_adapter.as_deref(), driver, true),
+                        driver,
+                    );
+                });
+                crate::store::drill::crash_at("graphics:crash");
+                on_failure = Some((marker.clone(), prior));
             }
             Draw::InSoftware { notice } => {
                 fallback::draw_in_software();
@@ -131,14 +142,13 @@ pub(super) fn prepare(
         }
     }
     fallback::on_driver_failure(move || {
-        if let Some((marker, retry)) = &on_failure {
-            let driver = fallback::active_driver();
-            let tag = if *retry && driver.is_some() {
-                KEEP
-            } else {
-                SOFT
-            };
-            record(marker, tag, driver.as_deref());
+        if let Some((marker, prior)) = &on_failure {
+            let current = crash::current_driver();
+            record(
+                marker,
+                failure_tag(prior.as_deref(), current.as_deref(), false),
+                current.as_deref(),
+            );
         }
         let _ = tx.unbounded_send(());
     });
@@ -249,7 +259,7 @@ fn draws(module: &[u16]) -> bool {
 /// A driver can end the process at startup or while drawing later.
 #[cfg(windows)]
 mod crash {
-    use super::{draws, fallback};
+    use super::{ONCE, draws, fallback};
     use std::{
         ffi::c_void,
         os::windows::ffi::OsStrExt as _,
@@ -285,8 +295,8 @@ mod crash {
     static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 
     /// Leaves `<tag> <driver>` in `marker` when the driver ends the app.
-    pub(super) fn watch(marker: &Path, tag: &str) {
-        set_driver(tag, None);
+    pub(super) fn watch(marker: &Path) {
+        set_driver(ONCE, None);
         let path = marker.as_os_str().encode_wide().chain([0]).collect();
         if PATH.set(path).is_ok() {
             // SAFETY: `ended` lives as long as the process and fits the filter type.
@@ -307,6 +317,23 @@ mod crash {
         }
         LENS[next].store(len, Ordering::Release);
         ACTIVE.store(next, Ordering::Release);
+    }
+
+    fn load_note(buf: &mut [u8; NOTE_CAP]) -> usize {
+        let idx = ACTIVE.load(Ordering::Acquire);
+        let len = LENS[idx].load(Ordering::Acquire).min(NOTE_CAP);
+        for (dst, src) in buf[..len].iter_mut().zip(&NOTES[idx][..len]) {
+            *dst = src.load(Ordering::Relaxed);
+        }
+        len
+    }
+
+    /// Active hardware adapter identity last recorded by `set_driver`, if known.
+    pub(super) fn current_driver() -> Option<String> {
+        let mut buf = [0u8; NOTE_CAP];
+        let len = load_note(&mut buf);
+        let (_, driver) = std::str::from_utf8(&buf[..len]).ok()?.split_once(' ')?;
+        (!driver.is_empty()).then(|| driver.to_owned())
     }
 
     /// Runs in a process that is already broken: it neither allocates nor locks.
@@ -361,14 +388,10 @@ mod crash {
         let Some(path) = PATH.get() else {
             return;
         };
-        let idx = ACTIVE.load(Ordering::Acquire);
-        let len = LENS[idx].load(Ordering::Acquire).min(NOTE_CAP);
+        let mut buf = [0u8; NOTE_CAP];
+        let len = load_note(&mut buf);
         if len == 0 {
             return;
-        }
-        let mut buf = [0u8; NOTE_CAP];
-        for (dst, src) in buf[..len].iter_mut().zip(&NOTES[idx][..len]) {
-            *dst = src.load(Ordering::Relaxed);
         }
         // SAFETY: the path is NUL terminated, and the handle is closed once.
         unsafe {
@@ -404,7 +427,7 @@ mod tests {
     const V1: &str = "10de:2504:31.0.15.4633";
     const V2: &str = "10de:2504:32.0.15.6070";
 
-    fn list(drivers: &[&str]) -> impl FnOnce() -> Vec<String> + '_ {
+    fn list(drivers: &'static [&'static str]) -> impl FnOnce() -> Vec<String> {
         move || drivers.iter().map(|driver| (*driver).to_owned()).collect()
     }
 
@@ -438,7 +461,7 @@ mod tests {
             queries += 1;
             vec![V1.to_owned()]
         };
-        assert_eq!(begin(&marker, query), Draw::WithDriver { retry: false });
+        assert_eq!(begin(&marker, query), Draw::WithDriver { prior: None });
         assert_eq!(queries, 0, "clean starts must not query DXGI");
         assert!(!marker.exists());
         // Power cut or force quit leaves no marker; the next start tries the driver at once.
@@ -447,7 +470,7 @@ mod tests {
                 queries += 1;
                 vec![V1.to_owned()]
             }),
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         );
         assert_eq!(queries, 0);
         // Legacy markers from older versions also try the driver again without querying DXGI.
@@ -458,7 +481,7 @@ mod tests {
                     queries += 1;
                     vec![V1.to_owned()]
                 }),
-                Draw::WithDriver { retry: false }
+                Draw::WithDriver { prior: None }
             );
             assert_eq!(queries, 0);
             assert!(!marker.exists());
@@ -469,7 +492,7 @@ mod tests {
     fn one_driver_crash_gives_one_software_run_then_one_retry_before_keeping_software() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join(FILE);
-        // First real driver crash -> one software run with notice, then one retry.
+        // First real driver crash -> one software run with notice, then one retry carrying V1.
         record(&marker, ONCE, Some(V1));
         assert_eq!(
             begin(&marker, list(&[V1])),
@@ -477,98 +500,92 @@ mod tests {
         );
         assert_eq!(
             begin(&marker, list(&[V1])),
-            Draw::WithDriver { retry: true }
+            Draw::WithDriver {
+                prior: Some(V1.into())
+            }
         );
         assert!(!marker.exists());
-        // If that retry finishes (or is power-cut) without crashing, future starts are clean.
+        // If that retry finishes without crashing, future starts are clean.
         assert_eq!(
             begin(&marker, list(&[V1])),
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         );
 
-        // Second crash on the retry run -> keeps software drawing until the driver version changes.
+        // Second crash on the same driver -> keeps software drawing until its version changes.
+        assert_eq!(failure_tag(Some(V1), Some(V1), true), TWICE);
         record(&marker, TWICE, Some(V1));
         assert_eq!(
             begin(&marker, list(&[V1])),
             Draw::InSoftware { notice: true }
         );
-        for _ in 0..3 {
-            assert_eq!(
-                begin(&marker, list(&[V1])),
-                Draw::InSoftware { notice: false }
-            );
-        }
-        // Driver update resets software drawing and tries the new driver.
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::InSoftware { notice: false }
+        );
         assert_eq!(
             begin(&marker, list(&[V2])),
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         );
         assert!(!marker.exists());
     }
 
     #[test]
-    fn dual_gpu_tracks_the_crashing_adapter_and_unlocks_when_it_updates() {
+    fn dual_gpu_and_unknown_drivers_only_lock_on_a_second_crash_of_the_same_driver() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join(FILE);
-        // Adapter 1 (GPU1) was skipped by get_adapter; adapter 2 (V1) crashed twice.
-        record(&marker, TWICE, Some(V1));
+        // Different or unknown driver on retry counts as a first crash, never a lock.
+        assert_eq!(failure_tag(Some(GPU1), Some(V1), true), ONCE);
+        assert_eq!(failure_tag(Some(GPU1), Some(V1), false), SOFT);
+        assert_eq!(failure_tag(Some(GPU1), None, true), ONCE);
+        assert_eq!(failure_tag(None, None, true), ONCE);
+        assert_eq!(failure_tag(None, Some(V1), false), SOFT);
+        assert_eq!(failure_tag(Some(V1), Some(V1), false), KEEP);
+
+        // Adapter 1 (GPU1) failed once; retry selected adapter 2 (V1) which failed once -> not locked.
+        record(&marker, ONCE, Some(GPU1));
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
+            Draw::InSoftware { notice: true }
+        );
+        let Draw::WithDriver { prior } = begin(&marker, list(&[GPU1, V1])) else {
+            panic!("expected retry");
+        };
+        record(
+            &marker,
+            failure_tag(prior.as_deref(), Some(V1), true),
+            Some(V1),
+        );
         assert_eq!(
             begin(&marker, list(&[GPU1, V1])),
             Draw::InSoftware { notice: true }
         );
         assert_eq!(
             begin(&marker, list(&[GPU1, V1])),
+            Draw::WithDriver {
+                prior: Some(V1.into())
+            }
+        );
+
+        // Second crash on V1 locks until V1 updates, even while GPU1 is unchanged.
+        record(&marker, failure_tag(Some(V1), Some(V1), false), Some(V1));
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
             Draw::InSoftware { notice: false }
         );
-        // Updating adapter 2 (V1 -> V2) unlocks even though adapter 1 (GPU1) did not change.
         assert_eq!(
             begin(&marker, list(&[GPU1, V2])),
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         );
-        assert!(!marker.exists());
-    }
 
-    #[test]
-    fn in_process_driver_failure_retries_once_then_keeps_software_until_driver_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(FILE);
-        record(&marker, SOFT, Some(V1));
-        assert_eq!(
-            begin(&marker, list(&[V1])),
-            Draw::InSoftware { notice: false }
-        );
-        assert_eq!(
-            begin(&marker, list(&[V1])),
-            Draw::WithDriver { retry: true }
-        );
-        record(&marker, KEEP, Some(V1));
-        assert_eq!(
-            begin(&marker, list(&[V1])),
-            Draw::InSoftware { notice: false }
-        );
-        assert_eq!(
-            begin(&marker, list(&[V2])),
-            Draw::WithDriver { retry: false }
-        );
-    }
-
-    #[test]
-    fn missing_driver_version_runs_software_once_without_locking_forever() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(FILE);
-        record(&marker, TWICE, None);
+        // Unknown driver identity never locks across restarts.
+        record(&marker, ONCE, None);
         assert_eq!(
             begin(&marker, list(&[V1])),
             Draw::InSoftware { notice: true }
         );
         assert_eq!(
             begin(&marker, list(&[V1])),
-            Draw::WithDriver { retry: true }
-        );
-        record(&marker, KEEP, None);
-        assert_eq!(
-            begin(&marker, list(&[V1])),
-            Draw::WithDriver { retry: false }
+            Draw::WithDriver { prior: None }
         );
     }
 
@@ -628,7 +645,7 @@ mod tests {
         fn a_driver_that_ends_a_running_app_is_not_used_at_the_next_start() {
             for (fault, next) in [
                 ("driver", Draw::InSoftware { notice: true }),
-                ("app", Draw::WithDriver { retry: false }),
+                ("app", Draw::WithDriver { prior: None }),
             ] {
                 let dir = tempfile::tempdir().unwrap();
                 let output = child("crash_child", dir.path())
