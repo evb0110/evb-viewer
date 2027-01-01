@@ -285,22 +285,21 @@ impl PublisherVerifier for MacVerifier {
         let installed = self
             .installed_requirement()
             .map_err(|error| error.to_string())?;
-        self.verify_archive(artifact, scratch, policy, Some(&installed))
+        let trust = self.trust(policy).map_err(|error| error.to_string())?;
+        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
+        let info = self
+            .verify_bundle(&staged, trust, &installed)
+            .map_err(|error| error.to_string())?;
+        let expected =
+            archive_name(&info.version, trust).ok_or("the bundle version is not a release")?;
+        if artifact.file_name() != Some(OsStr::new(&expected)) {
+            return Err("bundle version does not match the authenticated ZIP name".into());
+        }
+        Ok(trust.subject())
     }
 }
 
 impl MacVerifier {
-    /// As [`PublisherVerifier::verify`] for a first installation: there is no
-    /// installed bundle whose identity the new one must keep, only the pins.
-    pub(super) fn verify_new(
-        &self,
-        artifact: &Path,
-        scratch: &Path,
-        policy: &PublisherPolicy,
-    ) -> Result<String, String> {
-        self.verify_archive(artifact, scratch, policy, None)
-    }
-
     /// The disk image of a release at `image`, and the app in it, opened at
     /// `mount` for as long as this looks at it.
     pub(super) fn verify_image(
@@ -333,27 +332,6 @@ impl MacVerifier {
                 Reason::Version,
                 "bundle version does not match the authenticated disk image name",
             ));
-        }
-        Ok(trust.subject())
-    }
-
-    fn verify_archive(
-        &self,
-        artifact: &Path,
-        scratch: &Path,
-        policy: &PublisherPolicy,
-        installed: Option<&str>,
-    ) -> Result<String, String> {
-        let trust = self.trust(policy).map_err(|error| error.to_string())?;
-        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
-        let pinned = trust.app_requirement();
-        let info = self
-            .verify_bundle(&staged, trust, installed.unwrap_or(&pinned))
-            .map_err(|error| error.to_string())?;
-        let expected =
-            archive_name(&info.version, trust).ok_or("the bundle version is not a release")?;
-        if artifact.file_name() != Some(OsStr::new(&expected)) {
-            return Err("bundle version does not match the authenticated ZIP name".into());
         }
         Ok(trust.subject())
     }
