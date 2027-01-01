@@ -12,13 +12,13 @@ use super::{
     stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
 use crate::ui::ControlStates as _;
+use crate::ui::{Button, Press};
 use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{self, TooltipExt as _, scrollbar::Press, tokens},
+    ui::{self, TooltipExt as _, scrollbar, tokens},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
@@ -1515,16 +1515,18 @@ impl Viewer {
                     .icon_color(fg)
                     .hover_fg(fg)
                     .states(theme.row)
-                    .disabled(!state.enabled)
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(
-                            action,
-                            crate::shell::commands::Origin::Toolbar,
-                            state.target,
-                            window,
-                            cx,
-                        );
-                    }))
+                    .press(Press::when(
+                        state.enabled,
+                        cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(
+                                action,
+                                crate::shell::commands::Origin::Toolbar,
+                                state.target,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ))
             };
 
         Some(
@@ -2125,8 +2127,8 @@ impl Viewer {
                         .rail
                         .note_manual_interaction(cx.background_executor().now());
                     match bar.press(event.position) {
-                        Press::Thumb(grip) => viewer.rail.grip = Some(grip),
-                        Press::Page(to) => {
+                        scrollbar::Press::Thumb(grip) => viewer.rail.grip = Some(grip),
+                        scrollbar::Press::Page(to) => {
                             viewer.rail.scroll = to;
                             viewer.rested = false;
                         }

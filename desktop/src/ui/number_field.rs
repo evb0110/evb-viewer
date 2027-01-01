@@ -13,6 +13,7 @@
 //!   Home/End (`min`/`max`), Enter (commit), Escape (revert).
 
 use super::{
+    Access,
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
         FONT_SIZE_XS, ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM,
@@ -685,8 +686,9 @@ impl NumberFieldElement {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the value may be changed now. What may not is grey and takes no focus.
+    pub fn access(mut self, access: Access) -> Self {
+        self.disabled = access == Access::ReadOnly;
         self
     }
 
@@ -1486,7 +1488,7 @@ mod tests {
                         "Increase",
                         cx,
                     )
-                    .disabled(true),
+                    .access(Access::ReadOnly),
                 )
             }
         }

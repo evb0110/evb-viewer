@@ -5,9 +5,12 @@
 //! Stateless `RenderOnce` control: the caller owns the selected value `T`,
 //! passes localized labels and optional `ph:` icon names, and handles updates
 //! in [`SegmentedControl::on_change`].
-use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
-    LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
+use super::{
+    Press,
+    tokens::{
+        self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
+        LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
+    },
 };
 use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
@@ -25,7 +28,7 @@ pub struct SegmentOption<T> {
     pub value: T,
     pub label: SharedString,
     pub icon: Option<&'static str>,
-    pub disabled: bool,
+    pub refused: bool,
 }
 
 impl<T> SegmentOption<T> {
@@ -34,7 +37,7 @@ impl<T> SegmentOption<T> {
             value,
             label: label.into(),
             icon: None,
-            disabled: false,
+            refused: false,
         }
     }
 
@@ -43,13 +46,12 @@ impl<T> SegmentOption<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// It cannot be chosen now: the control never gives its value.
+    pub fn refused(mut self, refused: bool) -> Self {
+        self.refused = refused;
         self
     }
 }
-
-type ChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 /// Continuous horizontal segmented choice bar matching Stable's `.app-segmented`
 /// / `.app-choice--table.app-choice--segment`.
@@ -61,8 +63,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     selected: T,
     equal_widths: bool,
     stacked: bool,
-    disabled: bool,
-    on_change: Option<ChangeHandler<T>>,
+    press: Press<T>,
 }
 
 impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
@@ -79,8 +80,7 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             selected,
             equal_widths: false,
             stacked: false,
-            disabled: false,
-            on_change: None,
+            press: Press::Refused(None),
         }
     }
 
@@ -100,48 +100,31 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// What a newly chosen value does, or that none can be chosen now.
+    pub fn press(mut self, press: Press<T>) -> Self {
+        self.press = press;
         self
     }
 
-    pub fn on_change(mut self, handler: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
-        self
+    pub fn on_change(self, action: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(move |value: &T, window, cx| {
+            action(value.clone(), window, cx)
+        }))
     }
 }
 
-fn next_enabled<T>(
-    options: &[SegmentOption<T>],
-    current: usize,
-    delta: isize,
-    group_disabled: bool,
-) -> Option<usize> {
-    if group_disabled || options.is_empty() {
-        return None;
-    }
-    let len = options.len();
-    for step in 1..=len {
-        let idx = ((current as isize + delta * step as isize).rem_euclid(len as isize)) as usize;
-        if !options[idx].disabled {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn edge_enabled<T>(
-    options: &[SegmentOption<T>],
-    last: bool,
-    group_disabled: bool,
-) -> Option<usize> {
-    if group_disabled {
-        return None;
-    }
-    if last {
-        options.iter().rposition(|o| !o.disabled)
-    } else {
-        options.iter().position(|o| !o.disabled)
+/// The option a navigation key moves to in a list of options, passing over the refused ones.
+pub(super) fn key_target(key: &str, current: usize, refused: &[bool]) -> Option<usize> {
+    let len = refused.len();
+    let open = |index: &usize| !refused[*index];
+    match key {
+        "right" | "down" => (1..=len).map(|step| (current + step) % len).find(open),
+        "left" | "up" => (1..=len)
+            .map(|step| (current + len - step) % len)
+            .find(open),
+        "home" => (0..len).find(open),
+        "end" => (0..len).rev().find(open),
+        _ => None,
     }
 }
 
@@ -152,12 +135,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
-        let group_disabled = self.disabled;
+        let group_refused = self.press.refused();
+        let refused: Rc<[bool]> = (self.options.iter())
+            .map(|option| group_refused || option.refused)
+            .collect();
         let selected_ix = self.options.iter().position(|o| o.value == self.selected);
 
         let handles: Vec<FocusHandle> = (0..self.options.len())
             .map(|ix| {
-                let is_tab_stop = !group_disabled && ix == selected_ix.unwrap_or(0);
+                let is_tab_stop = !group_refused && ix == selected_ix.unwrap_or(0);
                 let key = (self.id.clone(), SharedString::from(ix.to_string()));
                 let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
                 state.read(cx).clone().tab_stop(is_tab_stop)
@@ -188,22 +174,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .border_0()
                     .bg(gpui::transparent_black())
             })
-            .when(group_disabled, |el| {
+            .when(group_refused, |el| {
                 el.opacity(OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
 
         let option_count = self.options.len();
-        let all_options = self.options;
-        for (ix, option) in all_options.iter().enumerate() {
+        let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
+        for (ix, option) in self.options.into_iter().enumerate() {
             let is_selected = option.value == self.selected;
-            let item_disabled = group_disabled || option.disabled;
+            let item_disabled = refused[ix];
             let handle = handles[ix].clone();
             let focused = handle.is_focused(window);
-            let value = option.value.clone();
-            let on_click = self.on_change.clone();
-            let on_key_change = self.on_change.clone();
-            let nav_options = all_options.clone();
+            let value = option.value;
+            let press = self.press.clone();
+            let on_key = self.press.clone();
+            let values = values.clone();
+            let refused = refused.clone();
             let nav_handles = handles.clone();
 
             let fg = if is_selected {
@@ -291,29 +278,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         return;
                     }
                     window.focus(&handle, cx);
-                    if !is_selected && let Some(handler) = &on_click {
-                        handler(value.clone(), window, cx);
+                    if !is_selected {
+                        press.go(&value, window, cx);
                     }
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if group_disabled {
-                        return;
-                    }
                     let target = match event.keystroke.key.as_str() {
-                        "right" | "down" => next_enabled(&nav_options, ix, 1, group_disabled),
-                        "left" | "up" => next_enabled(&nav_options, ix, -1, group_disabled),
-                        "home" => edge_enabled(&nav_options, false, group_disabled),
-                        "end" => edge_enabled(&nav_options, true, group_disabled),
                         "space" | "enter" if !item_disabled => Some(ix),
-                        _ => None,
+                        key => key_target(key, ix, &refused),
                     };
                     if let Some(next_ix) = target {
                         cx.stop_propagation();
                         window.focus(&nav_handles[next_ix], cx);
-                        if Some(next_ix) != selected_ix
-                            && let Some(handler) = &on_key_change
-                        {
-                            handler(nav_options[next_ix].value.clone(), window, cx);
+                        if Some(next_ix) != selected_ix {
+                            on_key.go(&values[next_ix], window, cx);
                         }
                     }
                 });
@@ -331,7 +309,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 div()
                     .debug_selector(|| format!("{}-{ix}-label", self.id))
                     .min_w_0()
-                    .child(option.label.clone()),
+                    .child(option.label),
             );
             // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
             // drawn as an overlay on keyboard focus only so mouse clicks stay clean and

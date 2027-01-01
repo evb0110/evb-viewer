@@ -180,6 +180,8 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
+    /// Where the keyboard stands, and its place for when that target goes.
+    at: (usize, Option<Act>),
     reveal_language: std::cell::Cell<bool>,
     suggestion: Option<session::Request>,
     drawn: std::cell::RefCell<Option<DrawnStart>>,
@@ -283,8 +285,8 @@ impl Viewer {
         let mut changes = vec![
             cx.observe_global::<session::Shared>(|viewer, cx| viewer.refresh_ocr_states(cx)),
             cx.observe(&search, |viewer, _, cx| {
-                if let Some(dialog) = &mut viewer.controls.dialog {
-                    dialog.selected = 0;
+                if let Some(dialog) = viewer.ocr_dialog_mut() {
+                    dialog.at = Default::default();
                 }
                 cx.notify();
             }),
@@ -367,6 +369,7 @@ impl Viewer {
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
+                at: Default::default(),
                 reveal_language: Default::default(),
                 suggestion,
                 drawn: Default::default(),
@@ -589,6 +592,9 @@ impl Viewer {
                     targets.push(Act::CustomRange);
                 }
                 targets.push(Act::Languages);
+                if let session::Origin::Proposal(code) = session.origin {
+                    targets.push(Act::Use(code));
+                }
                 targets.extend([Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
@@ -596,14 +602,11 @@ impl Viewer {
                 if dialog.states.current().is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
-                if let session::Origin::Proposal(code) = session.origin {
-                    targets.push(Act::Use(code));
-                }
             }
             (_, Page::Languages) => {
                 targets.push(Act::Search);
                 if states.is_some() {
-                    let query = dialog.search.read(cx).text().to_owned();
+                    let query = dialog.search.read(cx).settled().to_owned();
                     let all = chooser::items(form, &state, &failed, &query, strings);
                     for item in all.iter().filter(|item| item.group == Group::Selected) {
                         if !item.primary {
@@ -702,6 +705,7 @@ impl Viewer {
         dialog.page = page;
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
+        dialog.at = Default::default();
         dialog.edited.clear();
         dialog.language_scroll = Default::default();
         dialog.selected_scroll = Default::default();
@@ -712,7 +716,6 @@ impl Viewer {
         });
         self.sync_ocr_choices(cx);
         if let Some(dialog) = &mut self.controls.dialog {
-            dialog.selected = 0;
             dialog.scroll = Default::default();
             if page == Page::Languages {
                 window.focus(&search.focus_handle(cx), cx);
@@ -762,9 +765,8 @@ impl Viewer {
         } else {
             Act::Languages
         };
-        let at = self.ocr_targets(cx).iter().position(|act| *act == opener);
-        if let (Some(at), Some(dialog)) = (at, &mut self.controls.dialog) {
-            dialog.selected = at;
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.at = (0, Some(opener));
         }
     }
 
@@ -968,9 +970,7 @@ impl Viewer {
         }
         if let Some(dialog) = self.ocr_dialog_mut() {
             dialog.refusal = refusal;
-        }
-        if let Some(dialog) = &mut self.controls.dialog {
-            dialog.selected = 0;
+            dialog.at = Default::default();
         }
     }
 
@@ -1006,6 +1006,7 @@ impl Viewer {
         let focused = targets
             .iter()
             .position(|&act| field_of(act).is_some_and(|field| field.is_focused(window)));
+        let at = dialog.target(&targets);
         let Some(state) = &mut self.controls.dialog else {
             return false;
         };
@@ -1021,13 +1022,13 @@ impl Viewer {
             "tab" | "down" | "up" if len > 0 && !(in_field && key != "tab") => {
                 let back = key == "up" || (key == "tab" && shift);
                 let step = |at: usize| (at + if back { len - 1 } else { 1 }) % len;
-                let mut next = step(focused.unwrap_or(state.selected));
+                let mut next = step(focused.unwrap_or(at));
                 // The arrows walk the rows; only Tab enters a text field.
                 while key != "tab" && field_of(targets[next]).is_some() {
                     next = step(next);
                 }
-                state.selected = next;
                 if let Panel::Ocr(ocr) = &mut state.panel {
+                    ocr.at = (next, Some(targets[next]));
                     ocr.keyboard_nav = true;
                     if page == Page::Languages {
                         // Body order: search, selected languages, available languages.
@@ -1049,14 +1050,14 @@ impl Viewer {
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
                 }
-                if let Some(&act) = targets.get(state.selected)
+                if let Some(&act) = targets.get(at)
                     && CHOICES.contains(&act)
                 {
                     self.ocr_step(act, if key == "left" { -1 } else { 1 }, window, cx);
                 }
             }
             "space" | "enter" if !in_field && !event.is_held => {
-                if let Some(&act) = targets.get(state.selected) {
+                if let Some(&act) = targets.get(at) {
                     self.ocr_activate(act, window, cx);
                 }
             }
@@ -1350,7 +1351,7 @@ impl Viewer {
         let targets = self.ocr_targets(cx);
         let modal_focused = dialog.focus.is_focused(window);
         let active_target = (modal_focused && ocr.keyboard_nav)
-            .then(|| targets.get(dialog.selected).copied())
+            .then(|| targets.get(ocr.target(&targets)).copied())
             .flatten();
 
         let title = match (&session.status, ocr.page) {
@@ -1834,7 +1835,7 @@ impl Viewer {
                 );
             }
             (_, Page::Languages) => {
-                let query = ocr.search.read(cx).text().to_owned();
+                let query = ocr.search.read(cx).settled().to_owned();
                 if let Some(note) = session.description(&strings)
                     && form.languages == session.settings.languages
                 {
@@ -2083,12 +2084,11 @@ impl Viewer {
                                 Checkbox::new(toggle_act.id(), form.languages.contains(&code))
                                     .label(item.label.clone())
                                     .size(CheckboxSize::Md)
-                                    .disabled(item.disabled)
-                                    .on_change(move |_, window, cx| {
+                                    .press(Press::when(!item.disabled, move |_, window, cx| {
                                         entity.update(cx, |viewer, cx| {
                                             viewer.ocr_activate(toggle_act, window, cx)
                                         });
-                                    });
+                                    }));
                             #[expect(clippy::disallowed_methods, reason = "to move: state")]
                             let child = div()
                                 .id(SharedString::from(format!("ocr-avail-row-{code}")))
@@ -2433,6 +2433,13 @@ impl Viewer {
 }
 
 impl OcrDialog {
+    /// Where the keyboard stands in `targets`.
+    fn target(&self, targets: &[Act]) -> usize {
+        let (place, act) = self.at;
+        let found = targets.iter().position(|target| Some(*target) == act);
+        found.unwrap_or(place.min(targets.len().saturating_sub(1)))
+    }
+
     fn start_state(&self, settings: &Choice) -> Option<DrawnStart> {
         let states = self.states.shown()?;
         let state = |code: &'static str| states.get(code).copied().unwrap_or(State::Missing);
@@ -2592,6 +2599,32 @@ mod tests {
                 assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
                 assert_eq!(request.strong_count(), 0);
             });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tab goes down the window; a language question that comes up moves nobody.
+    #[gpui::test]
+    fn the_proposed_language_follows_the_languages_row(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-proposal-order", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        let at = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).ocr_dialog().unwrap().at.1)
+        };
+        press("down", cx);
+        press("down", cx);
+        assert_eq!(at(cx), Some(Act::Policy));
+        cx.update(|_, cx| scan_proposal(&view, cx));
+        for (key, act) in [
+            ("up", Act::Use("deu")),
+            ("up", Act::Languages),
+            ("down", Act::Use("deu")),
+            ("down", Act::Policy),
+            ("down", Act::Options),
+        ] {
+            press(key, cx);
+            assert_eq!(at(cx), Some(act));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3239,10 +3272,9 @@ mod tests {
                 press("tab", cx);
                 cx.read(|cx| {
                     let viewer = view.read(cx);
-                    let selected = viewer.controls.dialog.as_ref().unwrap().selected;
                     assert_ne!(
-                        viewer.ocr_targets(cx).get(selected),
-                        Some(&Act::Start),
+                        viewer.ocr_dialog().unwrap().at.1,
+                        Some(Act::Start),
                         "keyboard must not reach Start for {bad:?}"
                     );
                 });
@@ -3724,10 +3756,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.read(|cx| {
             let viewer = view.read(cx);
-            assert_eq!(
-                viewer.ocr_targets(cx)[viewer.controls.dialog.as_ref().unwrap().selected],
-                Act::Toggle(code)
-            );
+            assert_eq!(viewer.ocr_dialog().unwrap().at.1, Some(Act::Toggle(code)));
         });
         let clip = cx.debug_bounds("ocr-language-available").unwrap();
         let row = cx

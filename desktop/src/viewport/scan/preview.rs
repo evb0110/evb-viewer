@@ -24,7 +24,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{IconButton, TooltipExt as _, tokens},
+    ui::{IconButton, Press, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -1063,12 +1063,15 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .states(theme.raised)
-                        .disabled(!can_zoom_out)
-                        .on_click(move |_, _, cx| {
-                            zoom_out_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            can_zoom_out,
+                            move |_, _, cx| {
+                                zoom_out_entity.update(cx, |viewer, cx| {
+                                    viewer
+                                        .scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
+                                });
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1114,12 +1117,15 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .states(theme.raised)
-                        .disabled(!can_zoom_in)
-                        .on_click(move |_, _, cx| {
-                            zoom_in_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
-                            });
-                        }),
+                        .press(Press::when(
+                            can_zoom_in,
+                            move |_, _, cx| {
+                                zoom_in_entity.update(cx, |viewer, cx| {
+                                    viewer
+                                        .scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
+                                });
+                            },
+                        )),
                     ),
             );
 

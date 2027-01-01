@@ -74,7 +74,7 @@ impl SearchField {
     fn attach(field: Entity<Field>, cx: &mut Context<Self>) -> Self {
         let last_text = field.read(cx).text().to_owned();
         let observe = cx.observe(&field, |this, field, cx| {
-            let next = field.read(cx).text().to_owned();
+            let next = field.read(cx).settled().to_owned();
             if next != this.last_text {
                 this.last_text = next.clone();
                 cx.emit(SearchChanged(next));
@@ -93,7 +93,7 @@ impl SearchField {
     }
 
     pub fn text<'a>(&self, cx: &'a App) -> &'a str {
-        self.field.read(cx).text()
+        self.field.read(cx).settled()
     }
 
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -561,6 +561,19 @@ mod tests {
             search.read_with(&cx, |s, cx| s.text(cx).to_owned()),
             "theme"
         );
+        // A list is not filtered by what the input method has not finished.
+        cx.update(|window, cx| {
+            use gpui::EntityInputHandler as _;
+            let field = search.read(cx).field().clone();
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                assert_eq!(field.text(), "themeni");
+            });
+            assert_eq!(search.read(cx).text(cx), "theme");
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "", window, cx)
+            });
+        });
 
         // Clear restores empty text and emits SearchCleared.
         cx.update(|window, cx| {

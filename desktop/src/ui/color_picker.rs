@@ -259,7 +259,7 @@ impl ColorPicker {
 
             let mut subscriptions = vec![
                 cx.observe_in(&hex_field, window, |this: &mut Self, field, window, cx| {
-                    if this.syncing_field {
+                    if this.syncing_field || field.read(cx).is_composing() {
                         return;
                     }
                     let text = field.read(cx).text().to_owned();
@@ -1684,6 +1684,7 @@ mod tests {
             let p = picker.read(cx);
             assert!(p.hex_field.read(cx).is_composing());
             assert_eq!(p.typed(cx), None, "IME composition must not report typed()");
+            assert_eq!(p.preview.as_deref(), Some("#3b82f6"), "nor be shown");
         });
         cx.update(|window, cx| {
             assert!(!picker.update(cx, |p, cx| p.commit_hex_input(window, cx)));

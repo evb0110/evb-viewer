@@ -338,7 +338,7 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
 
     let panel = assistant.panels.get(owner);
     let query = panel
-        .map(|p| p.picker_search.read(cx).text().to_owned())
+        .map(|p| p.picker_search.read(cx).settled().to_owned())
         .unwrap_or_default();
     let is_searching = !query.trim().is_empty();
 

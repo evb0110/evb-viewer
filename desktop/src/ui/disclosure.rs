@@ -7,6 +7,7 @@
 //! focus, and toggling never shift adjacent controls.
 
 use super::{
+    Press,
     choice::Badge,
     tokens::{
         CONTROL_HEIGHT_XS, DROP_INDICATOR_HEIGHT, ICON_SIZE_XS, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
@@ -32,8 +33,6 @@ pub enum CaretSide {
     Trailing,
 }
 
-type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
 /// Collapsible disclosure trigger and optional expanded body.
 #[derive(IntoElement)]
 pub struct Disclosure {
@@ -41,12 +40,11 @@ pub struct Disclosure {
     label: SharedString,
     heading_font: Option<SharedString>,
     open: bool,
-    disabled: bool,
     caret_side: CaretSide,
     full_width: bool,
     badge: Option<Badge>,
     body: Vec<AnyElement>,
-    on_toggle: Option<ToggleHandler>,
+    press: Press<bool>,
 }
 
 impl Disclosure {
@@ -56,17 +54,27 @@ impl Disclosure {
         open: bool,
         on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> Self {
+        let press = Press::run(move |open: &bool, window, cx| on_toggle(*open, window, cx));
+        Self::with(id, label, open, press)
+    }
+
+    /// One that may be grey now.
+    pub fn with(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        open: bool,
+        press: Press<bool>,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             heading_font: None,
             open,
-            disabled: false,
             caret_side: CaretSide::Leading,
             full_width: true,
             badge: None,
             body: Vec::new(),
-            on_toggle: Some(Rc::new(on_toggle)),
+            press,
         }
     }
 
@@ -77,11 +85,6 @@ impl Disclosure {
 
     pub fn badge(mut self, badge: Badge) -> Self {
         self.badge = Some(badge);
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 
@@ -112,7 +115,7 @@ impl RenderOnce for Disclosure {
             .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone()
-            .tab_stop(!self.disabled);
+            .tab_stop(!self.press.refused());
         let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let open = self.open;
         // Set while closed: a section that is open when it first shows does not unfold.
@@ -131,8 +134,8 @@ impl RenderOnce for Disclosure {
         if !open {
             unfold.set(true);
         }
-        let disabled = self.disabled;
-        let on_click = self.on_toggle.clone();
+        let disabled = self.press.refused();
+        let press = self.press;
         let click_focus = handle.clone();
         let hover_fg = theme.strong;
 
@@ -205,9 +208,7 @@ impl RenderOnce for Disclosure {
                     return;
                 }
                 window.focus(&click_focus, cx);
-                if let Some(handler) = &on_click {
-                    handler(!open, window, cx);
-                }
+                press.go(&!open, window, cx);
             })
             .when(!disabled, |el| el.keeps_press_keys());
 
