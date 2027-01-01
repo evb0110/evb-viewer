@@ -2299,8 +2299,8 @@ export default {
             other: '{count} ausgewählte Lesezeichen entfernen',
         }),
         deleteSelectedBookmarks: plural({
-            one: '{count} ausgewähltes Lesezeichen löschen',
-            other: '{count} ausgewählte Lesezeichen löschen',
+            one: '{count} ausgewähltes Lesezeichen entfernen',
+            other: '{count} ausgewählte Lesezeichen entfernen',
         }),
         moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
