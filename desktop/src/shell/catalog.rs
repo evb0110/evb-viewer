@@ -502,31 +502,6 @@ impl Strings {
     }
 }
 
-/// Formats a finite floating-point number with up to `max_fraction_digits`
-/// fractional digits using `decimal_sep`, trimming trailing zeros, with
-/// half-away-from-zero rounding and no thousands grouping (for editable numeric
-/// inputs such as `ui::NumberField`).
-pub(crate) fn format_decimal_plain(
-    value: f64,
-    max_fraction_digits: usize,
-    decimal_sep: &str,
-) -> String {
-    if !value.is_finite() {
-        return "0".to_owned();
-    }
-    let negative = value.is_sign_negative();
-    let (int_part, frac_full) = round_decimal_half_away(value.abs(), max_fraction_digits);
-    let trimmed = frac_full.trim_end_matches('0');
-    let frac_part = (!trimmed.is_empty()).then_some(trimmed);
-    let is_zero = int_part.bytes().all(|b| b == b'0')
-        && frac_part.is_none_or(|frac| frac.bytes().all(|b| b == b'0'));
-    let sign = if negative && !is_zero { "-" } else { "" };
-    match frac_part {
-        Some(frac) => format!("{sign}{int_part}{decimal_sep}{frac}"),
-        None => format!("{sign}{int_part}"),
-    }
-}
-
 fn format_float(
     value: f64,
     fraction_digits: usize,
@@ -537,7 +512,8 @@ fn format_float(
         return "0".to_owned();
     }
     let negative = value.is_sign_negative();
-    let (int_part, frac_full) = round_decimal_half_away(value.abs(), fraction_digits);
+    let (int_part, frac_full) =
+        evb_ui::number_field::round_decimal_half_away(value.abs(), fraction_digits);
     let frac_part = if trim_trailing_zeros {
         let trimmed = frac_full.trim_end_matches('0');
         (!trimmed.is_empty()).then_some(trimmed)
@@ -553,78 +529,6 @@ fn format_float(
     match frac_part {
         Some(frac) => format!("{sign}{grouped}{}{frac}", fmt.decimal),
         None => format!("{sign}{grouped}"),
-    }
-}
-
-/// Rounds a non-negative finite `f64` using its shortest decimal representation
-/// with half-away-from-zero rounding, matching ECMA-402 / `Intl.NumberFormat`
-/// (`halfExpand`). Returns `(integer_digits, fraction_digits)`.
-fn round_decimal_half_away(abs: f64, fraction_digits: usize) -> (String, String) {
-    let scientific = format!("{abs:e}");
-    let (mantissa, exp_str) = scientific
-        .split_once('e')
-        .expect("scientific format contains exponent");
-    let exp: i32 = exp_str.parse().unwrap_or(0);
-    let digits: Vec<u8> = mantissa
-        .bytes()
-        .filter(|b| b.is_ascii_digit())
-        .map(|b| b - b'0')
-        .collect();
-    if digits.is_empty() || digits.iter().all(|&d| d == 0) {
-        return ("0".to_owned(), "0".repeat(fraction_digits));
-    }
-
-    // Number of significant digits from digits[0] down to 10^(-fraction_digits).
-    let cut = exp as i64 + 1 + fraction_digits as i64;
-    if cut < 0 {
-        return ("0".to_owned(), "0".repeat(fraction_digits));
-    }
-    if cut == 0 {
-        if digits[0] >= 5 {
-            if fraction_digits == 0 {
-                return ("1".to_owned(), String::new());
-            }
-            let mut frac = "0".repeat(fraction_digits - 1);
-            frac.push('1');
-            return ("0".to_owned(), frac);
-        }
-        return ("0".to_owned(), "0".repeat(fraction_digits));
-    }
-
-    let keep = cut as usize;
-    let round_up = keep < digits.len() && digits[keep] >= 5;
-    let mut kept = digits[..keep.min(digits.len())].to_vec();
-    if kept.len() < keep {
-        kept.resize(keep, 0);
-    }
-    if round_up {
-        let mut carry = 1u8;
-        for d in kept.iter_mut().rev() {
-            let sum = *d + carry;
-            if sum >= 10 {
-                *d = sum - 10;
-                carry = 1;
-            } else {
-                *d = sum;
-                carry = 0;
-                break;
-            }
-        }
-        if carry > 0 {
-            kept.insert(0, carry);
-        }
-    }
-
-    let to_ascii = |slice: &[u8]| -> String { slice.iter().map(|&d| (b'0' + d) as char).collect() };
-    if fraction_digits == 0 {
-        (to_ascii(&kept), String::new())
-    } else if kept.len() <= fraction_digits {
-        let mut frac = "0".repeat(fraction_digits - kept.len());
-        frac.push_str(&to_ascii(&kept));
-        ("0".to_owned(), frac)
-    } else {
-        let split = kept.len() - fraction_digits;
-        (to_ascii(&kept[..split]), to_ascii(&kept[split..]))
     }
 }
 
