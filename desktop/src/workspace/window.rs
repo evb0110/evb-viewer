@@ -746,6 +746,8 @@ fn window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(target_os = "macos")]
+            focus: !_restoring || !gpui_platform_macos::restore_in_background(),
             #[cfg(windows)]
             focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
