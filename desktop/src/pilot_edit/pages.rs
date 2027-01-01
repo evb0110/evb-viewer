@@ -772,15 +772,29 @@ impl PageTicket {
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
         let input = document.base(directory, None)?;
-        let (_edited, base) = with_edits(
-            (&document, &history),
-            &input.path,
-            &deletes,
-            &written,
-            &metadata,
-            &pages,
-            stop,
-        )?;
+        // Only retry the reader's working input, never an inserted file or an intermediate.
+        let repair = |error: Error| {
+            if error.code != "corrupt-xref" {
+                return Err(error);
+            }
+            going()?;
+            super::optimize::repaired(&input.path, &revision, &stopped)
+        };
+        let edit = |path: &Path| {
+            with_edits(
+                (&document, &history),
+                path,
+                &deletes,
+                &written,
+                &metadata,
+                &pages,
+                stop,
+            )
+        };
+        let (_edited, base) = edit(&input.path).or_else(|error| {
+            let (_scratch, repaired) = repair(error)?;
+            edit(&repaired)
+        })?;
         if page_count(&base, stop)? != count {
             return Err(Error::new(
                 "revision",
@@ -856,19 +870,35 @@ impl PageTicket {
         let mut step_scratch = None;
         let mut last_report = Value::Null;
         for (index, step) in batched_jobs.into_iter().enumerate() {
-            let inputs: Vec<&Path> = std::iter::once(current.as_path())
-                .chain(extra.iter().map(PathBuf::as_path))
-                .collect();
-            let scratch = Scratch::create().map_err(super::scratch_error)?;
-            let result =
-                engine::run_cancellable(&inputs, &scratch, step, &stopped, |done, total| {
-                    if batch_count == 1 || total == 0 {
-                        on_progress(PageProgress::Steps(done, total));
-                    } else {
-                        let fraction = 10_000 * u64::from(done.min(total)) / u64::from(total);
-                        let overall = (10_000 * index as u64 + fraction) / batch_count;
-                        on_progress(PageProgress::Steps(overall as u32, 10_000));
+            let mut run = |path: &Path| {
+                let inputs: Vec<&Path> = std::iter::once(path)
+                    .chain(extra.iter().map(PathBuf::as_path))
+                    .collect();
+                let scratch = Scratch::create().map_err(super::scratch_error)?;
+                let result = engine::run_cancellable(
+                    &inputs,
+                    &scratch,
+                    step.clone(),
+                    &stopped,
+                    |done, total| {
+                        if batch_count == 1 || total == 0 {
+                            on_progress(PageProgress::Steps(done, total));
+                        } else {
+                            let fraction = 10_000 * u64::from(done.min(total)) / u64::from(total);
+                            let overall = (10_000 * index as u64 + fraction) / batch_count;
+                            on_progress(PageProgress::Steps(overall as u32, 10_000));
+                        }
+                    },
+                )?;
+                Ok((scratch, result))
+            };
+            let (scratch, result) = run(&current)
+                .or_else(|error| {
+                    if current != input.path {
+                        return Err(error);
                     }
+                    let (_scratch, repaired) = repair(error)?;
+                    run(&repaired)
                 })
                 .map_err(|error| preserve_page_error(&op, error))?;
             if result.output.is_some() || matches!(op, PageOp::EqualizeSizes { .. }) {

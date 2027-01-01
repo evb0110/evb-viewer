@@ -1679,6 +1679,49 @@ fn catalog(pdf: &Path) -> serde_json::Value {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
+    let mut doc = check_pdf("damaged-index", |path| {
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../native/pdf-page-ops/tests/fixtures/damaged-recovery/object-identity.pdf"
+            ),
+            path,
+        )
+        .unwrap();
+    });
+    let delete = || PageOp::Delete { pages: vec![0] };
+    run(&mut doc, delete()).unwrap();
+    assert_eq!(texts(&current(&doc)), ["Second page"]);
+    undo(&mut doc);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert!(!doc.edits.dirty());
+
+    let mut metadata = doc.edits.metadata().clone();
+    metadata.bookmarks = Some(vec![bookmark("Keep", 1, vec![])]);
+    doc.edits.set_metadata(metadata).unwrap();
+    doc.edits
+        .highlight(
+            1,
+            boxes(&doc)[1],
+            &[[30., 120., 130., 120., 30., 90., 130., 90.]],
+        )
+        .unwrap();
+    run(&mut doc, delete()).unwrap();
+    let result = current(&doc);
+    assert_eq!(highlighted(&result), [0]);
+    assert_eq!(catalog(&result)["bookmarks"][0]["pageIndex"], 0);
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    undo(&mut doc);
+    assert_eq!(
+        doc.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
+        1
+    );
+    assert_eq!(doc.edits.overlays().next().unwrap().page_index, 1);
+}
+
+#[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
 fn deleting_a_page_preserves_the_closed_outline_through_undo_redo_and_save() {
     let mut doc = check_pdf("delete-outlines", |path| {
