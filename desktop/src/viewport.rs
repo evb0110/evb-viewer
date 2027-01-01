@@ -7049,6 +7049,7 @@ impl Render for Viewer {
                 None => div().relative().flex().flex_row().flex_1().min_h_0().child(
                     div()
                         .id("reading-area")
+                        .ml(self.sidebar_to_come(window, cx))
                         .relative()
                         .flex()
                         .flex_1()

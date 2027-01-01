@@ -3528,10 +3528,8 @@ impl WorkspaceWindow {
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::SidebarTurned => {
                 // A half beside this one that shows Search goes on or waits with it.
-                for (id, viewer) in &self.tabs {
-                    if id != tab {
-                        viewer.update(cx, |viewer, cx| viewer.search_visibility_changed(cx));
-                    }
+                for viewer in self.tabs.values() {
+                    viewer.update(cx, |viewer, cx| viewer.search_visibility_changed(cx));
                 }
                 self.schedule_checkpoint(cx);
             }
