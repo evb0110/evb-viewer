@@ -422,6 +422,40 @@ fn work_that_could_not_be_opened_returns_to_the_tab_that_lost_it(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn retry_brings_back_the_missing_draft_without_a_restart(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("draft-retry");
+    let disk = Disk::open(&root, cx);
+    let book = root.join("Book.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &book).unwrap();
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("My draft")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let id = disk.store.document_ids().unwrap().pop().unwrap();
+    let manifest = DocumentDirectory::open(&disk.store, &id)
+        .unwrap()
+        .path("manifest.json");
+    let aside = root.join("manifest.aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    disk.restore(cx);
+    assert_eq!(disk.shown(cx)[0][0].1, None);
+    std::fs::rename(&aside, &manifest).unwrap();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let retry = view.debug_bounds("toast-action-retry-work").unwrap();
+    view.simulate_click(retry.center(), gpui::Modifiers::none());
+    disk.settle(cx);
+    assert_eq!(disk.shown(cx)[0][0].1.as_deref(), Some("My draft"));
+    assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Opening the file of recovered edits by its path says that it changed only when it did.
 #[gpui::test]
 fn a_recovered_file_opened_again_is_changed_only_when_it_is(cx: &mut TestAppContext) {
@@ -657,6 +691,7 @@ fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
                         ("same message".into(), None),
                     ],
                     true,
+                    None,
                     cx,
                 );
                 assert_eq!(
@@ -861,7 +896,7 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
     assert_eq!(viewers.len(), if linked { 2 } else { 1 });
     cx.read(|cx| {
         for viewer in &viewers {
-            assert_eq!(viewer.read(cx).silent_work(), Some(id.as_str()));
+            assert_eq!(viewer.read(cx).waiting_work(), Some(id.as_str()));
             assert!(viewer.read(cx).owner().is_none());
         }
     });

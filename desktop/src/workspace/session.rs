@@ -4047,7 +4047,7 @@ fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
         let notices = recovery.messages(&settings.active.strings);
         !notices.is_empty()
             && handle
-                .update(cx, |w, _, cx| w.push_notices(notices, true, cx))
+                .update(cx, |w, _, cx| w.push_notices(notices, true, None, cx))
                 .is_ok()
     });
     if shown && !recovery.problems.is_empty() {
@@ -4290,13 +4290,13 @@ fn ask_drive_reading(
     cx: &mut App,
 ) {
     let shown = viewer.read(cx);
-    let Some(path) = shown.silent_file().map(Path::to_owned) else {
+    let Some(path) = shown.retry_file(cx).map(Path::to_owned) else {
         return;
     };
-    if crate::store::lease::restoring(&path) || shown.silent().is_none_or(|silent| silent.asking) {
+    if crate::store::lease::restoring(&path) || shown.silent().is_some_and(|silent| silent.asking) {
         return;
     }
-    let work = shown.silent_work().map(str::to_owned);
+    let work = shown.waiting_work().map(str::to_owned);
     let file_name = shown.title(cx);
     let tabs = match &work {
         Some(directory) => tabs_waiting_for(directory, cx),
@@ -4340,12 +4340,12 @@ fn ask_drive_reading(
     .detach();
 }
 
-fn tabs_waiting_for(directory: &str, cx: &App) -> Vec<(String, Entity<Viewer>)> {
+pub(super) fn tabs_waiting_for(directory: &str, cx: &App) -> Vec<(String, Entity<Viewer>)> {
     workspaces(cx)
         .into_iter()
         .filter_map(|handle| handle.read(cx).ok())
         .flat_map(|workspace| workspace.agent_tabs().1)
-        .filter(|(_, _, _, viewer)| viewer.read(cx).silent_work() == Some(directory))
+        .filter(|(_, _, _, viewer)| viewer.read(cx).waiting_work() == Some(directory))
         .map(|(tab, _, _, viewer)| (tab.clone(), viewer.clone()))
         .collect()
 }
@@ -4405,6 +4405,22 @@ fn drive_asked(
     if let Some(key) = notice {
         let text = window::restore_notice(key, Path::new(""), &file_name, true, cx);
         add_lasting_notice(text, cx);
+    }
+    let still_waiting = |viewer: &Entity<Viewer>, cx: &App| {
+        let shown = viewer.read(cx);
+        shown.waiting_work() == work.as_deref() && shown.retry_file(cx).is_some()
+    };
+    let tabs: Vec<_> = tabs
+        .into_iter()
+        .filter(|(_, v)| still_waiting(v, cx))
+        .collect();
+    if shared.is_some()
+        && !tabs.is_empty()
+        && let Some(directory) = work.as_deref()
+    {
+        for handle in workspaces(cx) {
+            let _ = handle.update(cx, |w, _, cx| w.recovered_notice(directory, cx));
+        }
     }
     for (_, viewer) in tabs {
         viewer.update(cx, |viewer, cx| viewer.drive_answered(shared.clone(), cx));

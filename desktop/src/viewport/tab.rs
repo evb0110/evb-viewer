@@ -1119,10 +1119,19 @@ impl Viewer {
     }
 
     /// The directory of the unsaved work that waits with this tab.
-    pub(crate) fn silent_work(&self) -> Option<&str> {
+    pub(crate) fn waiting_work(&self) -> Option<&str> {
         let lost = self.tab.lost_work.as_ref();
-        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+        lost.filter(|_| self.tab.silent.is_none_or(|silent| silent.unsaved))
             .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn retry_file(&self, cx: &gpui::App) -> Option<&std::path::Path> {
+        self.silent_file().or_else(|| {
+            let lost = self.tab.lost_work.as_ref()?;
+            let path = std::path::Path::new(lost.source_ref.as_deref()?);
+            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+                .then_some(path)
+        })
     }
 
     pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
@@ -1192,13 +1201,16 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut silent) = self.tab.silent.take() else {
+        if let Some(mut silent) = self.tab.silent.take() {
+            if self.shared().is_some() {
+                // Keep the waiting view and its page observer until the new reader is proved.
+                silent.asking = true;
+                self.tab.silent = Some(silent);
+            }
+        } else if shared.is_some() {
+            self.close(cx);
+        } else {
             return;
-        };
-        if self.shared().is_some() {
-            // Keep the waiting view and its page observer until the new reader is proved.
-            silent.asking = true;
-            self.tab.silent = Some(silent);
         }
         let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
