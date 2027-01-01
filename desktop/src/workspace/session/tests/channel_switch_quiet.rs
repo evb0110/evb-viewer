@@ -345,7 +345,7 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         }
         assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
-    // Text that the app puts into the field is not the reader's typing.
+    // The last letter above is a minute ago now. Text that the app puts into the field is not typing.
     cx.executor().advance_clock(Duration::from_secs(60));
     ready("0.2.6", Origin::Auto, cx);
     view.update(|window, cx| {
@@ -366,7 +366,11 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             view.deactivate_window();
         }
         let idle = if front { 60. } else { 3. };
-        assert_eq!(quiet(idle, cx), [Command::Install], "in front: {front}");
+        assert_eq!(
+            quiet(idle, cx),
+            [Command::Install],
+            "protected, in front: {front}"
+        );
     }
     shared.update(cx, |doc, _| doc.protected = false);
 
