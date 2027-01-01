@@ -2323,10 +2323,12 @@ jobs:
             github.event.pull_request.base.ref == 'main' &&
             github.event.pull_request.head.repo.id == github.event.repository.id &&
             contains(github.event.pull_request.body, '[android-update-qa]') }}
-    outputs:
-      debug_apk_attempt: ${{ github.run_attempt }}
+      WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+      # The other processor is built, and its device tests run, in android_e2e.
+      ANDROID_TASKS: -PevbAbis=arm64-v8a :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
     steps:
-      - name: Checkout
+      - &android_checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' && '0' || '1' }}
@@ -2336,74 +2338,38 @@ jobs:
             /*
             !/landing/public/films/
           sparse-checkout-cone-mode: false
-      - name: Setup CI environment
+      - &android_ci_env
+        name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: 'true'
-      - uses: ./.github/actions/setup-android
+      - &android_sdk
+        uses: ./.github/actions/setup-android
 
-      - name: Restore cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &android_wasm
+        name: Restore browser WASM
+        uses: ./.github/actions/restore-browser-wasm
         with:
-          fail-on-cache-miss: true
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+          needs: ${{ toJSON(needs) }}
 
-      - name: Verify cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
-        run: |
-          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-            export CARGO_PROFILE_RELEASE_LTO=off
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-            {
-              echo "CARGO_PROFILE_RELEASE_LTO=off"
-              echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
-              echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=2"
-            } >> "$GITHUB_ENV"
-          fi
-          node scripts/ensure-wasm-artifacts.mjs --restore-only
-
-      - name: Download browser WASM builds
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore browser WASM
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
-
-      - name: Build the shared Android web bundle
+      - &android_web
+        name: Build the shared Android web bundle
         shell: bash
         run: |
           if [[ "${EVB_CONSUME_WASM_TRANSFER:-}" == 1 ]]; then
             node scripts/build-android-web.mjs --consume-wasm-transfer
           else
+            if [[ "$WASM_CACHE_FAST_PR" == true ]]; then
+              export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+            fi
             node scripts/build-android-web.mjs
           fi
 
-      - name: Restore Gradle cache
+      - &android_gradle_cache
+        name: Restore Gradle cache
         id: gradle_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2415,41 +2381,23 @@ jobs:
           restore-keys: |
             gradle-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Compute Android NDK cache key
-        id: android_ndk_key
-        run: |
-          spec="$(grep -E "ndkVersion|abiFilters|cargo', 'ndk'" android/app/build.gradle)"
-          if [ -z "$spec" ]; then
-            echo "::error::Failed to extract Android NDK/ABI spec from android/app/build.gradle"
-            exit 1
-          fi
-          hash="$(printf '%s\n' "$spec" | sha256sum | cut -c1-12)"
-          echo "key=ndk-${hash}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Android Rust NDK dependency cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: native -> target
-          shared-key: android-ndk-v1-${{ steps.android_ndk_key.outputs.key }}
-          cache-all-crates: 'true'
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run Android unit tests and assemble APKs
+      - &android_gradle
+        name: Assemble Android APKs
         shell: bash
         env:
           GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
           # CI APKs are never shipped (release.yml keeps full thin-LTO / CGU 1);
-          # skipping thin-LTO here cuts dual-ABI cargo-ndk build time roughly in half.
+          # skipping thin-LTO here cuts cargo-ndk build time roughly in half.
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         run: |
           set -euo pipefail
-          gradle_args=(-p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)
+          read -ra tasks <<< "$ANDROID_TASKS"
           if [ "$GRADLE_CACHE_HIT" = 'true' ]; then
-            ./android/gradlew --offline "${gradle_args[@]}" || ./android/gradlew "${gradle_args[@]}"
+            ./android/gradlew --offline -p android "${tasks[@]}" || ./android/gradlew -p android "${tasks[@]}"
           else
-            ./android/gradlew "${gradle_args[@]}"
+            ./android/gradlew -p android "${tasks[@]}"
           fi
 
       - name: Prepare Gradle cache for save on main
@@ -2487,20 +2435,8 @@ jobs:
           grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$receipt"
           grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receipt"
           node scripts/android/assertAndroidBundle.mjs "$CI_KEYSTORE/ci-signed.apk"
-          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk" --debug
+          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk"
 
-      - name: Upload debug Android APK for the AOSP smoke
-        if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'android_e2e') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: android-ci-debug-${{ github.run_attempt }}
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-
-      # The channel switch regenerates Android resources. Only do it after
-      # uploading the Stable artifacts consumed by the AOSP job.
       - name: Test Android Nightly identity and update isolation
         shell: bash
         run: ./android/gradlew --offline -p android -PevbChannel=nightly :app:testReleaseUnitTest || ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
@@ -2515,6 +2451,9 @@ jobs:
           if [[ "${EVB_CONSUME_WASM_TRANSFER:-}" == 1 ]]; then
             node scripts/build-android-web.mjs --consume-wasm-transfer
           else
+            if [[ "$WASM_CACHE_FAST_PR" == true ]]; then
+              export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+            fi
             node scripts/build-android-web.mjs
           fi
 
@@ -2546,40 +2485,33 @@ jobs:
         shell: bash
         run: bash scripts/android/run-emulator-smoke.sh --channel-switch "$RUNNER_TEMP/evb-qa-605-web.zip"
 
+  # Builds its own x86_64 app, so the device tests do not wait for ARM, release and signing.
   android_e2e:
     name: Android AOSP E2E
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.android_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'android_e2e') }}
-    needs: [changed_areas, android_build]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'android_e2e') }}
+    needs: [changed_areas, build_wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    env:
+      WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+      ANDROID_TASKS: -PevbAbis=x86_64 :app:assembleDebug :app:assembleDebugAndroidTest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          stage-tessdata: 'false'
-          runtime-data-cache: 'false'
+      - *android_checkout
+      - *android_ci_env
+      - *android_sdk
+      - *android_wasm
+      - *android_web
+      - *android_gradle_cache
+      - *android_gradle
       - uses: ./.github/actions/setup-android
         with:
           emulator: 'true'
-      - name: Allow emulator acceleration on the runner
-        run: sudo chmod a+rw /dev/kvm
-      - name: Download the producer's debug APK (including failed-job reruns)
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: android-ci-debug-${{ needs.android_build.outputs.debug_apk_attempt }}
-          path: .tmp/android-e2e
-      - run: bash scripts/android/run-emulator-smoke.sh .tmp/android-e2e/debug/app-debug.apk .tmp/android-e2e/androidTest/debug/app-debug-androidTest.apk
+      - name: Run the device tests
+        run: |
+          sudo chmod a+rw /dev/kvm
+          dir=android/app/build/outputs/apk
+          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk" x86_64
+          bash scripts/android/run-emulator-smoke.sh "$dir/debug/app-debug.apk" "$dir/androidTest/debug/app-debug-androidTest.apk"
       - name: Upload Android emulator logs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

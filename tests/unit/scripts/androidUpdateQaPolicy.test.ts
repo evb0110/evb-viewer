@@ -62,10 +62,8 @@ describe('hosted Android channel QA policy', () => {
         expect(normal?.env?.EVB_APP_VERSION).toBeUndefined();
         expect(fixture?.run).toBe(normal?.run);
         expect(fixture?.env).toEqual({ EVB_APP_VERSION: '0.1.606' });
-        const upload = after('Upload debug Android APK for the AOSP smoke');
         const nightly = after('Test Android Nightly identity and update isolation');
-        expect(upload).toBeGreaterThan(0);
-        expect(nightly).toBeGreaterThan(upload);
+        expect(nightly).toBeGreaterThan(after('Validate APK contents and exercise v2/v3 signing with an isolated CI key'));
         expect(after(fixtureStep)).toBeGreaterThan(nightly);
         expect(build.steps.slice(after(fixtureStep)).map((entry) => entry.if)).toEqual([guard, guard, guard, guard]);
     });

@@ -513,6 +513,8 @@ class EngineServiceTest {
                     )
                     assertEquals(404, after.statusCode)
                 }
+                // Closing from the background waits 45 s for the empty screen that is already in front.
+                scenario.moveToState(Lifecycle.State.RESUMED)
             } finally {
                 if (receiverRegistered) runCatching { app.unregisterReceiver(receiver) }
                 notifications.cancel(ENGINE_ALERT)
