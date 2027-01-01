@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-use link::Target;
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
+use link::{FileName, Target};
 pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{
@@ -339,6 +339,29 @@ fn clipped_pdf_rect(
 }
 
 impl Page {
+    /// Makes the names of attached files in the text links, after the page's own, which win.
+    fn link_files(&mut self, files: &[FileName]) {
+        let State::Ready(text) = &self.state else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        for (rect, file) in link::named_files(text, files) {
+            let [l, b, r, t] = rect;
+            let centre = [(l + r) / 2., (b + t) / 2.];
+            let taken =
+                |link: &Link| !matches!(link.target, Target::None) && contains(link.rect, centre);
+            if !self.links.iter().any(taken) {
+                Arc::make_mut(&mut self.links).push(Link {
+                    id: String::new(),
+                    rect,
+                    target: Target::Ready(file),
+                });
+            }
+        }
+    }
+
     fn refresh_tagged_plan(&mut self, number: usize) {
         self.tagged_plan = match (
             &self.state,
@@ -414,6 +437,8 @@ enum Drag {
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
+    /// The attached files whose names in the text are links, once their list is read.
+    files: Option<Arc<[FileName]>>,
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
     retained: BTreeMap<usize, Arc<Inventory>>,
@@ -520,6 +545,21 @@ impl Layer {
                 }
             }
         }
+    }
+
+    /// The names of the document's attached files. A changed document gets a new layer.
+    pub fn link_files<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        if self.files.is_some() {
+            return;
+        }
+        let files = link::file_names(names);
+        for page in self.pages.values_mut() {
+            // The others follow when their own links are read.
+            if page.link_index.is_none() {
+                page.link_files(&files);
+            }
+        }
+        self.files = Some(files.into());
     }
 
     /// This view has read all the text on `number`, and there is some. A page it has not read, or only
@@ -791,6 +831,11 @@ impl Layer {
                 }
                 if for_links {
                     page.link_index = next;
+                    if next.is_none()
+                        && let Some(files) = &self.files
+                    {
+                        page.link_files(files);
+                    }
                     if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                         page.refresh_tagged_plan(number);
                     }

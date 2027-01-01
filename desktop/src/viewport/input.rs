@@ -87,6 +87,9 @@ impl Viewer {
             cx.open_url(url.as_str());
             return;
         }
+        if let LinkTarget::Attachment(at, _) = target {
+            return self.save_attachments(Some(at), cx);
+        }
         let Some(anchor) = self.link_place(target) else {
             return;
         };
@@ -98,7 +101,7 @@ impl Viewer {
     fn link_place(&self, target: LinkTarget) -> Option<NavigationTarget> {
         use LinkTarget::*;
         let number = match target {
-            External(_) => return None,
+            External(_) | Attachment(..) => return None,
             Page(number, dest) => return self.pdf_anchor(number, dest, None),
             NextPage => self.page + 1,
             PrevPage => self.page.checked_sub(1)?,
