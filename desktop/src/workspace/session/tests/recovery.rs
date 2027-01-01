@@ -534,6 +534,7 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
             active_tab_id: None,
             layout: None,
             sidebar_open: None,
+            assistant_open: None,
             panes: vec![],
             native_placement: None,
             not_reopened: None,

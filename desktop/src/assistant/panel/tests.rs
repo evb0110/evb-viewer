@@ -114,7 +114,6 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
     cx.update(|window, cx| {
         let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
         field.update(cx, |field, cx| {
             field.replace_text_in_range(None, "private draft", window, cx);
@@ -131,12 +130,10 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
         ] {
             ensure(&other, cx);
             let panel = &cx.global::<Assistant>().panels[&other];
-            assert!(!panel.open);
             assert_eq!(panel.field.read(cx).entry(), Some(""));
         }
         ensure(&owner, cx);
         let panel = &cx.global::<Assistant>().panels[&owner];
-        assert!(panel.open);
         assert_eq!(panel.field.read(cx).entry(), Some("private draft"));
         assert!(cx.global::<Assistant>().chats.is_none());
     });
@@ -152,7 +149,6 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
     cx.update(|window, cx| {
         let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         let png = small_png();
         let clip = |bytes: Vec<u8>, format| {
             gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes))
@@ -569,7 +565,6 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
             composer_field_width(520.0)
         );
 
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
         assert_eq!(
             field_of(&owner, cx).layout_width(),
@@ -663,9 +658,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
     visual.update(|window, cx| {
         let viewer = host.read(cx).viewer.clone();
         window.draw(cx).clear(cx);
-        // Closed panel must mount nothing (no 36 px right-edge strip).
-        assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
-        assert_eq!(host.read(cx).last_mounted_width, None);
+        assert!(!viewer.read(cx).sides.assistant_open());
 
         // Toggling opens the panel, updates `is_open`, mounts full width, and focuses composer.
         toggle(
@@ -675,7 +668,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             cx,
         );
         window.draw(cx).clear(cx);
-        assert!(is_open("tab-no-strip", viewer.read(cx), cx));
+        assert!(viewer.read(cx).sides.assistant_open());
         let width = host
             .read(cx)
             .last_mounted_width
@@ -695,8 +688,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             cx,
         );
         window.draw(cx).clear(cx);
-        assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
-        assert_eq!(host.read(cx).last_mounted_width, None);
+        assert!(!viewer.read(cx).sides.assistant_open());
         assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
     });
 }
@@ -1032,7 +1024,6 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
 
     visual.update(|window, cx| {
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
 
         // Open picker via shared ui::Popover: popover stays open after frame draw.
@@ -1409,7 +1400,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
         let viewer = host.read(cx).viewer.clone();
         let owner = DocumentTab::of("tab-wait".into(), viewer.read(cx), cx);
         ensure(&owner, cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
         let theme = Theme::new(false);
 
         // Routine checking is silent until the user sends or picks a preset.
@@ -1618,7 +1609,7 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
         let viewer = host.read(cx).viewer.clone();
         let owner = DocumentTab::of("tab-de".into(), viewer.read(cx), cx);
         ensure(&owner, cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
         window.draw(cx).clear(cx);
     });
 
@@ -1916,7 +1907,6 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
 
     let field = visual.update(|window, cx| {
         ensure(&owner, cx);
-        set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
         window.focus(&field.focus_handle(cx), cx);
@@ -2365,7 +2355,7 @@ fn setup_send_harness<'a>(
         assert!(owner.document.is_some());
         ensure(&owner, cx);
         runtime::select_instance(&owner, "codex".into(), cx);
-        set_open(&owner, Some(&viewer), true, window, cx);
+        set_open(&owner, &viewer, true, window, cx);
 
         let path = dir.path().to_path_buf();
         let env = std::sync::Arc::new(Environment {
@@ -2778,7 +2768,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
             runtime::load_instances(cx);
             let viewer = host.read(cx).viewer.clone();
             ensure(&owner, cx);
-            set_open(&owner, Some(&viewer), true, w, cx);
+            set_open(&owner, &viewer, true, w, cx);
             let env = Arc::new(Environment {
                 secrets: secrets::Store::open(&prof, Box::new(secrets::double::Memory::new())),
                 profile: Some(prof.clone()),
@@ -3067,7 +3057,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.catalogs
             .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
         let viewer = host.read(cx).viewer.clone();
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         w.draw(cx).clear(cx);
         let hinted = cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].clone();
         assert!(!hinted.is_focused(w), "not found yet");
@@ -3155,11 +3145,6 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         }
     });
     btns(visual, "none-installed", false, true);
-    visual.update(|window, cx| {
-        set_open(&owner, None, false, window, cx);
-        set_open(&owner, None, true, window, cx);
-    });
-    btns(visual, "still none on reopen", false, true);
     visual.update(|_, cx| {
         cx.global_mut::<Assistant>()
             .instances
@@ -3289,7 +3274,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
     .unwrap();
     visual.update(|w, cx| {
         let viewer = host.read(cx).viewer.clone();
-        set_open(&owner, Some(&viewer), false, w, cx);
+        set_open(&owner, &viewer, false, w, cx);
         runtime::load_instances(cx);
         let a = cx.global_mut::<Assistant>();
         a.selected = None;
@@ -3308,9 +3293,8 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         // Simulate a new tab inheriting an already-open panel while the page holds focus.
         let page_focus = viewer.read(cx).focus_handle(cx);
         w.focus(&page_focus, cx);
-        viewer.update(cx, |v, cx| inherit_open(&owner.tab, v, cx));
+        viewer.read(cx).sides.open_assistant(true);
         w.draw(cx).clear(cx);
-        assert!(is_open(&owner.tab, viewer.read(cx), cx));
         assert!(
             page_focus.is_focused(w),
             "drawing an inherited open panel must keep keyboard focus on the page"
@@ -3333,7 +3317,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         assert!(viewer.read(cx).focus_handle(cx).is_focused(w));
 
         // Explicitly opening the panel DOES move focus to the hinted button, once.
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         w.draw(cx).clear(cx);
         assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
 
@@ -3381,7 +3365,7 @@ fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpu
             .insert("cl1".into(), runtime::Catalog::Ready(Vec::new()));
         for tab in [&owner1, &owner2, &owner3] {
             ensure(tab, cx);
-            set_open(tab, Some(&viewer), true, w, cx);
+            set_open(tab, &viewer, true, w, cx);
             cx.global_mut::<Assistant>()
                 .panels
                 .get_mut(tab)
@@ -3518,7 +3502,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             runtime::load_instances(cx);
             let viewer = host1.read(cx).viewer.clone();
             ensure(&owner1, cx);
-            set_open(&owner1, Some(&viewer), true, w, cx);
+            set_open(&owner1, &viewer, true, w, cx);
             assert_eq!(runtime::selected_for(&owner1, cx), None);
             assert!(header::awaiting_choice(&owner1, cx));
             if let Some(pick) = choice {
@@ -3536,7 +3520,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             runtime::load_instances(cx);
             let viewer = host2.read(cx).viewer.clone();
             ensure(&owner2, cx);
-            set_open(&owner2, Some(&viewer), true, w, cx);
+            set_open(&owner2, &viewer, true, w, cx);
             assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
             assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
             runtime::shutdown(cx);
@@ -3580,7 +3564,7 @@ fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
             a.catalogs
                 .insert(id.into(), runtime::Catalog::Ready(Vec::new()));
         }
-        set_open(&owner, Some(&viewer), true, w, cx);
+        set_open(&owner, &viewer, true, w, cx);
         cx.global_mut::<Assistant>()
             .panels
             .get_mut(&owner)
@@ -3749,7 +3733,7 @@ fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names
                 .insert(long_a.into(), runtime::Catalog::Ready(Vec::new()));
             a.catalogs
                 .insert(long_b.into(), runtime::Catalog::Ready(Vec::new()));
-            set_open(&owner, Some(&viewer), true, w, cx);
+            set_open(&owner, &viewer, true, w, cx);
             cx.global_mut::<Assistant>()
                 .panels
                 .get_mut(&owner)

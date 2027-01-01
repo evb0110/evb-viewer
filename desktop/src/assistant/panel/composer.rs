@@ -236,7 +236,6 @@ fn queue_pending(
         return Some(outgoing);
     };
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
-        && panel.open
         && panel.pending_send.is_none()
     {
         panel.pending_send = Some(PendingSend {
@@ -257,8 +256,7 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
         .panels
         .get(&owner)
         .is_some_and(|p| {
-            p.open
-                && !p.field.read(cx).is_composing()
+            !p.field.read(cx).is_composing()
                 && pending
                     .draft
                     .as_ref()
@@ -303,7 +301,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .filter(|p| p.open && p.pending_send.is_none() && !p.field.read(cx).is_composing())
+        .filter(|p| p.pending_send.is_none() && !p.field.read(cx).is_composing())
         .map(|p| {
             (
                 p.buttons[2].clone(),
@@ -387,7 +385,7 @@ pub(super) fn send_preset(
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .is_none_or(|p| !p.open || p.pending_send.is_some())
+        .is_none_or(|p| p.pending_send.is_some())
     {
         return;
     }
@@ -415,7 +413,7 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .is_none_or(|p| !p.open || p.pending_send.is_some())
+        .is_none_or(|p| p.pending_send.is_some())
     {
         return;
     }

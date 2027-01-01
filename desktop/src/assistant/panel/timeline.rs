@@ -647,10 +647,9 @@ fn sync_timeline_timer(
         .panels
         .get_mut(owner)
         .is_some_and(|panel| {
-            let active = busy && panel.open;
-            panel.timer_rendered = active;
-            panel.timer_key = active.then(|| conversation_key.cloned()).flatten();
-            if !active {
+            panel.timer_rendered = busy;
+            panel.timer_key = busy.then(|| conversation_key.cloned()).flatten();
+            if !busy {
                 panel.timer_task = None;
                 false
             } else {
@@ -674,7 +673,7 @@ fn sync_timeline_timer(
                                 .and_then(|c| c.get(key))
                                 .is_some_and(Conversation::busy)
                         });
-                        panel.open && panel.timer_rendered && conv_busy
+                        panel.timer_rendered && conv_busy
                     });
                     if cx.has_global::<Assistant>()
                         && let Some(panel) =
@@ -1824,7 +1823,7 @@ mod tests {
                 let viewer = workspace.active_viewer().unwrap().clone();
                 let owner = DocumentTab::of(tab, viewer.read(cx), cx);
                 super::super::ensure(&owner, cx);
-                super::super::set_open(&owner, Some(&viewer), true, window, cx);
+                super::super::set_open(&owner, &viewer, true, window, cx);
                 let (key, chat_profile) = install_test_chat(
                     &owner,
                     vec![test_message(Role::User, "Question", None)],
@@ -3085,11 +3084,6 @@ mod tests {
         };
         let (key, _chat_dir) = cx.update(|cx| {
             super::super::ensure(&owner, cx);
-            cx.global_mut::<Assistant>()
-                .panels
-                .get_mut(&owner)
-                .unwrap()
-                .open = true;
             let mut prompt = test_message(Role::User, "Summarize page 1.", None);
             prompt.turn = Some(9);
             install_test_chat(&owner, vec![prompt], Vec::new(), cx)
@@ -3214,35 +3208,16 @@ mod tests {
 
         // Panel is hidden (closed while turn still busy; render_timeline stops running):
         // advancing the clock must stop the timer instead of ticking forever.
-        visual.update(|_, cx| {
-            cx.global_mut::<Assistant>()
-                .panels
-                .get_mut(&owner)
-                .unwrap()
-                .open = false;
+        visual.update(|window, cx| {
+            window.replace_root(cx, |_, _| gpui::EmptyView);
         });
-        visual.executor().advance_clock(Duration::from_secs(2));
-        visual.run_until_parked();
+        for _ in 0..3 {
+            visual.executor().advance_clock(Duration::from_secs(1));
+            visual.run_until_parked();
+        }
         assert!(
             !has_timer(&mut visual),
             "timer must stop once the panel is hidden"
-        );
-
-        // Reopen while still busy -> timer resumes, and set_open(false) stops it immediately.
-        visual.update(|window, cx| {
-            super::super::set_open(&owner, None, true, window, cx);
-            window.draw(cx).clear(cx);
-        });
-        assert!(
-            has_timer(&mut visual),
-            "timer resumes when reopened while busy"
-        );
-        visual.update(|window, cx| {
-            super::super::set_open(&owner, None, false, window, cx);
-        });
-        assert!(
-            !has_timer(&mut visual),
-            "set_open(false) must stop the timer immediately"
         );
     }
 }

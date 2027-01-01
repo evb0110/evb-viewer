@@ -57,8 +57,8 @@ use crate::{
         tokens,
     },
     viewport::{
-        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, SidebarSide, Silent,
-        TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, Sides, Silent, TabEvent,
+        TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
         losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
 };
@@ -602,8 +602,8 @@ pub struct WorkspaceWindow {
     next_notice_id: u64,
     /// Window-owned shared toolbar and status bar entities (R17.1).
     chrome: SharedChrome,
-    /// Whether the one sidebar is open, shared with every tab.
-    side: SidebarSide,
+    /// Whether the sidebar and the Assistant are open, shared with every tab.
+    sides: Sides,
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
@@ -899,7 +899,7 @@ pub fn open_restored(
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
-    let sidebar_open = workspace.sidebar_open();
+    let (sidebar, assistant) = workspace.sides();
     let task = open_window(
         workspace.native_placement.clone(),
         true,
@@ -907,7 +907,11 @@ pub fn open_restored(
         move |initial, window, cx| {
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
-            workspace.side.start(sidebar_open);
+            workspace.sides.start(sidebar, assistant);
+            if assistant {
+                // Nobody presses its button, which reads the providers.
+                crate::assistant::runtime::recheck_on_return(cx);
+            }
             workspace.not_reopened(notices, cx);
             workspace.write_checkpoint_now(cx);
             workspace
@@ -1024,7 +1028,7 @@ impl WorkspaceWindow {
             notices: Vec::new(),
             next_notice_id: 1,
             chrome,
-            side: SidebarSide::default(),
+            sides: Sides::default(),
             toasts,
             checked_kept_notices: HashMap::new(),
             noticed_missing_pages: BTreeSet::new(),
@@ -1255,7 +1259,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> String {
         let id = tab.tab_id.get_or_insert_with(|| new_id("tab")).clone();
-        tab.side = self.side.clone();
+        tab.sides = self.sides.clone();
         let options = self.options.clone();
         let viewer = cx.new(|cx| Viewer::tab(options, tab, window, cx));
         let events = cx.subscribe_in(&viewer, window, {
@@ -2212,19 +2216,6 @@ impl WorkspaceWindow {
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| viewer.show_assistant_settings(window, cx));
         }
-    }
-
-    fn assistant_open(&self, cx: &App) -> bool {
-        self.model
-            .active_tab()
-            .zip(self.active_viewer())
-            .is_some_and(|(tab, viewer)| crate::assistant::panel::is_open(tab, viewer.read(cx), cx))
-    }
-
-    fn open_assistant(&self, tab: &str, cx: &mut App) {
-        self.tabs[tab].update(cx, |v, cx| {
-            crate::assistant::panel::inherit_open(tab, v, cx)
-        });
     }
 
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -3861,7 +3852,6 @@ impl WorkspaceWindow {
                         ..TabSeed::default()
                     }),
                 };
-                let was_open = workspace.assistant_open(cx);
                 seed.pane = match target {
                     WhiteboardTarget::Here => None,
                     WhiteboardTarget::Split(pane, direction) => {
@@ -3873,9 +3863,6 @@ impl WorkspaceWindow {
                     }
                 };
                 let id = workspace.add(seed, false, window, cx);
-                if was_open {
-                    workspace.open_assistant(&id, cx);
-                }
                 workspace.activate(&id, window, cx);
             });
         })
@@ -4507,7 +4494,6 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let inherit = !linked && self.assistant_open(cx);
         let seed = if linked {
             self.model
                 .pane(target)
@@ -4527,9 +4513,6 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        if inherit {
-            self.open_assistant(&id, cx);
-        }
         self.activate(&id, window, cx);
         session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
         Some(pane)
@@ -5351,7 +5334,8 @@ impl WorkspaceWindow {
     ) {
         let from = seed.from.take().unwrap_or_default();
         if created_for_transfer {
-            self.side.start(seed.tab.side.is_open());
+            let from = &seed.tab.sides;
+            self.sides.start(from.sidebar_open(), from.assistant_open());
         }
         seed.tab.holders += 1;
         if let Some(carryover) = seed.toasts.take() {
@@ -5717,7 +5701,8 @@ impl WorkspaceWindow {
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
-                sidebar_open: Some(self.side.is_open()),
+                sidebar_open: Some(self.sides.sidebar_open()),
+                assistant_open: Some(self.sides.assistant_open()),
                 panes: model
                     .panes
                     .iter()
@@ -6915,7 +6900,7 @@ impl Render for WorkspaceWindow {
             };
             let source = source.read(cx);
             let mut pane = source.pane();
-            if self.side.is_open() && !source.sidebar_shown(cx) {
+            if self.sides.sidebar_open() && !source.sidebar_shown(cx) {
                 // The page in front takes the whole window; the document will stand beside the sidebar.
                 pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
             }
@@ -6998,16 +6983,19 @@ impl Render for WorkspaceWindow {
         // The assistant sits beside the panes below the shared toolbar; Row 0
         // reserves the matching right-end width so top tab strips align with
         // the panes underneath and clear drawn caption controls.
-        let assistant = (!zen)
-            .then(|| {
-                crate::assistant::panel::mount(
-                    self.model.active_tab().cloned(),
-                    self.active_viewer().cloned(),
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
+        let assistant = (!zen
+            && self
+                .active_viewer()
+                .is_some_and(|viewer| viewer.read(cx).assistant_shown(cx)))
+        .then(|| {
+            crate::assistant::panel::mount(
+                self.model.active_tab().cloned(),
+                self.active_viewer().cloned(),
+                window,
+                cx,
+            )
+        })
+        .flatten();
         self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
         let assistant = assistant.map(|(panel, _)| {
             div()

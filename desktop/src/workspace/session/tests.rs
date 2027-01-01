@@ -268,7 +268,7 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
             .global::<Assistant>()
             .panels
             .values()
-            .find(|p| p.open)
+            .next()
             .unwrap()
             .field
             .clone();
@@ -349,7 +349,7 @@ fn assistant_with_attachment(
             .global::<Assistant>()
             .panels
             .iter()
-            .find(|(_, p)| p.open)
+            .find(|(owner, _)| owner.document.is_some())
             .unwrap()
             .0
             .clone();
@@ -2350,6 +2350,7 @@ fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppCo
                 serde_json::from_value(json!({"type": "leaf", "paneId": "pane"})).unwrap(),
             ),
             sidebar_open: None,
+            assistant_open: None,
             panes: vec![checkpoint::PaneState {
                 pane_id: "pane".into(),
                 tab_ids: vec!["tab".into()],
@@ -3478,6 +3479,7 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
                     active_tab_id: None,
                     layout: None,
                     sidebar_open: None,
+                    assistant_open: None,
                     panes: vec![],
                     tabs: vec![serde_json::from_value(tab).unwrap()],
                     not_reopened: None,
@@ -3532,6 +3534,11 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
         if !picture {
             options.memory = Some(1 << 30);
         }
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true),
+            cx,
+        );
+        crate::assistant::runtime::install_with(Some(dir.path().into()), true, vec![], cx);
         let stored = Stored {
             partial: false,
             directories: BTreeMap::new(),
@@ -3543,6 +3550,7 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
                 active_tab_id: Some("blank".into()),
                 layout: None,
                 sidebar_open: None,
+                assistant_open: Some(true),
                 panes: vec![checkpoint::PaneState {
                     pane_id: "pane".into(),
                     tab_ids: vec!["blank".into(), "hidden".into()],
@@ -3584,6 +3592,9 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let hidden = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[1].3.clone());
     cx.read(|cx| {
+        // The open Assistant comes back with its providers, though nobody pressed its button.
+        let assistant = cx.global::<crate::assistant::runtime::Assistant>();
+        assert!(assistant.instances.is_some());
         let viewer = hidden.read(cx);
         assert!(viewer.is_cold() && viewer.owner().is_none());
         assert!(!viewer.vacant() && !viewer.can_reuse_for_open());
@@ -13704,11 +13715,7 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
         .update(&mut view, |w, _, cx| {
             let tabs = w.agent_tabs().1;
             let active = w.active_viewer().expect("active viewer");
-            assert!(crate::assistant::panel::is_open(
-                w.agent_tabs().0.unwrap(),
-                active.read(cx),
-                cx
-            ));
+            assert!(active.read(cx).assistant_shown(cx));
             (
                 tabs.len(),
                 w.notice_texts_for_test(),
@@ -18012,11 +18019,7 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
         assert_eq!(
             handle
                 .update(&mut view, |w, _, cx| {
-                    crate::assistant::panel::is_open(
-                        w.agent_tabs().0.unwrap(),
-                        w.active_viewer().unwrap().read(cx),
-                        cx,
-                    )
+                    w.active_viewer().unwrap().read(cx).assistant_shown(cx)
                 })
                 .unwrap(),
             expected
@@ -18458,9 +18461,8 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     let is_panel_open = |handle: WorkspaceHandle, visual: &mut gpui::VisualTestContext| {
         handle
             .update(visual, |workspace, _, cx| {
-                let tab = workspace.agent_tabs().0.unwrap().clone();
                 let viewer = workspace.active_viewer().unwrap();
-                panel::is_open(&tab, viewer.read(cx), cx)
+                viewer.read(cx).assistant_shown(cx)
             })
             .unwrap()
     };
@@ -18503,7 +18505,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     handle
         .update(&mut visual, |workspace, _, cx| {
             let original = workspace.tab_viewer(&before_tab).unwrap();
-            assert!(panel::is_open(&before_tab, original.read(cx), cx));
+            assert!(original.read(cx).assistant_shown(cx));
         })
         .unwrap();
     assert!(
