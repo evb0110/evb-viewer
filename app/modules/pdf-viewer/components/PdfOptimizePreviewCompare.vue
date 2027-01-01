@@ -18,11 +18,7 @@
                 v-else
                 class="app-inspector-note optimize-preview-page-label"
             >
-                {{
-                    draft
-                        ? t('optimizePdf.preview.draftPage', { page: draft.pageNumber })
-                        : t('optimizePdf.preview.pageOption', { page: pageNumber })
-                }}
+                {{ draft ? t('optimizePdf.preview.draftPage', { page: draft.pageNumber }) : t('searchResults.page', { page: pageNumber }) }}
             </span>
 
             <div class="optimize-preview-controls">
@@ -176,7 +172,7 @@ let loadGeneration = 0;
 
 const pageItems = computed(() =>
     pageNumbers.map((page) => ({
-        label: t('optimizePdf.preview.pageOption', { page }),
+        label: t('searchResults.page', { page }),
         value: page,
     })),
 );

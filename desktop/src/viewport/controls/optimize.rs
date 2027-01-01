@@ -471,7 +471,7 @@ impl OptimizeDialog {
             .iter()
             .map(|&page| {
                 let label = strings
-                    .text("optimizePdf.preview.pageOption")
+                    .text("searchResults.page")
                     .replace("{page}", &strings.format_uint(u64::from(page)));
                 SelectOption::new(page, label)
             })
@@ -1885,9 +1885,9 @@ impl Viewer {
                         "optimizePdf.cancelling"
                     } else {
                         match run.stage() {
-                            Stage::Preparing => "optimizePdf.progress.preparing",
+                            Stage::Preparing => "djvu.overlayPreparing",
                             Stage::Rendering => "optimizePdf.progress.rendering",
-                            Stage::Assembling => "optimizePdf.progress.assembling",
+                            Stage::Assembling => "djvu.overlayAssembling",
                             Stage::CompressingImages => "optimizePdf.progress.compressingImages",
                             Stage::Optimizing => "optimizePdf.progress.optimizing",
                             Stage::Validating => "optimizePdf.progress.validating",
@@ -1948,7 +1948,7 @@ impl Viewer {
                                 .text(if sug == "switchToHighQuality" {
                                     "optimizePdf.notice.tryHighQuality"
                                 } else {
-                                    "optimizePdf.notice.customize"
+                                    "optimizePdf.custom.toggle"
                                 })
                                 .to_owned();
                             let sug_entity = entity.clone();
@@ -2116,7 +2116,9 @@ impl Viewer {
                 vec![
                     SegmentOption::new(
                         false,
-                        strings.text("optimizePdf.custom.modeLossless").to_owned(),
+                        strings
+                            .text("optimizePdf.presets.lossless.label")
+                            .to_owned(),
                     ),
                     SegmentOption::new(
                         true,
@@ -2232,7 +2234,7 @@ impl Viewer {
                     } else {
                         let pct = (sc * 100.0).round() as u64;
                         strings
-                            .text("optimizePdf.custom.scaleOption")
+                            .text("activity.percent")
                             .replace("{percent}", &strings.format_uint(pct))
                     };
                     SegmentOption::new(ix, label)
@@ -2274,15 +2276,15 @@ impl Viewer {
             let color_entity = entity.clone();
             let color_control = SegmentedControl::new(
                 "optimize-color",
-                strings.text("optimizePdf.custom.color").to_owned(),
+                strings.text("annotationProperties.color").to_owned(),
                 vec![
                     SegmentOption::new(
                         0usize,
-                        strings.text("optimizePdf.custom.colorOriginal").to_owned(),
+                        strings.text("optimizePdf.custom.keepOriginal").to_owned(),
                     ),
                     SegmentOption::new(
                         1usize,
-                        strings.text("optimizePdf.custom.colorGrayscale").to_owned(),
+                        strings.text("scanCleanup.output.grayscale").to_owned(),
                     ),
                     SegmentOption::new(
                         2usize,
@@ -2305,7 +2307,7 @@ impl Viewer {
             let scope_entity = entity.clone();
             let scope_control = SegmentedControl::new(
                 "optimize-scope",
-                strings.text("optimizePdf.custom.scope").to_owned(),
+                strings.text("crop.applyTo").to_owned(),
                 vec![
                     SegmentOption::new(
                         true,
@@ -2496,14 +2498,14 @@ impl Viewer {
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.color"),
+                    strings.text("annotationProperties.color"),
                     color_control,
                     false,
                     theme,
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.scope"),
+                    strings.text("crop.applyTo"),
                     scope_control,
                     false,
                     theme,
@@ -2517,7 +2519,7 @@ impl Viewer {
                     scale,
                 ))
                 .child(inspector_row(
-                    strings.text("optimizePdf.custom.advanced"),
+                    strings.text("scanCleanup.advanced.title"),
                     advanced_list,
                     false,
                     theme,
@@ -2902,7 +2904,7 @@ impl Viewer {
                 .text_color(theme.muted)
                 .child(
                     strings
-                        .text("optimizePdf.preview.pageOption")
+                        .text("searchResults.page")
                         .replace("{page}", &strings.format_uint(u64::from(current_page))),
                 )
                 .into_any_element()
@@ -3254,7 +3256,7 @@ fn render_summary_header(
             format!(
                 "{} · {}",
                 strings.format_bytes(found.file_bytes),
-                strings.count("optimizePdf.summary.pages", found.page_count as usize),
+                strings.count("export.pageCount", found.page_count as usize),
             )
         });
 

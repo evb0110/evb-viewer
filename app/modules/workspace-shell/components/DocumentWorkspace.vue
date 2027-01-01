@@ -158,7 +158,7 @@
                 />
                 <AppModal
                     v-model:open="compactStyleOpen"
-                    :title="t('mobile.annotationStyle')"
+                    :title="t('annotations.style')"
                     :fullscreen="context.isCompactViewport.value"
                     :transition="!context.isCompactViewport.value"
                 >

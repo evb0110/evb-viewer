@@ -78,9 +78,9 @@ fn default_unit(locale: &str) -> Unit {
 
 fn unit_label_key(unit: Unit) -> &'static str {
     match unit {
-        Unit::Mm => "equalizeSizes.unitMm",
-        Unit::In => "equalizeSizes.unitIn",
-        Unit::Pt => "equalizeSizes.unitPt",
+        Unit::Mm => "crop.unitMillimeters",
+        Unit::In => "crop.unitInches",
+        Unit::Pt => "crop.unitPoints",
     }
 }
 
@@ -866,7 +866,7 @@ fn page_count_label(count: usize, cx: &App) -> String {
         cx.global::<Settings>()
             .active
             .strings
-            .count("equalizeSizes.pageCountMany", count)
+            .count("scanCleanup.settings.tabs.pages", count)
     }
 }
 
@@ -1294,11 +1294,11 @@ impl Viewer {
         // Target Select + Units SegmentedControl row.
         let unit_control = SegmentedControl::new(
             "equalize-units",
-            text(cx, "equalizeSizes.unitLabel"),
+            text(cx, "crop.units"),
             vec![
-                SegmentOption::new(Unit::Mm, text(cx, "equalizeSizes.unitMm")),
-                SegmentOption::new(Unit::In, text(cx, "equalizeSizes.unitIn")),
-                SegmentOption::new(Unit::Pt, text(cx, "equalizeSizes.unitPt")),
+                SegmentOption::new(Unit::Mm, text(cx, "crop.unitMillimeters")),
+                SegmentOption::new(Unit::In, text(cx, "crop.unitInches")),
+                SegmentOption::new(Unit::Pt, text(cx, "crop.unitPoints")),
             ],
             unit,
         )
@@ -1348,7 +1348,7 @@ impl Viewer {
                         div()
                             .text_size(pad(tokens::FONT_SIZE_XS))
                             .text_color(theme.muted)
-                            .child(text(cx, "equalizeSizes.unitLabel")),
+                            .child(text(cx, "crop.units")),
                     )
                     .child(unit_control),
             );

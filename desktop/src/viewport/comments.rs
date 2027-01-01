@@ -333,10 +333,10 @@ fn kind_label(entity: &Entity) -> &'static str {
         Kind::PlacedImage => "annotations.imageLabel",
         Kind::Shape => match field("tool") {
             Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.lineLabel",
-            Some("arrow") => "annotations.arrowLabel",
+            Some("line") => "annotations.line",
+            Some("arrow") => "annotations.arrow",
             Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circleLabel",
+            Some("circle") => "annotations.circle",
             Some("polygon") => "annotations.polygonLabel",
             _ => "annotations.annotationLabel",
         },

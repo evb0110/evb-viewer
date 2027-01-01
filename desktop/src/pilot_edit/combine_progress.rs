@@ -186,7 +186,7 @@ impl Progress {
     pub fn phase(&self) -> &'static str {
         match self.step {
             Step::Reading => "combinePdf.progressReading",
-            Step::Pages { .. } => "combinePdf.progressPage",
+            Step::Pages { .. } => "scanCleanup.preview.page",
             Step::Writing => "combinePdf.progressWriting",
             Step::Opening => "emptyState.openingDocument",
             Step::Finishing => "pageOps.finishing",
@@ -208,7 +208,7 @@ impl Progress {
         if let Some(pages) = self.pages {
             let page = page.clamp(1, pages.max(1));
             parts.push(of(
-                "combinePdf.progressPage",
+                "scanCleanup.preview.page",
                 "{page}",
                 page.into(),
                 pages.into(),
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(progress.line(&strings), "Writing the PDF…");
         assert_eq!(progress.fraction(), None);
         let progress = Progress::opening(1);
-        assert_eq!(progress.line(&strings), "Opening document...");
+        assert_eq!(progress.line(&strings), "Opening document…");
         assert_eq!(progress.fraction(), None);
     }
 

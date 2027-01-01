@@ -1,8 +1,8 @@
 <template>
     <AppToolPageShell
         ref="page"
-        :title="t('settings.title')"
-        :eyebrow="t('settings.pageEyebrow')"
+        :title="t('toolbar.settings')"
+        :eyebrow="t('mobile.workspace')"
         icon="i-ph-gear"
         :show-back="showBack"
         :show-eyebrow="showEyebrow"

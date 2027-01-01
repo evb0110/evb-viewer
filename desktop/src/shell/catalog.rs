@@ -988,8 +988,11 @@ mod tests {
     #[test]
     fn counts_follow_locale_without_changing_other_digits() {
         let en = Strings::new(language("en"));
-        assert_eq!(en.count("optimizePdf.summary.pages", 1234), "1,234 pages");
-        assert_eq!(en.count("equalizeSizes.pageCountMany", 1234), "1,234 pages");
+        assert_eq!(en.count("export.pageCount", 1234), "1,234 pages");
+        assert_eq!(
+            en.count("scanCleanup.settings.tabs.pages", 1234),
+            "1,234 pages"
+        );
         assert_eq!(
             en.count("print.summary", 1234),
             "Printing 1,234 pages with {layout} and {orientation} orientation."

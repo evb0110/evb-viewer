@@ -277,7 +277,7 @@ describe('the document activity projection', () => {
         // Cancel is told once; the row stays, without Cancel, until the export settles.
         context.documentActivity.value[0]!.cancel!();
         expect(runningExport.value).toMatchObject({ phase: 'rendering', canceling: true });
-        expect(context.documentActivity.value[0]).toMatchObject({ detail: 'export.canceling' });
+        expect(context.documentActivity.value[0]).toMatchObject({ detail: 'pageOps.canceling' });
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
 
         runningExport.value = { kind: 'multipage-tiff', pageCount: 4, phase: 'committing', progressPercent: 100 };
@@ -510,7 +510,7 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
     it('offers Cancel while preparing a PDF for sharing, including when close is waiting', () => {
         const cancel = vi.fn();
         const activity = describeSharePdfActivity(true, cancel, t)!;
-        expect(activity).toMatchObject({ label: 'localPdf.preparingShare', surface: 'chip' });
+        expect(activity).toMatchObject({ label: 'ocr.progressStage.pdfPrep', surface: 'chip' });
         const blocking = describeBlockingActivity(createSessionWithLease('share-pdf'), [activity], t);
         blocking?.cancel?.();
         expect(cancel).toHaveBeenCalledOnce();
@@ -582,7 +582,7 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
             label: 'activity.operationHistory',
         });
         expect(describeBlockingActivity(createSessionWithLease('share-pdf'), [], t)).toEqual({
-            label: 'localPdf.preparingShare',
+            label: 'ocr.progressStage.pdfPrep',
         });
         expect(describeBlockingActivity(createSessionWithLease('page-operation'), undefined, t)).toEqual({
             label: 'pageOps.operationInProgress',

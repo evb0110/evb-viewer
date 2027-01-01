@@ -133,16 +133,16 @@ describe('browser document lifecycle UI', () => {
                 expect(await button(name).isVisible(), `${name} on Start`).toBe(true);
             }
             await button('File').click();
-            await parityMenuItem(page, 'Open File...').waitFor();
+            await parityMenuItem(page, 'Open File…').waitFor();
             expect(await parityMenuItem(page, 'Export Word document…').getAttribute('aria-disabled')).toBe('true');
-            const [chooser] = await Promise.all([page.waitForEvent('filechooser'), parityMenuItem(page, 'Open File...').click()]);
+            const [chooser] = await Promise.all([page.waitForEvent('filechooser'), parityMenuItem(page, 'Open File…').click()]);
             await chooser.setFiles(await parityPdf());
             await settleActiveOpen(page);
             for (const name of ['Undo', 'Redo', 'Back', 'Forward']) {
                 expect(await button(name).isVisible(), `empty history button ${name}`).toBe(true);
                 expect(await button(name).isDisabled(), `empty history button ${name}`).toBe(true);
             }
-            await button('Find...').click();
+            await button('Find…').click();
             await page.locator('.document-search-bar input:focus').waitFor();
             await button('Toggle Sidebar').click();
             await button('Annotate').click();
@@ -201,7 +201,7 @@ describe('browser document lifecycle UI', () => {
                 for (const [term, name] of [
                     ['Word', 'Export Word document…'],
                     ['DOCX', 'Export Word document…'],
-                    ['Find', 'Find...'],
+                    ['Find', 'Find…'],
                     ['make searchable', 'Recognize text (OCR)…'],
                     ['crop', 'Crop Pages'],
                     ['paste image', 'Paste Image from Clipboard'],

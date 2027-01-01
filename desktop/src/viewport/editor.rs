@@ -653,7 +653,7 @@ impl Draft {
     }
     fn new(mut note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
         let key = if note.sticky_note() {
-            "annotations.stickyNoteLabel"
+            "annotations.popUpNoteLabel"
         } else {
             "annotations.text"
         };

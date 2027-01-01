@@ -449,7 +449,7 @@ onMounted(async () => {
         if (settingsRecoveryNotice) {
             toast.add({
                 color: 'warning',
-                title: t('settings.title'),
+                title: t('toolbar.settings'),
                 description: settingsRecoveryNotice.quarantinePath
                     ? t('errors.settings.recoveredWithPath', { path: settingsRecoveryNotice.quarantinePath })
                     : settingsRecoveryNotice.reason === 'unsupported'

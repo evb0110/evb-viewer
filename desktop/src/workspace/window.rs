@@ -2854,7 +2854,7 @@ impl WorkspaceWindow {
     pub(super) fn show_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("emptyState.unavailableRemoved").to_owned();
-        let undo = strings.text("menu.undo").to_owned();
+        let undo = strings.text("toolbar.undo").to_owned();
         let toasts = self.toasts.downgrade();
         let item = ui::ToastItem::new(RECENT_RESTORE_TOAST_ID, ui::ToastTone::Info, title)
             .lifetime(ui::ToastLifetime::SavedFile)

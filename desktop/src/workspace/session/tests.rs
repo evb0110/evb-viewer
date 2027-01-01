@@ -3885,7 +3885,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         .unwrap();
     assert_eq!(unsplit_labels[0], "Side by side");
     assert_eq!(unsplit_labels[1], "One above the other");
-    assert!(unsplit_labels.iter().any(|l| l == "Open File..."));
+    assert!(unsplit_labels.iter().any(|l| l == "Open File…"));
     assert!(unsplit_labels.iter().any(|l| l == "New Whiteboard"));
     assert!(!unsplit_labels.iter().any(|l| l == "Close this side"));
     assert!(!unsplit_labels.iter().any(|l| l == "Join all panes"));
@@ -7674,7 +7674,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         (
             "File > Combine Files",
             file_downs,
-            "menu-row-Combine Files to PDF...",
+            "menu-row-Combine Files to PDF…",
         ),
         ("File > New Tab", file_downs, "menu-row-New Tab"),
         ("Settings", settings_downs, "menu-row-Settings"),

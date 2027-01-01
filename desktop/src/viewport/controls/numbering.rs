@@ -340,7 +340,7 @@ impl Numbering {
                 .text(match self.scope {
                     Scope::Selection if selected_empty => "pageNumbering.targetNone",
                     Scope::Selection => "pageNumbering.targetUnavailableNonContiguous",
-                    Scope::Range => "pageNumbering.targetUnavailableRange",
+                    Scope::Range => "pageNumbering.rangeError",
                     Scope::All => "pageNumbering.targetNone",
                 })
                 .to_owned();
@@ -733,9 +733,9 @@ impl Viewer {
         let scope_options = vec![
             SegmentOption::new(
                 Scope::All,
-                text(cx, "pageNumbering.scopeAll").replace("{count}", &total.to_string()),
+                text(cx, "print.scopeAll").replace("{count}", &total.to_string()),
             ),
-            SegmentOption::new(Scope::Range, text(cx, "pageNumbering.scopeRange")),
+            SegmentOption::new(Scope::Range, text(cx, "print.scopeRange")),
             SegmentOption::new(Scope::Selection, text(cx, "pageNumbering.scopeSelection")),
         ];
         let entity = cx.entity();

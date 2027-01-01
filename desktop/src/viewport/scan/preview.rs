@@ -1174,7 +1174,7 @@ impl Viewer {
             .bg(theme.chrome)
             .shadow_sm()
             .child(
-                button("scan-fit", "scanCleanup.preview.zoomFit", at_fit).on_click(
+                button("scan-fit", "optimizePdf.preview.fit", at_fit).on_click(
                     cx.listener(|v, _: &ClickEvent, _, cx| v.scan_set_zoom(PREVIEW_ZOOM_FIT, cx)),
                 ),
             )

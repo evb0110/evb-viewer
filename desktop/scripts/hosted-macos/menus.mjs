@@ -16,7 +16,7 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
         file: text['menu.file'],
         edit: text['menu.edit'],
         selectAll: text['menu.selectAll'],
-        pages: text['menu.pages'],
+        pages: text['sidebar.pages'],
         annotate: text['mobile.annotate'],
         scanAndOcr: text['toolbar.scanAndOcr'],
         numberPages: text['pageNumbering.numberPages'],
@@ -25,7 +25,7 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
         view: text['menu.view'],
         window: text['menu.window'],
         recent: text['menu.openRecent'],
-        close: text['menu.closeTab'],
+        close: text['tabs.closeTab'],
         settings: text['toolbar.settings'],
     };
 });

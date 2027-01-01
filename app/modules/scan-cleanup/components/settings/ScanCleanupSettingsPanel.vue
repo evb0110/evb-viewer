@@ -11,7 +11,7 @@
                 variant="tabs"
                 :model-value="tab"
                 :items="tabItems"
-                :group-label="t('scanCleanup.settings.title')"
+                :group-label="t('toolbar.settings')"
                 @update:model-value="selectTab"
             />
         </div>
@@ -77,7 +77,7 @@
                                     v-if="compact"
                                     class="scan-cleanup-inline-details"
                                 >
-                                    <summary class="scan-cleanup-details-trigger">{{ t('scanCleanup.details') }}</summary>
+                                    <summary class="scan-cleanup-details-trigger">{{ t('activity.details') }}</summary>
                                     <div class="scan-cleanup-details-copy">
                                         <p>{{ t('scanCleanup.rasterNotice') }}</p>
                                         <p>{{ t('scanCleanup.lossNotice') }}</p>
@@ -90,14 +90,14 @@
                                         color="primary"
                                         variant="link"
                                         size="xs"
-                                        :label="t('scanCleanup.details')"
+                                        :label="t('activity.details')"
                                     />
                                     <template #content>
                                         <div
                                             class="scan-cleanup-details-popover app-floating-scroll-region app-scrollbar"
                                             tabindex="0"
                                             role="region"
-                                            :aria-label="t('scanCleanup.details')"
+                                            :aria-label="t('activity.details')"
                                         >
                                             <p>{{ t('scanCleanup.rasterNotice') }}</p>
                                             <p>{{ t('scanCleanup.lossNotice') }}</p>
@@ -174,7 +174,7 @@
                     >
                         <ScanCleanupSettingLabel
                             v-bind="documentTab ? {} : { control: 'rotation' }"
-                            :label="t('scanCleanup.settings.rotation')"
+                            :label="t('annotations.rotation')"
                             :mixed="rotation.mixed"
                             :overridden="overrideCounts.rotation > 0"
                             @reset="emit('reset-control-override', 'rotation')"
@@ -183,7 +183,7 @@
                             class="scan-cleanup-rotation-control"
                             :model-value="rotationModelValue"
                             :items="rotationSegments"
-                            :group-label="t('scanCleanup.settings.rotation')"
+                            :group-label="t('annotations.rotation')"
                             @update:model-value="emit('update-rotation', $event)"
                         />
                     </div>
@@ -299,7 +299,7 @@
                                         v-if="linkedMarginValue !== null"
                                         class="scan-cleanup-unit-suffix"
                                         aria-hidden="true"
-                                        >{{ t('scanCleanup.margins.unit') }}</span
+                                        >{{ t('crop.unitMillimeters') }}</span
                                     >
                                 </div>
                                 <AppTooltip
@@ -742,7 +742,7 @@
                                             color="primary"
                                             size="sm"
                                             data-reset-document-confirm
-                                            :label="t('scanCleanup.pages.resetAction')"
+                                            :label="t('textReview.reset')"
                                             @click="confirmDocumentReset"
                                         />
                                     </div>
@@ -1018,7 +1018,7 @@ const tabItems = computed(() => [
         label:
             selectedCount >= 2
                 ? t('scanCleanup.settings.tabs.pages', { count: selectedCount })
-                : t('scanCleanup.settings.tabs.page', { page: pageNumber }),
+                : t('searchResults.page', { page: pageNumber }),
         attrs: { 'data-settings-tab': 'pages' },
     },
 ]);
@@ -1197,7 +1197,7 @@ function formatMatchedSizeDriverPage(driver: IScanCleanupMatchedSizeDriver) {
             half: t(driver.half === 'left' ? 'scanCleanup.pageSize.halfLeft' : 'scanCleanup.pageSize.halfRight'),
         });
     }
-    return t('scanCleanup.pageSize.driverPage', { page: driver.pageNumber });
+    return t('annotations.onPage', { page: driver.pageNumber });
 }
 const matchedSizeSummary = computed(() => {
     const review = matchedSizeReview;

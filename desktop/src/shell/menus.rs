@@ -30,7 +30,7 @@ pub(crate) fn section_access_key(strings: &Strings, label: &str) -> Option<char>
     const SECTIONS: [&str; 8] = [
         "menu.file",
         "menu.edit",
-        "menu.pages",
+        "sidebar.pages",
         "menu.view",
         "mobile.annotate",
         "toolbar.scanAndOcr",
@@ -60,9 +60,9 @@ pub(crate) fn section_access_key(strings: &Strings, label: &str) -> Option<char>
 /// native menu alone.
 pub(crate) fn page_command_label(action: Action, selected: bool) -> &'static str {
     match (action, selected) {
-        (Action::RotatePagesClockwise, true) => "menu.rotateClockwise",
+        (Action::RotatePagesClockwise, true) => "pageOps.rotateCw",
         (Action::RotatePagesClockwise, false) => "menu.rotateCurrentPageClockwise",
-        (Action::RotatePagesCounterclockwise, true) => "menu.rotateCounterclockwise",
+        (Action::RotatePagesCounterclockwise, true) => "pageOps.rotateCcw",
         (Action::RotatePagesCounterclockwise, false) => "menu.rotateCurrentPageCounterclockwise",
         (Action::ExtractPages, true) => "menu.extractSelectedPages",
         (Action::ExtractPages, false) => "menu.extractCurrentPage",
@@ -119,12 +119,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .disabled(ctx.has_window && !enabled(Action::Reader(Command::OpenFile))),
         MenuItem::submenu(Menu::new(label("menu.openRecent")).items(ctx.recent)),
         MenuItem::separator(),
-        MenuItem::action(label("menu.save"), commands::Save)
+        MenuItem::action(label("toolbar.save"), commands::Save)
             .disabled(!enabled(Action::Reader(Command::Save))),
     ];
     if supports_save_as {
         file_items.push(
-            MenuItem::action(label("menu.saveAs"), commands::SaveAs)
+            MenuItem::action(label("toolbar.saveAs"), commands::SaveAs)
                 .disabled(!enabled(Action::Reader(Command::SaveAs))),
         );
     }
@@ -190,13 +190,13 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     file_items.extend([
         MenuItem::separator(),
-        MenuItem::action(label("menu.newTab"), commands::NewTab)
+        MenuItem::action(label("tabs.newTab"), commands::NewTab)
             .disabled(ctx.has_window && !enabled(Action::NewTab)),
         MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
             .disabled(ctx.has_window && !enabled(Action::NewWhiteboard)),
-        MenuItem::action(label("menu.reopenClosedTab"), commands::ReopenClosedTab)
+        MenuItem::action(label("tabs.reopenClosedTab"), commands::ReopenClosedTab)
             .disabled(!ctx.focus.can_reopen_closed_tab),
-        MenuItem::action(label("menu.closeTab"), commands::Close)
+        MenuItem::action(label("tabs.closeTab"), commands::Close)
             .disabled(!ctx.has_window || !enabled(Action::Close)),
     ]);
     if !ctx.is_mac {
@@ -227,9 +227,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let can_paste = ctx.text_edit.is_some_and(|e| e.can_paste);
     menus.push(
         Menu::new(label("menu.edit")).items([
-            MenuItem::os_action(label("menu.undo"), field::Undo, OsAction::Undo)
+            MenuItem::os_action(label("toolbar.undo"), field::Undo, OsAction::Undo)
                 .disabled(!undo_enabled),
-            MenuItem::os_action(label("menu.redo"), field::Redo, OsAction::Redo)
+            MenuItem::os_action(label("toolbar.redo"), field::Redo, OsAction::Redo)
                 .disabled(!redo_enabled),
             MenuItem::separator(),
             MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut).disabled(!can_cut),
@@ -307,22 +307,22 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                 .disabled(!enabled(Action::InsertBlankPage)),
         );
     }
-    menus.push(pdf_menu("menu.pages", items));
+    menus.push(pdf_menu("sidebar.pages", items));
 
     // View menu (`electron/menu.ts::getViewMenu` plus Appendix A commands).
     let mut view_items = vec![
-        MenuItem::action(label("menu.zoomIn"), commands::ZoomIn)
+        MenuItem::action(label("zoom.zoomIn"), commands::ZoomIn)
             .disabled(!enabled(Action::Reader(Command::Zoom))),
-        MenuItem::action(label("menu.zoomOut"), commands::ZoomOut)
+        MenuItem::action(label("zoom.zoomOut"), commands::ZoomOut)
             .disabled(!enabled(Action::ZoomOut)),
         MenuItem::separator(),
-        MenuItem::action(label("menu.actualSize"), commands::ActualSize)
+        MenuItem::action(label("zoom.actualSize"), commands::ActualSize)
             .checked(focus.actual_size)
             .disabled(!enabled(Action::Reader(Command::ActualSize))),
-        MenuItem::action(label("menu.fitWidth"), commands::FitWidth)
+        MenuItem::action(label("zoom.fitWidth"), commands::FitWidth)
             .checked(focus.fit_width)
             .disabled(!enabled(Action::Reader(Command::FitWidth))),
-        MenuItem::action(label("menu.fitHeight"), commands::FitHeight)
+        MenuItem::action(label("zoom.fitHeight"), commands::FitHeight)
             .checked(focus.fit_height)
             .disabled(!enabled(Action::Reader(Command::FitHeight))),
         MenuItem::action(
@@ -341,14 +341,14 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .checked(open && focus.continuous)
             .disabled(!enabled(Action::Reader(Command::ContinuousScroll))),
         MenuItem::separator(),
-        MenuItem::action(label("menu.singlePage"), commands::ViewModeSingle)
+        MenuItem::action(label("zoom.singlePage"), commands::ViewModeSingle)
             .checked(open && focus.view_mode == ViewMode::Single)
             .disabled(!enabled(Action::ViewModeSingle)),
-        MenuItem::action(label("menu.facingPages"), commands::ViewModeFacing)
+        MenuItem::action(label("zoom.facingPages"), commands::ViewModeFacing)
             .checked(open && focus.view_mode == ViewMode::Facing)
             .disabled(!enabled(Action::ViewModeFacing)),
         MenuItem::action(
-            label("menu.facingWithFirstSingle"),
+            label("zoom.facingWithFirstSingle"),
             commands::ViewModeFacingFirstSingle,
         )
         .checked(open && focus.view_mode == ViewMode::FacingFirstSingle)
@@ -370,9 +370,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     ]);
     view_items.extend([
         MenuItem::separator(),
-        MenuItem::action(label("menu.navigateBack"), commands::NavigateBack)
+        MenuItem::action(label("toolbar.navigateBack"), commands::NavigateBack)
             .disabled(!enabled(Action::Reader(Command::NavigateBack))),
-        MenuItem::action(label("menu.navigateForward"), commands::NavigateForward)
+        MenuItem::action(label("toolbar.navigateForward"), commands::NavigateForward)
             .disabled(!enabled(Action::Reader(Command::NavigateForward))),
         MenuItem::action(
             label(Command::PageNavigation.descriptor().1),
@@ -407,7 +407,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     ]);
     if focus.assistant_enabled {
         view_items.push(
-            MenuItem::action(label("menu.assistant"), commands::ToggleAssistant)
+            MenuItem::action(label("assistant.title"), commands::ToggleAssistant)
                 .checked(focus.assistant_open)
                 .disabled(!enabled(Action::ToggleAssistant)),
         );
@@ -435,7 +435,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     menus.push(pdf_menu(
         "mobile.annotate",
         vec![
-            MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
+            MenuItem::action(label("sidebar.annotations"), commands::ToggleAnnotations)
                 .checked(focus.annotations_open)
                 .disabled(!enabled(Action::Edit)),
             MenuItem::separator(),
@@ -841,7 +841,7 @@ mod tests {
             assert_eq!(names(&start), names(&pdf));
             assert_eq!(names(&djvu), names(&pdf));
 
-            for key in ["menu.pages", "mobile.annotate", "toolbar.scanAndOcr"] {
+            for key in ["sidebar.pages", "mobile.annotate", "toolbar.scanAndOcr"] {
                 let actions = |menus: &[Menu]| -> Vec<(String, bool)> {
                     let menu = menus
                         .iter()
@@ -1053,7 +1053,7 @@ mod tests {
             let menus = build(ctx, &strings);
             let pages = menus
                 .iter()
-                .find(|m| m.name.as_ref() == strings.text("menu.pages"))
+                .find(|m| m.name.as_ref() == strings.text("sidebar.pages"))
                 .expect("Pages menu present");
             let mut items = Vec::new();
             collect_actions(std::slice::from_ref(pages), &mut items);
@@ -1089,7 +1089,7 @@ mod tests {
             let menus = build(ctx, &strings);
             let pages = menus
                 .iter()
-                .find(|m| m.name.as_ref() == strings.text("menu.pages"))
+                .find(|m| m.name.as_ref() == strings.text("sidebar.pages"))
                 .unwrap();
             let mut items = Vec::new();
             collect_actions(std::slice::from_ref(pages), &mut items);
@@ -1403,11 +1403,7 @@ mod tests {
             help(false),
             [
                 &first[..],
-                &[
-                    "Check for Updates...",
-                    "Acknowledgements",
-                    "About EVB Viewer"
-                ]
+                &["Check for Updates…", "Acknowledgements", "About EVB Viewer"]
             ]
             .concat()
         );

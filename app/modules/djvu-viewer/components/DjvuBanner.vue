@@ -16,7 +16,7 @@
                 </AppTooltip>
                 <div class="djvu-banner-actions">
                     <AppButton
-                        :label="t('djvu.convertToPdf')"
+                        :label="t('menu.convertToPdf')"
                         class="djvu-banner-convert"
                         data-focus-restore="djvu-convert"
                         variant="soft"

@@ -2105,7 +2105,7 @@ impl Viewer {
         cx.global::<Settings>()
             .active
             .strings
-            .text("bookmarks.defaultPageTitle")
+            .text("searchResults.page")
             .replace("{page}", &page_text)
     }
 
@@ -2546,7 +2546,7 @@ impl Viewer {
             BookmarkChange::Removed(1, None) => strings.text("bookmarks.removed").to_owned(),
             BookmarkChange::Removed(count, _) => strings.count("bookmarks.removedMany", *count),
         };
-        let undo_label = strings.text("menu.undo").to_owned();
+        let undo_label = strings.text("toolbar.undo").to_owned();
         let seq = toast.seq;
         let toast = toast.clone();
         let undo_viewer = viewer.downgrade();
@@ -7179,8 +7179,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let expected_default =
-            cx.read(|cx| text(cx, "bookmarks.defaultPageTitle").replace("{page}", "3"));
+        let expected_default = cx.read(|cx| text(cx, "searchResults.page").replace("{page}", "3"));
         view.update(cx, |viewer, cx| {
             let (shown, _, _) = viewer.sync_outline().expect("outline");
             let outline = viewer.outline().unwrap();
@@ -7277,8 +7276,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        let expected_roman =
-            cx.read(|cx| text(cx, "bookmarks.defaultPageTitle").replace("{page}", "iii"));
+        let expected_roman = cx.read(|cx| text(cx, "searchResults.page").replace("{page}", "iii"));
         cx.update(|_, cx| {
             let edits = view.read(cx).edit_snapshot().expect("edits").1;
             let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
@@ -8024,7 +8022,7 @@ mod tests {
 
         // Single deletion emits "Bookmark removed" toast with Undo.
         let removed_title = cx.read(|cx| format!("{} · B", text(cx, "bookmarks.removed")));
-        let undo_label = cx.read(|cx| text(cx, "menu.undo"));
+        let undo_label = cx.read(|cx| text(cx, "toolbar.undo"));
         let undo_click = cx.update(|_, cx| {
             let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
             let toast = toasts
