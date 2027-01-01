@@ -482,7 +482,7 @@ impl OptimizeDialog {
         });
     }
 
-    /// The row ids, in order: what the diagnostic log lists and `optimize_row` indexes.
+    /// Row IDs in diagnostic log order.
     fn rows(&self) -> Vec<String> {
         if self.ineligible().is_some() {
             return vec!["close".into()];
@@ -563,51 +563,6 @@ fn value_id(row: &str, values: &Values) -> String {
         "flate" => values.recompress_flate.to_string(),
         "lossless-images" => values.lossless_images.to_string(),
         _ => values.strip_thumbnails.to_string(),
-    }
-}
-
-/// Steps a custom setting by `delta`.
-fn step(row: &str, values: &mut Values, delta: i32, coarse: bool) {
-    let cycle = |at: usize, len: usize| ((at as i32 + delta).rem_euclid(len as i32)) as usize;
-    match row {
-        "mode" => values.lossy = !values.lossy,
-        "dpi" if coarse => {
-            let current = values.max_dpi.unwrap_or(DEFAULT_CUSTOM_DPI) as i32;
-            values.max_dpi =
-                Some((current + 10 * delta).clamp(DPI_BOUNDS.0 as i32, DPI_BOUNDS.1 as i32) as u32);
-        }
-        "dpi" => {
-            let choices: Vec<Option<u32>> = std::iter::once(None)
-                .chain(DPI_CHOICES.iter().copied().map(Some))
-                .collect();
-            let at = choices
-                .iter()
-                .position(|choice| *choice == values.max_dpi)
-                .unwrap_or(1);
-            values.max_dpi = choices[cycle(at, choices.len())];
-        }
-        "scale" => {
-            let at = SCALE_CHOICES
-                .iter()
-                .position(|scale| (scale - values.image_scale).abs() < 0.005)
-                .unwrap_or(0);
-            values.image_scale = SCALE_CHOICES[cycle(at, SCALE_CHOICES.len())];
-        }
-        "color" => values.color = cycle(values.color, if values.all { COLORS.len() } else { 2 }),
-        "quality" => {
-            let by = if coarse { 10 } else { 1 };
-            values.jpeg_quality = (i32::from(values.jpeg_quality) + by * delta)
-                .clamp(i32::from(QUALITY_BOUNDS.0), i32::from(QUALITY_BOUNDS.1))
-                as u8;
-        }
-        "scope" => {
-            if values.color != 2 {
-                values.all = !values.all;
-            }
-        }
-        "flate" => values.recompress_flate = !values.recompress_flate,
-        "lossless-images" => values.lossless_images = !values.lossless_images,
-        _ => values.strip_thumbnails = !values.strip_thumbnails,
     }
 }
 
@@ -974,80 +929,6 @@ impl Viewer {
             dialog.preview = None;
             dialog.save_error = None;
             *selected = dialog.preset;
-        }
-        cx.notify();
-    }
-
-    pub(super) fn optimize_row(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.optimize_step(index, 1, false, window, cx);
-    }
-
-    fn optimize_step(
-        &mut self,
-        index: usize,
-        delta: i32,
-        coarse: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((selected, dialog)) = self.optimize_dialog() else {
-            return;
-        };
-        *selected = index;
-        let rows = dialog.rows();
-        let Some(row) = rows.get(index).cloned() else {
-            return;
-        };
-        let (kind, rest) = row.split_once(':').unwrap_or((row.as_str(), ""));
-        match kind {
-            "preset" => self.optimize_select_preset(index, window, cx),
-            "customize" => {
-                dialog.custom_open = !dialog.custom_open;
-                dialog.reveal_max_resolution.set(dialog.custom_open);
-            }
-            "pdfa" => {
-                if let Some((_, accepted)) = &mut dialog.pdfa {
-                    *accepted = !*accepted;
-                }
-            }
-            "optimize" => self.optimize_start(cx),
-            "cancel-run" => dialog.stop(),
-            "save-copy" => self.optimize_save_copy(cx),
-            "compare" | "try" => {
-                let id = rest.split(':').next().unwrap_or_default();
-                if let Some(preset) = PRESETS.iter().position(|(preset, _)| *preset == id) {
-                    self.optimize_compare_preset(preset, window, cx);
-                }
-            }
-            "inspect" => {
-                let open = dialog.preview.is_none();
-                self.optimize_toggle_preview(open, cx);
-            }
-            "suggest" => self.optimize_apply_suggestion(rest, window, cx),
-            "adjust" => self.optimize_adjust(cx),
-            "cancel" | "close" => self.dismiss(window, cx),
-            _ => {
-                if CUSTOM_ROWS.contains(&kind) {
-                    let mut next_values = None;
-                    self.optimize_update_custom(
-                        |_, values| {
-                            step(kind, values, delta, coarse);
-                            next_values = Some(values.clone());
-                        },
-                        cx,
-                    );
-                    if let Some(values) = next_values
-                        && let Some((_, dialog)) = self.optimize_dialog()
-                    {
-                        dialog.sync_controls(&values, Some(window), cx);
-                    }
-                }
-            }
         }
         cx.notify();
     }
@@ -3752,23 +3633,40 @@ mod tests {
         })
     }
 
-    #[test]
-    fn custom_controls_do_not_offer_embedded_bilevel() {
-        let mut values = Values::of_preset(1);
-        values.all = false;
-        values.color = 1;
-        step("color", &mut values, 1, false);
-        assert_eq!(values.color, 0);
-        step("color", &mut values, -1, false);
-        assert_eq!(values.color, 1);
-        values.all = true;
-        step("color", &mut values, 1, false);
-        assert_eq!(values.color, 2);
-        step("scope", &mut values, 1, false);
-        assert!(values.all);
-        step("color", &mut values, -1, false);
-        step("scope", &mut values, 1, false);
-        assert!(!values.all);
+    #[gpui::test]
+    fn custom_controls_do_not_offer_embedded_bilevel(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-color-scope", cx);
+        cx.simulate_resize(gpui::size(px(1920.), px(1280.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                viewer.optimize_select_preset(1, window, cx);
+                viewer.optimize_dialog().unwrap().1.custom_open = true;
+            });
+            window.draw(cx).clear(cx);
+        });
+        let mut choose = |id: &'static str, key: Option<&str>, color, all| {
+            let target = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(target.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            if let Some(key) = key {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+            }
+            view.update(cx, |viewer, _| {
+                let values = viewer.optimize_dialog().unwrap().1.effective_settings();
+                assert_eq!((values.color, values.all), (color, all), "{id} {key:?}");
+            });
+        };
+        choose("optimize-scope-1", None, 0, false);
+        choose("optimize-color-1", Some("right"), 0, false);
+        choose("optimize-color-0", Some("left"), 1, false);
+        choose("optimize-scope-0", None, 1, true);
+        choose("optimize-color-1", Some("right"), 2, true);
+        choose("optimize-scope-1", None, 2, true);
+        choose("optimize-color-2", Some("left"), 1, true);
+        choose("optimize-scope-1", None, 1, false);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

@@ -3163,7 +3163,6 @@ impl Viewer {
     pub(super) fn activate_row(
         &mut self,
         index: usize,
-        delta: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3181,7 +3180,6 @@ impl Viewer {
                 }
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
-            Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
             Panel::Extract(state) if index == state.count() + 1 => {
                 return self.confirm_extract_dialog(window, cx);
             }
@@ -3192,11 +3190,10 @@ impl Viewer {
                     cx.notify();
                 }
             }
-            Panel::Equalize(_) => return,
+            Panel::Crop(_) | Panel::Optimize(_) | Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
-            Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::MoreTools(_) => return self.more_tools_activate_row(index, window, cx),
             Panel::ConfirmClose {
                 target,
@@ -3333,7 +3330,7 @@ impl Viewer {
                     window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
-                "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
+                "space" | "enter" if !event.is_held => self.activate_row(selected, window, cx),
                 _ => {}
             }
             return true;

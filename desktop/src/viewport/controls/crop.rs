@@ -717,55 +717,6 @@ impl Viewer {
         self.run_page_op(PageOp::RemoveCrop { pages }, generation, cx);
     }
 
-    /// Enter, Space or a programmatic activation on stop `index`.
-    pub(super) fn crop_row(
-        &mut self,
-        index: usize,
-        delta: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let stop = {
-            let Some((selected, crop)) = self.crop_dialog() else {
-                return;
-            };
-            let stops = crop.focus_stops();
-            let Some(stop) = stops.get(index).copied() else {
-                return;
-            };
-            *selected = index;
-            stop
-        };
-        match stop {
-            FocusStop::Margin(side) => {
-                let step = self
-                    .crop_dialog()
-                    .map(|(_, crop)| crop.unit.step())
-                    .unwrap_or(1.0);
-                self.step_crop_margin(side, delta as f64 * step, window, cx);
-            }
-            FocusStop::Unit => {
-                let next_unit = self.crop_dialog().map(|(_, crop)| {
-                    let idx = Unit::ALL.iter().position(|u| *u == crop.unit).unwrap_or(0);
-                    Unit::ALL[(idx as isize + delta).rem_euclid(Unit::ALL.len() as isize) as usize]
-                });
-                if let Some(unit) = next_unit {
-                    self.set_crop_unit(unit, window, cx);
-                }
-            }
-            FocusStop::Scope(scope) => self.select_crop_scope(scope, window, cx),
-            FocusStop::Range => self.select_crop_scope(Scope::Range, window, cx),
-            FocusStop::Mirror => {
-                if let Some(next) = self.crop_dialog().map(|(_, crop)| !crop.mirror_effective()) {
-                    self.set_crop_mirror(next, window, cx);
-                }
-            }
-            FocusStop::Remove => self.crop_remove(window, cx),
-            FocusStop::Cancel => self.dismiss(window, cx),
-            FocusStop::Apply => self.crop_apply(window, cx),
-        }
-    }
-
     pub(super) fn crop_key(
         &mut self,
         event: &KeyDownEvent,

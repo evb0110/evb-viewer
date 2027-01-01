@@ -2965,7 +2965,7 @@ mod tests {
             let active = cx.focus_handle();
             v.reconcile_visibility(false, cx);
             w.focus(&active, cx);
-            v.activate_row(1, 1, w, cx);
+            v.activate_row(1, w, cx);
             assert!(active.is_focused(w));
             assert!(v.output_dialog_mut().is_some());
         });

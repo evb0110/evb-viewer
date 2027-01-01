@@ -989,7 +989,7 @@ impl Viewer {
                     if let Some(dialog) = &mut viewer.controls.dialog {
                         dialog.selected = index;
                     }
-                    viewer.activate_row(index, 1, window, cx)
+                    viewer.activate_row(index, window, cx)
                 })
             }
         };
@@ -1126,7 +1126,7 @@ impl Viewer {
                     if let Some(dialog) = &mut viewer.controls.dialog {
                         dialog.selected = index;
                     }
-                    viewer.activate_row(index, 1, window, cx)
+                    viewer.activate_row(index, window, cx)
                 })
             }
         };
@@ -1575,7 +1575,7 @@ fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui
                 viewer.unprotected_rows(),
                 ["dont-show:false", "cancel", "continue", "close"]
             );
-            viewer.activate_row(choice, 1, window, cx);
+            viewer.activate_row(choice, window, cx);
         });
         cx.run_until_parked();
         assert_eq!(cx.did_prompt_for_new_path(), picker);
@@ -1606,7 +1606,7 @@ fn a_protected_original_can_be_spared_by_saving_a_copy(cx: &mut gpui::TestAppCon
                 "close"
             ]
         );
-        viewer.activate_row(2, 1, window, cx);
+        viewer.activate_row(2, window, cx);
     });
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path(), "Save a Copy asks where");
@@ -1619,7 +1619,7 @@ fn a_protected_original_can_be_spared_by_saving_a_copy(cx: &mut gpui::TestAppCon
             viewer.controls.dialog.is_some(),
             "the original is still asked about after the copy was cancelled"
         );
-        viewer.activate_row(1, 1, window, cx);
+        viewer.activate_row(1, window, cx);
         // The answer for a copy holds for this open of the document.
         viewer.save_guarded(Saving::SaveAs, window, cx);
         assert!(viewer.unprotected_rows().is_empty());
@@ -1666,11 +1666,11 @@ fn do_not_ask_again_for_a_copy_still_asks_for_the_original(cx: &mut gpui::TestAp
     let tick = |saving: Saving, answer: &str, cx: &mut gpui::VisualTestContext| {
         view.update_in(cx, |viewer, window, cx| {
             viewer.save_guarded(saving, window, cx);
-            viewer.activate_row(0, 1, window, cx);
+            viewer.activate_row(0, window, cx);
             let rows = viewer.unprotected_rows();
             assert_eq!(rows[0], "dont-show:true");
             let row = rows.iter().position(|row| row == answer).unwrap();
-            viewer.activate_row(row, 1, window, cx);
+            viewer.activate_row(row, window, cx);
         });
     };
     let cancel_picker = |cx: &mut gpui::VisualTestContext| {
@@ -1820,7 +1820,7 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
         if let Some(dialog) = &mut viewer.controls.dialog {
             dialog.selected = OPEN;
         }
-        viewer.activate_row(FIELD, 1, window, cx);
+        viewer.activate_row(FIELD, window, cx);
         assert_eq!(
             viewer.controls.dialog.as_ref().map(|d| d.selected),
             Some(FIELD)
@@ -1839,7 +1839,7 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
 
     // Activating OPEN submits the password.
     view.update_in(cx, |viewer, window, cx| {
-        viewer.activate_row(OPEN, 1, window, cx);
+        viewer.activate_row(OPEN, window, cx);
         assert_eq!(
             viewer.password_rows(cx),
             vec![

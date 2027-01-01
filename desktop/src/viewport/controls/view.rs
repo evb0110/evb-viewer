@@ -4337,7 +4337,7 @@ impl Viewer {
                 let row = |index: usize| {
                     let entity = entity.clone();
                     move |window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
+                        entity.update(cx, |viewer, cx| viewer.activate_row(index, window, cx))
                     }
                 };
                 let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
