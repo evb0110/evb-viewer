@@ -865,12 +865,10 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Semantic) {
         // The text evidence is complete here. Everything below trims and
         // qualifies crop bounds, which only the crop scan reports.
-        let (text_line_count, median_line_height) =
-            written_columns(&candidate_image, &blocks, calibration)
-                .unwrap_or((text.summary.line_count, text.median_line_height));
+        let text = with_written_columns(text, &candidate_image, &blocks, calibration);
         return ContentScan::Semantic(ContentAnalysisEvidence {
-            text_line_count,
-            median_line_height,
+            text_line_count: text.summary.line_count,
+            median_line_height: text.median_line_height,
             protected_blocks,
             text_mask: text.mask,
             text_vicinity_mask: text.vicinity_mask,
@@ -2920,17 +2918,18 @@ fn build_text_line_mask(
     }
 }
 
-/// The columns of a page written from top to bottom and their usual width.
-/// Rows across such columns hold no lines, only chance gaps between signs.
-/// `None` unless most of the ink stands in long columns one sign wide with
-/// clean paper between them.
-fn written_columns(
+/// On a page written from top to bottom the columns are its lines. Rows
+/// across them hold none, only chance gaps between signs. Such a page has most
+/// of its ink in long columns one sign wide with clean paper between them; any
+/// other page keeps the lines found in `text`.
+fn with_written_columns(
+    mut text: TextLineMask,
     content: &BinaryImage,
     blocks: &[BlockStats],
     calibration: PageCalibration,
-) -> Option<(usize, usize)> {
+) -> TextLineMask {
     let sign = calibration.nominal_text_height();
-    let mut widths = Vec::new();
+    let mut columns = Vec::new();
     let (mut ink, mut column_ink) = (0, 0);
     for block in blocks.iter().filter(|block| block.initialized) {
         let mut histogram = vec![0usize; block.width()];
@@ -2940,19 +2939,39 @@ fn written_columns(
             }
         }
         ink += histogram.iter().sum::<usize>();
+        let mut left = block.left;
         for column in histogram.split(|&count| count == 0) {
             let width = column.len();
             if (0.5 * sign..=2.5 * sign).contains(&(width as f64)) && block.height() >= 4 * width {
-                widths.push(width);
                 column_ink += column.iter().sum::<usize>();
+                columns.push((left, left + width - 1, block.top, block.bottom));
             }
+            left += width + 1;
         }
     }
-    if widths.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
-        return None;
+    if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
+        return text;
     }
+    for &(left, right, top, bottom) in &columns {
+        let inked = |y: &usize| content.count_black_in_row_range(*y, left, right) > 0;
+        let (Some(top), Some(bottom)) =
+            ((top..=bottom).find(inked), (top..=bottom).rev().find(inked))
+        else {
+            continue;
+        };
+        for y in top..=bottom {
+            text.vicinity_mask.set_row_range(y, left, right);
+            text.mask.or_row_range_from(content, y, left, right);
+        }
+    }
+    let mut widths: Vec<usize> = columns
+        .iter()
+        .map(|column| column.1 + 1 - column.0)
+        .collect();
+    text.summary.line_count = widths.len();
     let middle = widths.len() / 2;
-    Some((widths.len(), *widths.select_nth_unstable(middle).1))
+    text.median_line_height = *widths.select_nth_unstable(middle).1;
+    text
 }
 
 fn split_histogram_bands(
@@ -4335,6 +4354,11 @@ mod tests {
                 "columns={columns} {}",
                 evidence.median_line_height
             );
+            let ink = evidence.text_mask.count_black();
+            assert!(ink > 14 * 26 * 80, "columns={columns} {ink}");
+            let gap = (95, 90 + 32 - 9);
+            let (x, y) = if columns { (gap.1, gap.0) } else { gap };
+            assert!(!evidence.text_vicinity_mask.get(x, y), "columns={columns}");
         }
     }
 

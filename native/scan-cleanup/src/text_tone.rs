@@ -424,7 +424,11 @@ pub fn derive_text_tone_diagnostics(
         .saturating_mul(normalized.height())
         .max(1);
     let unprotected_text_mask = text_mask.subtract(picture_mask);
-    let text_line_count = horizontal_band_count(&unprotected_text_mask);
+    let mut text_line_count = horizontal_band_count(&unprotected_text_mask);
+    if text_line_count < MINIMUM_TEXT_LINES {
+        // On a page written from top to bottom the lines stand side by side.
+        text_line_count = text_line_count.max(vertical_band_count(text_vicinity_mask));
+    }
     // This is the strong source-tone protection mask, not the deliberately
     // overbroad routing mask. It is derived from distributed local histograms
     // independently of text segmentation. It excludes protected pixels from
@@ -631,6 +635,19 @@ fn horizontal_band_count(mask: &BinaryImage) -> usize {
     bands
 }
 
+fn vertical_band_count(mask: &BinaryImage) -> usize {
+    let mut occupied = vec![false; mask.width()];
+    for y in 0..mask.height() {
+        for (x, occupied) in occupied.iter_mut().enumerate() {
+            *occupied |= mask.get(x, y);
+        }
+    }
+    occupied
+        .split(|&occupied| !occupied)
+        .filter(|band| !band.is_empty())
+        .count()
+}
+
 pub fn apply_text_tone(image: &mut GrayImage, diagnostics: TextToneDiagnostics) {
     apply_text_tone_excluding(image, diagnostics, None);
 }
@@ -730,6 +747,38 @@ mod tests {
             }
         }
         (image, mask, vicinity)
+    }
+
+    #[test]
+    fn text_written_in_columns_is_darkened_like_text_in_rows() {
+        let (image, mask, vicinity) = text_fixture(226, 128);
+        let (w, h) = (image.height(), image.width());
+        let mut turned = (
+            GrayImage::new(w, h, 226),
+            BinaryImage::new(w, h),
+            BinaryImage::new(w, h),
+        );
+        for y in 0..h {
+            for x in 0..w {
+                turned.0.set(x, y, image.get(y, x));
+                turned.1.set(x, y, mask.get(y, x));
+                turned.2.set(x, y, vicinity.get(y, x));
+            }
+        }
+        let rows = derive_text_tone_diagnostics(
+            &image,
+            &mask,
+            &vicinity,
+            &BinaryImage::new(image.width(), image.height()),
+        );
+        let columns =
+            derive_text_tone_diagnostics(&turned.0, &turned.1, &turned.2, &BinaryImage::new(w, h));
+        assert_eq!(rows.text_line_count, 12);
+        assert_eq!(
+            (columns.text_line_count, columns.rule, columns.ink_anchor),
+            (12, rows.rule, rows.ink_anchor)
+        );
+        assert_eq!(columns.text_ink_pixels, rows.text_ink_pixels);
     }
 
     #[test]
