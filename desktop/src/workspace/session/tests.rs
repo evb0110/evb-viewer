@@ -12355,6 +12355,30 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
     assert!(tb7 > tb6, "Redo must repaint toolbar");
     assert!(sb7 > sb6, "Redo must repaint status bar");
 
+    // A dirty PDF has an enabled Save button until the dialog takes focus.
+    viewer_a.update_in(&mut view, |v, window, cx| {
+        window.activate_window();
+        v.run_action(Action::ExportImages, Origin::Toolbar, window, cx);
+    });
+    view.simulate_resize(gpui::size(gpui::px(1380.), gpui::px(820.)));
+    settle_and_draw(&mut view);
+    let range = view.debug_bounds("scope-range").unwrap();
+    view.simulate_click(range.center(), gpui::Modifiers::none());
+    settle_and_draw(&mut view);
+    let before = chrome(&mut view).1;
+    for key in "1,2,3,4,99".chars() {
+        view.simulate_input(&key.to_string());
+        settle_and_draw(&mut view);
+    }
+    let draws = chrome(&mut view).1 - before;
+    assert!(
+        view.debug_bounds("output-error").is_some(),
+        "page 99 is out of range, draws={draws}"
+    );
+    assert!(draws <= 1, "{draws} status bar draws for ten characters");
+    view.simulate_keystrokes("escape");
+    settle_and_draw(&mut view);
+
     // 4. Busy / Save progress after 300ms reveal delay: both toolbar and status bar update.
     let (tb8, sb8) = chrome(&mut view);
     view.update(|_, cx| {
