@@ -748,7 +748,7 @@ impl Viewer {
         .or_else(|| self.button_bounds("menu"))
     }
 
-    fn control(
+    pub(in crate::viewport) fn control(
         &self,
         action: Action,
         focus: Focus,
@@ -2058,7 +2058,11 @@ impl Viewer {
             // Stable (`PdfToolbar.vue` when `hasPdf == false`): serif `EVB Viewer`
             // title on the left, Settings + overflow menu (and Assistant if enabled)
             // on the right, with no Open Folder button.
-            bar.child(
+            bar.when(self.tab.context.is_split, |bar| {
+                // The sidebar stands beside both halves, so its button stays too.
+                bar.child(self.control(Reader(ToggleSidebar), focus, window, cx))
+            })
+            .child(
                 div()
                     .id("title")
                     .flex_1()
