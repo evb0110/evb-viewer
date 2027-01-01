@@ -52,9 +52,11 @@ pub use color_picker::{
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
 pub use disclosure::{CaretSide, Disclosure};
+#[cfg(test)]
+pub use evb_ui::sash;
 pub use evb_ui::{
     progress_bar::{ProgressBar, ProgressBarVariant},
-    sash::{self, Sash, SashAdjacent, SashChange, SashPanel},
+    sash::{Sash, SashAdjacent, SashChange, SashPanel},
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
