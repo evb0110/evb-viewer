@@ -445,6 +445,41 @@ fn save_as_requires_the_document_format_before_committing_edits() {
     assert_eq!(fs::read(copy).unwrap(), ORIGINAL);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn save_as_leaves_another_whiteboard_intact() {
+    let fixture = Fixture::new("save-as-board");
+    if std::env::var_os("EVB_BOARD_SAVE_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::save_as_leaves_another_whiteboard_intact",
+            ])
+            .env("XDG_CONFIG_HOME", &fixture.base)
+            .env("EVB_BOARD_SAVE_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let boards = crate::application::profile_root()
+        .unwrap()
+        .join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    fs::create_dir_all(&boards).unwrap();
+    let target = boards.join("Whiteboard 1999-01-02 03.04.pdf");
+    fs::File::create_new(&target).unwrap();
+    fs::write(&target, EXTERNAL).unwrap();
+    let (_, mut doc) = fixture.edited_book();
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|rev| rev.id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Version(witness::approval(&target).unwrap().unwrap()),
+        ..SaveOptions::default()
+    });
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL, "{result:?}");
+    assert!(result.is_err() && doc.state().dirty);
+}
+
 #[cfg(unix)]
 #[test]
 fn save_as_refuses_a_non_utf8_filename() {
