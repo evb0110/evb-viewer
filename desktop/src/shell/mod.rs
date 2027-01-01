@@ -8,6 +8,11 @@ pub mod placement;
 pub mod reveal;
 pub mod settings;
 pub mod status;
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "an owner in clippy.toml"
+)]
 pub mod theme;
 pub(crate) mod unprotected_notice;
 

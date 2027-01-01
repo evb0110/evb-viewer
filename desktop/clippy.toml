@@ -1,0 +1,66 @@
+# What has one owner. Clippy refuses it elsewhere and names the owner.
+# `#[expect(.., reason = "to move: ..")]` marks a place that still has to go; their number only falls.
+# `reason = "document: .."` marks the content of a document, which the app paints itself.
+disallowed-methods = [
+    # Scrolling. Owner: ui/scrollbar.rs.
+    { path = "gpui::StatefulInteractiveElement::overflow_scroll", reason = "Use ui::scroll_y, ui::scroll_x or ui::scroll_area; a virtual list adds ui::list_bar." },
+    { path = "gpui::StatefulInteractiveElement::overflow_x_scroll", reason = "Use ui::scroll_y, ui::scroll_x or ui::scroll_area; a virtual list adds ui::list_bar." },
+    { path = "gpui::StatefulInteractiveElement::overflow_y_scroll", reason = "Use ui::scroll_y, ui::scroll_x or ui::scroll_area; a virtual list adds ui::list_bar." },
+    # Boxes, thumbs, rings and shadows painted by hand. Owner: ui/.
+    { path = "gpui::Window::paint_quad", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    { path = "gpui::Window::paint_drop_shadows", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    { path = "gpui::Window::paint_inset_shadows", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    { path = "gpui::fill", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    { path = "gpui::quad", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    { path = "gpui::outline", reason = "Controls are painted by ui (Scrollbar::paint, StateColors::paint). Only the content of a document is painted here." },
+    # Colours. Owner: shell/theme.rs, from ui/tokens.rs.
+    { path = "gpui::rgb", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::rgba", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::hsla", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::black", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::white", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::red", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::blue", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::green", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::yellow", reason = "Take the colour from shell::theme::Theme." },
+    { path = "gpui::opaque_grey", reason = "Take the colour from shell::theme::Theme." },
+    # States of a control. Owner: ui/state.rs and ui/button.rs.
+    { path = "gpui::InteractiveElement::hover", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::InteractiveElement::group_hover", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::InteractiveElement::focus", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::InteractiveElement::in_focus", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::InteractiveElement::focus_visible", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::InteractiveElement::interactivity", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::StatefulInteractiveElement::active", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    { path = "gpui::StatefulInteractiveElement::group_active", reason = "Use ui::Button, ui::IconButton, control_states or keyboard_control." },
+    # Pointer shapes. Owners: ui::navigation_cursor, ui/sash.rs, ui/handle.rs.
+    { path = "gpui::Styled::cursor", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_pointer", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_col_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_row_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_ew_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_ns_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_nwse_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Styled::cursor_nesw_resize", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Window::set_cursor_style", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    { path = "gpui::Window::set_window_cursor_style", reason = "Use ui::navigation_cursor for a link, ui::Sash for an edge, ui::handle for a handle." },
+    # Threads. Owner: worker.rs.
+    { path = "std::thread::spawn", reason = "It ends the app when the system refuses a thread. Use worker::run or worker::builder." },
+]
+disallowed-types = [
+    # The component library. Owner: ui/.
+    { path = "gpui_component::button::Button", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::button::ButtonVariants", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::Sizable", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::Disableable", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::scroll::ScrollableElement", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::scroll::Scrollbar", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::switch::Switch", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::slider::Slider", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::theme::Theme", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::ActiveTheme", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::Icon", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    { path = "gpui_component::text::TextView", reason = "Only ui/ uses gpui_component. Use the part in crate::ui." },
+    # Waiting for content. Owner: ui/kept.rs.
+    { path = "evb_viewer_next::ui::motion::DelayedLoading", reason = "ui::Kept owns the content, its request and the one loading mark." },
+]
