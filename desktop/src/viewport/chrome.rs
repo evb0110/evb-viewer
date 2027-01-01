@@ -106,12 +106,22 @@ impl SharedChrome {
                 let view = viewer.read(cx);
                 let (shown, live) = (view.sidebar_shown(cx), !view.without_sidebar(cx));
                 // Closed, it goes once the page beside it has its new picture (`with_sidebar`).
-                sidebar.leaving = live
+                if live
                     && !view.sides.sidebar_open()
-                    && sidebar.place.is_some_and(|place| !place.overlay);
-                if sidebar.leaving {
+                    && sidebar.place.is_some_and(|place| !place.overlay)
+                {
+                    sidebar.leaving.get_or_insert_with(|| {
+                        cx.spawn(async move |this, cx| {
+                            (cx.background_executor().timer(super::PAGE_TURN_HOLD_LIMIT)).await;
+                            let _ = this.update(cx, |sidebar, cx| {
+                                sidebar.place = None;
+                                cx.notify();
+                            });
+                        })
+                    });
                     return px(0.0);
                 }
+                sidebar.leaving = None;
                 let place = view.sidebar_place(body, columns, window, cx);
                 // Over a half without a document it would only be in the way.
                 sidebar.place = Some(place).filter(|place| shown && (live || !place.overlay));
@@ -136,20 +146,21 @@ impl SharedChrome {
         let halves = div().flex_1().min_w_0().h_full().child(halves);
         let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
         let (place, viewer) = (*place, viewer.clone());
-        let Some(place) = place else {
-            return row.child(halves);
-        };
-        if let Some(viewer) = (viewer.as_ref()).filter(|_| self.sidebar.read(cx).leaving) {
-            let (viewer, sidebar) = (viewer.clone(), self.sidebar.clone());
+        let leaving = (self.sidebar.read(cx).leaving.as_ref()).and(place.zip(viewer.clone()));
+        let Some(place) = place.filter(|_| leaving.is_none()) else {
+            let sidebar = self.sidebar.clone();
             let leaving = gpui::canvas(
                 move |bounds, window, cx| {
+                    let (place, viewer) = leaving?;
                     if !viewer.read(cx).holds_last_view() {
                         sidebar.update(cx, |sidebar, _| sidebar.place = None);
                         viewer.update(cx, |viewer, _| viewer.leave_sidebar());
                         return None;
                     }
-                    let mut column = div().size_full().child(sidebar).into_any_element();
-                    column.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                    let size = gpui::size(place.width, bounds.size.height);
+                    let column = div().w(size.width).h(size.height).child(sidebar);
+                    let mut column = column.into_any_element();
+                    column.prepaint_as_root(bounds.origin, size.into(), window, cx);
                     Some(column)
                 },
                 |_, column, window, cx| {
@@ -158,9 +169,8 @@ impl SharedChrome {
                     }
                 },
             );
-            let leaving = leaving.absolute().left_0().top_0().h_full().w(place.width);
-            return row.child(halves).child(leaving);
-        }
+            return row.child(halves).child(leaving.absolute().inset_0());
+        };
         // GPUI rebuilds accessibility nodes during prepaint only.
         let sidebar = if window.is_a11y_active() {
             self.sidebar.clone().into_any_element()
@@ -651,7 +661,8 @@ pub(crate) struct SharedSidebar {
     _viewer_sub: Option<Subscription>,
     /// `None` while it is closed or the page in use takes the whole window.
     place: Option<super::tab::SidebarPlace>,
-    leaving: bool,
+    /// Closed, but drawn until the page beside it has its new size, or this ends.
+    leaving: Option<gpui::Task<()>>,
 }
 
 impl SharedSidebar {
@@ -659,7 +670,7 @@ impl SharedSidebar {
         self._viewer_sub = next
             .as_ref()
             .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
-        if self.leaving {
+        if self.leaving.take().is_some() {
             self.place = None;
         }
         self.viewer = next;
