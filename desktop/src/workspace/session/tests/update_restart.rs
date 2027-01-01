@@ -19,6 +19,8 @@ struct Profile {
     root: PathBuf,
     store: Store,
     checkpoints: Checkpoints,
+    /// Each start has the Assistant.
+    assistant: bool,
 }
 
 impl Profile {
@@ -30,12 +32,19 @@ impl Profile {
             root,
             store,
             checkpoints,
+            assistant: false,
         }
     }
 
     /// The app as a start leaves it, with the queue its checkpoint writer would read.
     fn app(&self, cx: &mut App) -> (Options, mpsc::Receiver<Job>) {
         let options = test_session(cx);
+        if self.assistant {
+            let on = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
+            Settings::set_preference(on, cx);
+            let profile = Some(self.root.clone());
+            crate::assistant::runtime::install_with(profile, true, vec![], cx);
+        }
         let (sender, writes) = mpsc::channel();
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
@@ -235,12 +244,8 @@ fn restart_result(cx: &mut App) -> Rc<Cell<Option<bool>>> {
 fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
     use crate::assistant::chat::{DocumentTab, Key, Message, Notice, Role};
     use crate::assistant::{providers::Driver, runtime};
-    let profile = Profile::new("update-restart-chat");
-    let assistant = |cx: &mut App| {
-        let on = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
-        crate::shell::settings::Settings::set_preference(on, cx);
-        runtime::install_with(Some(profile.root.clone()), true, vec![], cx);
-    };
+    let mut profile = Profile::new("update-restart-chat");
+    profile.assistant = true;
     let on_disk = || {
         let folder = profile.store.root().join("workspaces");
         std::fs::read_dir(folder).unwrap().any(|entry| {
@@ -265,7 +270,6 @@ fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
         ),
     ];
     cx.update(|cx| {
-        assistant(cx);
         let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
         let owner = DocumentTab::of(tab, viewer.read(cx), cx);
         let instance = "codex".to_owned();
@@ -288,7 +292,6 @@ fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
 
     ask_restart(cx);
     settle(&writes, &profile.checkpoints, cx);
-    cx.update(assistant);
     let _open = profile.reopen(cx);
     cx.update(|cx| {
         let chats = runtime::chats(cx).unwrap();
