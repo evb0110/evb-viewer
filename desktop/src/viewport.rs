@@ -4523,7 +4523,8 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.tab_ready() && self.waits_for_page() {
+        // What it has may be for another size: the window can have changed since.
+        if self.shows_pages() {
             self.set_pane(pane);
             let (w, h) = self.shown_area(window, cx);
             let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
@@ -4541,11 +4542,19 @@ impl Viewer {
         self.silent().is_some()
             || !(self.is_cold()
                 || matches!(self.status, Status::Opening)
-                || !self.scan_open()
-                    && !self.is_tool_page()
-                    // Until the reader is asked again no picture is on its way.
-                    && !self.retry_delayed()
-                    && self.waits_for_page())
+                // Until the reader is asked again no picture is on its way.
+                || self.shows_pages() && self.waits_for_page())
+    }
+
+    /// Whether this tab shows the pages of a document it has read.
+    fn shows_pages(&self) -> bool {
+        self.silent().is_none()
+            && !self.is_cold()
+            && !matches!(self.status, Status::Opening)
+            && !self.scan_open()
+            && !self.is_tool_page()
+            && !self.retry_delayed()
+            && self.document.is_some()
     }
 
     /// Whether the page to show here still lacks a part of its picture, and nothing stands in for it.

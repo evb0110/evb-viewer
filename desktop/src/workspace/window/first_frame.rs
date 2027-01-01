@@ -1034,6 +1034,32 @@ fn a_chosen_tab_closed_while_it_waits_is_forgotten(cx: &mut TestAppContext) {
     a_chosen_tab_waits(false, true, cx);
 }
 
+/// Drawn behind another tab and then the window changes its size: what it has no longer fits.
+#[gpui::test]
+fn a_chosen_tab_waits_for_its_page_in_the_size_of_the_window_now(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("chosen-resized");
+    let (handle, mut view, [front, behind], _requests) = two_waiting_documents(&root, cx);
+    deliver(&front.1, &mut view);
+    deliver(&behind.1, &mut view);
+    view.read(|cx| assert!(behind.1.read(cx).first_view_ready_for_test()));
+    view.simulate_resize(gpui::size(px(1700.), px(1000.)));
+    view.run_until_parked();
+    deliver(&front.1, &mut view);
+
+    let active = |view: &VisualTestContext| {
+        view.read(|cx| handle.read(cx).unwrap().model.active_tab().cloned())
+    };
+    handle
+        .update(&mut view, |w, window, cx| w.activate(&behind.0, window, cx))
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(active(&view), Some(front.0.clone()));
+    deliver(&behind.1, &mut view);
+    assert_eq!(active(&view), Some(behind.0.clone()));
+    view.read(|cx| assert!(behind.1.read(cx).painted_a_page_for_test()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The Start page with populated recent files (including an unavailable entry that
 /// shows "Remove unavailable") settles on its very first frame across window widths.
 #[gpui::test]
