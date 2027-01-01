@@ -3508,6 +3508,55 @@ pub(super) mod tests {
         }
     }
 
+    /// Save waits while a correction is typed, so its button must not look ready and then do nothing.
+    #[gpui::test]
+    fn the_save_button_is_grey_while_a_correction_is_typed(cx: &mut TestAppContext) {
+        let (root, view, cx) = tab::tests::editable_tab("review-save-button", cx);
+        cx.simulate_accessibility_activation();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .create(
+                    crate::history::annotations::Kind::Note,
+                    0,
+                    serde_json::json!({"contents": "A mark"}),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        let grey = |cx: &mut gpui::VisualTestContext| {
+            Viewer::assert_save_label(cx, "status.saveChanges");
+            cx.update(|window, cx| {
+                let label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("status.saveChanges")
+                    .to_owned();
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .any(|node| node["aria"]["label"] == label && node["disabled"] == true)
+            })
+        };
+        assert!(!grey(cx), "a changed PDF can be saved");
+        let page = seeded_paragraphs_page(&["A word"]);
+        let field = view.update(cx, |viewer, cx| {
+            viewer.first_review_field_for_test(page, cx)
+        });
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.simulate_input("x");
+        assert!(
+            grey(cx),
+            "Save is refused while the caret is in a correction"
+        );
+        cx.update(|window, cx| window.blur(cx));
+        assert!(
+            !grey(cx),
+            "Save is back once the caret leaves the correction"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[gpui::test]
     fn only_the_last_view_asks_about_unapplied_text(cx: &mut TestAppContext) {
         use crate::workspace::close::{Confirmations, Decision, Scope};
