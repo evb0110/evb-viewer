@@ -1650,7 +1650,14 @@ fn bar_off_sheet(
             if y.abs_diff(last.y) > max_gap {
                 break;
             }
-            let next = flare_merged_run(search, scale, false, 0.0, last, y)
+            let aside = RowRun {
+                left: last.left.saturating_sub(from.width()),
+                right: last.right + from.width(),
+                ..last
+            };
+            let next = [last, aside]
+                .into_iter()
+                .find_map(|near| flare_merged_run(search, scale, false, 0.0, near, y))
                 .filter(|run| run.width() <= max_run);
             if let Some(run) = next {
                 found.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
