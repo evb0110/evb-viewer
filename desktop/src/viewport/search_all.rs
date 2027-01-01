@@ -4087,7 +4087,6 @@ mod tests {
         assert!(ticks <= 5, "the local book waited {ticks} half seconds");
         let [first, local] = [0, 2].map(|at| DocKey::Shared(docs[at].entity_id()));
         let hits = |count| (0..count).map(|at| hit(2, at, at, "target")).collect();
-        deliver_results(local, hits(20), true, cx);
         let waits = |cx: &mut gpui::TestAppContext| -> Vec<bool> {
             let all = cx.read(|cx| AllSearch::try_entity(cx).unwrap());
             cx.read(|cx| {
@@ -4108,6 +4107,7 @@ mod tests {
         );
         let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
         assert!(ui.debug_bounds("search-all-doc-error-0").is_some());
+        deliver_results(local, hits(20), true, cx);
 
         // Its results stand above the book that is read, and neither the list nor the page moves.
         lanes.release();
