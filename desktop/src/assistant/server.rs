@@ -152,6 +152,33 @@ impl Running {
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.server.port())
     }
+
+    #[cfg(test)]
+    pub fn answers_health(&self) -> bool {
+        if !self.server.state().is_serving() {
+            return false;
+        }
+        let Some(token) = self.token.as_deref() else {
+            return false;
+        };
+        let port = self.server.port();
+        let auth = format!("Bearer {token}");
+        let Ok((200, body)) = http::get(
+            port,
+            "/health",
+            &[("Authorization", auth.as_str())],
+            Duration::from_secs(5),
+        ) else {
+            return false;
+        };
+        let Ok(health) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            return false;
+        };
+        let expected = identity(port, false, None);
+        health["name"] == expected.name
+            && health["port"] == port
+            && health["appName"] == expected.app_name
+    }
 }
 
 /// The external server: `EVB_MCP_TOKEN` when set, else the profile's token. It serves until `access`
@@ -357,7 +384,8 @@ mod tests {
         );
         assert_eq!(docs["result"]["structuredContent"]["documentCount"], 1);
         running.server.stop();
-        assert!(!http::serves_http(port));
+        let state = running.server.state();
+        assert!(!state.is_serving() && state.is_closed());
         // Disabled then enabled again: same token, served again.
         let running = start_external(
             &Cancel::default(),
