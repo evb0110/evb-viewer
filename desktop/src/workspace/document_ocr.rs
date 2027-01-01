@@ -622,7 +622,8 @@ impl SharedDocument {
         self.bytes_committed(adopted, cx);
         let revision = revision(self);
         let left = outline.stopped.iter().flat_map(|stopped| &stopped.left);
-        self.ocr.read(read, revision, left.copied().collect());
+        let left = left.chain(&outline.changed).copied().collect();
+        self.ocr.read(read, revision, left);
         let _ = run.commit.set(Committed {
             before,
             after: content(self),

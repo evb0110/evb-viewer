@@ -3027,6 +3027,8 @@ mod tests {
         /// Stop, with these pages not read yet.
         Stop(std::ops::RangeInclusive<u32>),
         Finish,
+        /// Finish a full run during which these pages were turned.
+        FinishTurned([u32; 2]),
         Pages(PageMap),
         Save,
         Undo,
@@ -3143,6 +3145,15 @@ mod tests {
                     (Finish, "1-6, 8-11"),
                 ],
             ),
+            (
+                "two pages are turned during a full run",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Pages(PageMap::touch(40, &[4, 8]).unwrap()), "1-10"),
+                    (FinishTurned([5, 9]), "5, 9"),
+                    (Finish, "1-10"),
+                ],
+            ),
         ];
         let (dir, view, cx) = editable_tab("ocr-range", cx);
         let document = cx.read(|cx| view.read(cx).ocr_document().unwrap());
@@ -3191,10 +3202,11 @@ mod tests {
                             edits.ocr_adopted(adopted);
                             document.commit_moved(map, cx);
                         };
-                        let left = match step {
+                        let (left, changed) = match step {
                             Choose(_) => return,
-                            Stop(left) => left.collect(),
-                            Finish => Vec::new(),
+                            Stop(left) => (left.collect(), Vec::new()),
+                            Finish => Default::default(),
+                            FinishTurned(pages) => (Vec::new(), pages.to_vec()),
                             Pages(map) => return go(map),
                             Save | Undo | Redo => return go(PageMap::identity(40)),
                         };
@@ -3204,6 +3216,7 @@ mod tests {
                                 left,
                                 ..Default::default()
                             }),
+                            changed,
                             ..Default::default()
                         };
                         document.ocr_committed(&run, adopted, outline, cx);
