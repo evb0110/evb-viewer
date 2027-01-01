@@ -157,54 +157,59 @@ fn fetch_page_rasters(
     })
 }
 
-const ANNOTATED_DEWARP_SKIPPED_WARNING: &str =
-    "Page flattening was skipped to keep this page's annotations";
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn append_warning(metadata: &mut V, message: &str) {
-    match metadata.get_mut("warnings") {
-        Some(V::Array(warnings)) => warnings.push(json!(message)),
-        _ => metadata["warnings"] = json!([message]),
-    }
+struct RenderedPage {
+    /// The source picture at the render resolution.
+    input: Vec<u8>,
+    metadata: V,
+    outputs: Vec<evb_scan_cleanup::job::Output>,
+    /// The page as it was rendered when flattening was skipped to keep its annotations.
+    unflattened: Option<Page>,
 }
 
-/// Renders one page and, when automatic page flattening reshaped a page that
-/// carries annotations, re-renders that page without flattening and attaches a
-/// per-page warning so annotations stay placed while the rest of the file can
-/// still be flattened.
-#[allow(clippy::too_many_arguments)]
+/// Draws the page's pictures and renders it. When automatic page flattening
+/// reshaped a page that carries annotations, renders that page again without it,
+/// so annotations stay placed while the rest of the file can still be flattened.
+/// The run and the preview both render here.
 fn render_page_for_annotations(
     page: &Page,
     annotated: bool,
-    rasters: &Rasters<'_>,
-    analysis_dpi: Option<f64>,
+    rasters: PageRasters,
     canvas: Option<DocumentCanvas>,
     ink: Option<PageInkConsistencyContext>,
     destination: job::Destination,
-    is_canceled: &std::sync::atomic::AtomicBool,
-) -> Result<(V, Vec<evb_scan_cleanup::job::Output>, Option<Page>)> {
-    let borrowed = || Rasters {
-        input: rasters.input,
-        analysis: rasters.analysis,
-        mask: rasters.mask,
-        background: rasters.background,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<RenderedPage> {
+    let input = rasters.input.pixels_cancellable(cancel)?;
+    let canonical = (rasters.canonical)
+        .map(|raster| raster.pixels_cancellable(cancel))
+        .transpose()?;
+    let render = |page: &Page| {
+        job::render_cancellable(
+            page,
+            Rasters {
+                input: &input,
+                analysis: Some(canonical.as_deref().unwrap_or(&input)),
+                mask: rasters.layers.as_ref().map(|l| l.0.as_slice()),
+                background: rasters.layers.as_ref().map(|l| l.1.as_slice()),
+            },
+            Some(rasters.analysis_dpi as f64),
+            canvas,
+            ink,
+            destination,
+            cancel.unwrap_or(&RUNNING),
+        )
     };
-    let (meta, outputs) = job::render_cancellable(
-        page,
-        borrowed(),
-        analysis_dpi,
-        canvas,
-        ink,
-        destination,
-        is_canceled,
-    )?;
+    let (mut metadata, mut outputs) = render(page)?;
+    let mut unflattened = None;
     if annotated
         && page.options.experimental.auto_dewarp
         && outputs
             .iter()
             .any(|output| !output.metadata["dewarpMapping"].is_null())
     {
-        drop((meta, outputs));
+        drop((metadata, outputs));
         let mut options = page.options.clone();
         options.experimental.auto_dewarp = false;
         let flat = Page {
@@ -214,18 +219,15 @@ fn render_page_for_annotations(
             alternate: page.alternate.clone(),
             document_prior: page.document_prior,
         };
-        let (meta, outputs) = job::render_cancellable(
-            &flat,
-            borrowed(),
-            analysis_dpi,
-            canvas,
-            ink,
-            destination,
-            is_canceled,
-        )?;
-        return Ok((meta, outputs, Some(flat)));
+        (metadata, outputs) = render(&flat)?;
+        unflattened = Some(flat);
     }
-    Ok((meta, outputs, None))
+    Ok(RenderedPage {
+        input,
+        metadata,
+        outputs,
+        unflattened,
+    })
 }
 /// Whether the user chose to leave one half of the sheet out. Every other cut is
 /// automatic or keeps both halves, so it may lose no comment.
@@ -245,13 +247,7 @@ fn render_and_export_page(
         sheet: s,
         view,
         record,
-        rasters:
-            PageRasters {
-                analysis_dpi,
-                input,
-                canonical,
-                layers,
-            },
+        rasters,
         ink,
     } = work;
     let index = p.index;
@@ -259,32 +255,22 @@ fn render_and_export_page(
     let on_page = |error| page_error(n, error);
     let key = format!("page-{n}");
     let settings = &options.settings;
-    let input = input.pixels_cancellable(cancel).map_err(on_page)?;
-    let canonical = canonical
-        .map(|r| r.pixels_cancellable(cancel))
-        .transpose()
-        .map_err(on_page)?;
-    let rasters = Rasters {
-        input: &input,
-        analysis: Some(canonical.as_deref().unwrap_or(&input)),
-        mask: layers.as_ref().map(|l| l.0.as_slice()),
-        background: layers.as_ref().map(|l| l.1.as_slice()),
-    };
-    let (page, mut outputs, effective_page) = render_page_for_annotations(
+    // The full-resolution source picture is released here, before PDF encoding.
+    let RenderedPage {
+        input: _,
+        metadata: page,
+        mut outputs,
+        unflattened,
+    } = render_page_for_annotations(
         p,
         s.annotated,
-        &rasters,
-        Some(analysis_dpi as f64),
+        rasters,
         canvas,
         ink,
         job::Destination::Pdf,
-        cancel.unwrap_or(&RUNNING),
+        cancel,
     )
     .map_err(on_page)?;
-    // Release full-resolution source rasters immediately before PDF encoding.
-    drop(input);
-    drop(canonical);
-    drop(layers);
 
     let mut receipt = json!({
         "outputs": [],
@@ -395,9 +381,8 @@ fn render_and_export_page(
             }
         }
         leaf["warnings"] = m["warnings"].clone();
-        if ordinal == 0 && effective_page.is_some() {
+        if ordinal == 0 && unflattened.is_some() {
             leaf["flatteningSkipped"] = json!(true);
-            append_warning(&mut leaf, ANNOTATED_DEWARP_SKIPPED_WARNING);
         }
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
@@ -442,7 +427,12 @@ struct Conversion<'a, 'b, H> {
     canvas: Option<DocumentCanvas>,
 }
 impl<H: Host> Conversion<'_, '_, H> {
-    fn preview(&mut self, p: &Page, ink: Option<PageInkConsistencyContext>) -> Result<V> {
+    fn preview(
+        &mut self,
+        p: &Page,
+        ink: Option<PageInkConsistencyContext>,
+        cached_mask: Option<TrustedMask>,
+    ) -> Result<V> {
         let index = p.index;
         let n = index + 1;
         let key = format!("page-{n}");
@@ -453,17 +443,18 @@ impl<H: Host> Conversion<'_, '_, H> {
         let settings = &self.options.settings;
         let media = self.records[index]["alternateView"] == true;
         let view = s.view(media);
-        let a = analysis(physical(view), s.dpi);
-        let input = raster(
-            &mut self.source,
-            s,
-            n as u32,
-            p.options.dpi as u32,
-            media,
-            p.options.max_pixels,
-        )?
-        .pixels()?;
+        let cancel = self.host.cancel_flag();
+        let cancel = cancel.as_deref();
         if self.options.preview_stage == Some(PreviewStage::Raw) {
+            let input = raster(
+                &mut self.source,
+                s,
+                n as u32,
+                p.options.dpi as u32,
+                media,
+                p.options.max_pixels,
+            )?
+            .pixels_cancellable(cancel)?;
             let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
             let bytes = png::encode_rgb(&raw.rgb)?;
             let mut file = self.host.create("output")?;
@@ -478,39 +469,22 @@ impl<H: Host> Conversion<'_, '_, H> {
                 "outputs": [],
             }));
         }
-        let canonical = if p.options.dpi != a as f64 {
-            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?.pixels()?)
-        } else {
-            None
-        };
-        let mask = trusted_mask(&mut self.source, s, p, settings)?;
-        let layers = match mask {
-            Some((mask, _)) => self
-                .source
-                .layer(n as u32, false, physical(view))?
-                .map(|(background, _)| (mask, background)),
-            None => None,
-        };
-        let rasters = Rasters {
-            input: &input,
-            analysis: Some(canonical.as_deref().unwrap_or(&input)),
-            mask: layers.as_ref().map(|l| l.0.as_slice()),
-            background: layers.as_ref().map(|l| l.1.as_slice()),
-        };
-        let cancel = self.host.cancel_flag();
-        let (page, mut outputs, effective_page) = render_page_for_annotations(
+        let rasters = fetch_page_rasters(&mut self.source, s, p, settings, media, cached_mask)?;
+        let RenderedPage {
+            input,
+            metadata: page,
+            mut outputs,
+            unflattened,
+        } = render_page_for_annotations(
             p,
             s.annotated,
-            &rasters,
-            Some(a as f64),
+            rasters,
             self.canvas,
             ink,
             job::Destination::Preview,
-            cancel.as_deref().unwrap_or(&RUNNING),
+            cancel,
         )?;
-        let p = effective_page.as_ref().unwrap_or(p);
-        drop(canonical);
-        drop(layers);
+        let p = unflattened.as_ref().unwrap_or(p);
         let detail = &self.options.review.as_ref().unwrap_or(&V::Null)["detail"];
         if !detail.is_null() && !whole_page_detail(p, detail) {
             for base in &mut outputs {
@@ -548,9 +522,6 @@ impl<H: Host> Conversion<'_, '_, H> {
                     *base = tile;
                 }
             }
-        }
-        if let Some(first) = outputs.first_mut().filter(|_| effective_page.is_some()) {
-            append_warning(&mut first.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
         }
         let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
         let mut file = self.host.create("output")?;
@@ -1496,7 +1467,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     json!({"layout":plan["layoutClassification"],"excluded":p.options.excluded,"outputs":outputs})
                 } else {
                     conversion
-                        .preview(p, ink)
+                        .preview(p, ink, cached_masks[position].take())
                         .map_err(|error| page_error(p.index + 1, error))?
                 };
                 if options.preview.is_some() {
