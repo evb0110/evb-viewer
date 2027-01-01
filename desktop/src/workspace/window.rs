@@ -1248,7 +1248,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some((source, viewer)) = self.pane_viewer(seed.pane.as_deref())
-            && (viewer.read(cx).shows_something_whole() || !self.opening.is_empty())
+            && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
             session::call_off_close(window, cx);
