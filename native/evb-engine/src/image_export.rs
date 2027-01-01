@@ -202,7 +202,9 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                         })?
                         .clone();
                     let (w, h, _) = evb_djvu::dimensions(&page);
-                    let weight = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+                    let pixels = (w as u64).saturating_mul(h as u64);
+                    // A page drawn in strips keeps its decoded layers as well.
+                    let weight = pixels.saturating_mul(if pixels > 1 << 26 { 13 } else { 4 });
                     Ok((page, weight))
                 },
                 |_, page| {
