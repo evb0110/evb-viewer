@@ -2739,8 +2739,6 @@ export default {
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
         },
         capture: {
-            smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
-            smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
             failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         copy: {

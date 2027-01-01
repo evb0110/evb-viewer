@@ -2733,8 +2733,6 @@ export default {
             temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
         },
         capture: {
-            smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',
-            smallerFile: 'Selecciona una zona más pequeña (máximo {limit} MiB en formato PNG).',
             failed: 'No se pudo copiar la captura de pantalla. Vuelve a intentarlo.',
         },
         copy: {

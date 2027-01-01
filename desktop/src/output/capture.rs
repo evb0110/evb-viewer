@@ -11,6 +11,7 @@ use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use std::time::{Duration, Instant};
 
 // packages/contracts/imageExportPlatformFeature.ts
+/// A larger region is copied with fewer pixels.
 const MAX_EDGE: i64 = 4096;
 const MAX_PNG: usize = 16 << 20;
 
@@ -52,11 +53,15 @@ impl Plan {
         if pieces.is_empty() {
             return Ok(None);
         }
-        if bounds[2] - bounds[0] > MAX_EDGE || bounds[3] - bounds[1] > MAX_EDGE {
-            return Err(
-                Error::new("size", "Select a smaller region (4096 px per side)")
-                    .with_reason(crate::engine::UserReason::CapturePixels(MAX_EDGE as usize)),
-            );
+        let edge = (bounds[2] - bounds[0]).max(bounds[3] - bounds[1]);
+        if edge > MAX_EDGE {
+            let scale = MAX_EDGE as f64 / edge as f64;
+            let fit = |edges: [i64; 4]| edges.map(|edge| (edge as f64 * scale).round() as i64);
+            bounds = fit(bounds);
+            for page in &mut pieces {
+                page.bounds = fit(page.bounds);
+                page.matrix = page.matrix.map(|value| value * scale);
+            }
         }
         Ok(Some(Self { bounds, pieces }))
     }
@@ -159,22 +164,25 @@ pub struct Captured {
 }
 
 impl Captured {
-    fn encode(image: RgbaImage) -> Result<Self, Error> {
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(
-                &image,
-                image.width(),
-                image.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|error| Error::new("png", error))?;
-        if png.len() > MAX_PNG {
-            return Err(
-                Error::new("size", "Select a smaller region (16 MiB PNG limit)")
-                    .with_reason(crate::engine::UserReason::CaptureMiB(MAX_PNG >> 20)),
-            );
-        }
+    fn encode(mut image: RgbaImage) -> Result<Self, Error> {
+        let png = loop {
+            let mut png = Vec::new();
+            PngEncoder::new(&mut png)
+                .write_image(
+                    &image,
+                    image.width(),
+                    image.height(),
+                    image::ExtendedColorType::Rgba8,
+                )
+                .map_err(|error| Error::new("png", error))?;
+            if png.len() <= MAX_PNG {
+                break png;
+            }
+            let scale = (MAX_PNG as f64 / png.len() as f64).sqrt() * 0.95;
+            let [w, h] = [image.width(), image.height()]
+                .map(|side| ((f64::from(side) * scale) as u32).max(1));
+            image = image::imageops::thumbnail(&image, w, h);
+        };
         Ok(Self {
             png,
             #[cfg(not(target_os = "macos"))]
@@ -208,13 +216,30 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            Plan::freeze(
-                [0, 0, 5000, 100],
-                [page(1, 0, 0), page(2, 4000, 0)].into_iter()
-            )
-            .is_err()
-        );
+        // Two pages 5000 pixels across: 4096 pixels of the same pages.
+        let wide = Plan::freeze(
+            [0, 0, 5000, 100],
+            [page(1, 0, 0), page(2, 4380, 0)].into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(wide.bounds, [0, 0, 4096, 82]);
+        assert_eq!(wide.pieces[1].bounds, [3588, 0, 4096, 655]);
+        assert_eq!(wide.pieces[1].matrix[5], 800. * 0.8192);
+    }
+
+    #[test]
+    fn a_region_whose_png_is_too_large_is_copied_smaller() {
+        let mut seed = 1_u32;
+        let noise = RgbaImage::from_fn(2100, 2100, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba(seed.to_be_bytes())
+        });
+        let copied = Captured::encode(noise).unwrap();
+        assert!(copied.png.len() <= MAX_PNG);
+        let image = image::load_from_memory(&copied.png).unwrap();
+        assert_eq!(image.width(), image.height());
+        assert!((1500..2100).contains(&image.width()));
     }
 
     #[test]
