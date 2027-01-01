@@ -87,6 +87,7 @@ export const PACKAGING_SCRIPT_INPUTS = [
     'desktop/scripts/**',
     'desktop/assets/**',
     'desktop/src/**',
+    'desktop/crates/**',
     'desktop/Cargo.toml',
     'desktop/updater/src/**',
     'public/fonts/annotation/**',

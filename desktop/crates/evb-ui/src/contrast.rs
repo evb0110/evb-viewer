@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{HighlightStyle, rgba};
+use gpui::{HighlightStyle, Hsla, Rgba, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -89,6 +89,18 @@ pub fn luminance(color: u32) -> f32 {
 pub fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
+}
+
+/// `top` as it shows over the opaque `under`.
+pub fn over(top: Hsla, under: Hsla) -> u32 {
+    let (top, under) = (Rgba::from(top), Rgba::from(under));
+    let mix = |t: f32, u: f32| ((t * top.a + u * (1. - top.a)) * 255.).round() as u8;
+    u32::from_be_bytes([
+        mix(top.r, under.r),
+        mix(top.g, under.g),
+        mix(top.b, under.b),
+        0xff,
+    ])
 }
 
 /// `own` as the ink on `fill` when it is readable there, else black or white.
@@ -285,7 +297,6 @@ mod windows {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 const fn theme(
     window: u32,
     text: u32,
@@ -302,11 +313,9 @@ const fn theme(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 pub const AQUATIC: SystemColors = theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
 /// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
 /// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
-#[cfg(any(test, feature = "test-support"))]
 pub const THEMES: [SystemColors; 8] = [
     AQUATIC,
     theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
@@ -322,7 +331,6 @@ pub const THEMES: [SystemColors; 8] = [
 mod tests {
     use super::*;
     use crate::theme::Theme;
-    use gpui::{Hsla, Rgba};
 
     fn hex(color: Hsla) -> u32 {
         let color = Rgba::from(color);

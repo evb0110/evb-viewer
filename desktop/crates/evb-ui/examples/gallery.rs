@@ -1,15 +1,14 @@
-//! Every part of the crate in every state, in a program that knows no application.
-//! `cargo run -p evb-ui --example gallery` (from `desktop/`). D switches light and dark, C a contrast theme.
+//! Every part of the crate in every state, in a program that knows no application:
+//! `cargo run -p evb-ui --example gallery`, from `desktop/`.
 use evb_ui::{
     ControlStates as _, Held, KeyboardControl as _, Look, StateColors, Theme, contrast, handle,
     list_bar, motion, panel, scroll_x, scroll_y, swatch::swatch, tokens,
 };
 use gpui::{
-    AnyElement, App, AssetSource, Bounds, Context, CursorStyle, Div, FocusHandle, KeyDownEvent,
-    Render, SharedString, UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas,
-    div, point, prelude::*, px, rgb, size, svg, uniform_list,
+    App, AssetSource, Context, CursorStyle, Div, Hsla, KeyDownEvent, Pixels, Render, SharedString,
+    UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, svg, uniform_list,
 };
-use std::{borrow::Cow, cell::Cell, rc::Rc};
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
 /// The pictures the parts ask for by name. An application brings its own.
 struct Icons;
@@ -22,10 +21,8 @@ impl AssetSource for Icons {
             "ph:circle-notch" => "M8 2a6 6 0 1 0 6 6",
             _ => return Ok(None),
         };
-        let picture = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="{path}" fill="none" stroke="#000" stroke-width="2"/></svg>"##
-        );
-        Ok(Some(Cow::Owned(picture.into_bytes())))
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#000" stroke-width="2" d=""##;
+        Ok(Some(format!("{svg}{path}\"/></svg>").into_bytes().into()))
     }
 
     fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
@@ -33,303 +30,194 @@ impl AssetSource for Icons {
     }
 }
 
-/// One of the contrast themes Windows comes with.
-const CONTRAST: contrast::SystemColors = contrast::SystemColors {
-    window: 0x202020ff,
-    text: 0xffffffff,
-    gray: 0xa6a6a6ff,
-    highlight: 0x8ee3f0ff,
-    highlight_text: 0x263b50ff,
-};
-
 struct Gallery {
-    focus: FocusHandle,
+    focus: gpui::FocusHandle,
     rows: UniformListScrollHandle,
     chosen: usize,
     open: bool,
-    height: Rc<Cell<gpui::Pixels>>,
+    height: Rc<Cell<Pixels>>,
+}
+
+fn line(name: &'static str) -> Div {
+    let line = div().flex().flex_wrap().items_center().gap_3();
+    line.child(div().w(px(70.)).child(name))
+}
+
+/// Each way a control can rest. The pointer, a press and Tab show the others.
+fn states(name: &'static str, states: StateColors, surface: Hsla, theme: Theme) -> Div {
+    let held = [("off", Held::Off), ("open", Held::Open), ("on", Held::On)];
+    line(name).bg(surface).children(held.map(|(word, held)| {
+        let control = div().id((name, held as usize)).px_2();
+        let control = control.rounded(px(tokens::CONTROL_RADIUS)).child(word);
+        control.control_states(states, held).keyboard_control(theme)
+    }))
+}
+
+fn swatches(theme: Theme) -> Div {
+    let fills = [Some(rgb(0xf5c518).into()), Some(rgb(0x1d4ed8).into()), None];
+    line("swatches").children(
+        (0..6)
+            .map(|at| swatch(("swatch", at), fills[at % 3], at > 2, px(20.), theme).tab_stop(true)),
+    )
+}
+
+fn handles(theme: Theme) -> Div {
+    let (center, accent, zero) = (
+        point(px(20.), px(20.)),
+        theme.primary,
+        point(px(0.), px(0.)),
+    );
+    let cursor = CursorStyle::ResizeUpLeftDownRight;
+    let element = handle::element("handle", center, zero, cursor, accent);
+    let paint = move |area: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        for (x, hovered) in [(20., false), (60., true)] {
+            handle::paint(window, area.origin + point(px(x), px(20.)), accent, hovered);
+        }
+    };
+    line("handles")
+        .child(div().relative().size(px(40.)).child(element))
+        .child(canvas(|_, _, _| (), paint).w(px(80.)).h(px(40.)))
+        .child(handle::rotate_visual(accent))
+}
+
+fn form(theme: Theme) -> Div {
+    let row = |stacked| {
+        let id = ("colour", stacked as usize);
+        let control = swatch(id, Some(theme.primary), false, px(18.), theme).into_any_element();
+        panel::setting_row(stacked, "Colour".into_any_element(), control, 1.)
+    };
+    let form = panel::section(&theme, 1.).w(px(280.));
+    let form = form.child(panel::title(&theme, 1.).child("A section"));
+    line("panel").child(form.child(row(false)).child(row(true)))
+}
+
+fn frame(theme: Theme, part: impl IntoElement) -> Div {
+    let frame = div().relative().w(px(170.)).h(px(120.)).border_1();
+    frame.border_color(theme.border).child(part)
 }
 
 impl Gallery {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let (rows, height) = (UniformListScrollHandle::new(), Rc::default());
+        Self {
+            focus,
+            rows,
+            chosen: 0,
+            open: false,
+            height,
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "d" => cx.set_global(Look {
-                dark: !Look::of(cx).dark,
-            }),
+            "d" => {
+                let dark = !Look::of(cx).dark;
+                cx.set_global(Look { dark });
+            }
             "c" => {
-                contrast::set((!contrast::active()).then_some(CONTRAST));
+                contrast::set((!contrast::active()).then_some(contrast::AQUATIC));
             }
             _ => return,
         }
         cx.refresh_windows();
     }
 
-    /// Each way a control can rest. The pointer, a press and Tab show the others.
-    fn states(name: &'static str, states: StateColors, surface: gpui::Hsla, theme: Theme) -> Div {
-        let held = [("off", Held::Off), ("open", Held::Open), ("on", Held::On)];
-        line()
-            .child(label(name, theme))
-            .child(line().p_2().bg(surface).children(held.map(|(word, held)| {
-                div()
-                    .id((name, word.len()))
-                    .px_2()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .control_states(states, held)
-                    .keyboard_control(theme)
-                    .child(word)
-            })))
-    }
-
-    fn painted(theme: Theme) -> impl IntoElement {
-        canvas(
-            |_, _, _| (),
-            move |area, (), window, _| {
-                for (at, hovered) in [(20., false), (60., true)] {
-                    let center = area.origin + point(px(at), px(20.));
-                    handle::paint(window, center, theme.primary, hovered);
-                }
-                let row = Bounds::new(area.origin + point(px(90.), px(6.)), size(px(80.), px(28.)));
-                let round = gpui::Corners::all(px(tokens::CONTROL_RADIUS));
-                theme.bar.paint(row, round, Held::On, false, window);
-            },
-        )
-        .w(px(180.))
-        .h(px(40.))
-    }
-
     fn motion(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        line()
-            .child(label("motion", theme))
+        let caret = motion::caret(svg().size(px(14.)).text_color(theme.text), self.open);
+        let bar = motion::sweep(theme.border, theme.primary, px(3.), true);
+        let unfold = div().id("unfold").control_states(theme.bar, self.open);
+        let toggle = cx.listener(|this, _, _, cx| {
+            this.open = !this.open;
+            cx.notify();
+        });
+        let body = || div().p_2().bg(theme.bg_muted).child("Opened");
+        line("motion")
             .child(motion::icon("ph:circle-notch", px(16.), theme.text))
-            .child(div().w(px(120.)).h(px(6.)).child(motion::sweep(
-                theme.border,
-                theme.primary,
-                px(3.),
-                true,
-            )))
-            .child(
-                div()
-                    .id("unfold")
-                    .flex()
-                    .px_2()
-                    .control_states(theme.bar, false)
-                    .keyboard_control(theme)
-                    .child(motion::caret(
-                        svg().size(px(14.)).text_color(theme.text),
-                        self.open,
-                    ))
-                    .child("Unfold")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open = !this.open;
-                        cx.notify();
-                    })),
+            .child(div().w(px(120.)).h(px(6.)).child(bar))
+            .child(unfold.keyboard_control(theme).child(caret).on_click(toggle))
+            .children(
+                self.open
+                    .then(|| motion::expand(body(), "opened", self.height.clone())),
             )
-            .when(self.open, |line| {
-                let body = div().p_2().bg(theme.bg_muted).child("Opened");
-                line.child(motion::expand(body, "opened", self.height.clone()))
-            })
     }
 
     fn scrolling(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let frame = || div().border_1().border_color(theme.border).h(px(120.));
-        let rows = uniform_list(
-            "rows",
-            20_000,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|at| {
-                        panel::row(at, &theme, this.chosen == at, false)
-                            .h(px(26.))
-                            .px_2()
-                            .child(format!("Row {}", at + 1))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.chosen = at;
-                                cx.notify();
-                            }))
-                    })
-                    .collect()
-            }),
-        )
-        .track_scroll(&self.rows)
-        .size_full();
-        line()
-            .child(label("scrolling", theme))
-            .child(
-                frame()
-                    .relative()
-                    .w(px(180.))
-                    .child(rows)
-                    .child(list_bar(&self.rows)),
-            )
-            .child(
-                frame().w(px(160.)).child(scroll_y(
-                    div()
-                        .id("column")
-                        .size_full()
-                        .children((1..30).map(|at| format!("Line {at}"))),
-                )),
-            )
-            .child(
-                frame().w(px(160.)).child(scroll_x(
-                    div()
-                        .id("wide")
-                        .size_full()
-                        .child(div().w(px(600.)).child("A line wider than its frame")),
-                )),
-            )
-    }
-
-    fn panel(theme: Theme) -> Div {
-        let row = |stacked| {
-            let control = swatch("c", Some(theme.primary), false, px(18.), theme);
-            panel::setting_row(
-                stacked,
-                div().child("Colour").into_any_element(),
-                control.into_any_element(),
-                1.,
-            )
-        };
-        line().child(label("panel", theme)).child(
-            panel::section(&theme, 1.)
-                .w(px(280.))
-                .child(panel::title(&theme, 1.).child("A section"))
-                .child(div().id("beside").child(row(false)))
-                .child(div().id("below").child(row(true))),
-        )
-    }
-}
-
-fn line() -> Div {
-    div().flex().flex_wrap().items_center().gap_3()
-}
-
-fn label(text: &'static str, theme: Theme) -> Div {
-    div().w(px(80.)).text_color(theme.muted).child(text)
-}
-
-fn swatches(theme: Theme) -> Div {
-    let fills = [Some(rgb(0xf5c518).into()), Some(rgb(0x1d4ed8).into()), None];
-    let all = [false, true].into_iter().flat_map(|chosen| {
-        fills.into_iter().enumerate().map(move |(at, fill)| {
-            swatch(
-                (if chosen { "chosen" } else { "free" }, at),
-                fill,
-                chosen,
-                px(20.),
+        let rows = cx.processor(move |this, range: Range<usize>, _, cx| {
+            let row = |at| {
+                let choose = cx.listener(move |this, _, _, cx| {
+                    this.chosen = at;
+                    cx.notify();
+                });
+                let row = panel::row(at, &theme, this.chosen == at, false).h(px(26.));
+                row.child(format!("Row {at}")).on_click(choose)
+            };
+            range.map(row).collect::<Vec<_>>()
+        });
+        let list = uniform_list("rows", 20_000, rows).track_scroll(&self.rows);
+        let lines = (0..30).map(|at| format!("Line {at}"));
+        let wide = div()
+            .w(px(600.))
+            .child("A line that is wider than its frame");
+        let column = div().id("column").size_full().children(lines);
+        line("scrolling")
+            .child(frame(theme, list.size_full()).child(list_bar(&self.rows)))
+            .child(frame(theme, scroll_y(column)))
+            .child(frame(
                 theme,
-            )
-            .tab_stop(true)
-        })
-    });
-    line().child(label("swatches", theme)).children(all)
-}
-
-fn inks(theme: Theme) -> Div {
-    let inks = [
-        ("text", theme.text),
-        ("strong", theme.strong),
-        ("muted", theme.muted),
-        ("dimmed", theme.dimmed),
-        ("primary", theme.primary),
-        ("error", theme.error),
-        ("warning", theme.warning),
-        ("info", theme.info),
-        ("success", theme.success),
-    ];
-    line()
-        .child(label("inks", theme))
-        .children(inks.map(|(name, ink)| div().text_color(ink).child(name)))
-}
-
-fn notes(dark: bool, theme: Theme) -> Div {
-    let accents = [None, Some([0xf5, 0x9e, 0x0b]), Some([0x25, 0x63, 0xeb])];
-    line()
-        .child(label("notes", theme))
-        .children(accents.map(|accent| {
-            let note = Theme::note(dark, accent);
-            div()
-                .p_2()
-                .border_1()
-                .border_color(note.border)
-                .bg(note.bg)
-                .text_color(note.text)
-                .child("A note")
-        }))
+                scroll_x(div().id("wide").size_full().child(wide)),
+            ))
+    }
 }
 
 impl Render for Gallery {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let theme = look.theme();
-        let handles = line()
-            .child(label("handles", theme))
-            .child(
-                div()
-                    .relative()
-                    .w(px(40.))
-                    .h(px(40.))
-                    .child(handle::element(
-                        "handle",
-                        point(px(20.), px(20.)),
-                        point(px(0.), px(0.)),
-                        CursorStyle::ResizeUpLeftDownRight,
-                        theme.primary,
-                    )),
-            )
-            .child(handle::rotate_visual(theme.primary))
-            .child(Self::painted(theme));
-        let parts: Vec<AnyElement> = vec![
-            inks(theme).into_any_element(),
-            Self::states("bar", theme.bar, theme.chrome, theme).into_any_element(),
-            Self::states("strip", theme.strip, theme.tab_bar, theme).into_any_element(),
-            Self::states("raised", theme.raised, theme.overlay, theme).into_any_element(),
-            Self::states("row", theme.row, theme.chrome, theme).into_any_element(),
-            swatches(theme).into_any_element(),
-            handles.into_any_element(),
-            self.motion(theme, cx).into_any_element(),
-            Self::panel(theme).into_any_element(),
-            notes(look.dark, theme).into_any_element(),
-            self.scrolling(theme, cx).into_any_element(),
+        let theme = Look::of(cx).theme();
+        let quiet = [
+            theme.text,
+            theme.strong,
+            theme.muted,
+            theme.dimmed,
+            theme.primary,
         ];
-        div()
+        let signs = [theme.error, theme.warning, theme.info, theme.success];
+        let inks = quiet
+            .into_iter()
+            .chain(signs)
+            .map(|ink| div().text_color(ink).child("Ink"));
+        let page = div()
             .id("gallery")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
             .size_full()
             .p_4()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_3();
+        page.track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .bg(theme.chrome)
             .text_color(theme.text)
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-            .child("D: light or dark. C: contrast. Tab: the keyboard's ring.")
-            .children(parts)
+            .child("D: light or dark. C: a contrast theme. Tab: the keyboard's ring.")
+            .child(line("inks").children(inks))
+            .child(states("bar", theme.bar, theme.chrome, theme))
+            .child(states("strip", theme.strip, theme.tab_bar, theme))
+            .child(states("raised", theme.raised, theme.overlay, theme))
+            .child(states("row", theme.row, theme.chrome, theme))
+            .child(swatches(theme))
+            .child(handles(theme))
+            .child(self.motion(theme, cx))
+            .child(form(theme))
+            .child(self.scrolling(theme, cx))
     }
 }
 
 fn main() {
-    gpui_platform::application()
-        .with_assets(Icons)
-        .run(|cx: &mut App| {
-            cx.set_global(Look::default());
-            motion::follow_system(cx);
-            let bounds = Bounds::centered(None, size(px(760.), px(860.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            };
-            cx.open_window(options, |window, cx| {
-                let gallery = cx.new(|cx| Gallery {
-                    focus: cx.focus_handle(),
-                    rows: UniformListScrollHandle::new(),
-                    chosen: 0,
-                    open: false,
-                    height: Rc::default(),
-                });
-                window.focus(&gallery.read(cx).focus.clone(), cx);
-                gallery
-            })
+    let app = gpui_platform::application().with_assets(Icons);
+    app.run(|cx: &mut App| {
+        cx.set_global(Look::default());
+        motion::follow_system(cx);
+        let build = |window: &mut Window, cx: &mut App| cx.new(|cx| Gallery::new(window, cx));
+        cx.open_window(Default::default(), build)
             .detach_and_log_err(cx);
-        });
+    });
 }

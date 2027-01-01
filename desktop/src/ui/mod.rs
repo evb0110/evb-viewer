@@ -9,7 +9,6 @@ pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
-pub mod contrast;
 pub mod dialog;
 pub mod disclosure;
 pub mod icon_button;
@@ -513,6 +512,34 @@ pub fn root(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Root
 /// The content view a window's root wraps, if it is a `V`.
 pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
     root.view().clone().downcast::<V>().ok()
+}
+
+/// [`evb_ui::contrast`] beside the component library, whose own colours come back only when it
+/// loads its theme again.
+pub mod contrast {
+    pub use evb_ui::contrast::*;
+    use gpui::App;
+
+    /// Draw with the colours of a contrast theme, or with the app's own again.
+    pub fn set(colors: Option<SystemColors>, cx: &mut App) {
+        if evb_ui::contrast::set(colors) {
+            if cx.has_global::<gpui_component::Theme>() {
+                let mode = gpui_component::Theme::global(cx).mode;
+                gpui_component::Theme::change(mode, None, cx);
+            }
+            super::sync(cx);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Follows the system. Call it at start, when the system reports new colours and when a window
+    /// comes to the front.
+    pub fn follow_system(cx: &mut App) {
+        // Tests decide for themselves, on any machine.
+        if !cfg!(test) {
+            set(system(), cx);
+        }
+    }
 }
 
 /// The library's mode, locale and colours follow Next's settings.

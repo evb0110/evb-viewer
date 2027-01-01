@@ -243,20 +243,7 @@ impl ControlStates for gpui::Stateful<gpui::Div> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contrast::{THEMES, ratio, set};
-    use gpui::Rgba;
-
-    /// `top` as it shows over the opaque `under`, as 0xRRGGBBAA.
-    fn over(top: Hsla, under: Hsla) -> u32 {
-        let (top, under) = (Rgba::from(top), Rgba::from(under));
-        let mix = |t: f32, u: f32| ((t * top.a + u * (1. - top.a)) * 255.).round() as u8;
-        u32::from_be_bytes([
-            mix(top.r, under.r),
-            mix(top.g, under.g),
-            mix(top.b, under.b),
-            0xff,
-        ])
-    }
+    use crate::contrast::{THEMES, over, ratio, set};
 
     fn fills(states: StateColors) -> [(&'static str, Hsla); 4] {
         [
