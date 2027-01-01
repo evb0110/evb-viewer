@@ -3,7 +3,7 @@
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
 use crate::jobs::files;
 use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, version};
-use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
+use futures::{FutureExt, StreamExt, channel::mpsc, stream::FuturesUnordered};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -23,6 +23,21 @@ async fn lookup<T: Send + 'static>(
         result = files::run(path.clone(), executor, move || read(&path)).fuse() => result,
         () = executor.timer(CHECK_LIMIT).fuse() => None,
     }
+}
+
+fn check_files<'a>(
+    paths: impl Iterator<Item = &'a String>,
+    executor: &gpui::BackgroundExecutor,
+) -> FuturesUnordered<files::Answer<(String, Availability)>> {
+    paths
+        .cloned()
+        .map(|path| {
+            files::run(PathBuf::from(&path), executor, move || {
+                let found = look_up(Path::new(&path));
+                (path, found)
+            })
+        })
+        .collect()
 }
 
 enum Request {
@@ -89,38 +104,18 @@ impl History {
                 // A network folder can stall a stat indefinitely. Keep the history writer
                 // available, and drop the scan's result on Clear or a successful reload.
                 let scan = |recent: &Recent, pending: &mut HashSet<String>| {
-                    let paths: Vec<_> = recent
-                        .entries()
-                        .iter()
-                        .take(LIMIT)
-                        .map(|entry| entry.original_path.clone())
-                        .collect();
-                    *pending = paths.iter().cloned().collect();
-                    let first = paths.first().map(PathBuf::from).unwrap_or_default();
-                    files::run(first, &executor, move || {
-                        paths
-                            .into_iter()
-                            .map(|path| {
-                                let found = look_up(Path::new(&path));
-                                (path, found)
-                            })
-                            .filter(|(_, found)| *found != Availability::Present)
-                            .collect::<Vec<_>>()
-                    })
-                    .fuse()
+                    *pending = recent.entries().iter().take(LIMIT)
+                        .map(|entry| entry.original_path.clone()).collect();
+                    check_files(pending.iter(), &executor)
                 };
                 let mut pending = HashSet::new();
                 let mut availability = scan(&recent, &mut pending);
                 loop {
                     let job = futures::select_biased! {
                         job = jobs.next() => job,
-                        missing = availability => {
-                            let mut changed = false;
-                            for (path, found) in missing {
-                                changed |= pending.remove(&path) && recent.mark(&path, found);
-                            }
-                            pending.clear();
-                            if changed {
+                        answer = availability.select_next_some() => {
+                            let (path, found) = answer;
+                            if pending.remove(&path) && found != Availability::Present && recent.mark(&path, found) {
                                 publish(&recent);
                             }
                             continue;
@@ -197,7 +192,7 @@ impl History {
                                     .unbounded_send(Update::Error("errors.recent.clear", None));
                                 continue;
                             }
-                            availability = Fuse::terminated();
+                            availability.clear();
                             pending.clear();
                             let _ = updates.unbounded_send(Update::CanRestore(false));
                         }
@@ -370,17 +365,7 @@ pub fn remove_gone_recent(cx: &App) {
     if checked.is_empty() {
         return;
     }
-    let (tx, mut answers) = mpsc::unbounded();
-    for path in checked.keys().cloned() {
-        let tx = tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("evb-recent-check".into())
-            .spawn(move || {
-                let found = look_up(Path::new(&path));
-                let _ = tx.unbounded_send((path, found));
-            });
-    }
-    drop(tx);
+    let mut answers = check_files(checked.keys(), cx.background_executor());
     let mut limit = cx.background_executor().timer(CHECK_LIMIT).fuse();
     cx.spawn(async move |cx| {
         loop {
@@ -437,4 +422,49 @@ pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
         Request::Position(path.to_owned(), witness.to_owned(), view),
         cx,
     );
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_silent_recent_folder_does_not_hide_a_missing_local_book(cx: &mut gpui::TestAppContext) {
+    use std::{fs, time::Instant};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone.pdf");
+    let share = dir.path().join("share/book.pdf");
+    fs::create_dir(share.parent().unwrap()).unwrap();
+    let mut recent = Recent::load(Some(dir.path()), false).unwrap();
+    for path in [&gone, &share] {
+        fs::write(path, b"%PDF-1.4").unwrap();
+        assert!(recent.opened(path).unwrap());
+    }
+    fs::remove_file(gone).unwrap();
+    let mut lanes = files::testing::Guard::new(2, Duration::from_secs(60));
+    lanes.hold(share);
+    cx.update(|cx| {
+        let options = super::tests::test_session(cx);
+        super::install(
+            Some(dir.path().to_owned()),
+            None,
+            recent,
+            options,
+            (900., 672.),
+            cx,
+        );
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        cx.run_until_parked();
+        if cx.read(has_gone_recent) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "local book still shown as present"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(lanes.waiting_count(), 1);
+    cx.update(|cx| stop_writer_for_test(cx));
+    cx.run_until_parked();
 }

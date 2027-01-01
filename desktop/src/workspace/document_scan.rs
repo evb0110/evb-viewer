@@ -76,7 +76,7 @@ impl ProgressThrottle {
 
 enum Event {
     Progress(u32, u32),
-    Done(Result<Box<job::Records>, Ended>),
+    Done(Result<Box<job::Records>, Option<crate::engine::Error>>),
 }
 
 enum Ran {
@@ -134,6 +134,14 @@ fn start_error(error: &std::io::Error) -> &'static str {
     } else {
         "scanCleanup.errors.toolsUnavailable"
     }
+}
+
+fn run_failure(error: &crate::engine::Error, options: &Options) -> RunEnd {
+    let page = error
+        .message
+        .strip_prefix("Page ")
+        .and_then(|s| s.split_once(':')?.0.parse().ok());
+    RunEnd::Failed(failure(error, options), page)
 }
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
@@ -512,10 +520,7 @@ impl SharedDocument {
                         "scan cleanup failed: [{}] {}",
                         error.code, error.message
                     ));
-                    Err(RunEnd::Failed(
-                        failure(&error, &options),
-                        error.message.strip_prefix("Page ").and_then(|s| s.split_once(':')?.0.parse::<u32>().ok()),
-                    ))
+                    Err(run_failure(&error, &options))
                 }
             };
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
@@ -836,9 +841,8 @@ impl SharedDocument {
             drop(lease);
             let result = match result {
                 Ok(records) => Ok(Box::new(records)),
-                Err(_) if stop.stopped() => Err(Ended::Stopped),
-                Err(None) => Err(Ended::Stopped),
-                Err(Some(error)) => Err(Ended::Failed(error.code)),
+                Err(_) if stop.stopped() => Err(None),
+                Err(error) => Err(error),
             };
             let _ = tx.unbounded_send(Event::Done(result));
         });
@@ -906,30 +910,27 @@ impl SharedDocument {
     fn finish_scan_detection(
         &mut self,
         serial: u64,
-        result: Result<job::Records, Ended>,
+        result: Result<job::Records, Option<crate::engine::Error>>,
         cx: &mut Context<Self>,
     ) -> bool {
-        enum DetectionOutcome {
-            Ready,
-            Stopped,
-            Failed,
-        }
-        let (outcome_label, outcome_kind) = match &result {
-            Ok(_) => ("ready".to_owned(), DetectionOutcome::Ready),
-            Err(Ended::Stopped) => ("stopped".to_owned(), DetectionOutcome::Stopped),
-            Err(Ended::Failed(code)) => (format!("failed:{code}"), DetectionOutcome::Failed),
+        let (status, outcome_label) = match &result {
+            Ok(_) => ("ready", "ready".to_owned()),
+            Err(None) => ("stopped", "stopped".to_owned()),
+            Err(Some(error)) => ("failed", format!("failed:{}", error.code)),
         };
+        let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
         let measured = result.as_ref().map_or(0, |records| records.pages.len());
-        let settled = self.scan.settle(serial, result);
+        let settled = self.scan.settle(
+            serial,
+            result.map_err(|error| match error {
+                Some(error) => Ended::Failed(error.code),
+                None => Ended::Stopped,
+            }),
+        );
         crate::app_log::interaction(|| crate::app_log::Event::Detection {
             doc: cx.entity_id().as_u64(),
             serial,
-            status: match outcome_kind {
-                _ if !settled => "stale",
-                DetectionOutcome::Ready => "ready",
-                DetectionOutcome::Stopped => "stopped",
-                DetectionOutcome::Failed => "failed",
-            },
+            status: if settled { status } else { "stale" },
             done: None,
             total: None,
         });
@@ -944,8 +945,8 @@ impl SharedDocument {
                 self.scan
                     .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             } else {
-                match outcome_kind {
-                    DetectionOutcome::Ready => {
+                match outcome {
+                    Ok(()) => {
                         let launched = (|| -> Result<(), &'static str> {
                             if let Some(expected) = queued.basis.file_revision.as_deref()
                                 && crate::engine::file_revision(&queued.basis.input)
@@ -985,14 +986,13 @@ impl SharedDocument {
                             self.scan.set_ran(RunEnd::Failed(key, None));
                         }
                     }
-                    DetectionOutcome::Stopped => {
+                    Err(None) => {
                         crate::app_log::job(cx.entity_id(), "scan-run", "queue-cancelled");
                         self.scan.set_ran(RunEnd::Stopped);
                     }
-                    DetectionOutcome::Failed => {
+                    Err(Some(error)) => {
                         crate::app_log::job(cx.entity_id(), "scan-run", "detection-failed");
-                        self.scan
-                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed", None));
+                        self.scan.set_ran(run_failure(&error, &queued.options));
                     }
                 }
             }
@@ -4489,6 +4489,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn queued_cleanup_explains_a_full_disk_during_detection(cx: &mut gpui::TestAppContext) {
+        let (_dir, profile, pdf) = scan_files(crate::whiteboard::build_blank_pdf(1));
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile, cx);
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| SharedDocument::new(pdf, revision, Some(edits), cx))
+        });
+        document.update(cx, |doc, cx| {
+            let (basis, _) = doc.scan_basis().unwrap();
+            let serial = doc.scan.begin(basis, 1).serial;
+            doc.start_scan_run(
+                None,
+                [PAGE].into(),
+                gpui::WeakEntity::new_invalid(),
+                None,
+                cx,
+            )
+            .unwrap();
+            let full = if cfg!(windows) { 112 } else { 28 };
+            let error =
+                crate::engine::Error::new("io", format!("Page 1: write failed (os error {full})"));
+            assert!(doc.finish_scan_detection(serial, Err(Some(error)), cx));
+            assert_eq!(
+                doc.scan.ran,
+                Some(RunEnd::Failed("errors.disk.full", Some(1)))
+            );
+        });
+    }
+
+    #[gpui::test]
     fn queued_run_prevents_duplicate_start_and_cancels_cleanly(cx: &mut gpui::TestAppContext) {
         let (_dir, profile, pdf) = scan_files(crate::whiteboard::build_blank_pdf(1));
         let revision = crate::engine::file_revision(&pdf).unwrap();
@@ -5014,7 +5045,7 @@ mod tests {
             let second_serial = second.serial;
 
             // Late Stopped from cancelled first detection is ignored; queue stays intact.
-            assert!(!doc.finish_scan_detection(first_serial, Err(Ended::Stopped), cx));
+            assert!(!doc.finish_scan_detection(first_serial, Err(None), cx));
             assert!(doc.scan.has_queued_run());
             assert_eq!(doc.scan.ran, None);
 

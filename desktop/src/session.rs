@@ -518,7 +518,7 @@ impl Session {
         }
         match &reply {
             Ok(Reply::Failed { error, .. }) => {
-                crate::crash_report::record_engine("view", error, None)
+                crate::crash_report::record_engine("view", &error.code, None)
             }
             Err(error) => {
                 if let Some(process) = self.process.take() {
