@@ -27,19 +27,17 @@ use evb_raster_io::{decode_png_gray, DecodeLimits};
 
 use crate::{
     image::{
-        assert_pixel_limit, read_file, read_image_page_from_bytes,
-        read_image_page_from_loaded_file_bytes, read_owned_netpbm_page,
-        visit_image_pages_from_bytes, visit_image_pages_from_file,
-        visit_image_pages_from_loaded_file_bytes, PdfImageCompression,
+        assert_pixel_limit, read_file, read_image_page_from_source_bytes, read_owned_netpbm_page,
+        visit_image_pages_from_file, visit_image_pages_from_source_bytes, PdfImageCompression,
     },
     netpbm::{
         parse_netpbm, parse_pbm_p4, read_netpbm_file_admitted, read_pbm_p4_file_admitted,
         OwnedNetpbm, PbmP4Image,
     },
     pdf::{
-        write_pdf_to_writer, AffineMaskedLayeredPdfPage, BilevelStream, ImagePage, ImagePayload,
-        LayeredImagePayload, LayeredPdfImage, LayeredPdfPage, MaskPdfPage, PdfWriter,
-        SoftLayeredPdfPage, SoftMaskStream,
+        compose_image_transform, write_pdf_to_writer, AffineMaskedLayeredPdfPage, BilevelStream,
+        ImagePage, ImagePayload, LayeredImagePayload, LayeredPdfImage, LayeredPdfPage, MaskPdfPage,
+        PdfWriter, SoftLayeredPdfPage, SoftMaskStream,
     },
     tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
 };
@@ -342,25 +340,24 @@ impl PageSpec<PathBuf> {
     }
 }
 
-fn path_has_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        })
+/// Returns the extension after the last `.` in the final path component
+/// (supporting leading-dot names like `".tif"` and ignoring directory dots and
+/// bare dotless names like `"jpg"`).
+pub(crate) fn file_extension(name: &str) -> &str {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    base.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
 
-/// Case-insensitive extension check matching `visit_image_pages_from_bytes`,
-/// including leading-dot names like `".tif"` or `".tiff"` where
-/// `Path::extension()` returns `None`.
+fn path_has_extension(path: &Path, extensions: &[&str]) -> bool {
+    name_has_extension(&path.to_string_lossy(), extensions)
+}
+
 fn name_has_extension(name: &str, extensions: &[&str]) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        extensions
+    let extension = file_extension(name);
+    !extension.is_empty()
+        && extensions
             .iter()
             .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-    })
 }
 
 pub struct PdfBuildOptions {
@@ -836,9 +833,7 @@ impl<'a> LoadedSource<'a> {
             Self::FileBytes { label, .. }
             | Self::Netpbm { label, .. }
             | Self::DecodedExactImage { label, .. } => path_has_extension(label, &["pbm"]),
-            Self::Bytes { file_name, .. } => file_name
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("pbm")),
+            Self::Bytes { file_name, .. } => name_has_extension(file_name, &["pbm"]),
         }
     }
 }
@@ -1348,11 +1343,12 @@ fn estimate_image_spec_decode_bytes(
                     options.max_tiff_frames,
                 );
             }
-            let ext = label
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("");
-            estimate_image_bytes_decode_bytes(ext, data, compression, options.max_pixels)
+            estimate_image_bytes_decode_bytes(
+                file_extension(&label_str),
+                data,
+                compression,
+                options.max_pixels,
+            )
         }
         LoadedSource::Bytes { file_name, data } => {
             if image.visits_every_frame() && name_has_extension(file_name, &["tif", "tiff"]) {
@@ -1362,17 +1358,11 @@ fn estimate_image_spec_decode_bytes(
                     options.max_tiff_frames,
                 );
             }
-            let ext = file_name
-                .rsplit_once('.')
-                .map(|(_, extension)| extension)
-                .unwrap_or("");
-            // Borrowed JPEG and JPEG 2000 bytes, and PNG bytes read for the
-            // automatic Flate path, are copied into an owned buffer first.
+            let ext = file_extension(file_name);
+            // Borrowed JPEG and JPEG 2000 bytes are copied into an owned buffer.
             let copies_source = ["jpg", "jpeg", "jp2"]
                 .iter()
-                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
-                || (ext.eq_ignore_ascii_case("png")
-                    && matches!(compression, PdfImageCompression::Auto));
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate));
             let source_copy_bytes = if copies_source { data.len() as u64 } else { 0 };
             estimate_image_bytes_decode_bytes(ext, data, compression, options.max_pixels)
                 .saturating_add(source_copy_bytes)
@@ -1382,26 +1372,15 @@ fn estimate_image_spec_decode_bytes(
 
 #[cfg(not(target_family = "wasm"))]
 fn estimate_mask_decode_bytes(source: &LoadedSource<'_>, max_pixels: u64) -> u64 {
-    let (extension, data) = match source {
+    let (label, data) = match source {
         LoadedSource::Pbm { image, .. } => {
             return estimate_bilevel_encode_peak_bytes(image.width, image.height);
         }
         LoadedSource::Netpbm { .. } | LoadedSource::DecodedExactImage { .. } => return 0,
-        LoadedSource::FileBytes { label, data } => (
-            label
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or(""),
-            data.as_slice(),
-        ),
-        LoadedSource::Bytes { file_name, data } => (
-            file_name
-                .rsplit_once('.')
-                .map(|(_, extension)| extension)
-                .unwrap_or(""),
-            *data,
-        ),
+        LoadedSource::FileBytes { label, data } => (label.to_string_lossy(), data.as_slice()),
+        LoadedSource::Bytes { file_name, data } => (Cow::Borrowed(*file_name), *data),
     };
+    let extension = file_extension(&label);
     if extension.eq_ignore_ascii_case("png") {
         estimate_png_mask_decode_bytes(data, max_pixels)
     } else if extension.eq_ignore_ascii_case("jb2e") {
@@ -1490,12 +1469,15 @@ fn prepare_input_page_spec(
                         options.default_dpi,
                         options.max_tiff_frames,
                         tiff_budget,
-                        |page| {
+                        |page, exif_rotation| {
                             on_page(PreparedPage::Image {
                                 page,
                                 page_size,
                                 placement,
-                                rotation_degrees,
+                                rotation_degrees: compose_image_transform(
+                                    exif_rotation,
+                                    rotation_degrees,
+                                )?,
                             })
                         },
                     )?;
@@ -1516,19 +1498,22 @@ fn prepare_input_page_spec(
                     };
                     #[cfg(target_family = "wasm")]
                     let effective_budget = tiff_budget;
-                    visit_image_pages_from_bytes(
+                    visit_image_pages_from_source_bytes(
                         file_name,
-                        data,
+                        Cow::Borrowed(data),
                         options.max_pixels,
                         options.default_dpi,
                         options.max_tiff_frames,
                         effective_budget,
-                        |page| {
+                        |page, exif_rotation| {
                             on_page(PreparedPage::Image {
                                 page,
                                 page_size,
                                 placement,
-                                rotation_degrees,
+                                rotation_degrees: compose_image_transform(
+                                    exif_rotation,
+                                    rotation_degrees,
+                                )?,
                             })
                         },
                     )?;
@@ -1569,7 +1554,7 @@ fn prepare_loaded_page_spec(
             foreground_mask,
             foreground_color,
         } => {
-            let background = read_exact_loaded_image(background, options, Some(page_size))?;
+            let (background, _) = read_exact_loaded_image(background, options, Some(page_size))?;
             let foreground_mask = read_loaded_mask(foreground_mask, options.max_bilevel_pixels)?;
             on_page(PreparedPage::Layered(Box::new(LayeredPdfPage {
                 page_size,
@@ -1586,7 +1571,7 @@ fn prepare_loaded_page_spec(
             foreground_alpha,
             foreground_color,
         } => {
-            let background = read_exact_loaded_image(background, options, Some(page_size))?;
+            let (background, _) = read_exact_loaded_image(background, options, Some(page_size))?;
             let foreground_alpha = read_loaded_soft_mask(foreground_alpha, options.max_pixels)?;
             on_page(PreparedPage::SoftLayered(Box::new(SoftLayeredPdfPage {
                 page_size,
@@ -1604,8 +1589,8 @@ fn prepare_loaded_page_spec(
             foreground_mask_decode,
             foreground_matrix,
         } => {
-            let background = read_exact_loaded_image(background, options, Some(page_size))?;
-            let foreground = read_exact_loaded_image(foreground, options, Some(page_size))?;
+            let (background, _) = read_exact_loaded_image(background, options, Some(page_size))?;
+            let (foreground, _) = read_exact_loaded_image(foreground, options, Some(page_size))?;
             let foreground_mask = read_loaded_affine_foreground_mask(
                 foreground_mask,
                 foreground.width,
@@ -1642,14 +1627,14 @@ fn prepare_loaded_image_spec(
     options: &PdfBuildOptions,
     mut on_page: impl FnMut(PreparedPage) -> Result<()>,
 ) -> Result<()> {
-    let page = match frames {
+    let (page, exif_rotation) = match frames {
         FramePolicy::All if image.visits_every_frame() => {
-            visit_automatic_loaded_pages(image.source, options, |page| {
+            visit_automatic_loaded_pages(image.source, options, |page, exif_rotation| {
                 on_page(PreparedPage::Image {
                     page,
                     page_size,
                     placement,
-                    rotation_degrees,
+                    rotation_degrees: compose_image_transform(exif_rotation, rotation_degrees)?,
                 })
             })?;
             return Ok(());
@@ -1661,7 +1646,7 @@ fn prepare_loaded_image_spec(
         page,
         page_size,
         placement,
-        rotation_degrees,
+        rotation_degrees: compose_image_transform(exif_rotation, rotation_degrees)?,
     })
 }
 
@@ -2834,27 +2819,27 @@ where
 fn visit_automatic_loaded_pages(
     source: LoadedSource<'_>,
     options: &PdfBuildOptions,
-    mut on_page: impl FnMut(ImagePage) -> Result<()>,
+    mut on_page: impl FnMut(ImagePage, u16) -> Result<()>,
 ) -> Result<usize> {
     if source.is_pbm() {
         let mask = read_loaded_mask_bitmap(source, options.max_bilevel_pixels)?;
-        on_page(bilevel_image_page(mask, DEFAULT_DPI, DEFAULT_DPI)?)?;
+        on_page(bilevel_image_page(mask, DEFAULT_DPI, DEFAULT_DPI)?, 0)?;
         return Ok(1);
     }
 
     match source {
-        LoadedSource::FileBytes { label, data } => visit_image_pages_from_loaded_file_bytes(
-            &label,
-            data,
+        LoadedSource::FileBytes { label, data } => visit_image_pages_from_source_bytes(
+            &label.to_string_lossy(),
+            Cow::Owned(data),
             options.max_pixels,
             options.default_dpi,
             options.max_tiff_frames,
             None,
             on_page,
         ),
-        LoadedSource::Bytes { file_name, data } => visit_image_pages_from_bytes(
+        LoadedSource::Bytes { file_name, data } => visit_image_pages_from_source_bytes(
             file_name,
-            data,
+            Cow::Borrowed(data),
             options.max_pixels,
             options.default_dpi,
             options.max_tiff_frames,
@@ -2870,18 +2855,18 @@ fn visit_automatic_loaded_pages(
                 None,
                 None,
             )?;
-            on_page(page)?;
+            on_page(page, 0)?;
             Ok(1)
         }
         LoadedSource::Pbm { image, .. } => {
-            on_page(bilevel_image_page(image, DEFAULT_DPI, DEFAULT_DPI)?)?;
+            on_page(bilevel_image_page(image, DEFAULT_DPI, DEFAULT_DPI)?, 0)?;
             Ok(1)
         }
         LoadedSource::DecodedExactImage {
             page, page_count, ..
         } => {
             if let Some(page) = page {
-                on_page(page)?;
+                on_page(page, 0)?;
             }
             Ok(page_count)
         }
@@ -2892,21 +2877,21 @@ fn read_exact_loaded_image(
     image: ImageSpec<LoadedSource<'_>>,
     options: &PdfBuildOptions,
     page_size: Option<PdfPageSize>,
-) -> Result<ImagePage> {
+) -> Result<(ImagePage, u16)> {
     if image.compression != ImageCompression::Auto || image.processing != ImageProcessing::None {
         return read_processed_loaded_image(image, options, page_size);
     }
 
     let source_label = image.source.label();
     let mut first = None;
-    let page_count = visit_automatic_loaded_pages(image.source, options, |page| {
+    let page_count = visit_automatic_loaded_pages(image.source, options, |page, rotation| {
         if first.is_none() {
-            first = Some(page);
+            first = Some((page, rotation));
         }
         Ok(())
     })?;
     match (page_count, first) {
-        (1, Some(page)) => Ok(page),
+        (1, Some(entry)) => Ok(entry),
         (0, _) => Err(format!("No image pages found: {source_label}").into()),
         (count, _) => Err(format!(
             "Mixed PDF page images must contain exactly one page: {source_label} has {count}"
@@ -2919,38 +2904,44 @@ fn read_processed_loaded_image(
     image: ImageSpec<LoadedSource<'_>>,
     options: &PdfBuildOptions,
     page_size: Option<PdfPageSize>,
-) -> Result<ImagePage> {
+) -> Result<(ImagePage, u16)> {
     if image.processing == ImageProcessing::BlackAndWhite {
-        return read_loaded_black_and_white_page(image.source, options, page_size);
+        return Ok((
+            read_loaded_black_and_white_page(image.source, options, page_size)?,
+            0,
+        ));
     }
     let compression = PdfImageCompression::from(image.compression);
     match image.source {
-        LoadedSource::FileBytes { label, data } => read_image_page_from_loaded_file_bytes(
-            &label,
-            data,
+        LoadedSource::FileBytes { label, data } => read_image_page_from_source_bytes(
+            &label.to_string_lossy(),
+            Cow::Owned(data),
             options,
             compression,
             image.processing,
             page_size,
             image.size_guardrail,
         ),
-        LoadedSource::Bytes { file_name, data } => read_image_page_from_bytes(
+        LoadedSource::Bytes { file_name, data } => read_image_page_from_source_bytes(
             file_name,
-            data,
+            Cow::Borrowed(data),
             options,
             compression,
             image.processing,
             page_size,
             image.size_guardrail,
         ),
-        LoadedSource::Netpbm { image: owned, .. } => read_owned_netpbm_page(
-            &owned,
-            options,
-            compression,
-            image.processing,
-            page_size,
-            image.size_guardrail,
-        ),
+        LoadedSource::Netpbm { image: owned, .. } => Ok((
+            read_owned_netpbm_page(
+                &owned,
+                options,
+                compression,
+                image.processing,
+                page_size,
+                image.size_guardrail,
+            )?,
+            0,
+        )),
         LoadedSource::Pbm { label, .. } | LoadedSource::DecodedExactImage { label, .. } => {
             Err(format!("Unsupported image extension: {}", label.display()).into())
         }
@@ -3057,10 +3048,7 @@ fn read_loaded_affine_foreground_mask(
     source_decode: PdfBilevelDecode,
 ) -> Result<BilevelStream> {
     let label = source.label();
-    let is_pdf_jbig2 = label
-        .rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("jb2e"));
-    if !is_pdf_jbig2 {
+    if !name_has_extension(&label, &["jb2e"]) {
         return read_loaded_mask(source, max_pixels);
     }
 
@@ -3098,10 +3086,7 @@ fn read_loaded_mask_bitmap(source: LoadedSource<'_>, max_pixels: u64) -> Result<
             }
         }
         LoadedSource::Bytes { file_name, data } => {
-            if file_name
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("png"))
-            {
+            if name_has_extension(file_name, &["png"]) {
                 decode_png_mask_bitmap(data, max_pixels)
             } else {
                 parse_pbm_p4(data, max_pixels)
@@ -3410,6 +3395,7 @@ fn image_page_to_layered_image(page: ImagePage) -> Result<LayeredPdfImage> {
         width: page.width,
         height: page.height,
         color_space: page.color_space,
+        icc_profile: page.icc_profile,
         payload,
     })
 }
@@ -3602,24 +3588,42 @@ mod tests {
 
     #[test]
     fn page_spec_golden_preserves_png_and_jpeg_icc_streams() {
-        let profile = b"stage-3-equivalence-icc-profile";
-        for (file_name, image, payload, color_space, components) in [
+        let gray_profile = crate::pdf::synthetic_icc_profile(b"GRAY", 152);
+        let rgb_profile = crate::pdf::synthetic_icc_profile(b"RGB ", 152);
+        for (file_name, image, payload, color_space, components, profile) in [
             {
-                let (png, idat) = png_with_icc(0, &[0, 0x40], profile);
-                ("gray.png", png, idat, "/DeviceGray", "/N 1")
+                let (png, idat) = png_with_icc(0, &[0, 0x40], &gray_profile);
+                ("gray.png", png, idat, "/DeviceGray", "/N 1", &gray_profile)
             },
             {
-                let (png, idat) = png_with_icc(2, &[0, 0x10, 0x20, 0x30], profile);
-                ("rgb.png", png, idat, "/DeviceRGB", "/N 3")
+                let (png, idat) = png_with_icc(2, &[0, 0x10, 0x20, 0x30], &rgb_profile);
+                ("rgb.png", png, idat, "/DeviceRGB", "/N 3", &rgb_profile)
             },
             {
-                let jpeg = jpeg_with_icc(&[0x40], jpeg_encoder::ColorType::Luma, profile);
-                ("gray.jpg", jpeg.clone(), jpeg, "/DeviceGray", "/N 1")
+                let jpeg = jpeg_with_icc(&[0x40], jpeg_encoder::ColorType::Luma, &gray_profile);
+                (
+                    "gray.jpg",
+                    jpeg.clone(),
+                    jpeg,
+                    "/DeviceGray",
+                    "/N 1",
+                    &gray_profile,
+                )
             },
             {
-                let jpeg =
-                    jpeg_with_icc(&[0x10, 0x20, 0x30], jpeg_encoder::ColorType::Rgb, profile);
-                ("rgb.jpg", jpeg.clone(), jpeg, "/DeviceRGB", "/N 3")
+                let jpeg = jpeg_with_icc(
+                    &[0x10, 0x20, 0x30],
+                    jpeg_encoder::ColorType::Rgb,
+                    &rgb_profile,
+                );
+                (
+                    "rgb.jpg",
+                    jpeg.clone(),
+                    jpeg,
+                    "/DeviceRGB",
+                    "/N 3",
+                    &rgb_profile,
+                )
             },
         ] {
             let pdf = write_pdf(
@@ -6323,5 +6327,74 @@ mod tests {
         let actual_luma = rgb_to_netpbm_luma(&rgb);
         let expected_luma: Vec<u8> = rgb.chunks_exact(3).map(netpbm_luma).collect();
         assert_eq!(actual_luma, expected_luma);
+    }
+
+    #[test]
+    fn write_pdf_applies_exif_orientation_and_borrowed_bytes_processing() {
+        // EXIF orientation 6 (90 CW) on JPEG, composed with extra 90 CW -> /Rotate 180.
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([6u8, 0, 0, 0, 0, 0, 0, 0]);
+        let mut jpeg = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut jpeg, 85);
+        enc.add_exif_metadata(&exif).unwrap();
+        enc.encode(&[128u8; 4], 2, 2, jpeg_encoder::ColorType::Luma)
+            .unwrap();
+
+        let make_spec = |rotation_degrees| PageSpec::Image {
+            page_size: None,
+            placement: None,
+            rotation_degrees,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "photo.jpg",
+                    data: &jpeg,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::All,
+        };
+        let pdf90 = write_pdf(
+            Vec::new(),
+            [make_spec(0)],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&pdf90).contains("/Rotate 90"));
+        let pdf180 = write_pdf(
+            Vec::new(),
+            [make_spec(90)],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&pdf180).contains("/Rotate 180"));
+
+        // Borrowed bytes with DownscaleToPpi no longer hit the stale WASM-only error.
+        let ppm = b"P6\n2 2\n255\n\x10\x20\x30\x40\x50\x60\x70\x80\x90\xa0\xb0\xc0";
+        let processed_pdf = write_pdf(
+            Vec::new(),
+            [PageSpec::Image {
+                page_size: Some(PAGE),
+                placement: None,
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "scan.ppm",
+                        data: ppm,
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::DownscaleToPpi { ppi_cap: 72 },
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::All,
+            }],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&processed_pdf).contains("/Count 1"));
     }
 }
