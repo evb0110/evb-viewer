@@ -98,7 +98,7 @@ fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
 fn receive(
     mut stream: UnixStream,
     sender: &UnboundedSender<Activation>,
-    server: Option<&Arc<handoff::Server>>,
+    server: &Arc<handoff::Server>,
 ) -> io::Result<()> {
     deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
@@ -108,9 +108,10 @@ fn receive(
         return predecessor::receive(stream, sender);
     }
     if &len == b"EVB1" {
-        return server
-            .ok_or_else(|| fsio::invalid("not Stable"))?
-            .receive(stream, sender);
+        if !cfg!(test) && crate::version::Identity::THIS_BUILD != crate::version::Identity::Stable {
+            return Err(fsio::invalid("not Stable"));
+        }
+        return server.receive(stream, sender, None);
     }
     if &len == b"EVB2" {
         stream.write_all(b"EVB2")?;
@@ -125,7 +126,13 @@ fn receive(
     let activation = serde_json::from_slice(&bytes)?;
     match &activation {
         Activation::Open(files) | Activation::Combine { combine: files }
-            if files.len() <= MAX_FILES => {}
+            if files.len() <= MAX_FILES =>
+        {
+            // The startup queue accepts files before the first window can answer.
+            if !files.is_empty() && server.phase.get().is_some() {
+                return server.receive(stream, sender, Some(activation));
+            }
+        }
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
     }
@@ -367,18 +374,16 @@ impl Instance {
             return Ok(Some(owner));
         };
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
-        if cfg!(test) || crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable {
-            owner.server = Some(Arc::new(handoff::Server {
-                owner: handoff::Peer {
-                    id,
-                    version: crate::version::APP_VERSION.to_owned(),
-                },
-                claim: owner.ready.clone(),
-                phase: Arc::default(),
-                admitted: Default::default(),
-            }));
-        }
-        let server = owner.server.clone();
+        let server = Arc::new(handoff::Server {
+            owner: handoff::Peer {
+                id,
+                version: crate::version::APP_VERSION.to_owned(),
+            },
+            claim: owner.ready.clone(),
+            phase: Arc::default(),
+            admitted: Default::default(),
+        });
+        owner.server = Some(server.clone());
         thread::Builder::new()
             .name("evb-activation".into())
             .spawn(move || {
@@ -391,7 +396,7 @@ impl Instance {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     };
-                    let _ = receive(stream, &sender, server.as_ref());
+                    let _ = receive(stream, &sender, &server);
                 }
             })?;
         Ok(Some(owner))
@@ -722,6 +727,58 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(Activation::Open(paths)) if paths.len() == 1));
         }
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_committed_restart_refuses_a_forwarded_file(cx: &mut gpui::TestAppContext) {
+        use crate::application::{handle_activation, pending, update};
+        use crate::workspace::session;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let instance = Instance::claim(dir.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        instance.startup(true).unwrap().confirm();
+        let options = cx.update(session::tests::test_session);
+        cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
+            .detach();
+        cx.run_until_parked();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, b"%PDF-1.7\n").unwrap();
+        cx.update(|cx| {
+            update::test_support::install_mock(
+                update::StateSummary::Exiting {
+                    version: "1.0.0".into(),
+                },
+                cx,
+            )
+        });
+        for (combine, sealed) in [(false, true), (true, true), (false, false)] {
+            if !sealed {
+                cx.update(|cx| {
+                    update::test_support::set_state(
+                        update::StateSummary::Rechecking {
+                            version: "1.0.0".into(),
+                        },
+                        cx,
+                    )
+                });
+            }
+            let sent = thread::scope(|scope| {
+                let sender =
+                    scope.spawn(|| forward(&instance.ready, std::slice::from_ref(&file), combine));
+                let event = block_on(rx.next()).unwrap();
+                cx.update(|cx| handle_activation(event, cx));
+                sender.join().unwrap()
+            });
+            assert_eq!(sent.is_err(), sealed, "forwarded file: {sent:?}");
+            if sealed {
+                assert_eq!(cx.read(pending), 0);
+            } else {
+                assert!(cx.read(update::accepting));
+            }
+        }
     }
 
     #[test]

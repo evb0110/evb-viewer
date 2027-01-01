@@ -690,28 +690,34 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, None, Origin::Ordinary, cx);
 }
 
-fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, Origin::External, cx);
+fn submit_external(paths: Vec<PathBuf>, cx: &mut App) -> bool {
+    submit_with(paths, None, false, None, Origin::External, cx)
+}
+
+fn admit_files(cx: &mut App) -> bool {
+    // An activation which arrives during revalidation wins over an update.
+    update::set_empty_start(false, cx);
+    update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info("activation refused: update handoff already committed");
+        return false;
+    }
+    true
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
 /// Explorer starts for a selected picture ends here, so the list grows with them.
-fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
-    update::set_empty_start(false, cx);
-    update::interrupt_install(cx);
-    if update::sealed(cx) {
-        crate::app_log::info(&format!(
-            "combine activation refused: update handoff already committed ({} file(s))",
-            paths.len()
-        ));
-        return;
+fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) -> bool {
+    if !admit_files(cx) {
+        return false;
     }
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
         report_limit(paths.len(), true, cx);
-        return;
+    } else {
+        session::combine(paths, cx);
     }
-    session::combine(paths, cx);
+    true
 }
 
 /// Submits files to open inside a specific window and pane, preserving the destination even if
@@ -735,15 +741,7 @@ fn submit_with(
         session::reopen(cx);
         return true;
     }
-    // An activation which arrives during revalidation wins over an update.
-    // Do not acknowledge a forwarded open only to quit before presenting it.
-    update::set_empty_start(false, cx);
-    update::interrupt_install(cx);
-    if update::sealed(cx) {
-        crate::app_log::info(&format!(
-            "activation refused: update handoff already committed ({} file(s))",
-            paths.len()
-        ));
+    if !admit_files(cx) {
         return false;
     }
     let workspace = cx.global_mut::<Workspace>();
@@ -1193,10 +1191,7 @@ pub(crate) fn stay_awake_for_jobs(
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
     let paths = match event {
         Activation::Open(paths) => paths,
-        Activation::Combine { combine } => {
-            submit_to_combine(combine, cx);
-            return true;
-        }
+        Activation::Combine { combine } => return submit_to_combine(combine, cx),
         Activation::OverLimit { attempted } => {
             update::set_empty_start(false, cx);
             report_limit(attempted as usize, true, cx);

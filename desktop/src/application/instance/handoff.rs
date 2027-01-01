@@ -2,7 +2,7 @@
 //! A probe never writes. Only a request for this usable Stable can arm a receipt.
 use super::*;
 use crate::{
-    application::{Origin, shutdown, submit_with, update},
+    application::{shutdown, submit_external, submit_to_combine, update},
     workspace::session,
 };
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,7 @@ impl Server {
         self: &Arc<Self>,
         mut stream: UnixStream,
         sender: &UnboundedSender<Activation>,
+        forwarded: Option<Activation>,
     ) -> io::Result<()> {
         let server = self.clone();
         let sender = sender.clone();
@@ -122,7 +123,7 @@ impl Server {
         thread::Builder::new()
             .name("evb-handover".into())
             .spawn(move || {
-                let _ = server.answer(&mut stream, &sender);
+                let _ = server.answer(&mut stream, &sender, forwarded);
             })?;
         Ok(())
     }
@@ -131,14 +132,8 @@ impl Server {
         self: &Arc<Self>,
         stream: &mut UnixStream,
         sender: &UnboundedSender<Activation>,
+        forwarded: Option<Activation>,
     ) -> io::Result<()> {
-        let request = read::<Message>(stream)?;
-        let phase = self.phase.get().copied().unwrap_or(Phase::Starting);
-        let active = |peer: &Peer| {
-            peer == &self.owner
-                && phase == Phase::Ready
-                && fs::read_to_string(&self.claim).is_ok_and(|id| id == peer.id)
-        };
         let ask = |action, until: Instant| {
             let (reply, answer) = mpsc::channel();
             sender
@@ -151,6 +146,22 @@ impl Server {
             answer
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
                 .map_err(io::Error::other)
+        };
+        if let Some(event) = forwarded {
+            let (action, timeout) = match event {
+                Activation::Open(files) => (Action::Open(files), TIMEOUT),
+                Activation::Combine { combine } => (Action::Combine(combine), COMBINE_TIMEOUT),
+                _ => return Err(fsio::invalid("expected files")),
+            };
+            let result = ask(action, Instant::now() + timeout)?;
+            return stream.write_all(if result.is_ok() { b"ok" } else { b"no" });
+        }
+        let request = read::<Message>(stream)?;
+        let phase = self.phase.get().copied().unwrap_or(Phase::Starting);
+        let active = |peer: &Peer| {
+            peer == &self.owner
+                && phase == Phase::Ready
+                && fs::read_to_string(&self.claim).is_ok_and(|id| id == peer.id)
         };
         match request {
             Message::Probe => write(
@@ -232,6 +243,8 @@ impl Batch {
 }
 
 enum Action {
+    Open(Vec<PathBuf>),
+    Combine(Vec<PathBuf>),
     Confirm,
     Deliver {
         server: Arc<Server>,
@@ -263,11 +276,18 @@ impl Action {
         {
             return Ok(());
         }
-        if shutdown::system_exiting() || session::is_quitting(cx) || !update::accepting(cx) {
+        if shutdown::system_exiting() || session::is_quitting(cx) {
             return Err(Refusal::Closing);
         }
         if Instant::now() >= until {
             return Err(Refusal::Expired);
+        }
+        let forwarded = |accepted: bool| accepted.then_some(()).ok_or(Refusal::Closing);
+        match self {
+            Self::Open(paths) => return forwarded(submit_external(paths, cx)),
+            Self::Combine(paths) => return forwarded(submit_to_combine(paths, cx)),
+            _ if !update::accepting(cx) => return Err(Refusal::Closing),
+            _ => {}
         }
         if session::front(cx).is_none_or(|window| window.read(cx).is_err()) {
             return Err(Refusal::Window);
@@ -276,7 +296,7 @@ impl Action {
             return Ok(());
         };
         match inputs? {
-            Inputs::Open(paths) => submit_with(paths, None, false, None, Origin::External, cx)
+            Inputs::Open(paths) => submit_external(paths, cx)
                 .then_some(())
                 .ok_or(Refusal::Limit)?,
             Inputs::Combine(files) => {
