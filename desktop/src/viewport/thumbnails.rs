@@ -956,6 +956,55 @@ impl Viewer {
             })
     }
 
+    /// A closed list asks for its first screen as ordinary, expendable overscan.
+    pub(super) fn warm_closed_rail(&mut self, window: &Window, cx: &gpui::App) {
+        self.rail.wanted_overscan.clear();
+        if self.rested && self.warming_rail() && self.can_schedule_preview_warm(cx) {
+            self.plan_first_screen(window, cx);
+        }
+    }
+
+    fn plan_first_screen(&mut self, window: &Window, cx: &gpui::App) {
+        if self
+            .engine_asks(cx)
+            .idle
+            .is_none_or(|idle| idle < crate::preview_cache::SIDEBAR_PREWARM_DELAY)
+        {
+            return;
+        }
+        let width = f64::from(f32::from(
+            self.sidebar_place(self.pane, 1, window, cx).width,
+        ));
+        let height = f64::from(f32::from(self.pane.height));
+        let scale = cx.global::<Settings>().active.scale();
+        let layout = RowLayout::compute(width, height, self.sample_rail_aspect_ratio(), scale);
+        let bucket = raster_width_bucket(layout.slot_thumb_w, f64::from(self.scale_factor));
+        let rail = Rail {
+            layout,
+            page_count: self.pages().len(),
+            ..Rail::default()
+        };
+        let mut top = f64::from(self.rail.scroll);
+        if self.rail.followed != self.page {
+            let content =
+                rail.row_top(rail.page_count - 1) + layout.row_h + f64::from(RAIL_PADDING);
+            top = resolve_reveal_scroll_top(
+                top,
+                height,
+                content,
+                rail.row_top(self.page - 1),
+                layout.row_h,
+            )
+            .unwrap_or(top);
+        }
+        let mut keys: Vec<_> = rail
+            .range_for_band(top, top + height)
+            .filter_map(|index| self.thumbnail_key_for(index, bucket))
+            .collect();
+        keys.sort_by_key(|key| key.page as usize != self.page);
+        self.rail.wanted_overscan = keys;
+    }
+
     /// Lays out the virtualized single-column page list in `bounds` with tier-derived
     /// virtual and render overscan, reading-order demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
@@ -3680,7 +3729,7 @@ mod tests {
     #[gpui::test]
     fn rail_opening_at_rest_with_preview_cache_reveals_in_one_step(cx: &mut gpui::TestAppContext) {
         use crate::layout::PageBox;
-        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             let page = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -3700,8 +3749,29 @@ mod tests {
                 doc.preview_cached_jpegs.insert(p, Arc::clone(&jpeg));
             }
 
+            cx.global_mut::<Settings>().active.sidebar_width = 272.;
+            viewer.set_pane(size(px(1400.), px(900.)));
+            viewer.scale_factor = 2.;
+            viewer.sides.start(false, false);
+            viewer.rested = true;
+            viewer.backdate_last_input_for_test(Duration::from_millis(200));
+            viewer.plan_first_screen(window, cx);
+            assert!(viewer.rail.wanted_overscan.is_empty());
+            viewer.backdate_last_input_for_test(Duration::from_millis(600));
+            viewer.plan_first_screen(window, cx);
+            let sent = deliver_rail(viewer, 12);
             let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
             viewer.prepare_rail(rail_bounds, 2.0, cx);
+            assert_eq!(sent, viewer.rail.wanted_visible);
+            assert!(
+                viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter(|i| i.visible)
+                    .all(|item| raster_shown(viewer, item) as f32
+                        >= f32::from(item.bounds.size.width) * 2.)
+            );
 
             let doc = viewer.document.as_ref().unwrap();
             let visible_ready: Vec<(usize, bool)> = viewer
