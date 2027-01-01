@@ -2391,6 +2391,36 @@ fn setup_send_harness<'a>(
     (dir, owner, key, host, visual)
 }
 
+fn conversation<'a>(key: &Key, cx: &'a gpui::App) -> &'a crate::assistant::chat::Conversation {
+    cx.global::<Assistant>()
+        .chats
+        .as_ref()
+        .unwrap()
+        .get(key)
+        .unwrap()
+}
+
+fn send_guard(
+    host: &Entity<SendFocusHost>,
+    owner: &DocumentTab,
+    cx: &gpui::App,
+) -> crate::assistant::workspace::Guard {
+    let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
+    crate::assistant::workspace::Guard {
+        tab_id: owner.tab.clone(),
+        instance: guard.instance,
+        content: guard.content,
+    }
+}
+
+fn outgoing(text: &str) -> crate::assistant::chat::Outgoing {
+    crate::assistant::chat::Outgoing {
+        shown: text.into(),
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
 struct SendFocusHost {
     tab: String,
     viewer: Entity<Viewer>,
@@ -2557,13 +2587,7 @@ fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppCon
         assert!(panel.field.read(cx).is_composing());
         assert_eq!(panel.field.read(cx).text(), "かん");
         assert_eq!(panel.images.len(), 1);
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert!(conversation.queued().is_empty());
     });
 
@@ -2581,13 +2605,7 @@ fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppCon
         assert_eq!(panel.field.read(cx).text(), "");
         assert!(panel.images.is_empty());
         assert!(panel.field.read(cx).focus_handle(cx).is_focused(window));
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert_eq!(conversation.queued(), vec!["漢"]);
     });
 }
@@ -2626,13 +2644,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
             "mouse clicking Send must not steal focus from another field"
         );
         assert_eq!(host.read(cx).focus_lost.get(), 0);
-        let conversation = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap();
+        let conversation = conversation(&key, cx);
         assert_eq!(conversation.queued(), vec!["steer from mouse"]);
     });
 
@@ -2865,13 +2877,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                 })
         }) {}
         visual.update(|_, cx| {
-            let c = cx
-                .global::<Assistant>()
-                .chats
-                .as_ref()
-                .unwrap()
-                .get(&key)
-                .unwrap();
+            let c = conversation(&key, cx);
             assert_eq!(
                 c.messages.iter().filter(|m| m.role == Role::User).count(),
                 1
@@ -4063,14 +4069,7 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
             1,
             "attached image must return to composer"
         );
-        let queued = cx
-            .global::<Assistant>()
-            .chats
-            .as_ref()
-            .unwrap()
-            .get(&key)
-            .unwrap()
-            .queued();
+        let queued = conversation(&key, cx).queued();
         assert_eq!(queued, vec!["Second follow-up"]);
     });
 
@@ -4118,7 +4117,7 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
 
 #[gpui::test]
 fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui::TestAppContext) {
-    use crate::assistant::{chat::Outgoing, runtime::Catalog};
+    use crate::assistant::runtime::Catalog;
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "waiting-bound");
     let claude_key = Key {
@@ -4146,12 +4145,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             panel.instance = Some("codex".into());
             panel.waiting_expanded = true;
         }
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let c = chats.open_for_test(&codex_key, Driver::Codex);
@@ -4163,11 +4157,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
                 &codex,
                 win,
                 guard.clone(),
-                Outgoing {
-                    shown: "First waiting".into(),
-                    text: "First waiting".into(),
-                    ..Outgoing::default()
-                },
+                outgoing("First waiting"),
             )
             .unwrap();
         // Force distinct guards so all three stay separate queued entries and the
@@ -4175,32 +4165,12 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
         let mut guard2 = guard.clone();
         guard2.content = Some("rev-2".into());
         chats
-            .send(
-                &codex_key,
-                &codex,
-                win,
-                guard2,
-                Outgoing {
-                    shown: "Second waiting".into(),
-                    text: "Second waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&codex_key, &codex, win, guard2, outgoing("Second waiting"))
             .unwrap();
         let mut guard3 = guard.clone();
         guard3.content = Some("rev-3".into());
         chats
-            .send(
-                &codex_key,
-                &codex,
-                win,
-                guard3,
-                Outgoing {
-                    shown: "Third waiting".into(),
-                    text: "Third waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&codex_key, &codex, win, guard3, outgoing("Third waiting"))
             .unwrap();
         window.draw(cx).clear(cx);
     });
@@ -4274,12 +4244,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             .find(|i| i.id == "claude")
             .unwrap()
             .clone();
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         // Keep codex non-busy briefly so queuing on claude does not retire codex's queue.
@@ -4288,17 +4253,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
         claude_chat.status = Status::Streaming;
         claude_chat.set_active_turn_for_test(Some(10));
         chats
-            .send(
-                &claude_key,
-                &claude,
-                win,
-                guard,
-                Outgoing {
-                    shown: "Claude waiting".into(),
-                    text: "Claude waiting".into(),
-                    ..Outgoing::default()
-                },
-            )
+            .send(&claude_key, &claude, win, guard, outgoing("Claude waiting"))
             .unwrap();
         chats.open_for_test(&codex_key, Driver::Codex).status = Status::Streaming;
         // Paint with codex selected (showing "Second waiting").
@@ -4334,7 +4289,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
 fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::{chat::Outgoing, runtime::Catalog};
+    use crate::assistant::runtime::Catalog;
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "stop-bound");
     let claude_key = Key {
@@ -4455,12 +4410,7 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
             .find(|i| i.id == "codex")
             .unwrap()
             .clone();
-        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
-        let guard = crate::assistant::workspace::Guard {
-            tab_id: owner.tab.clone(),
-            instance: guard.instance,
-            content: guard.content,
-        };
+        let guard = send_guard(&host, &owner, cx);
         let win = window.window_handle().window_id().as_u64();
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let c = chats.open_for_test(&codex_key, Driver::Codex);
@@ -4473,11 +4423,7 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
                 &codex,
                 win,
                 guard,
-                Outgoing {
-                    shown: "Take back while stopping".into(),
-                    text: "Take back while stopping".into(),
-                    ..Outgoing::default()
-                },
+                outgoing("Take back while stopping"),
             )
             .unwrap();
         assert_eq!(chats.get(&codex_key).unwrap().status, Status::Stopping);
@@ -4504,7 +4450,6 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
 fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::chat::Outgoing;
     use gpui::EntityInputHandler as _;
 
     let (_tmp, owner, _key, _host, visual) = setup_send_harness(cx, "restore-ime");
@@ -4512,11 +4457,7 @@ fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
 
     visual.update(|window, cx| {
         let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
-        panel.stashed_drafts.push(Outgoing {
-            shown: "Kept waiting draft".into(),
-            text: "Kept waiting draft".into(),
-            ..Outgoing::default()
-        });
+        panel.stashed_drafts.push(outgoing("Kept waiting draft"));
         let field = panel.field.clone();
         field.update(cx, |field, cx| {
             field.replace_and_mark_text_in_range(None, "nihon", None, window, cx);
