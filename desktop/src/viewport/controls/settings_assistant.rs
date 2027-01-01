@@ -12,7 +12,10 @@ use super::{
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::swatch;
-use crate::ui::{Access, Button, ButtonLook, Press};
+use crate::ui::{
+    Access, Button, ButtonLook, Press, RadioCard, RadioCardGroup, RadioCardVariant, RadioIndicator,
+    radio::GroupFocus,
+};
 use crate::{
     assistant::{
         self,
@@ -2440,63 +2443,26 @@ fn render_add_form(
             .gap(px(tokens::SPACE_6XL * scale))
     };
 
-    let mut drivers = div()
-        .id("settings-add-driver")
-        .role(Role::RadioGroup)
-        .aria_label(strings.text("assistant.driver").to_owned())
-        .flex()
-        .gap(px(tokens::SPACE_3XL * scale));
-    for (index, driver) in Driver::ALL.into_iter().enumerate() {
-        let selected = driver == form.driver;
-        let choose = act(state, move |s, window, cx| s.set_driver(driver, window, cx));
-        let step = state.clone();
-        #[expect(clippy::disallowed_methods, reason = "to move: state")]
-        let child = div()
-            .id(("settings-add-driver", index))
-            .debug_selector(move || format!("settings-add-driver-{}", driver.id()))
-            .role(Role::RadioButton)
-            .aria_label(driver.label())
-            .aria_toggled(Toggled::from(selected))
-            .track_focus(&form.drivers[index].clone().tab_stop(selected))
-            .focus_visible(move |s| s.border_color(theme.primary))
-            .flex()
-            .flex_1()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_6XL * scale))
-            .rounded(px(tokens::RADIUS_2XL))
-            .border_1()
-            .border_color(if selected {
-                theme.primary
-            } else {
-                theme.border
+    let choose = state.clone();
+    let drivers = RadioCardGroup::new(
+        "settings-add-driver",
+        strings.text("assistant.driver").to_owned(),
+        Driver::ALL
+            .map(|driver| {
+                RadioCard::new(driver, driver.label())
+                    .icon(provider_icon::icon_path(driver))
+                    .icon_ink(provider_icon::icon_color(driver, theme))
             })
-            .bg(theme.chrome)
-            .control_states(theme.raised, selected)
-            .on_click(move |_, window, cx| choose(window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                let count = Driver::ALL.len();
-                let next = match event.keystroke.key.as_str() {
-                    "right" | "down" => (index + 1) % count,
-                    "left" | "up" => (index + count - 1) % count,
-                    "home" => 0,
-                    "end" => count - 1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                step.update(cx, |s, cx| s.set_driver(Driver::ALL[next], window, cx));
-            })
-            .child(provider_icon::render_provider_icon(
-                driver,
-                "",
-                None,
-                tokens::TEXT_SIZE_TITLE_MD * scale,
-                theme,
-            ))
-            .child(label(driver.label()));
-        drivers = drivers.child(child);
-    }
+            .into(),
+        Some(form.driver),
+    )
+    .variant(RadioCardVariant::Card)
+    .horizontal()
+    .compact(true)
+    .indicator(RadioIndicator::Hidden)
+    .hide_legend(true)
+    .focus(GroupFocus::Given(form.drivers.clone()))
+    .on_change(move |driver, _, cx| choose.update(cx, |s, cx| s.set_driver(driver, cx)));
 
     let input = |setting: Setting| {
         ui::text_field(
@@ -3753,7 +3719,8 @@ mod tests {
         click("settings-providers-add-row", cx);
         assert!(has("Dialog", "Add provider", cx));
         assert!(names("RadioButton", cx).len() == 3);
-        click("settings-add-driver-pi", cx);
+        assert_eq!(Driver::ALL[2], Driver::Pi);
+        click("settings-add-driver-2", cx);
         click("settings-add-display-name", cx);
         cx.simulate_input("Work Account");
         cx.simulate_keystrokes("enter");
