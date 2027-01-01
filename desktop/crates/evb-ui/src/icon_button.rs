@@ -51,6 +51,7 @@ pub struct IconButton {
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
+    active: bool,
     in_list_row: bool,
     hover_group: Option<SharedString>,
     press: Option<Press>,
@@ -75,6 +76,12 @@ impl IconButton {
         content: impl IntoElement,
     ) -> Self {
         Self::with_content(id, label, Content::Custom(content.into_any_element()))
+    }
+
+    /// The dialog around it keeps the focus and has its keyboard cursor here.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
     }
 
     pub fn navigates(mut self) -> Self {
@@ -111,6 +118,7 @@ impl IconButton {
             hover_fg: None,
             border_color: None,
             focus: None,
+            active: false,
             in_list_row: false,
             hover_group: None,
             press: None,
@@ -310,6 +318,14 @@ impl RenderOnce for IconButton {
             .debug_selector(|| selector)
             .id(self.id)
             .role(self.role)
+            .when(
+                self.active
+                    && !self
+                        .focus
+                        .as_ref()
+                        .is_some_and(|own| own.is_focused(window)),
+                |el| el.aria_active_descendant(),
+            )
             .when_else(self.navigates && !disabled, navigation_cursor, |el| {
                 el.cursor_default()
             })
@@ -325,13 +341,18 @@ impl RenderOnce for IconButton {
                 self.selected.filter(|_| self.role != Role::Button),
                 |el, sel| el.aria_selected(sel),
             )
-            .when_some(self.pressed, |el, pressed| {
-                el.aria_toggled(if pressed {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-            })
+            // Of a radio button every system asks whether it is checked.
+            .when_some(
+                self.pressed
+                    .or(self.selected.filter(|_| self.role == Role::RadioButton)),
+                |el, pressed| {
+                    el.aria_toggled(if pressed {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                },
+            )
             .when_some(self.focus.as_ref(), |el, handle| {
                 let handle = if self.in_list_row {
                     handle.clone().tab_stop(false)

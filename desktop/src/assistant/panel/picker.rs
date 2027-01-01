@@ -1510,7 +1510,7 @@ fn render_picker_content(
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-checking")
-                        .role(A11y::Status)
+                        .message(Voice::Status, text(cx, "assistant.statusChecking"))
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_LG))
@@ -1534,10 +1534,9 @@ fn render_picker_content(
                     .and_then(|inst| catalog.reason(inst, &cx.global::<Settings>().active.strings))
                     .unwrap_or_default();
                 let retry_label = text(cx, "common.retry");
+                let failure = format!("{} · {why}", text(cx, "assistant.statusUnavailable"));
                 list_box = list_box.child(
                     div()
-                        .id("assistant-picker-error")
-                        .role(A11y::Alert)
                         .flex()
                         .flex_col()
                         .gap(px(tokens::SPACE_LG))
@@ -1563,14 +1562,13 @@ fn render_picker_content(
                                 )
                                 .child(
                                     div()
+                                        .id("assistant-picker-error")
+                                        .message(Voice::Alert, failure.clone())
                                         .flex_1()
                                         .min_w_0()
                                         .whitespace_normal()
                                         .text_color(theme.text)
-                                        .child(format!(
-                                            "{} · {why}",
-                                            text(cx, "assistant.statusUnavailable")
-                                        )),
+                                        .child(failure),
                                 ),
                         )
                         .when_some(retry_inst, |el, inst| {

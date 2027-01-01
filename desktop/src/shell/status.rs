@@ -130,7 +130,12 @@ mod tests {
                 {
                     for (index, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate()
                     {
-                        if line.contains("Role::Status") || line.contains("Role::Alert") {
+                        // Also where `Role` is imported under another name.
+                        if line.contains("role(")
+                            && ["::Status)", "::Alert)"]
+                                .iter()
+                                .any(|role| line.contains(role))
+                        {
                             found.push(format!("{}:{}", path.display(), index + 1));
                         }
                     }
