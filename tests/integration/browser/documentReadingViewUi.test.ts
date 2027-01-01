@@ -1255,7 +1255,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         const pageSizes: ReadonlyArray<[number, number]> = [
             [450, 700], // page 1: narrow
             [560, 800], // page 2: slightly wider
-            [440, 700], // page 3: narrow
+            [656, 700], // page 3: median width, so page 5 still sets Fit Width at exactly twice the median
             [920, 1_100], // page 4: medium portrait above wide landscape
             [1_312, 900], // page 5: wide landscape
         ];
