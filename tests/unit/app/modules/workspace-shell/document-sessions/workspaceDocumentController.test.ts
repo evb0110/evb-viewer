@@ -473,7 +473,6 @@ describe('a document assigned to a hidden tab', () => {
         const cleanupFile = vi.fn().mockResolvedValue(undefined);
         setBrowserPlatformApi(
             createPlatformApiFixture({
-                backend: 'browser',
                 overrides: { documentWorkingCopy: { cleanupFile } },
             }),
         );

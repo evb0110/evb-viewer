@@ -185,7 +185,7 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
 
         // Cross-window shared group lock is held immediately after claim and across acknowledge so a second
         // window cannot delete the restored background DjVu before its replacement layout or viewer opens.
-        const heldAfterClaim = (await fakeLocks.query()).held.map((lock) => lock.name);
+        const heldAfterClaim = ((await fakeLocks.query()).held ?? []).map((lock) => lock.name);
         expect(heldAfterClaim).toContain(browserDjvuComponentGroupLockName('djvu-workspace'));
 
         await recoveryApi.acknowledgeBrowserWorkspaceCheckpoint('window-new');

@@ -40,7 +40,6 @@ const saveStructured = vi.fn<IDocumentsFileIoCapability['saveFileStructured']>(a
 }));
 
 const platformApi = createPlatformApiFixture({
-    backend: 'browser',
     overrides: {
         documentFiles: {
             applyPdfNativeMutationsToWorkingCopy: mocks.nativeApply,
