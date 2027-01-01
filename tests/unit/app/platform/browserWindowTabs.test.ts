@@ -271,6 +271,52 @@ describe('browser recovery diagnostics', () => {
         vi.resetModules();
     });
 
+    function makeWritableHandle(name: string, initialText: string, initialModified: number) {
+        const disk = { bytes: new TextEncoder().encode(initialText), lastModified: initialModified };
+        const handle: FileSystemFileHandle = {
+            ...createFileSystemFileHandle({
+                name,
+                getFile: async () => new File([disk.bytes], name, { lastModified: disk.lastModified }),
+            }),
+            createWritable: async () => {
+                const chunks: Uint8Array<ArrayBuffer>[] = [];
+                return Object.assign(new WritableStream(), {
+                    write: async (chunk: FileSystemWriteChunkType) => {
+                        if (!(chunk instanceof ArrayBuffer)) {
+                            throw new TypeError('Expected ArrayBuffer chunk');
+                        }
+                        chunks.push(new Uint8Array(chunk));
+                    },
+                    close: async () => {
+                        disk.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+                        disk.lastModified += 1;
+                    },
+                    abort: async () => {},
+                    seek: async () => {},
+                    truncate: async () => {},
+                }) satisfies FileSystemWritableFileStream;
+            },
+        };
+        return { disk, handle };
+    }
+
+    function documentDraft(
+        documentInstanceId: string,
+        workingCopyRef: IWorkspaceCheckpointAnnotationRecovery['workingCopyRef'],
+        workingByteRevision: IWorkspaceCheckpointAnnotationRecovery['workingByteRevision'],
+        annotationMutationGeneration: number,
+        contents: string,
+    ): IWorkspaceCheckpointAnnotationRecovery {
+        return {
+            artifactId: 'document-drafts',
+            documentInstanceId,
+            workingCopyRef,
+            workingByteRevision,
+            annotationMutationGeneration,
+            payload: { entities: [{ contents }] },
+        };
+    }
+
     async function recovery() {
         const { browserPublication } = await import('@app/platform/browser/browserPublication');
         const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
@@ -470,14 +516,7 @@ describe('browser recovery diagnostics', () => {
         });
         const entry = await repo.requireEntry(ref);
         const rev1Token = repo.tokenOf(entry);
-        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-race',
-            workingCopyRef: ref,
-            workingByteRevision: rev1Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Stale rev 1 draft' }] },
-        };
+        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = documentDraft('instance-race', ref, rev1Token, 1, 'Stale rev 1 draft');
 
         const nameEditedStarted = Promise.withResolvers<void>();
         const releaseNameEdited = Promise.withResolvers<void>();
@@ -498,14 +537,7 @@ describe('browser recovery diagnostics', () => {
         const rev2Token = repo.tokenOf(entry);
         expect(rev2Token).not.toBe(rev1Token);
 
-        const rev2Drafts: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-race',
-            workingCopyRef: ref,
-            workingByteRevision: rev2Token,
-            annotationMutationGeneration: 2,
-            payload: { entities: [{ contents: 'Current rev 2 draft' }] },
-        };
+        const rev2Drafts: IWorkspaceCheckpointAnnotationRecovery = documentDraft('instance-race', ref, rev2Token, 2, 'Current rev 2 draft');
         expect(await api.setBrowserDocumentDrafts(rev2Drafts)).toBe(true);
 
         releaseNameEdited.resolve();
@@ -524,14 +556,13 @@ describe('browser recovery diagnostics', () => {
         const entry = await repo.requireEntry(ref);
         const doc = entry.doc!;
         const rev1Token = repo.tokenOf(entry);
-        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-queued-race',
-            workingCopyRef: ref,
-            workingByteRevision: rev1Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Stale rev 1 draft' }] },
-        };
+        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-queued-race',
+            ref,
+            rev1Token,
+            1,
+            'Stale rev 1 draft',
+        );
         const rev2Drafts = {
             artifactId: 'document-drafts',
             documentInstanceId: 'instance-queued-race',
@@ -610,14 +641,9 @@ describe('browser recovery diagnostics', () => {
             await releaseNameEdited.promise;
         };
 
-        const closedWrite = api.setBrowserDocumentDrafts({
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-stale-clear',
-            workingCopyRef: ref,
-            workingByteRevision: rev2Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Closed during nameEdited' }] },
-        });
+        const closedWrite = api.setBrowserDocumentDrafts(
+            documentDraft('instance-stale-clear', ref, rev2Token, 1, 'Closed during nameEdited'),
+        );
         await nameEditedStarted.promise;
 
         const docId = entry.doc!.id;
@@ -646,14 +672,13 @@ describe('browser recovery diagnostics', () => {
         expect(doc.state().current).toBeNull();
         const rev1Token = repo.tokenOf(entry);
 
-        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-materialize-unchanged',
-            workingCopyRef: workingRef,
-            workingByteRevision: rev1Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Valid draft across unchanged materialize' }] },
-        };
+        const rev1Drafts: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-materialize-unchanged',
+            workingRef,
+            rev1Token,
+            1,
+            'Valid draft across unchanged materialize',
+        );
 
         const nameEditedStarted = Promise.withResolvers<void>();
         const releaseNameEdited = Promise.withResolvers<void>();
@@ -699,14 +724,15 @@ describe('browser recovery diagnostics', () => {
             await releaseChangedNameEdited.promise;
         };
 
-        const staleForeignWrite = api.setBrowserDocumentDrafts({
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-materialize-foreign',
-            workingCopyRef: changedWorkingRef,
-            workingByteRevision: changedToken,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Stale draft against externally changed file' }] },
-        });
+        const staleForeignWrite = api.setBrowserDocumentDrafts(
+            documentDraft(
+                'instance-materialize-foreign',
+                changedWorkingRef,
+                changedToken,
+                1,
+                'Stale draft against externally changed file',
+            ),
+        );
         await changedNameEditedStarted.promise;
 
         changedBytes = new TextEncoder().encode('%PDF-1.7 foreign replacement');
@@ -746,14 +772,9 @@ describe('browser recovery diagnostics', () => {
             await releaseFirstNameEdited.promise;
         };
 
-        const staleAcrossUndo = api.setBrowserDocumentDrafts({
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-undo-race',
-            workingCopyRef: workingRef,
-            workingByteRevision: rev1Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Stale draft before rewrite + undo' }] },
-        });
+        const staleAcrossUndo = api.setBrowserDocumentDrafts(
+            documentDraft('instance-undo-race', workingRef, rev1Token, 1, 'Stale draft before rewrite + undo'),
+        );
         await firstNameEditedStarted.promise;
 
         await repo.write(workingRef, new TextEncoder().encode('%PDF-1.7 rev2'), { expectedDocumentRevisionToken: rev1Token });
@@ -779,14 +800,13 @@ describe('browser recovery diagnostics', () => {
             await releaseSecondNameEdited.promise;
         };
 
-        const postUndoDrafts: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-undo-race',
-            workingCopyRef: workingRef,
-            workingByteRevision: rev1Token,
-            annotationMutationGeneration: 2,
-            payload: { entities: [{ contents: 'Valid post-undo draft across materialize' }] },
-        };
+        const postUndoDrafts: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-undo-race',
+            workingRef,
+            rev1Token,
+            2,
+            'Valid post-undo draft across materialize',
+        );
         const postUndoWrite = api.setBrowserDocumentDrafts(postUndoDrafts);
         await secondNameEditedStarted.promise;
 
@@ -820,14 +840,13 @@ describe('browser recovery diagnostics', () => {
         await moveDoc.retain([1, 2]);
         expect(await moveDoc.restore(2, 1)).toMatchObject({ status: 'committed', revision: { id: 1 } });
         const moveToken = repo.tokenOf(moveEntry);
-        const moveDraft: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-move',
-            workingCopyRef: moveRef,
-            workingByteRevision: moveToken,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Draft across ownCurrentFile' }] },
-        };
+        const moveDraft: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-move',
+            moveRef,
+            moveToken,
+            1,
+            'Draft across ownCurrentFile',
+        );
         const moveNameEditedStarted = Promise.withResolvers<void>();
         const releaseMoveNameEdited = Promise.withResolvers<void>();
         repo.onDirectoryEdited = async () => {
@@ -845,34 +864,6 @@ describe('browser recovery diagnostics', () => {
         repo.onDirectoryEdited = async () => {};
 
         // 2. S5: Foreign Save As staging, pendingPublish, conflict/failure rollback, and publication token change.
-        const makeWritableHandle = (name: string, initialText: string, initialModified: number) => {
-            const disk = { bytes: new TextEncoder().encode(initialText), lastModified: initialModified };
-            const handle: FileSystemFileHandle = {
-                ...createFileSystemFileHandle({
-                    name,
-                    getFile: async () => new File([disk.bytes], name, { lastModified: disk.lastModified }),
-                }),
-                createWritable: async () => {
-                    const chunks: Uint8Array<ArrayBuffer>[] = [];
-                    return Object.assign(new WritableStream(), {
-                        write: async (chunk: FileSystemWriteChunkType) => {
-                            if (!(chunk instanceof ArrayBuffer)) {
-                                throw new TypeError('Expected ArrayBuffer chunk');
-                            }
-                            chunks.push(new Uint8Array(chunk));
-                        },
-                        close: async () => {
-                            disk.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-                            disk.lastModified += 1;
-                        },
-                        abort: async () => {},
-                        seek: async () => {},
-                        truncate: async () => {},
-                    }) satisfies FileSystemWritableFileStream;
-                },
-            };
-            return { disk, handle };
-        };
 
         const picked = makeWritableHandle('foreign-browser.pdf', '%PDF-1.7 orig', 1_000);
         const copy = makeWritableHandle('foreign-browser-copy.pdf', '', 2_000);
@@ -917,14 +908,9 @@ describe('browser recovery diagnostics', () => {
         // While foreign-staged (including with staged pendingPublish), old `:1` draft is rejected.
         expect(doc.state().current?.foreign).toBe('staged');
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-foreign-browser',
-                workingCopyRef: workingRef,
-                workingByteRevision: rev1Token,
-                annotationMutationGeneration: 1,
-                payload: { entities: [{ contents: 'Rejected during foreign pendingPublish' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-foreign-browser', workingRef, rev1Token, 1, 'Rejected during foreign pendingPublish'),
+            ),
         ).toBe(false);
 
         releaseStaged.resolve();
@@ -938,25 +924,19 @@ describe('browser recovery diagnostics', () => {
 
         // Stale pre-Save-As `:1` draft arriving after publication is rejected.
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-foreign-browser',
-                workingCopyRef: workingRef,
-                workingByteRevision: rev1Token,
-                annotationMutationGeneration: 1,
-                payload: { entities: [{ contents: 'Rejected stale pre-Save-As draft' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-foreign-browser', workingRef, rev1Token, 1, 'Rejected stale pre-Save-As draft'),
+            ),
         ).toBe(false);
 
         // Fresh post-publication draft using the new save-sync token succeeds and survives close & reopen.
-        const postPublishDraft: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-foreign-browser',
-            workingCopyRef: workingRef,
-            workingByteRevision: publishedToken,
-            annotationMutationGeneration: 2,
-            payload: { entities: [{ contents: 'Valid post-Save-As draft' }] },
-        };
+        const postPublishDraft: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-foreign-browser',
+            workingRef,
+            publishedToken,
+            2,
+            'Valid post-Save-As draft',
+        );
         expect(await api.setBrowserDocumentDrafts(postPublishDraft)).toBe(true);
         expect(doc.state().drafts).toEqual(postPublishDraft);
 
@@ -966,14 +946,9 @@ describe('browser recovery diagnostics', () => {
         expect(repo.tokenOf(reopenedEntry)).toBe(publishedToken);
         expect(reopenedEntry.doc?.state().drafts).toEqual(postPublishDraft);
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-foreign-browser',
-                workingCopyRef: workingRef,
-                workingByteRevision: rev1Token,
-                annotationMutationGeneration: 3,
-                payload: { entities: [{ contents: 'Rejected stale :1 after reopen' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-foreign-browser', workingRef, rev1Token, 3, 'Rejected stale :1 after reopen'),
+            ),
         ).toBe(false);
         expect(
             await api.setBrowserDocumentDrafts({
@@ -1011,14 +986,9 @@ describe('browser recovery diagnostics', () => {
         const reopenedPrePublish = await repo.requireEntry(prePublishWorking);
         expect(reopenedPrePublish.doc?.state().current?.foreign).toBe('staged');
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-pre-publish',
-                workingCopyRef: prePublishWorking,
-                workingByteRevision: prePublishToken,
-                annotationMutationGeneration: 1,
-                payload: { entities: [{ contents: 'Rejected after pre-publish reopen' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-pre-publish', prePublishWorking, prePublishToken, 1, 'Rejected after pre-publish reopen'),
+            ),
         ).toBe(false);
 
         // (b) Un-adopted pendingPublish across close & reopen keeps foreign: 'staged' and rejects `:1`.
@@ -1034,14 +1004,9 @@ describe('browser recovery diagnostics', () => {
         const reopenedUnadopted = await repo.requireEntry(prePublishWorking);
         expect(reopenedUnadopted.doc?.state().current?.foreign).toBe('staged');
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-pre-publish',
-                workingCopyRef: prePublishWorking,
-                workingByteRevision: prePublishToken,
-                annotationMutationGeneration: 2,
-                payload: { entities: [{ contents: 'Rejected after unadopted reopen' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-pre-publish', prePublishWorking, prePublishToken, 2, 'Rejected after unadopted reopen'),
+            ),
         ).toBe(false);
 
         // (c) Adopted pendingPublish on reopen transitions foreign: 'staged' -> 'committed' and token to `:1:f`.
@@ -1059,24 +1024,14 @@ describe('browser recovery diagnostics', () => {
         expect(reopenedAdopted.doc?.state().current?.foreign).toBe('committed');
         expect(adoptedToken).toBe(`drt1:browser:${reopenedAdopted.doc!.id}:1:f`);
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-pre-publish',
-                workingCopyRef: prePublishWorking,
-                workingByteRevision: prePublishToken,
-                annotationMutationGeneration: 3,
-                payload: { entities: [{ contents: 'Rejected old :1 after adopted reopen' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-pre-publish', prePublishWorking, prePublishToken, 3, 'Rejected old :1 after adopted reopen'),
+            ),
         ).toBe(false);
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-pre-publish',
-                workingCopyRef: prePublishWorking,
-                workingByteRevision: adoptedToken,
-                annotationMutationGeneration: 4,
-                payload: { entities: [{ contents: 'Accepted :1:f after adopted reopen' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-pre-publish', prePublishWorking, adoptedToken, 4, 'Accepted :1:f after adopted reopen'),
+            ),
         ).toBe(true);
 
         // 3. ADR 0010 rescue + S6 undo after append rescue: stageAppend -> save (conflict) -> Save As of r2 -> undo to r1 restores `:1:f`, rejects `:1`, and accepts `:1:f` across reopen.
@@ -1107,14 +1062,9 @@ describe('browser recovery diagnostics', () => {
         expect(rescueEntry.doc?.state().current?.foreign).toBe('staged');
         // Drafts remain rejected while foreign bytes are staged for rescue.
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-rescue',
-                workingCopyRef: rescueWorking,
-                workingByteRevision: rescueToken,
-                annotationMutationGeneration: 1,
-                payload: { entities: [{ contents: 'Rejected during stageAppend foreign staging' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-rescue', rescueWorking, rescueToken, 1, 'Rejected during stageAppend foreign staging'),
+            ),
         ).toBe(false);
         expect(await repo.save(rescueWorking, rescueToken, { commit: lease! })).toEqual({ status: 'conflict' });
         const committedRescueToken = repo.tokenOf(rescueEntry);
@@ -1129,37 +1079,26 @@ describe('browser recovery diagnostics', () => {
         expect(rescueEntry.doc?.state().current?.foreign).toBe('committed');
         expect(restoredForeignToken).toBe(`drt1:browser:${rescueEntry.doc!.id}:1:f`);
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-rescue',
-                workingCopyRef: rescueWorking,
-                workingByteRevision: rescueToken,
-                annotationMutationGeneration: 2,
-                payload: { entities: [{ contents: 'Rejected stale :1 after undo to foreign r1' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-rescue', rescueWorking, rescueToken, 2, 'Rejected stale :1 after undo to foreign r1'),
+            ),
         ).toBe(false);
-        const restoredForeignDraft: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-rescue',
-            workingCopyRef: rescueWorking,
-            workingByteRevision: restoredForeignToken,
-            annotationMutationGeneration: 3,
-            payload: { entities: [{ contents: 'Accepted :1:f after undo to foreign r1' }] },
-        };
+        const restoredForeignDraft: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-rescue',
+            rescueWorking,
+            restoredForeignToken,
+            3,
+            'Accepted :1:f after undo to foreign r1',
+        );
         expect(await api.setBrowserDocumentDrafts(restoredForeignDraft)).toBe(true);
         await repo.release(rescueWorking);
         const reopenedRescue = await repo.requireEntry(rescueWorking);
         expect(repo.tokenOf(reopenedRescue)).toBe(restoredForeignToken);
         expect(reopenedRescue.doc?.state().drafts).toEqual(restoredForeignDraft);
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-rescue',
-                workingCopyRef: rescueWorking,
-                workingByteRevision: rescueToken,
-                annotationMutationGeneration: 4,
-                payload: { entities: [{ contents: 'Rejected stale :1 after reopen of undone foreign r1' }] },
-            }),
+            await api.setBrowserDocumentDrafts(
+                documentDraft('instance-rescue', rescueWorking, rescueToken, 4, 'Rejected stale :1 after reopen of undone foreign r1'),
+            ),
         ).toBe(false);
         expect(
             await api.setBrowserDocumentDrafts({
@@ -1185,14 +1124,13 @@ describe('browser recovery diagnostics', () => {
         expect(await repo.save(untitledRef, untitledR2Token, { saveAs: 'handle:untitled-copy' })).toMatchObject({ status: 'saved' });
         await repo.restoreRevision(untitledRef, untitledR1Token, untitledR2Token);
         expect(untitledEntry.doc?.state().current?.foreign).toBeUndefined();
-        const untitledDraft: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-untitled',
-            workingCopyRef: untitledRef,
-            workingByteRevision: untitledR1Token,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Valid draft on undone untitled r1' }] },
-        };
+        const untitledDraft: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-untitled',
+            untitledRef,
+            untitledR1Token,
+            1,
+            'Valid draft on undone untitled r1',
+        );
         expect(await api.setBrowserDocumentDrafts(untitledDraft)).toBe(true);
         expect(untitledEntry.doc?.state().drafts).toEqual(untitledDraft);
     });
@@ -1207,31 +1145,7 @@ describe('browser recovery diagnostics', () => {
         const { createWorkspaceExposeFixture } = await import('@tests/unit/app/modules/workspace-shell/workspaceTestFixtures');
         vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 
-        const disk = { bytes: new TextEncoder().encode('%PDF-1.7 original'), lastModified: 1_000 };
-        const handle: FileSystemFileHandle = {
-            ...createFileSystemFileHandle({
-                name: 'staged-recovery.pdf',
-                getFile: async () => new File([disk.bytes], 'staged-recovery.pdf', { lastModified: disk.lastModified }),
-            }),
-            createWritable: async () => {
-                const chunks: Uint8Array<ArrayBuffer>[] = [];
-                return Object.assign(new WritableStream(), {
-                    write: async (chunk: FileSystemWriteChunkType) => {
-                        if (!(chunk instanceof ArrayBuffer)) {
-                            throw new TypeError('Expected ArrayBuffer chunk');
-                        }
-                        chunks.push(new Uint8Array(chunk));
-                    },
-                    close: async () => {
-                        disk.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-                        disk.lastModified += 1;
-                    },
-                    abort: async () => {},
-                    seek: async () => {},
-                    truncate: async () => {},
-                }) satisfies FileSystemWritableFileStream;
-            },
-        };
+        const { disk, handle } = makeWritableHandle('staged-recovery.pdf', '%PDF-1.7 original', 1_000);
         const sourceRef = await repo.registerFile(new File([disk.bytes], 'staged-recovery.pdf', { lastModified: disk.lastModified }), {
             saveHandle: handle,
         });
@@ -1242,14 +1156,13 @@ describe('browser recovery diagnostics', () => {
         expect(originalToken).toBe(`drt1:browser:${docId}:1`);
 
         // 1. Store a valid `:1` draft against the original PDF before external replacement + stageAppend.
-        const originalDraft: IWorkspaceCheckpointAnnotationRecovery = {
-            artifactId: 'document-drafts',
-            documentInstanceId: 'instance-staged-recovery',
-            workingCopyRef: workingRef,
-            workingByteRevision: originalToken,
-            annotationMutationGeneration: 1,
-            payload: { entities: [{ contents: 'Draft from original PDF before external replacement' }] },
-        };
+        const originalDraft: IWorkspaceCheckpointAnnotationRecovery = documentDraft(
+            'instance-staged-recovery',
+            workingRef,
+            originalToken,
+            1,
+            'Draft from original PDF before external replacement',
+        );
         expect(await api.setBrowserDocumentDrafts(originalDraft)).toBe(true);
 
         // 2. External program replaces the source PDF; stageAppend stages foreign bytes (`foreign: 'staged'`, token `:1:s`).
@@ -1343,31 +1256,7 @@ describe('browser recovery diagnostics', () => {
         expect(manifest.drafts).toBeDefined();
 
         // 5. Confirm ADR 0010 stageAppend -> save conflict -> Save As rescue still succeeds using pre-staging `:1` token.
-        const copyDisk = { bytes: new Uint8Array(), lastModified: 3_000 };
-        const copyHandle: FileSystemFileHandle = {
-            ...createFileSystemFileHandle({
-                name: 'staged-recovery-copy.pdf',
-                getFile: async () => new File([copyDisk.bytes], 'staged-recovery-copy.pdf', { lastModified: copyDisk.lastModified }),
-            }),
-            createWritable: async () => {
-                const chunks: Uint8Array<ArrayBuffer>[] = [];
-                return Object.assign(new WritableStream(), {
-                    write: async (chunk: FileSystemWriteChunkType) => {
-                        if (!(chunk instanceof ArrayBuffer)) {
-                            throw new TypeError('Expected ArrayBuffer chunk');
-                        }
-                        chunks.push(new Uint8Array(chunk));
-                    },
-                    close: async () => {
-                        copyDisk.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-                        copyDisk.lastModified += 1;
-                    },
-                    abort: async () => {},
-                    seek: async () => {},
-                    truncate: async () => {},
-                }) satisfies FileSystemWritableFileStream;
-            },
-        };
+        const { disk: copyDisk, handle: copyHandle } = makeWritableHandle('staged-recovery-copy.pdf', '', 3_000);
         rememberFileHandle('staged-recovery-copy', copyHandle);
         const rescueLease = await repo.stageAppend(
             workingRef,
@@ -1656,14 +1545,7 @@ describe('browser recovery diagnostics', () => {
         expect(await store.port.read(malformedDraftPath)).toEqual(draftBytesBefore);
 
         expect(
-            await api.setBrowserDocumentDrafts({
-                artifactId: 'document-drafts',
-                documentInstanceId: 'instance-reopened',
-                workingCopyRef: malformedRef,
-                workingByteRevision: reopenedRevision,
-                annotationMutationGeneration: 1,
-                payload: { entities: [{ contents: 'must not overwrite' }] },
-            }),
+            await api.setBrowserDocumentDrafts(documentDraft('instance-reopened', malformedRef, reopenedRevision, 1, 'must not overwrite')),
         ).toBe(false);
         expect(await store.port.read(malformedDraftPath)).toEqual(draftBytesBefore);
 
