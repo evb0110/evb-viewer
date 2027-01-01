@@ -462,6 +462,7 @@ jobs:
           ./android/gradlew -p android -PevbChannel=stable :app:testReleaseUnitTest :app:assembleRelease
           apk="EVB-Viewer-$EVB_APP_VERSION-android-arm64-unsigned-$GITHUB_RUN_ATTEMPT.apk"
           mv android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
+          node scripts/android/assertAndroidBundle.mjs "$apk"
           echo "sha256=$(sha256sum "$apk" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Upload the unsigned APK as it is
         id: upload

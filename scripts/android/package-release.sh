@@ -54,7 +54,8 @@ if [[ "$native_code" != "native-code: 'arm64-v8a'" ]]; then
   printf 'Unexpected Android native ABIs: %s\n' "$native_code" >&2
   exit 1
 fi
-node scripts/android/assertAndroidBundle.mjs "$apk"
+# build_android checked the contents against its WASM. Signing rewrites the archive.
+zipalign -c -P 16 4 "$apk"
 EVB_ANDROID_OTA_PRIVATE_KEY_FILE="$EVB_ANDROID_OTA_PRIVATE_KEY_FILE" \
   node scripts/release/androidReleaseArtifacts.mjs create "$TAG" release-android
 node scripts/release/androidReleaseArtifacts.mjs verify "$TAG" release-android

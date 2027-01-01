@@ -122,7 +122,9 @@ describe('Android release custody', () => {
         expect(packaging?.env?.UNSIGNED_SHA256).toBe('${{ ' + source + 'sha256 || needs.build_android.outputs.sha256 }}');
         const script = readFileSync('scripts/android/package-release.sh', 'utf8');
         expect(script).toContain('echo "$UNSIGNED_SHA256  $unsigned" | sha256sum --check --strict -\napksigner sign ');
-        expect(script).not.toMatch(/gradlew|build-android-web/u);
+        // The signing job has no WASM build to compare with, so the build checks the contents.
+        expect(script).not.toMatch(/gradlew|build-android-web|assertAndroidBundle/u);
+        expect(JSON.stringify(build.steps)).toContain('assertAndroidBundle.mjs');
     });
     it('uses the existing app package, APK certificate, OTA key and shell floor in both public channels', () => {
         const pin = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
