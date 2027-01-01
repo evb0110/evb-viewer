@@ -1371,9 +1371,7 @@ mod tests {
         // The first question is for the copy. Continue goes on to the picker.
         let mut wait = start_save_as(&view, cx);
         assert_eq!(kind(cx), Some("unprotected"));
-        view.update_in(cx, |viewer, window, cx| {
-            viewer.activate_row(2, 1, window, cx)
-        });
+        view.update_in(cx, |viewer, window, cx| viewer.activate_row(2, window, cx));
         let picks = [
             source.clone(),
             #[cfg(unix)]
@@ -1409,9 +1407,7 @@ mod tests {
         let mut wait = start_save_as(&view, cx);
         cx.simulate_new_path_selection(|_| Some(source.clone()));
         cx.run_until_parked();
-        view.update_in(cx, |viewer, window, cx| {
-            viewer.activate_row(3, 1, window, cx)
-        });
+        view.update_in(cx, |viewer, window, cx| viewer.activate_row(3, window, cx));
         cx.run_until_parked();
         assert_eq!(kind(cx), None);
         assert!(
@@ -1473,7 +1469,7 @@ mod tests {
         let mut wait = start_save_as(&view, cx);
         view.update_in(cx, |viewer, window, cx| {
             assert_eq!(viewer.dialog_json_kind(), Some("unprotected"));
-            viewer.activate_row(2, 1, window, cx)
+            viewer.activate_row(2, window, cx)
         });
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(renamed.clone()));
@@ -1510,9 +1506,7 @@ mod tests {
                 .update(cx, |shared, _| shared.protected = true);
         });
         let mut wait = start_save_as(&view, cx);
-        view.update_in(cx, |viewer, window, cx| {
-            viewer.activate_row(2, 1, window, cx)
-        });
+        view.update_in(cx, |viewer, window, cx| viewer.activate_row(2, window, cx));
         assert!(cx.did_prompt_for_new_path());
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();

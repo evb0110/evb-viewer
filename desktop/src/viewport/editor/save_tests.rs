@@ -3916,7 +3916,7 @@ fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppCon
             );
         });
         view.update(cx, |viewer, cx| {
-            viewer.activate_row(3, 1, window, cx);
+            viewer.activate_row(3, window, cx);
         });
     });
     cx.run_until_parked();
@@ -3966,7 +3966,7 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
             });
         }
         view.update_in(cx, |viewer, window, cx| {
-            viewer.activate_row(CONTINUE, 1, window, cx);
+            viewer.activate_row(CONTINUE, window, cx);
             assert!(viewer.dialog_kind().is_none());
         });
         cx.run_until_parked();
@@ -4639,7 +4639,7 @@ fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppCo
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
         );
-        viewer.activate_row(2, 1, window, cx);
+        viewer.activate_row(2, window, cx);
         assert_eq!(viewer.editor.last_publish_target, Some(None));
     });
     cx.run_until_parked();
@@ -4756,7 +4756,7 @@ fn a_failed_folder_copy_keeps_its_own_chooser(cx: &mut gpui::TestAppContext) {
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
         );
-        viewer.activate_row(2, 1, window, cx);
+        viewer.activate_row(2, window, cx);
         assert_eq!(viewer.editor.last_publish_target, Some(None));
     });
     cx.run_until_parked();

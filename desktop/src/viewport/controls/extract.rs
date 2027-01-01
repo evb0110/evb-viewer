@@ -478,7 +478,7 @@ mod tests {
                     viewer.unprotected_rows(),
                     ["dont-show:false", "cancel", "continue", "close"]
                 );
-                viewer.activate_row(answer, 1, w, cx);
+                viewer.activate_row(answer, w, cx);
             });
             cx.run_until_parked();
             assert_eq!(cx.did_prompt_for_new_path(), picker);
