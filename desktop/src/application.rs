@@ -62,9 +62,6 @@ pub(super) fn record_panic() {
     if let Some(marker) = PANIC_MARKER.get() {
         let _ = std::fs::File::create_new(marker);
     }
-    // Our own fault, not the graphics driver's.
-    #[cfg(windows)]
-    graphics::settled();
 }
 
 pub(crate) fn take_panic(profile: &Path) -> bool {

@@ -15,12 +15,43 @@ use windows::Win32::{
             D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
         Dxgi::{
-            CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            IDXGIAdapter1, IDXGIFactory6,
+            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
+            DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
         },
     },
 };
 use windows::core::Interface;
+
+/// Version of a DXGI adapter's D3D driver, formatted as `a.b.c.d`.
+pub(crate) fn adapter_driver_version(adapter: &IDXGIAdapter1) -> Result<String> {
+    let version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }?;
+    Ok(format!(
+        "{}.{}.{}.{}",
+        version >> 48,
+        (version >> 32) & 0xFFFF,
+        (version >> 16) & 0xFFFF,
+        version & 0xFFFF
+    ))
+}
+
+/// Identity (`vendor:device:a.b.c.d`) of the first hardware DXGI adapter, if any.
+pub fn driver_version() -> Option<String> {
+    let factory = get_dxgi_factory(false).ok()?;
+    for index in 0.. {
+        let adapter: IDXGIAdapter1 = unsafe { factory.EnumAdapters(index) }.ok()?.cast().ok()?;
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            continue;
+        }
+        if let Ok(version) = adapter_driver_version(&adapter) {
+            return Some(format!(
+                "{:04x}:{:04x}:{version}",
+                desc.VendorId, desc.DeviceId
+            ));
+        }
+    }
+    None
+}
 
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)

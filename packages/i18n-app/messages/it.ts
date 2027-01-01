@@ -3110,8 +3110,6 @@ export default {
                 'I segreti dell’assistente salvati dalla versione precedente non possono essere letti. Inseriscili di nuovo nelle impostazioni per: {accounts}.',
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
-            graphicsStartUnfinished:
-                'L’avvio precedente non è stato completato, quindi per ora l’app disegna senza il driver grafico. I documenti non sono interessati, ma lo scorrimento può essere più lento.',
             documentNotReopenedTitle: 'Documento non riaperto',
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
