@@ -1628,6 +1628,47 @@ fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
     (from..to).all(|x| !ink.get(x, y))
 }
 
+/// The rest of a binding bar above and below `track`, when one dark bar runs
+/// off the sheet at the head and at the tail. Beyond the leaves it may step
+/// aside or widen; lines that cross it, such as the edges of the leaves, are
+/// stepped over.
+fn bar_off_sheet(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    track: &Track,
+    (sheet_top, sheet_bottom): (usize, usize),
+) -> Option<[Vec<RowRun>; 2]> {
+    if track.kind != TrackKind::Binding || !search.seam_supported {
+        return None;
+    }
+    let ink = &search.ink.ink;
+    let (max_run, max_gap) = (scale.px(MAX_BINDING_RUN_MM), scale.px(MAX_GAP_MM));
+    let contact = scale.px(CONTACT_MM);
+    let follow = |from: RowRun, rows: &mut dyn Iterator<Item = usize>, edge: usize| {
+        let mut last = from;
+        let mut found = Vec::new();
+        for y in rows {
+            if y.abs_diff(last.y) > max_gap {
+                break;
+            }
+            let next = (last.left.saturating_sub(1)..=last.right + 1)
+                .find_map(|x| run_at(ink, y, x))
+                .filter(|run| run.width() <= max_run);
+            if let Some(run) = next {
+                found.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
+                found.push(run);
+                last = run;
+            }
+        }
+        (last.y.abs_diff(edge) <= contact).then_some(found)
+    };
+    let (first, end) = (track.runs[0], *track.runs.last()?);
+    Some([
+        follow(first, &mut (sheet_top..first.y).rev(), sheet_top)?,
+        follow(end, &mut (end.y + 1..=sheet_bottom), sheet_bottom)?,
+    ])
+}
+
 /// The share of an adjacent 1 mm strip that carries continuing tone.
 fn toned_strip(search: &TrackSearch<'_>, y: usize, from: isize, to: isize) -> bool {
     let from = from.max(0) as usize;
@@ -1730,15 +1771,30 @@ fn qualify(
     if tone_rows.len() as f64 >= hits * TONED_TRACK_SHARE {
         return None;
     }
-    if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track, false)
+    let sheet = sheet_vertical_bounds(search.raw);
+    // A printed box, rule or plate never runs off the sheet at both ends.
+    let bar = bar_off_sheet(search, scale, &track, sheet);
+    if bar.is_none()
+        && (has_endpoint_branch(search, scale, &track)
+            || has_junction_rule(search, scale, &track, false)
+            || paired_border(search, components, &track, scale))
     {
         return None;
     }
-    let sheet = sheet_vertical_bounds(search.raw);
     let fitted = FittedTrack::new(&track, scale);
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &fitted, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &fitted, false, sheet);
     let mut cap_gaps = Vec::new();
+    if let Some([head, tail]) = bar {
+        if !top_contact {
+            top_flare = head;
+            top_contact = true;
+        }
+        if !bottom_contact {
+            bottom_flare = tail;
+            bottom_contact = true;
+        }
+    }
     if !top_contact {
         if let Some(cap) = detached_cap(search, scale, components, &fitted, true, sheet, x_height) {
             top_flare.extend(cap.rows);
@@ -1758,9 +1814,6 @@ fn qualify(
     let touches_head = top_contact || track.top() <= sheet.0 + contact;
     let touches_tail = bottom_contact || track.bottom() + contact >= sheet.1;
     if track.kind == TrackKind::Binding && !touches_head && !touches_tail {
-        return None;
-    }
-    if paired_border(search, components, &track, scale) {
         return None;
     }
     let mut flare = top_flare;
