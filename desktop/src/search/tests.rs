@@ -796,6 +796,20 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
     out
 }
 
+#[test]
+#[ignore = "needs evb-engine next to the test binary"]
+fn review_keeps_the_ocr_heading_outside_the_search_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("cropped.pdf");
+    std::fs::write(&pdf_path, build_mixed_ocr_fixture_pdf()).unwrap();
+    let crate::ocr::catalog::Read::Page(heading) =
+        crate::ocr::catalog::read_page(&pdf_path, 5).unwrap()
+    else {
+        panic!("missing OCR heading");
+    };
+    assert_eq!(heading.text, "cropped heading provisional-needle");
+}
+
 /// Verifies `evb-ocr-text-only` equals `with-evb-ocr-text` on pure EVB OCR,
 /// plain non-OCR, and mixed pages, and confirms provisional-then-final ordering.
 /// Run with `EVB_ENGINE_PATH=/path/to/evb-engine cargo test -- --ignored real_engine_search_preserves_ocr_plain_mixed_and_provisional_order`.
@@ -854,14 +868,6 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
             incomplete: false,
         }
     );
-
-    // Review still reads the whole stored layer, including the heading outside the crop.
-    let crate::ocr::catalog::Read::Page(heading) =
-        crate::ocr::catalog::read_page(&pdf_path, 5).unwrap()
-    else {
-        panic!("missing OCR heading");
-    };
-    assert_eq!(heading.text, "cropped heading provisional-needle");
 
     // 2. End-to-end Search worker: OCR-text hit, plain hit, mixed hit, and provisional->final order.
     let (search, mut receiver) = Pool::default()
