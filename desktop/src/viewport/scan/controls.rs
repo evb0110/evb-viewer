@@ -906,6 +906,54 @@ fn page_output_options(
     items
 }
 
+fn linked_margin_row(
+    label: AnyElement,
+    link: gpui::Div,
+    input: crate::ui::NumberFieldElement,
+    column: panel::Column,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let (label, control) = if column.stacked() {
+        (
+            margins_heading(label, link, scale),
+            input.into_any_element(),
+        )
+    } else {
+        let control = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(tokens::SPACE_SM))
+            .child(input.width(s(panel::NUMBER_WIDTH)))
+            .child(link);
+        (label, control.into_any_element())
+    };
+    setting_row(column.stacked(), label, control, scale)
+}
+
+fn margin_side_cell(
+    label: String,
+    input: impl IntoElement,
+    theme: &Theme,
+    scale: f32,
+) -> gpui::Div {
+    let s = |v: f32| px(v * scale);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(s(tokens::SPACE_3XS))
+        .child(
+            div()
+                .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                .text_color(theme.muted)
+                .child(label),
+        )
+        .child(input)
+}
+
 /// Two sides on a row, or one where two would hide their numbers behind the unit.
 fn margin_side_grid([top, bottom, left, right]: [gpui::Div; 4], scale: f32) -> gpui::Div {
     let gap = px(tokens::SPACE_SM * scale);
@@ -2502,38 +2550,11 @@ impl Viewer {
         };
         let block = if linked {
             let input = number(&fields.linked, all, "scanCleanup.margins.all");
-            let (label, control) = if column.stacked() {
-                (
-                    margins_heading(label, link, scale),
-                    input.into_any_element(),
-                )
-            } else {
-                let control = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .child(input.width(s(panel::NUMBER_WIDTH)))
-                    .child(link);
-                (label, control.into_any_element())
-            };
-            group.child(setting_row(column.stacked(), label, control, scale))
+            group.child(linked_margin_row(label, link, input, column, scale))
         } else {
             let cells = std::array::from_fn(|i| {
                 let key = MARGIN_SIDES[i].margin_key();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(s(tokens::SPACE_3XS))
-                    .child(
-                        div()
-                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                            .text_color(theme.muted)
-                            .child(t(key)),
-                    )
-                    .child(number(&fields.sides[i], ids[i], key))
+                margin_side_cell(t(key), number(&fields.sides[i], ids[i], key), theme, scale)
             });
             group
                 .flex()
