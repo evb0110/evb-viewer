@@ -255,8 +255,7 @@ pub(super) struct Workspace {
     geometry: Option<Arc<Rendered>>,
     pub(in crate::viewport) result: Option<preview::ResultReader>,
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
-    /// The cleaned page last drawn whole, and where: page, turn and sheets.
-    held: Option<preview::HeldSheets>,
+    held: Option<preview::HeldStage>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
@@ -433,6 +432,8 @@ impl Viewer {
     fn close_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scan_commit_active_numbers(cx);
         self.scan_release_result();
+        self.scan.demand.clear();
+        self.scan.held = None;
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
