@@ -231,7 +231,7 @@ export function reportScanCleanupRunError(
             ? {
                   actions: [
                       {
-                          label: dependencies.t('scanCleanup.details'),
+                          label: dependencies.t('activity.details'),
                           color: 'neutral' as const,
                           variant: 'outline' as const,
                           onClick: () => {
@@ -841,7 +841,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                 description: error,
                 actions: [
                     {
-                        label: terminalDependencies.t('scanCleanup.details'),
+                        label: terminalDependencies.t('activity.details'),
                         color: 'neutral',
                         variant: 'outline',
                         onClick: requestOwningScanCleanupWorkspace,

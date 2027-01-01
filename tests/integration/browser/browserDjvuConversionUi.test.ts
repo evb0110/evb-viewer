@@ -94,7 +94,7 @@ describe('browser document lifecycle UI', () => {
                 .click();
             await page
                 .getByRole('button', {
-                    name: 'Print...',
+                    name: 'Print…',
                     exact: true,
                 })
                 .click();
@@ -125,7 +125,7 @@ describe('browser document lifecycle UI', () => {
             await page.getByRole('button', { name: 'Portrait', exact: true }).click();
             await page
                 .getByRole('button', {
-                    name: 'Print...',
+                    name: 'Print…',
                     exact: true,
                 })
                 .click();
@@ -185,7 +185,7 @@ describe('browser document lifecycle UI', () => {
                 await dialog.getByRole('radio', { name: 'Page range', exact: true }).click();
                 await dialog.getByRole('textbox').fill('1,3,5');
                 await page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).arm());
-                await dialog.getByRole('button', { name: 'Print...', exact: true }).click();
+                await dialog.getByRole('button', { name: 'Print…', exact: true }).click();
                 await page.waitForFunction(
                     () => {
                         const { trace } = Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe;
@@ -343,7 +343,7 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         expect(bannerBottom).toBeLessThanOrEqual(pageTop);
         // The phone reader shows the DjVu page position as it does for a PDF.
         await expect.poll(() => page.getByRole('button', { name: '1 / 5, Jump to page', exact: true }).isVisible()).toBe(true);
-        const convert = banner.getByRole('button', { name: 'Convert to PDF...', exact: true });
+        const convert = banner.getByRole('button', { name: 'Convert to PDF…', exact: true });
         const close = banner.getByRole('button', { name: 'Close', exact: true });
         for (const button of [convert, close]) {
             const size = await button.evaluate((element) => ({

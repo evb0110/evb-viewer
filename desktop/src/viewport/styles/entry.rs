@@ -642,7 +642,7 @@ impl Viewer {
                         .text("annotationProperties.picker.lightness")
                         .to_owned()
                         .into(),
-                    apply: labels.text("mobile.modeDone").to_owned().into(),
+                    apply: labels.text("ocr.done").to_owned().into(),
                     cancel: labels.text("common.cancel").to_owned().into(),
                     colors: color_name_words(&labels),
                 },

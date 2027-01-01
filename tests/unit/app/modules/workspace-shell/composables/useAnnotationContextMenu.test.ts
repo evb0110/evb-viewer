@@ -18,7 +18,7 @@ function getDeleteLabels(locale: TLocale): IContextMenuDeleteLabels {
         delete: messages.annotations.delete,
         deleteAnnotation: messages.contextMenu.deleteAnnotation,
         deleteImage: messages.contextMenu.deleteImage,
-        deleteStickyNote: messages.contextMenu.deleteStickyNote,
+        deleteStickyNote: messages.noteWindow.deleteNote,
         deleteHighlight: messages.contextMenu.deleteHighlight,
         deleteUnderline: messages.contextMenu.deleteUnderline,
         deleteStrikethrough: messages.contextMenu.deleteStrikethrough,
@@ -42,7 +42,7 @@ describe('annotation context menu delete labels', () => {
                     },
                     labels,
                 ),
-            ).toBe(messages.contextMenu.deleteStickyNote);
+            ).toBe(messages.noteWindow.deleteNote);
             expect(
                 resolveContextMenuDeleteActionLabel(
                     {

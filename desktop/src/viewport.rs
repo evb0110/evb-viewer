@@ -7052,7 +7052,7 @@ impl Render for Viewer {
                         cx.global::<Settings>()
                             .active
                             .strings
-                            .text("scanCleanup.workspaceTitle")
+                            .text("scanCleanup.button")
                             .to_owned()
                     } else {
                         cx.global::<Settings>()
@@ -13558,7 +13558,7 @@ mod tests {
             .enumerate()
             .max_by_key(|(ix, _)| {
                 let s = Strings::new(*ix);
-                s.text("settings.title").len()
+                s.text("toolbar.settings").len()
                     + s.text("pageNumbering.numberPages").len()
                     + s.text("ocr.languagePicker.groups.installed").len()
                     + s.text("annotations.drawThickness").len()

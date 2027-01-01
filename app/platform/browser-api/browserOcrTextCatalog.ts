@@ -95,8 +95,9 @@ export const EVB_LAYER_WINDOW_PAGES = 2048;
 
 /**
  * Search's reader of EVB layer text: a window of pages at a time, read only
- * for a window that asks, and only the current window kept. A layer that
- * cannot be read leaves search on the page text.
+ * for a window that asks, and only the current window kept. Search stays on
+ * the page text where a layer cannot be read or the page is not proven uncropped:
+ * layer lines have no positions, so cropped ones cannot be left out.
  */
 export function createEvbLayerTextReader(revision: TBrowserPdfRevision, pageCount: number) {
     let current:
@@ -127,7 +128,8 @@ export function createEvbLayerTextReader(revision: TBrowserPdfRevision, pageCoun
             signal?.throwIfAborted();
             return readText(pageNumber, signal);
         }
-        return layers.get(pageNumber)?.evbLayer?.text;
+        const entry = layers.get(pageNumber);
+        return entry?.visibility.uncropped === true ? entry.evbLayer?.text : undefined;
     };
     return readText;
 }

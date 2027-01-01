@@ -188,7 +188,7 @@ fn write_label_key(item: &WorkItem) -> Option<&'static str> {
         "history.undo" => "toolbar.undo",
         "history.redo" => "toolbar.redo",
         _ if id.starts_with("bookmarks.") => "sidebar.bookmarks",
-        _ if id.starts_with("annotation.") => "toolbar.annotations",
+        _ if id.starts_with("annotation.") => "sidebar.annotations",
         _ if id.starts_with("page_labels.") => "pageNumbering.numberPages",
         _ => "assistant.work.actionDone",
     })

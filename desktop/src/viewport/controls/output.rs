@@ -354,7 +354,7 @@ fn dpi_label(s: &Strings, (min, max): (u32, u32), sub: u32) -> String {
 
 fn orientation_key(orientation: Orientation) -> &'static str {
     match orientation {
-        Orientation::Auto => "print.orientationAuto",
+        Orientation::Auto => "settings.uiScaleAuto",
         Orientation::Portrait => "print.orientationPortrait",
         Orientation::Landscape => "print.orientationLandscape",
     }
@@ -483,50 +483,31 @@ impl OutputDialog {
             Target::ExportPdf => "print.exportPdf",
             Target::File(Format::Pdf) => "djvu.convertDialog.title",
             Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
-            Target::Print(_) => "print.title",
+            Target::Print(_) => "toolbar.print",
             Target::File(_) => "dialogs.exportImages",
         }
     }
 
     fn caption(&self, row: Row, s: &Strings) -> String {
-        let print = matches!(self.target, Target::Print(_));
         match row {
             Row::Close => s.text("common.close").to_owned(),
             Row::All => s
-                .text(if print {
-                    "print.scopeAll"
-                } else {
-                    "export.scopeAll"
-                })
+                .text("print.scopeAll")
                 .replace("{count}", &s.format_uint(u64::from(self.total))),
             Row::Current => s
-                .text(if print {
-                    "print.scopeCurrent"
-                } else {
-                    "export.scopeCurrent"
-                })
+                .text("print.scopeCurrent")
                 .replace("{page}", &self.current_caption),
             Row::Selected => s
-                .text(if print {
-                    "print.scopeSelected"
-                } else {
-                    "export.scopeSelected"
-                })
+                .text("print.scopeSelected")
                 .replace("{count}", &s.format_uint(self.selection.len() as u64)),
-            Row::Range => s
-                .text(if print {
-                    "print.scopeRange"
-                } else {
-                    "export.scopeRange"
-                })
-                .to_owned(),
+            Row::Range => s.text("print.scopeRange").to_owned(),
             Row::Format => match self.target {
                 Target::File(Format::Png) => "PNG",
                 Target::File(Format::Jpeg) => "JPEG",
                 _ => "TIFF",
             }
             .to_owned(),
-            Row::Layout => s.text("print.layoutLabel").to_owned(),
+            Row::Layout => s.text("zoom.sectionLayout").to_owned(),
             Row::Orientation => s.text("print.orientationLabel").to_owned(),
             Row::Scale => s.text("print.scaleLabel").to_owned(),
             Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
@@ -551,9 +532,9 @@ impl OutputDialog {
                     Target::ExportPdf => "dialogs.savePdf",
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
                     Target::File(Format::Pdf) => "common.convert",
-                    Target::Print(_) => "print.action",
+                    Target::Print(_) => "menu.print",
                     Target::Split => "print.split",
-                    Target::File(_) => "export.exportImagesAction",
+                    Target::File(_) => "dialogs.exportImages",
                 })
                 .to_owned(),
             Row::Cancel => s.text("common.cancel").to_owned(),
@@ -697,7 +678,7 @@ impl OutputDialog {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                group("print-layout-group", "print.layoutLabel", layouts)
+                group("print-layout-group", "zoom.sectionLayout", layouts)
                     .when(wide, |el| el.col_span(2)),
             )
             .child(group(
@@ -884,11 +865,7 @@ impl Viewer {
             .global::<Settings>()
             .active
             .strings
-            .text(if print {
-                "print.scopeRange"
-            } else {
-                "export.scopeRange"
-            })
+            .text("print.scopeRange")
             .to_owned();
         let field = cx.new(|cx| Field::range(label, cx).with_inline_style());
         // The input is there before Range is selected. Like PdfPageScopeRadioGroup,
@@ -1874,7 +1851,7 @@ impl Viewer {
             let max_label_w = dialog_inner_w * 0.5;
             let label_w = [
                 "djvu.convertDialog.file",
-                "djvu.convertDialog.pages",
+                "sidebar.pages",
                 "djvu.convertDialog.sourceResolution",
             ]
             .into_iter()
@@ -1942,11 +1919,7 @@ impl Viewer {
                         "djvu.convertDialog.file",
                         d.file_name.clone(),
                     ))
-                    .child(meta_row(
-                        "djvu-meta-pages",
-                        "djvu.convertDialog.pages",
-                        pages_text,
-                    ))
+                    .child(meta_row("djvu-meta-pages", "sidebar.pages", pages_text))
                     .child(meta_row(
                         "djvu-meta-dpi",
                         "djvu.convertDialog.sourceResolution",
@@ -2019,7 +1992,7 @@ impl Viewer {
         let mut scope = ui::RadioGroup::new(
             "output-scope-group",
             s.text(if print || split || d.layout.combine {
-                "print.scopeLabel"
+                "sidebar.pages"
             } else {
                 "export.scopeLabel"
             })
@@ -2051,12 +2024,7 @@ impl Viewer {
                 ui::text_field(
                     &d.field,
                     "output-range-input",
-                    s.text(if print {
-                        "print.rangePlaceholder"
-                    } else {
-                        "export.rangePlaceholder"
-                    })
-                    .to_owned(),
+                    s.text("print.rangePlaceholder").to_owned(),
                     cx,
                 )
                 .invalid(show_range_error),
@@ -2074,12 +2042,7 @@ impl Viewer {
                     })
                     .replace("{total}", &d.total.to_string())
                 } else {
-                    s.text(if print {
-                        "print.invalidRange"
-                    } else {
-                        "export.invalidRange"
-                    })
-                    .to_owned()
+                    s.text("print.invalidRange").to_owned()
                 },
             )
         } else if let Target::Print(options) = d.target {
@@ -2143,7 +2106,7 @@ impl Viewer {
         // Advanced raster presets with lazy size estimates, and shared Checkbox for bookmarks.
         if let Some(source) = djvu_source {
             let method_label = s.text("djvu.convertDialog.method").to_owned();
-            let recommended_word = s.text("djvu.convertDialog.recommended").to_owned();
+            let recommended_word = s.text("optimizePdf.recommended").to_owned();
             let size_note = s
                 .text("djvu.convertDialog.sourceDetailCompactSizeNote")
                 .to_owned();

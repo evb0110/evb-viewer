@@ -347,9 +347,9 @@ fn clipboard_item_for_copy(
 
 fn direction_options(cx: &App, auto_direction: Option<Direction>) -> Vec<ui::SelectOption<Choice>> {
     let auto_label = match auto_direction {
-        Some(Direction::Rtl) => format!("{} · RTL", text(cx, "textReview.auto")),
-        Some(Direction::Ltr) => format!("{} · LTR", text(cx, "textReview.auto")),
-        None => text(cx, "textReview.auto"),
+        Some(Direction::Rtl) => format!("{} · RTL", text(cx, "settings.uiScaleAuto")),
+        Some(Direction::Ltr) => format!("{} · LTR", text(cx, "settings.uiScaleAuto")),
+        None => text(cx, "settings.uiScaleAuto"),
     };
     vec![
         ui::SelectOption::new(Choice::Auto, auto_label),
@@ -2784,7 +2784,7 @@ pub(super) mod tests {
             "textReview.resize",
             "textReview.draft",
             "textReview.direction",
-            "textReview.auto",
+            "settings.uiScaleAuto",
             "textReview.reset",
             "textReview.paragraph",
             "textReview.copyParagraph",
@@ -3099,7 +3099,7 @@ pub(super) mod tests {
                 // No active paragraph: Auto option has no detected suffix.
                 assert_eq!(
                     direction_options(cx, None)[0].label.as_ref(),
-                    text(cx, "textReview.auto")
+                    text(cx, "settings.uiScaleAuto")
                 );
                 let select = viewer.ensure_direction_select(cx);
                 assert_eq!(select.read(cx).selected(), Some(&Choice::Auto));

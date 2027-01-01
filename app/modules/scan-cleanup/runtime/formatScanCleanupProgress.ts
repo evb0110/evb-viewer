@@ -10,7 +10,7 @@ import {
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
 export const resolveScanCleanupCancelStateKey = (finishing: boolean, cancelRequested: boolean) =>
-    finishing ? 'scanCleanup.finishing' : cancelRequested ? 'scanCleanup.canceling' : null;
+    finishing ? 'pageOps.finishing' : cancelRequested ? 'pageOps.canceling' : null;
 
 export const formatScanCleanupActivityCount = (count: IScanCleanupActivityCount, t: TTranslateFn) =>
     count.total === undefined

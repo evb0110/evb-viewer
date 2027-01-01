@@ -70,7 +70,7 @@
 
                 <nav
                     class="rail-section"
-                    :aria-label="t('emptyState.workspace')"
+                    :aria-label="t('mobile.workspace')"
                 >
                     <AppTooltip
                         :text="isCombineRunning ? t('combinePdf.leaveWhileRunning') : t('toolbar.settings')"
@@ -106,7 +106,7 @@
                             class="open-panel-cta"
                             color="primary"
                             icon="i-ph-folder-open"
-                            :label="t('emptyState.openFileEllipsis')"
+                            :label="t('toolbar.openPdf')"
                             :aria-label="t('toolbar.openPdf')"
                             @click="openFile"
                         />

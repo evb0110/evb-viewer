@@ -669,7 +669,7 @@ impl Viewer {
             let (done, total, phase) = active.counts(*done, *total);
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
-                Running::Annotations(_) => "annotations.annotations",
+                Running::Annotations(_) => "sidebar.annotations",
                 Running::Attachments(_) => "sidebar.savingAttachments",
                 Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => {
                     format.status()
@@ -987,7 +987,7 @@ impl Viewer {
         let narrow = page_width > 0.0 && page_width <= DJVU_BANNER_NARROW_WIDTH * scale;
 
         let hint = active.strings.text("djvu.bannerHint").to_owned();
-        let action_label = active.strings.text("djvu.convertToPdf").to_owned();
+        let action_label = active.strings.text("menu.convertToPdf").to_owned();
         let close_label = active.strings.text("common.close").to_owned();
         let convert_entity = cx.entity();
         let dismiss_entity = cx.entity();
@@ -1354,9 +1354,9 @@ impl Viewer {
             {
                 "print.layoutFacing"
             } else if layout.imposed() || layout.marks {
-                "print.layoutLabel"
+                "zoom.sectionLayout"
             } else if request.pages.len() < source.total as usize {
-                "menu.pages"
+                "sidebar.pages"
             } else {
                 "menu.copy"
             };

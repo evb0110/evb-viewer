@@ -542,7 +542,7 @@ export function scanCleanupPageDiagnosticGroups(
                     t('scanCleanup.pages.diagnostics.reason'),
                     reason === undefined ? null : t(`scanCleanup.pages.diagnostics.modeReason.${reason}`),
                 ],
-                [t('scanCleanup.pages.diagnostics.binarization'), route ? t(`scanCleanup.advanced.binarization.${route}`) : null],
+                [t('scanCleanup.advanced.binarization.label'), route ? t(`scanCleanup.advanced.binarization.${route}`) : null],
                 [
                     t('scanCleanup.pages.diagnostics.contrastIllumination'),
                     evidence
@@ -595,7 +595,7 @@ export function scanCleanupPageDiagnosticGroups(
             ].filter(Boolean),
             rows: definedRows([
                 [
-                    t('scanCleanup.pages.diagnostics.layout'),
+                    t('scanCleanup.groups.layout'),
                     t('scanCleanup.pages.diagnostics.layoutValue', {
                         layout: classificationLabel(t, diagnostics.layoutClassification),
                         confidence: formatConfidence(t, diagnostics.layoutConfidence),

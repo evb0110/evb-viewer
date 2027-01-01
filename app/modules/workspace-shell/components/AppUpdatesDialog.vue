@@ -45,7 +45,7 @@
             </template>
             <template v-else>
                 <AppButton
-                    :label="t('settings.close')"
+                    :label="t('common.close')"
                     color="neutral"
                     variant="outline"
                     @click="close"

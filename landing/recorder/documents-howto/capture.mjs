@@ -227,7 +227,7 @@ try {
             await press('facing', btn('Facing pages'));
             await dialog.getByText(/^Printing 2 pages with Facing pages/).waitFor();
             await shot('spread');
-            const proceed = dialog.getByRole('button', { name: 'Print...', exact: true });
+            const proceed = dialog.getByRole('button', { name: 'Print…', exact: true });
             await shot('proceed', proceed);
             await proceed.click();
             const frame = page.frameLocator('iframe[srcdoc]');

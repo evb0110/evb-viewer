@@ -372,13 +372,13 @@ describe('PdfOptimizeDialog', () => {
         };
         props.value = { isRunning: true, progress };
         await nextTick();
-        expect(status.textContent).toBe('Processing pages... 20%');
+        expect(status.textContent).toBe('Processing pages… 20%');
         expect(host.textContent).toContain(hint);
         expect(status.textContent).not.toContain(hint);
 
         props.value.progress = { ...progress, phase: 'assembling', percent: 28 };
         await nextTick();
-        expect(status.textContent).toBe('Processing pages... 20%');
+        expect(status.textContent).toBe('Processing pages… 20%');
 
         props.value.isCancelling = true;
         await nextTick();
@@ -386,7 +386,7 @@ describe('PdfOptimizeDialog', () => {
 
         props.value = { isRunning: true, progress: { ...progress, phase: 'complete', percent: 100 } };
         await nextTick();
-        expect(status.textContent).toBe('Validating PDF... 90%');
+        expect(status.textContent).toBe('Validating PDF… 90%');
         expect(byTestId(host, 'optimize-pdf-save-copy')).toBeNull();
 
         props.value = { candidate: READY_CANDIDATE };

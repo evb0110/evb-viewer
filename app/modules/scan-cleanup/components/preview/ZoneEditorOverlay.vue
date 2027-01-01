@@ -58,7 +58,7 @@
                 :style="handleStyle(handle)"
                 :aria-label="
                     t('scanCleanup.zones.resizeHandle', {
-                        direction: t(`scanCleanup.zones.corners.${handle}`),
+                        direction: t(`scanCleanup.preview.resizeDirections.${handle}`),
                     })
                 "
                 @pointerdown.stop="startResizing($event, handle)"

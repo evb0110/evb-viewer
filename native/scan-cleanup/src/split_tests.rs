@@ -1711,6 +1711,12 @@ const CPA_CORRIDOR: CutterCorridor = CutterCorridor {
     considered_count: 9,
 };
 
+fn text_sheet(left: usize, right: usize) -> GrayImage {
+    let mut image = GrayImage::new(980, 684, 245);
+    add_text_lines(&mut image, left, right);
+    image
+}
+
 fn resolve_with_prior(gray: &GrayImage, prior: DocumentPrior) -> SplitResult {
     let analysis = prepare_analysis(gray, 150.0, true, None);
     let gutter = analysis.source_gutter(Some(prior));
@@ -1728,8 +1734,7 @@ fn resolve_with_prior(gray: &GrayImage, prior: DocumentPrior) -> SplitResult {
 fn a_cohort_cut_stays_in_the_sheets_own_gutter_instead_of_the_median() {
     // Cohort page 48: the right leaf starts before the cohort's median
     // cutter. Cutting at the median would slice its first column.
-    let mut gray = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut gray, 60, 436);
+    let mut gray = text_sheet(60, 436);
     add_text_lines(&mut gray, 492, 920);
     let result = resolve_with_prior(&gray, cohort_prior(Some(CPA_CORRIDOR)));
     assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
@@ -1748,8 +1753,7 @@ fn a_cohort_cut_on_a_skewed_sheet_never_slices_source_space_ink() {
     // of the median cutter at the top and right of it at the bottom. The
     // cutter is a straight source-space column, so the cut it emits must
     // clear the block on the unrotated pixels, not only after deskew.
-    let mut level = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut level, 470, 920);
+    let level = text_sheet(470, 920);
     let tilted = rotate_gray(&level, 3.0);
     let result = resolve_with_prior(&tilted, cohort_prior(Some(CPA_CORRIDOR)));
     let ink_left_of = |edge: f64| {
@@ -1771,8 +1775,7 @@ fn a_cohort_cut_on_a_skewed_sheet_never_slices_source_space_ink() {
 fn a_keep_half_suggestion_carries_the_verified_cut_of_an_off_center_sheet() {
     // A blank left side and a text block starting at x=438, short of the
     // middle: keeping the right half at 50% would slice 52 px of text.
-    let mut gray = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut gray, 438, 920);
+    let gray = text_sheet(438, 920);
     let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
     assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
     let suggestion = result.suggested_keep_half.expect("{result:?}");
@@ -1782,8 +1785,7 @@ fn a_keep_half_suggestion_carries_the_verified_cut_of_an_off_center_sheet() {
         cutter < 438.0,
         "the kept half starts before its text: {cutter}"
     );
-    let mut mirrored = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut mirrored, 60, 542);
+    let mirrored = text_sheet(60, 542);
     let mirrored = detect_split(&mirrored, 150.0, LayoutMode::Auto, None);
     let suggestion = mirrored.suggested_keep_half.expect("{mirrored:?}");
     assert_eq!(suggestion.side, LeafSide::Left);
@@ -1797,8 +1799,7 @@ fn a_keep_half_suggestion_carries_the_verified_cut_of_an_off_center_sheet() {
 fn a_folio_in_the_outer_margin_withholds_the_keep_half_suggestion() {
     // The off-center sheet above, with a folio at x=20..31 in the left
     // half's outer margin, which leaf occupancy does not read.
-    let mut gray = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut gray, 438, 920);
+    let mut gray = text_sheet(438, 920);
     for x in 20..32 {
         for y in 640..652 {
             gray.set(x, y, 20);
@@ -1808,8 +1809,7 @@ fn a_folio_in_the_outer_margin_withholds_the_keep_half_suggestion() {
     assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
     assert_eq!(result.suggested_keep_half, None, "{result:?}");
 
-    let mut mirrored = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut mirrored, 60, 542);
+    let mut mirrored = text_sheet(60, 542);
     for x in 948..960 {
         for y in 640..652 {
             mirrored.set(x, y, 20);
@@ -1821,8 +1821,7 @@ fn a_folio_in_the_outer_margin_withholds_the_keep_half_suggestion() {
 
 #[test]
 fn a_prior_band_outside_the_cuttable_middle_leaves_the_sheet_whole() {
-    let mut gray = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut gray, 60, 920);
+    let gray = text_sheet(60, 920);
     let narrow = CutterCorridor {
         low_ratio: 0.20,
         high_ratio: 0.24,
@@ -1861,8 +1860,7 @@ fn a_prior_band_outside_the_cuttable_middle_leaves_the_sheet_whole() {
 #[test]
 fn a_cohort_admits_a_one_sided_leaf_only_when_its_corridor_passed_the_gate() {
     // Cohort page 72: two columns on the left leaf, nothing on the right.
-    let mut gray = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut gray, 66, 228);
+    let mut gray = text_sheet(66, 228);
     add_text_lines(&mut gray, 262, 440);
     let gated = resolve_with_prior(&gray, cohort_prior(Some(CPA_CORRIDOR)));
     assert_eq!(gated.classification, LayoutClassification::TwoPageSpread);
@@ -1899,8 +1897,7 @@ fn a_cohort_admits_a_one_sided_leaf_only_when_its_corridor_passed_the_gate() {
 
 #[test]
 fn content_across_the_corridor_is_single_page_proof_and_sparse_content_a_conflict() {
-    let mut crossing = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut crossing, 60, 920);
+    let crossing = text_sheet(60, 920);
     let proven = resolve_with_prior(&crossing, cohort_prior(Some(CPA_CORRIDOR)));
     assert_eq!(proven.classification, LayoutClassification::SingleUncutPage);
     assert_eq!(proven.decision_basis, LayoutDecisionBasis::LocalEvidence);
@@ -1963,8 +1960,7 @@ fn an_unobserved_spread_cue_is_never_single_page_certainty() {
     add_text_lines(&mut portrait, 60, 620);
     let portrait = detect_split(&portrait, 150.0, LayoutMode::Auto, None);
     assert_eq!(portrait.decision_basis, LayoutDecisionBasis::LocalEvidence);
-    let mut crossing = GrayImage::new(980, 684, 245);
-    add_text_lines(&mut crossing, 60, 920);
+    let crossing = text_sheet(60, 920);
     let crossing = detect_split(&crossing, 150.0, LayoutMode::Auto, None);
     assert_eq!(crossing.decision_basis, LayoutDecisionBasis::LocalEvidence);
     assert!(crossing.confidence >= 0.60, "{crossing:?}");

@@ -1,3 +1,27 @@
+fn document_with_pages(widths: &[i64]) -> (Document, ObjectId, Vec<ObjectId>) {
+    let mut document = Document::with_version("1.4");
+    let pages_id = document.new_object_id();
+    let page_ids = widths
+        .iter()
+        .map(|width| {
+            document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), (*width).into(), 100.into()],
+            })
+        })
+        .collect::<Vec<_>>();
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+            "Count" => page_ids.len() as i64,
+        },
+    );
+    (document, pages_id, page_ids)
+}
+
 #[test]
 fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
     // Page two owns both an explicit destination and the nested named GoTo.
@@ -63,26 +87,7 @@ fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
 
 #[test]
 fn deleting_an_outlined_page_does_not_resurrect_it() {
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = [200i64, 300, 400]
-        .iter()
-        .map(|width| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), (*width).into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, page_ids) = document_with_pages(&[200, 300, 400]);
     let content = source.add_object(Stream::new(dictionary! {}, b"% removed-content".to_vec()));
     source
         .get_dictionary_mut(page_ids[1])
@@ -261,30 +266,6 @@ fn bookmarks_follow_their_own_structure_element_across_page_edits() {
 
 #[test]
 fn page_subset_operations_preserve_and_remap_outlines_and_page_labels() {
-    fn document_with_pages(widths: &[i64]) -> (Document, ObjectId, Vec<ObjectId>) {
-        let mut document = Document::with_version("1.4");
-        let pages_id = document.new_object_id();
-        let page_ids = widths
-            .iter()
-            .map(|width| {
-                document.add_object(dictionary! {
-                    "Type" => "Page",
-                    "Parent" => pages_id,
-                    "MediaBox" => vec![0.into(), 0.into(), (*width).into(), 100.into()],
-                })
-            })
-            .collect::<Vec<_>>();
-        document.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-                "Count" => page_ids.len() as i64,
-            },
-        );
-        (document, pages_id, page_ids)
-    }
-
     let (mut source, pages_id, source_pages) = document_with_pages(&[200, 300, 400]);
     let page_label_nums = source.add_object(vec![
         Object::Integer(0),
@@ -390,25 +371,7 @@ fn page_subset_operations_preserve_and_remap_outlines_and_page_labels() {
 
 #[test]
 fn browser_page_label_rewrites_preserve_text_encoding_and_pdf_alphabetic_sequence() {
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = (0..109)
-        .map(|_| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, _) = document_with_pages(&[200; 109]);
     let page_labels = source.add_object(dictionary! {
         "Nums" => vec![
             Object::Integer(0),
@@ -455,25 +418,7 @@ fn browser_page_label_rewrites_preserve_text_encoding_and_pdf_alphabetic_sequenc
 
 #[test]
 fn browser_page_label_rewrites_preserve_utf16_prefixes() {
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = (0..3)
-        .map(|_| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, _) = document_with_pages(&[200; 3]);
     let page_labels = source.add_object(dictionary! {
         "Nums" => vec![
             Object::Integer(0),
@@ -543,26 +488,7 @@ fn page_subset_operations_preserve_forward_page_owned_destinations() {
         vec![Object::Reference(page_id), Object::Name(b"Fit".to_vec())].into()
     }
 
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = [200i64, 300, 400]
-        .iter()
-        .map(|width| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), (*width).into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, page_ids) = document_with_pages(&[200, 300, 400]);
     let link = source.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "Link",
@@ -677,26 +603,7 @@ fn page_subset_operations_detach_removed_and_reorder_retained_destinations() {
         );
     }
 
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = [200i64, 300, 400]
-        .iter()
-        .map(|width| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), (*width).into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, page_ids) = document_with_pages(&[200, 300, 400]);
     let first_link = source.add_object(link(page_ids[2]));
     let self_link = source.add_object(link(page_ids[1]));
     let third_link = source.add_object(link(page_ids[0]));
@@ -770,25 +677,7 @@ fn page_subset_operations_detach_removed_and_reorder_retained_destinations() {
 
 #[test]
 fn browser_page_labels_accept_flat_indirect_nums() {
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = (0..3)
-        .map(|_| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, _) = document_with_pages(&[200; 3]);
     let nums = source.add_object(vec![
         Object::Integer(0),
         dictionary! {"S" => "D", "P" => lopdf::text_string("front-")}.into(),
@@ -1149,25 +1038,7 @@ fn browser_page_rewrites_keep_page_numbers_for_an_empty_label_tree() {
         dictionary! {"Nums" => Vec::<Object>::new()},
         dictionary! {"Kids" => Vec::<Object>::new()},
     ] {
-        let mut source = Document::with_version("1.4");
-        let pages_id = source.new_object_id();
-        let page_ids = (0..3)
-            .map(|_| {
-                source.add_object(dictionary! {
-                    "Type" => "Page",
-                    "Parent" => pages_id,
-                    "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-                })
-            })
-            .collect::<Vec<_>>();
-        source.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-                "Count" => page_ids.len() as i64,
-            },
-        );
+        let (mut source, pages_id, _) = document_with_pages(&[200; 3]);
         let catalog = source.add_object(dictionary! {
             "Type" => "Catalog",
             "Pages" => pages_id,
@@ -1187,25 +1058,7 @@ fn browser_page_rewrites_keep_page_numbers_for_an_empty_label_tree() {
 #[test]
 fn browser_page_rewrites_keep_a_long_flat_outline() {
     const BOOKMARKS: usize = 20_000;
-    let mut source = Document::with_version("1.4");
-    let pages_id = source.new_object_id();
-    let page_ids = (0..2)
-        .map(|_| {
-            source.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => pages_id,
-                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-            })
-        })
-        .collect::<Vec<_>>();
-    source.set_object(
-        pages_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-            "Count" => page_ids.len() as i64,
-        },
-    );
+    let (mut source, pages_id, page_ids) = document_with_pages(&[200; 2]);
     let outlines_id = source.new_object_id();
     let bookmark_ids = (0..BOOKMARKS)
         .map(|_| source.new_object_id())

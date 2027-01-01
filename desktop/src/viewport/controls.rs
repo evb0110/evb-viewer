@@ -3813,7 +3813,7 @@ fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
             })
             .collect();
         let expected = [
-            "toolbar.annotations",
+            "sidebar.annotations",
             "",
             "annotations.draw",
             "annotations.text",

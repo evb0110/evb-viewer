@@ -119,7 +119,7 @@
             />
             <AppButton
                 data-library-confirm
-                :label="t('localPdf.delete')"
+                :label="t('annotations.delete')"
                 class="library-touch-button"
                 color="error"
                 :loading="busy"
@@ -239,7 +239,7 @@ function fileActions(file: IManagedPdf): IAppMenuItem[][] {
         ],
         [
             {
-                label: t('localPdf.delete'),
+                label: t('annotations.delete'),
                 icon: 'i-ph-trash',
                 color: 'error',
                 onSelect: () => {

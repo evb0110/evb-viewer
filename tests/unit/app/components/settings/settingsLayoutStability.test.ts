@@ -169,7 +169,7 @@ describe('UI-65 Updates keeps a two-row layout in every phase', () => {
 
     it.each<[string, Partial<IAppUpdateStatus>, boolean, string[]]>([
         ['idle', { phase: 'idle' }, false, ['settings.checkForUpdates']],
-        ['checking', { phase: 'checking' }, true, ['updates.checkingAction']],
+        ['checking', { phase: 'checking' }, true, ['assistant.checking']],
         ['no-update', { phase: 'no-update' }, false, ['settings.checkForUpdates']],
         ['available', { phase: 'available' }, false, ['updates.downloadAction', 'settings.checkForUpdates']],
         ['downloading', { phase: 'downloading', percent: 40 }, false, []],

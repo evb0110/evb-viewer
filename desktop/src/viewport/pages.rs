@@ -295,7 +295,7 @@ impl Viewer {
         let title = match targets.pages[..] {
             [] => return Vec::new(),
             [page] => strings
-                .text("pageOps.pageTarget")
+                .text("searchResults.page")
                 .replace("{page}", &format!("\u{2068}{}\u{2069}", label(page))),
             _ => strings.count("pageOps.pagesSelected", targets.pages.len()),
         };

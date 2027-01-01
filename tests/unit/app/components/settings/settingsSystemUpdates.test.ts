@@ -116,8 +116,8 @@ it('checks beyond a staged web update and leaves the system install retry under 
     await push({ phase: 'checking' });
     expect(status()).toBe('updates.checkingStatus');
     expect(nightlyChannel().disabled).toBe(true);
-    expect(button('updates.checkingAction').disabled).toBe(true);
-    button('updates.checkingAction').click();
+    expect(button('assistant.checking').disabled).toBe(true);
+    button('assistant.checking').click();
     await push({ phase: 'checking', origin: 'auto', requestedHere: false });
     expect(status()).toBe('updates.checkingStatus');
     expect(nightlyChannel().disabled).toBe(true);

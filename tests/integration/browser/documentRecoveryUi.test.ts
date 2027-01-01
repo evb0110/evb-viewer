@@ -331,7 +331,7 @@ describe('browser document lifecycle UI', () => {
                 .click();
             await page
                 .getByRole('button', {
-                    name: 'Print...',
+                    name: 'Print…',
                     exact: true,
                 })
                 .click();

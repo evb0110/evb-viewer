@@ -330,7 +330,7 @@ pub fn reveal(cx: &mut gpui::App) {
     let _ = crate::shell::reveal::reveal_in_folder(&target, cx);
 }
 
-const LOG_EXPORT_LIMIT: usize = 20_000_000;
+const LOG_EXPORT_LIMIT: usize = 20 * 1024 * 1024;
 const OMITTED_LOG_NOTICE: &str = "[Older log lines omitted; newest log limit is 20 MB]\n";
 static LAST_UPDATE_HANDOFF: OnceLock<String> = OnceLock::new();
 
