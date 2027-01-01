@@ -219,66 +219,9 @@ pub(crate) fn marker_rect_iou(left: Option<MarkerRect>, right: Option<MarkerRect
     intersection_area / union_area
 }
 
-pub(crate) fn parse_rgb_channel_token(token: &str) -> Option<u8> {
-    let trimmed = token.trim();
-    if let Some(percent) = trimmed.strip_suffix('%') {
-        let parsed = percent.trim().parse::<f64>().ok()?;
-        if !parsed.is_finite() {
-            return None;
-        }
-        return Some(((parsed / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8);
-    }
-    let parsed = trimmed.parse::<f64>().ok()?;
-    if !parsed.is_finite() {
-        return None;
-    }
-    Some(parsed.round().clamp(0.0, 255.0) as u8)
-}
-
 pub(crate) fn parse_css_rgb_color(value: Option<&str>) -> Option<RgbColor> {
-    let trimmed = value?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() == 3 {
-            let mut expanded = String::with_capacity(6);
-            for character in hex.chars() {
-                expanded.push(character);
-                expanded.push(character);
-            }
-            return parse_css_rgb_color(Some(&format!("#{expanded}")));
-        }
-        if hex.len() == 6 {
-            return Some(RgbColor {
-                r: u8::from_str_radix(&hex[0..2], 16).ok()?,
-                g: u8::from_str_radix(&hex[2..4], 16).ok()?,
-                b: u8::from_str_radix(&hex[4..6], 16).ok()?,
-            });
-        }
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let args = lower
-        .strip_prefix("rgb(")
-        .and_then(|value| value.strip_suffix(')'))
-        .or_else(|| {
-            lower
-                .strip_prefix("rgba(")
-                .and_then(|value| value.strip_suffix(')'))
-        })?;
-    let channels: Vec<&str> = if args.contains(',') {
-        args.split(',').collect()
-    } else {
-        args.split_whitespace().collect()
-    };
-    if channels.len() < 3 {
-        return None;
-    }
-    Some(RgbColor {
-        r: parse_rgb_channel_token(channels[0])?,
-        g: parse_rgb_channel_token(channels[1])?,
-        b: parse_rgb_channel_token(channels[2])?,
-    })
+    let [r, g, b] = parse_pdf_color(value)?.map(|channel| (channel * 255.0).round() as u8);
+    Some(RgbColor { r, g, b })
 }
 
 pub(crate) fn resolve_hint_target_color(
