@@ -3,6 +3,7 @@ package com.evbviewer.app.engine
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
@@ -10,14 +11,15 @@ import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun File.syncDir() = FileChannel.open(toPath()).use { it.force(true) }
+internal fun File.publish(bytes: ByteArray) = publish { it.write(bytes) }
 internal fun File.publish(write: (OutputStream) -> Unit) {
-    val staging = File.createTempFile("staging-", ".part", parentFile)
+    val dir = checkNotNull(absoluteFile.parentFile)
+    val staging = File.createTempFile("staging-", ".part", dir)
     try {
-        FileOutputStream(staging).use {
-            write(it)
-            it.fd.sync()
-        }
+        FileOutputStream(staging).use { write(it); it.fd.sync() }
         Files.move(staging.toPath(), toPath(), ATOMIC_MOVE)
+        dir.syncDir()
     } finally {
         staging.delete()
     }
@@ -36,6 +38,25 @@ private fun File.resultFile(relative: String): File {
     val file = scratch.resolve(relative).canonicalFile
     require(file.toPath().startsWith(scratch.canonicalFile.toPath()) && file.isFile && file.length() > 0)
     return file
+}
+
+private fun File.readJobState(dir: File): JSONObject = JSONObject(dir.resolve("state.json").readText()).also {
+    require(jobDirectory(it.getString("id")) == dir && it.getString("kind") in JOB_KINDS)
+}
+
+private fun File.readCompletedResult(job: JSONObject): Pair<JSONObject, File?> {
+    check(job.getString("phase") == "complete")
+    val result = JSONObject(resolve("result.json").readText())
+    require(!result.isNull("report"))
+    val output = result.get("output")
+    val size = job.getLong("size")
+    val file = if (output == JSONObject.NULL) {
+        require(size == 0L); null
+    } else {
+        require(output is String)
+        resultFile(output).also { require(it.length() == size) }
+    }
+    return result to file
 }
 
 // One service owns one unacknowledged job. Binder never transports a document,
@@ -66,30 +87,16 @@ internal class EngineJobs(
 
     private fun save(next: JSONObject) {
         val file = root.jobDirectory(next.getString("id")).resolve("state.json")
-        file.publish { it.write(next.toString().toByteArray()) }
+        file.publish(next.toString().toByteArray())
         state = next
     }
 
-    private fun readJob(dir: File): JSONObject {
-        val job = JSONObject(dir.resolve("state.json").readText())
-        require(root.jobDirectory(job.getString("id")) == dir)
-        require(job.getString("kind") in JOB_KINDS)
+    private fun readJob(dir: File): JSONObject = root.readJobState(dir).also { job ->
         when (job.getString("phase")) {
-            "complete" -> {
-                val result = JSONObject(dir.resolve("result.json").readText())
-                require(!result.isNull("report"))
-                val output = result.get("output")
-                val size = job.getLong("size")
-                if (output == JSONObject.NULL) {
-                    require(size == 0L)
-                } else {
-                    require(output is String && dir.resultFile(output).length() == size)
-                }
-            }
+            "complete" -> dir.readCompletedResult(job)
             "queued", "running", "paused", "failed" -> Unit
             else -> error("Unknown job phase")
         }
-        return job
     }
 
     @Synchronized fun recover() {
@@ -131,9 +138,10 @@ internal class EngineJobs(
         require(count > 0 && (0 until count).all { staged.resolve("input-$it").length() > 0 })
         // Keep incomplete jobs in staging, where the normal staging sweep can reclaim them.
         val queued = JSONObject().put("id", key).put("kind", kind).put("phase", "queued")
-        staged.resolve("state.json").publish { it.write(queued.toString().toByteArray()) }
+        staged.resolve("state.json").publish(queued.toString().toByteArray())
         root.mkdirs()
         Files.move(staged.toPath(), dir.toPath(), ATOMIC_MOVE)
+        root.syncDir()
         state = queued
     }
 
@@ -220,7 +228,7 @@ internal class EngineJobs(
                     val result = response.getJSONObject("result")
                     val output = result.get("output")
                     val size = if (output == JSONObject.NULL) 0L else dir.resultFile(result.getString("output")).length()
-                    dir.resolve("result.json").publish { it.write(result.toString().toByteArray()) }
+                    dir.resolve("result.json").publish(result.toString().toByteArray())
                     save(next.put("phase", "complete").put("size", size))
                 }
                 repeat(snapshots) { dir.resolve("input-$it").delete() }
@@ -243,12 +251,7 @@ internal class EngineJobs(
     companion object {
         private val attempts = AtomicLong(0L)
 
-        fun result(root: File, id: String): JSONObject {
-            val dir = root.jobDirectory(id)
-            check(JSONObject(dir.resolve("state.json").readText()).getString("phase") == "complete")
-            return JSONObject(dir.resolve("result.json").readText())
-        }
-
-        fun output(root: File, id: String) = root.jobDirectory(id).resultFile(result(root, id).getString("output"))
+        fun result(root: File, id: String) = root.jobDirectory(id).let { it.readCompletedResult(root.readJobState(it)).first }
+        fun output(root: File, id: String) = requireNotNull(root.jobDirectory(id).let { it.readCompletedResult(root.readJobState(it)).second })
     }
 }

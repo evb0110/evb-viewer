@@ -603,20 +603,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         }
         Outcome::NothingToDo { outline } => {
             // `formatOcrNoPagesToProcessDescription`.
-            let kept: Vec<_> = outline
-                .diagnostics
-                .iter()
-                .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-                .collect();
-            let count = if outline.kept_count > 0 {
-                outline.kept_count as usize
-            } else if kept.is_empty() {
-                0
-            } else {
-                kept.len() + outline.omitted as usize
-            };
+            let kept = outline.kept().next();
+            let count = outline.kept_pages();
             let mut lines = Vec::new();
-            match (count, kept.first()) {
+            match (count, kept) {
                 (1, Some(only)) if only.page.is_some() => lines.extend(diagnostic(only)),
                 (0, _) => {}
                 _ => lines.push(fill(

@@ -49,12 +49,42 @@ internal fun Bundle.requiresApk(abi: Int, shellCode: Int, installed: UpdateTrack
 internal fun eligibleRelease(version: ReleaseVersion, shellCode: Int, floor: Int, installed: UpdateTrack) =
     version.code > shellCode && if (version.track == installed) version.code >= floor else version.code > floor
 
+internal fun Bundle.isCompatibleWith(state: BootState, webView: Int) = runtime.minWebView <= webView && state.writes.all { it in runtime.reads }
+internal fun BootState.isEligible(release: ReleaseVersion, shellCode: Int, installed: UpdateTrack = UpdateTrack.installed) =
+    selection.track.accepts(release.track) && eligibleRelease(release, shellCode, floor, installed)
+internal fun SlotStore.canInstallWebDelta(state: BootState, bundle: Bundle, abi: Int, shellCode: Int, installed: UpdateTrack = UpdateTrack.installed) =
+    !bundle.requiresApk(abi, shellCode, installed) && bundle.runtime.code > state.floor && runningTrack(state, installed) == installed
+
+internal fun verifyInstallBundle(
+    store: SlotStore, feed: UpdateChannel, selection: ChannelSelection, selected: Bundle,
+    shellCode: Int, abi: Int, webView: Int, apk: Boolean, recovery: Boolean = false,
+    installed: UpdateTrack = UpdateTrack.installed, onBeforeAuthoritative: () -> Unit = {},
+): Bundle? {
+    fun checkState(state: BootState, bundle: Bundle) {
+        require(state.selection == selection && state.isEligible(bundle.runtime.releaseVersion, shellCode, installed))
+        require((apk && recovery) || (state.pending != state.active && bundle.runtime.version !in state.quarantined))
+        require(bundle.isCompatibleWith(state, webView))
+        if (!apk) require(store.canInstallWebDelta(state, bundle, abi, shellCode, installed) &&
+            state.candidate == bundle.runtime.version && state.pending != null)
+    }
+    checkState(store.state(), selected)
+    onBeforeAuthoritative()
+    val latest = feed.latest(allowMirror = false)
+    val authoritative = if (latest == selected.runtime.version) feed.manifest(latest) else null
+    if (authoritative == null || authoritative.runtime.version != latest ||
+        authoritative.apk != selected.apk || !authoritative.raw.contentEquals(selected.raw)) {
+        store.cancelStaged(selected.runtime.version); return null
+    }
+    checkState(store.state(), authoritative)
+    return authoritative
+}
+
 internal fun canOptIntoNightly(state: BootState, webView: Int, source: UpdateChannel): Boolean = try {
     val version = source.latest(allowMirror = false)
     if (version == null) false else {
         val bundle = source.manifest(version)
         bundle.runtime.version == version && bundle.runtime.track == UpdateTrack.NIGHTLY &&
-            bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads }
+            bundle.isCompatibleWith(state, webView)
     }
 } catch (_: Exception) {
     false
@@ -89,17 +119,12 @@ internal class UpdateCheck(
         // A healthy web OTA may already be at the requested release while
         // the installed APK is older. Never roll either component back.
         val release = parseVersion(version)
-        if (!state.selection.track.accepts(release.track) ||
-            !eligibleRelease(release, shellCode, state.floor, installedTrack)) {
-            return UpdateOffer("no-update")
-        }
+        if (!state.isEligible(release, shellCode, installedTrack)) return UpdateOffer("no-update")
 
         val staged = state.pending?.takeIf { automatic && version == state.candidate }
         val bundle = if (staged != null) store.read(staged) else feed.manifest(version)
         require(bundle.runtime.version == version && state.selection.track.accepts(bundle.runtime.track))
-        if (bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) {
-            return UpdateOffer("unsupported", unsupported = version)
-        }
+        if (!bundle.isCompatibleWith(state, webView)) return UpdateOffer("unsupported", unsupported = version)
         // A restart loses the in-memory offer. Restore only the eligible, verified
         // package, including when its workspace was already activated separately.
         if (cachedApk(bundle.apk)) {
@@ -110,8 +135,7 @@ internal class UpdateCheck(
         if (automatic && release.code == state.floor) return UpdateOffer("no-update")
         // Explicit checks include the native shell. A startup check can
         // still stage just the web delta without a package download.
-        val fullApk = bundle.requiresApk(abi, shellCode, installedTrack) || store.runningTrack(state, installedTrack) != installedTrack
-        val available = UpdateOffer("available", bundle, apk = !automatic || fullApk)
+        val available = UpdateOffer("available", bundle, apk = !automatic || !store.canInstallWebDelta(state, bundle, abi, shellCode, installedTrack))
         if (available.apk || !canTransfer()) return available
         onTransfer(available, 0, 0)
         // Recheck the authoritative rollout after downloading, before publishing
@@ -164,13 +188,12 @@ internal data class DownloadRequest(
             return null
         }
         val state = store.state()
-        if (state.selection != selection || !eligibleRelease(release, shell, state.floor, installedTrack)) return null
+        if (state.selection != selection || !state.isEligible(release, shell, installedTrack)) return null
         // A quarantined workspace may be the reason native recovery is open.
         // It must not prevent replacing the app with a verified, newer APK.
         if (!(apk && recovery) && (state.pending == state.active || selected in state.quarantined)) return null
         val bundle = verified ?: feed.manifest(selected)
-        if (bundle.runtime.version != selected || bundle.runtime.minWebView > webView ||
-            !state.writes.all { it in bundle.runtime.reads }) return null
+        if (bundle.runtime.version != selected || !bundle.isCompatibleWith(state, webView)) return null
         val hash = bundle.raw.sha256()
         if (probe) {
             val target = "$id:$selected:$hash"
@@ -178,8 +201,7 @@ internal data class DownloadRequest(
                 if (target != recoveryTarget) return null
             } else if (!rememberRecovery(target)) return null
         } else if (hash != digest) return null
-        if (!apk && (bundle.requiresApk(abi, shell, installedTrack) || release.code == state.floor ||
-                store.runningTrack(state, installedTrack) != installedTrack)) return null
+        if (!apk && !store.canInstallWebDelta(state, bundle, abi, shell, installedTrack)) return null
         return UpdateOffer("available", bundle, apk = apk)
     }
 }

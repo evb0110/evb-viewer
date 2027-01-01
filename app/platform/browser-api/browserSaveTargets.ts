@@ -50,6 +50,7 @@ import {
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
 import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
@@ -403,13 +404,6 @@ export interface IBrowserFinalizedPublication {
     signal: AbortSignal;
 }
 
-function isQuotaExceededError(error: unknown): boolean {
-    if (error instanceof Error) {
-        return error.name === 'QuotaExceededError';
-    }
-    return isRecord(error) && error.name === 'QuotaExceededError';
-}
-
 async function ensureReadableBlobForSameHandleOverwrite(
     blob: Blob,
     handle: FileSystemFileHandle,
@@ -503,9 +497,7 @@ export async function savePdfAsFromWorkingCopy(
             ? (workingEntry.saveHandle ?? (workingDestinationKey === null ? null : await resolveFileHandle(workingDestinationKey)))
             : null;
     const overwritesBackingHandle = Boolean(
-        saveResult.handle &&
-        backingHandle &&
-        (saveResult.handle === backingHandle || (await saveResult.handle.isSameEntry?.(backingHandle).catch(() => false))),
+        saveResult.handle && backingHandle && (await isSameBrowserFileHandle(saveResult.handle, backingHandle)),
     );
     let input: Blob = staged ? staged.blob : (appendedContent ?? workingCopyRevision!.blob);
     let expectedSameHandleWitness =
@@ -623,7 +615,7 @@ export async function savePdfAsFromWorkingCopy(
                     signal?.throwIfAborted();
                     published = await browserDocumentStore.readableBlob(stagedSelfCopyRef);
                 } catch (error) {
-                    if (!isQuotaExceededError(error)) {
+                    if (!isStorageQuotaError(error)) {
                         throw error;
                     }
                     signal?.throwIfAborted();

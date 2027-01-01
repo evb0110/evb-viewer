@@ -1,6 +1,10 @@
 package com.evbviewer.app.engine
 
+import com.evbviewer.app.ota.BootState
+import com.evbviewer.app.ota.ManifestVerifier
+import com.evbviewer.app.ota.SlotStore
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
@@ -517,5 +521,54 @@ class EngineJobsTest {
         store.install("eng", "abc".byteInputStream())
         assertFalse(stale.exists())
         assertEquals("abc", store.verified("eng").readText())
+    }
+
+    @Test fun resultAndOutputEnforceCompleteMetadataAndExactOutputSize() {
+        val app = service()
+        stage()
+        app.submit(id)
+        app.execute(id) { _, _ -> }
+        val output = EngineJobs.output(root, id)
+        val stateFile = dir.resolve("state.json")
+        val resultFile = dir.resolve("result.json")
+        val validState = stateFile.readText()
+        val validResult = resultFile.readText()
+
+        // Truncated output must be rejected by both result() and output().
+        output.writeText("first")
+        assertThrows(IllegalArgumentException::class.java) { EngineJobs.result(root, id) }
+        assertThrows(IllegalArgumentException::class.java) { EngineJobs.output(root, id) }
+        output.writeText("firstsecond")
+
+        // Missing report or null output with non-zero size must be rejected.
+        for (bad in listOf(
+            JSONObject(validResult).apply { remove("report") },
+            JSONObject(validResult).put("output", JSONObject.NULL),
+        )) {
+            resultFile.writeText(bad.toString())
+            assertThrows(IllegalArgumentException::class.java) { EngineJobs.result(root, id) }
+            assertThrows(IllegalArgumentException::class.java) { EngineJobs.output(root, id) }
+        }
+        resultFile.writeText(validResult)
+
+        // Mismatched id or unknown kind in state.json must be rejected.
+        for (bad in listOf(
+            JSONObject(validState).put("id", UUID.randomUUID().toString()),
+            JSONObject(validState).put("kind", "unknown-kind"),
+        )) {
+            stateFile.writeText(bad.toString())
+            assertThrows(IllegalArgumentException::class.java) { EngineJobs.result(root, id) }
+            assertThrows(IllegalArgumentException::class.java) { EngineJobs.output(root, id) }
+        }
+        stateFile.writeText(validState)
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+    }
+
+    @Test fun failedSlotStorePersistLeavesNoStagingFilesBehind() {
+        val otaRoot = tmp.newFolder("ota-publish-fail")
+        assertTrue(otaRoot.resolve("state.json").mkdir())
+        val store = SlotStore(otaRoot, ManifestVerifier("")) { _, _ -> }
+        assertThrows(IOException::class.java) { store.persist(BootState()) }
+        assertEquals(listOf("state.json"), otaRoot.listFiles().orEmpty().map { it.name })
     }
 }

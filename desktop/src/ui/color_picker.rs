@@ -13,7 +13,7 @@ use super::Button;
 use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
 use crate::shell::{settings::normalize_recent_annotation_colors, theme::Theme};
-use crate::ui::disclosure::Disclosure;
+use crate::ui::Disclosure;
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, slider_over_track};
 use crate::ui::tokens::{
     ANNOTATION_COLOR_CONTROL_SIZE, CONTROL_RADIUS, RADIUS_SM, SPACE_2XL, SPACE_3XL, SPACE_3XS,

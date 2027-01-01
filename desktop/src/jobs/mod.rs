@@ -479,6 +479,7 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
     pub id: JobId,
+    pub owner: OwnerId,
     pub kind: String,
     pub input: Option<PathBuf>,
     /// A UI-only document name, never sent to the engine or used for a checkpoint.
@@ -871,6 +872,7 @@ impl Supervisor {
             .filter(|(_, job)| job.phase != Phase::Ended)
             .map(|(&id, job)| JobSummary {
                 id,
+                owner: job.spec.owner,
                 kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
                 input: job.spec.inputs.first().cloned(),
                 display_name: job.display_name.clone(),

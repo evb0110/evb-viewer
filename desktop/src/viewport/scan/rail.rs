@@ -1,13 +1,13 @@
 //! Virtualized scan thumbnails and page selection.
 
-use super::super::{StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
+use super::super::{StretchedImages, Viewer, pages, stretched::StretchedPictures, thumbnails};
 use crate::{
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
     tiles::TileKey,
-    ui::{self, scrollbar::Press, tokens},
+    ui::{self, Pick, scrollbar::Press, tokens},
 };
 use evb_ui::Look;
 use gpui::{
@@ -33,10 +33,6 @@ pub(in crate::viewport) struct ScanRailItem {
     pub(super) bounds: Bounds<Pixels>,
     pub(in crate::viewport) visible: bool,
     pub(in crate::viewport) key: Option<TileKey>,
-}
-
-pub(super) fn scan_rail_outline_color(theme: &Theme, is_leader: bool) -> Option<gpui::Hsla> {
-    is_leader.then_some(theme.primary)
 }
 
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
@@ -384,15 +380,13 @@ impl Viewer {
         if self.scan.selected.len() == 1
             && self.scan.rail.checked_revision != Some(self.scan.selected.revision())
         {
-            self.scan.selected.clear();
+            self.scan.selected.set([]);
         }
         if let Toggle = key {
-            if !self.scan.selected.remove(&page) {
-                self.scan.selected.insert(page);
-            }
+            self.scan.selected.toggle(page);
             self.scan.rail.checked_revision = Some(self.scan.selected.revision());
         }
-        self.scan.anchor = Some(next);
+        self.scan.selected.move_to(Some(next));
         self.scan_finish_selection(next, cx);
     }
 
@@ -406,34 +400,31 @@ impl Viewer {
         let total = self.scan_page_count();
         let mut page = page.clamp(1, total);
         self.scan.rail.checked_revision = None;
-        let toggle = modifiers.control || modifiers.platform;
-        if modifiers.shift {
-            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
-            if !toggle {
-                self.scan.selected.clear();
+        let here = self.scan.page.clamp(1, total);
+        let selected = &mut self.scan.selected;
+        match Pick::of(modifiers) {
+            Pick::Range { add } => selected.extend(here, page, add, pages::span),
+            Pick::Toggle => {
+                if selected.is_empty() {
+                    selected.set([here]);
+                }
+                // The last selected page stays.
+                if selected.len() > 1 || !selected.contains(&page) {
+                    selected.toggle(page);
+                }
+                if !selected.contains(&page) {
+                    page = if selected.contains(&here) {
+                        here
+                    } else {
+                        *selected.first().expect("a selected page remains")
+                    };
+                    selected.move_to(Some(page));
+                }
             }
-            for p in anchor.min(page)..=anchor.max(page) {
-                self.scan.selected.insert(p);
+            Pick::Plain => {
+                selected.set([page]);
+                selected.move_to(Some(page));
             }
-            self.scan.anchor = Some(anchor);
-        } else if toggle {
-            if self.scan.selected.is_empty() {
-                self.scan.selected.insert(self.scan.page.clamp(1, total));
-            }
-            if self.scan.selected.len() > 1 && self.scan.selected.remove(&page) {
-                page = if self.scan.selected.contains(&self.scan.page) {
-                    self.scan.page
-                } else {
-                    *self.scan.selected.first().expect("a selected page remains")
-                };
-            } else {
-                self.scan.selected.insert(page);
-            }
-            self.scan.anchor = Some(page);
-        } else {
-            self.scan.selected.clear();
-            self.scan.selected.insert(page);
-            self.scan.anchor = Some(page);
         }
         self.scan_finish_selection(page, cx);
     }
@@ -581,7 +572,12 @@ impl Viewer {
                                 .flex_col()
                                 .items_center()
                                 .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                .text_color(if is_leader { theme.strong } else { theme.text })
+                                .text_color(if is_leader {
+                                    theme.bar.on_ink
+                                } else {
+                                    theme.text
+                                })
+                                .when(is_leader, |label| label.font_weight(gpui::FontWeight::BOLD))
                                 .child(number),
                         )
                         .into_any_element()
@@ -684,8 +680,6 @@ impl Viewer {
                                     if !item.visible {
                                         continue;
                                     }
-                                    let is_leader = item.page == viewer.scan.page;
-                                    let is_selected = viewer.scan.selected.contains(&item.page);
                                     let card = Bounds::new(
                                         item.bounds.origin - point(px(6.0), px(6.0)),
                                         size(
@@ -694,15 +688,12 @@ impl Viewer {
                                                 + px(viewer.scan.rail.label_height + 8.0),
                                         ),
                                     );
-                                    {
-                                        theme_copy.bar.paint(
-                                            card,
-                                            gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            is_selected.into(),
-                                            false,
-                                            window,
-                                        );
-                                    }
+                                    let mark = ui::RowMark {
+                                        here: item.page == viewer.scan.page,
+                                        chosen: viewer.scan.selected.contains(&item.page),
+                                        keys: false,
+                                    };
+                                    mark.paint(card, &theme_copy, false, window);
                                     #[expect(
                                         clippy::disallowed_methods,
                                         reason = "to move: paint"
@@ -731,22 +722,6 @@ impl Viewer {
                                         .is_ok()
                                     {
                                         painted.push(painted_key.clone());
-                                    }
-                                    if let Some(outline) =
-                                        scan_rail_outline_color(&theme_copy, is_leader)
-                                    {
-                                        #[expect(
-                                            clippy::disallowed_methods,
-                                            reason = "to move: paint"
-                                        )]
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
-                                            background: gpui::transparent_black().into(),
-                                            border_widths: gpui::Edges::all(px(2.0)),
-                                            border_color: outline,
-                                            border_style: Default::default(),
-                                        });
                                     }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
