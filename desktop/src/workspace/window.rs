@@ -6830,7 +6830,7 @@ impl WorkspaceWindow {
 }
 
 /// Another window may have been drawn since this one was. What handles the mouse here reads the size
-/// too, so the first listener takes this window's.
+/// too, so the first listener takes this window's. It also keeps each scroll with what it began on.
 fn display_follower() -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -6839,13 +6839,17 @@ fn display_follower() -> impl IntoElement {
                 Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+                evb_pointer::SCROLL_ENDED.set(true);
                 Settings::follow_display(window, cx);
             });
             window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
                 Settings::follow_display(window, cx);
             });
-            window.on_mouse_event(|_: &gpui::ScrollEvent, _, window, cx| {
+            window.on_mouse_event(|event: &gpui::ScrollEvent, phase, window, cx| {
                 Settings::follow_display(window, cx);
+                if phase.capture() {
+                    crate::viewport::wheel::route(event, window, cx);
+                }
             });
         },
     )

@@ -244,9 +244,6 @@ impl Viewer {
                     window.focus(&viewer.focus, cx);
                     if viewer.finish_image(true, cx) {
                         viewer.begin_eraser(event.position, event.button, &sample);
-                        if viewer.editor.eraser.is_some() {
-                            viewer.wheel.fence();
-                        }
                     }
                     cx.notify();
                     return;
@@ -276,7 +273,6 @@ impl Viewer {
                     {
                         window.prevent_default();
                         window.focus(&viewer.focus, cx);
-                        viewer.wheel.fence();
                         viewer.input("pan-start", json!({"middle": true}));
                         viewer.drag = Some(Drag::Pan(
                             event.position,
@@ -380,7 +376,6 @@ impl Viewer {
                 } else if viewer.hand {
                     viewer.form_press = form_press;
                     viewer.dismiss_note_tooltip(cx);
-                    viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
                     viewer.drag =
                         Some(Drag::Pan(event.position, MouseButton::Left, event.position));
@@ -395,9 +390,6 @@ impl Viewer {
                 } else {
                     viewer.form_press = form_press;
                     viewer.press_text(event, cx);
-                }
-                if viewer.editor.drawing() {
-                    viewer.wheel.fence();
                 }
                 cx.notify();
             }))
@@ -552,9 +544,7 @@ impl Viewer {
         } else {
             document.text.begin(event.position, event.click_count);
         }
-        if document.text.dragging() {
-            self.wheel.fence();
-        } else if event.click_count > 1 {
+        if !document.text.dragging() && event.click_count > 1 {
             // Double and triple clicks select the word or line on press.
             self.apply_armed_markup(cx);
         }
@@ -1488,7 +1478,7 @@ mod pointer_tests {
         cx.run_until_parked();
         let notch = |cx: &mut VisualTestContext| {
             view.update(cx, |v, cx| {
-                v.on_wheel(
+                v.hear(
                     &gpui::ScrollEvent {
                         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
                         touch_phase: gpui::TouchPhase::Started,
@@ -1923,7 +1913,7 @@ mod link_tests {
                 source: gpui::ScrollSource::Touch,
                 ..Default::default()
             };
-            viewer.on_wheel(&packet, cx);
+            viewer.hear(&packet, cx);
             let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
             assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
             viewer.activate_link(hit.link.unwrap(), "pointer", cx);
@@ -1931,7 +1921,7 @@ mod link_tests {
             let rect = geometry.page_rects[2];
             assert!((viewer.scroll.top - (rect.top + rect.height * 0.25)).abs() < 0.01);
             let landing = viewer.scroll;
-            viewer.on_wheel(&packet, cx);
+            viewer.hear(&packet, cx);
             assert_eq!(viewer.scroll, landing);
         });
     }

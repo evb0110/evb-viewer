@@ -59,7 +59,7 @@ pub(crate) use tab::{Panels, RestoreGroup, Sides, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
-mod wheel;
+pub(crate) mod wheel;
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
@@ -3688,7 +3688,7 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
-        if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
+        if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
         self.dismiss_note_tooltip(cx);
@@ -6778,6 +6778,15 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, notices, strip), window, cx| {
+                        // A note card that passes under the pointer does not take the scroll.
+                        let pages = entity.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                            let here = phase.capture() && _area.contains(&event.position);
+                            if here && pages.read(cx).wheel.holds() {
+                                pages.update(cx, |viewer, cx| viewer.on_wheel(event, cx));
+                                cx.stop_propagation();
+                            }
+                        });
                         evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
                             low_power: cx.power_mode() == gpui::PowerMode::LowPower,
                             hot: matches!(
@@ -7248,6 +7257,11 @@ impl Viewer {
         document.pages = pages;
         document.pages_generation += 1;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
+        self.rail.scroll
     }
 
     #[cfg(test)]

@@ -281,7 +281,7 @@ mod tests {
             touch_phase: TouchPhase::Moved,
             ..Default::default()
         };
-        viewer.on_wheel(&event, cx);
+        viewer.hear(&event, cx);
     }
 
     /// The next frame, after the view moved by `dy`.
