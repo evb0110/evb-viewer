@@ -987,7 +987,7 @@ fn register_external(cx: &mut App) {
     Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
     let started = move |started: Option<Result<(), String>>, cx: &mut App| {
         let error = match started {
-            Some(Ok(())) => return register_codex(cx),
+            Some(Ok(())) => return register_codex(was_on, cx),
             Some(Err(error)) => Some(error),
             None => None,
         };
@@ -1014,7 +1014,7 @@ fn put_back(cx: &mut App) {
     Settings::rollback_agent_mcp(cx);
 }
 
-fn register_codex(cx: &mut App) {
+fn register_codex(was_on: bool, cx: &mut App) {
     let Some(token) = cx.global::<Assistant>().external_token() else {
         return;
     };
@@ -1029,13 +1029,21 @@ fn register_codex(cx: &mut App) {
             match result {
                 // Switched off while Codex took the entry.
                 _ if !enabled => unregister_external(Some(token), cx),
-                Ok(state) => {
+                Ok(change) => {
                     update_snippets(assistant);
-                    assistant.guide.registration = state;
+                    match change {
+                        Some((state, note)) => {
+                            assistant.guide.registration = Some(state);
+                            assistant.guide.error = note.map(|n| super::sanitize(&n));
+                        }
+                        None => assistant.guide.registration = None,
+                    }
                 }
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
-                    put_back(cx);
+                    if !was_on {
+                        put_back(cx);
+                    }
                 }
             }
             trace_guide(cx);
@@ -1084,7 +1092,8 @@ fn unregister_external(token: Option<String>, cx: &mut App) {
             let guide = &mut cx.global_mut::<Assistant>().guide;
             guide.busy = false;
             match result {
-                Ok(state) => {
+                Ok(change) => {
+                    let state = change.map(|(state, _)| state);
                     if state == Some(Registration::Mismatched) {
                         guide.error = Some(kept.replace("{name}", &name));
                     }
@@ -1106,7 +1115,7 @@ fn change_codex(
     add: bool,
     token: Option<String>,
     cx: &mut App,
-) -> gpui::Task<Result<Option<Registration>, String>> {
+) -> gpui::Task<Result<Option<(Registration, Option<String>)>, String>> {
     let assistant = cx.global::<Assistant>();
     let profile = assistant.profile.clone();
     let configured = assistant.var("EVB_MCP_TOKEN");
@@ -1124,14 +1133,21 @@ fn change_codex(
         };
         let Some(token) = token.or_else(|| super::token::existing(profile.as_deref()?, configured))
         else {
-            return codex.state(&name, &launch, None).map(Some);
+            return codex.state(&name, &launch, None).map(|s| Some((s, None)));
         };
         if add {
-            codex
-                .register(&name, &launch, &token)
-                .map(|()| Some(Registration::Configured))
+            codex.register(&name, &launch, &token).map(|outcome| {
+                Some(match outcome {
+                    codex::RegisterOutcome::Configured => (Registration::Configured, None),
+                    codex::RegisterOutcome::KeptCustom(note) => {
+                        (Registration::Mismatched, Some(note))
+                    }
+                })
+            })
         } else {
-            codex.unregister(&name, &launch, &token).map(Some)
+            codex
+                .unregister(&name, &launch, &token)
+                .map(|s| Some((s, None)))
         }
     })
 }
