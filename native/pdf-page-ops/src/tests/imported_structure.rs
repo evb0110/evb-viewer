@@ -1221,6 +1221,89 @@ fn insert_outline_places_the_chapter_between_children_of_the_same_heading() {
     check(&pdf, &["Parent", "B"], 1);
 }
 
+fn run_attached_files(bytes: &[u8], pages: &[u32]) -> (serde_json::Value, Vec<u8>) {
+    let host = crate::file_request_tests::MemoryHost::new(vec![bytes.to_vec()]);
+    let request = FileRequest {
+        operation: FileOperation::AttachedFiles, source_count: 1, after_page: 0, pages, payload: b"",
+    };
+    let report = FileRequestRunner::new(host.clone()).execute(request).unwrap();
+    (serde_json::from_slice(&report.data).unwrap(), host.sink_bytes())
+}
+
+#[test]
+fn a_paper_clip_and_a_link_to_an_embedded_file_open_the_listed_file() {
+    let clip = |file: Object| dictionary! {
+        "Type" => "Annot", "Subtype" => "FileAttachment", "FS" => file,
+        "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+    };
+    let link = |target: Dictionary| dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "A" => dictionary! {"S" => "GoToE", "T" => target},
+        "Rect" => vec![50.into(), 10.into(), 70.into(), 30.into()],
+    };
+    let child = |name: &str| dictionary! {"R" => "C", "N" => lopdf::text_string(name)};
+    let place = |document: &mut Document, annots: Vec<Object>| {
+        let page = document.get_pages()[&1];
+        document.get_dictionary_mut(page).unwrap().set("Annots", annots);
+    };
+    let specification = |document: &mut Document, name: &str, contents: &str| {
+        let stream = Stream::new(dictionary! {}, contents.as_bytes().to_vec());
+        let stream = document.add_object(stream);
+        document.add_object(dictionary! {
+            "Type" => "Filespec", "UF" => lopdf::text_string(name), "EF" => dictionary! {"F" => stream},
+        })
+    };
+
+    // The clip alone holds its file. Another names a file elsewhere.
+    let mut document = create_test_document().0;
+    let file = specification(&mut document, "clip.txt", "clip");
+    let id = document.add_object(clip(file.into()));
+    let away = clip(Object::string_literal("elsewhere.txt"));
+    place(&mut document, vec![id.into(), clip(file.into()).into(), away.into()]);
+    let bytes = saved(document);
+    let (list, _) = run_attached_files(&bytes, &[]);
+    let links = [format!("{}R", id.0), "inline_1_1".to_owned()];
+    assert_eq!(list, serde_json::json!({"damaged": false, "files": [
+        {"name": "clip.txt", "size": null, "links": links},
+    ]}));
+    assert_eq!(run_attached_files(&bytes, &[1]).1, b"clip");
+
+    // The document lists the clip's file too, and a link opens the other one.
+    let mut document = with_attachments(&[("a", "a.txt", "1"), ("b", "b.txt", "2")]);
+    let listed = document.objects.iter().find_map(|(&id, object)| {
+        let name = object.as_dict().ok()?.get(b"UF").ok()?;
+        (lopdf::decode_text_string(name).unwrap() == "b.txt").then_some(id)
+    }).unwrap();
+    let id = document.add_object(clip(listed.into()));
+    let mut outside = link(child("a"));
+    let action = outside.get_mut(b"A").unwrap().as_dict_mut().unwrap();
+    action.set("F", Object::string_literal("other.pdf"));
+    let mut deeper = child("a");
+    deeper.set("T", child("b"));
+    let links = [link(child("a")), link(child("none")), outside, link(deeper)];
+    let links = links.map(|link| Object::Reference(document.add_object(link)));
+    let first = links[0].as_reference().unwrap();
+    place(&mut document, [vec![id.into()], links.to_vec()].concat());
+    assert_eq!(run_attached_files(&saved(document), &[]).0, serde_json::json!({
+        "damaged": false, "files": [
+            {"name": "a.txt", "size": null, "links": [format!("{}R", first.0)]},
+            {"name": "b.txt", "size": null, "links": [format!("{}R", id.0)]},
+        ],
+    }));
+
+    // A damaged clip is reported and costs the others nothing.
+    let mut document = with_attachments(&[("a", "a.txt", "1")]);
+    let file = specification(&mut document, "clip.txt", "clip");
+    let lost = dictionary! {"UF" => "lost.txt", "EF" => dictionary! {"F" => Object::Reference((900, 0))}};
+    place(&mut document, vec![clip(lost.into()).into(), clip(file.into()).into()]);
+    let bytes = saved(document);
+    let (list, _) = run_attached_files(&bytes, &[]);
+    assert_eq!(list["damaged"], true);
+    let names: Vec<_> = list["files"].as_array().unwrap().iter().map(|file| &file["name"]).collect();
+    assert_eq!(names, ["a.txt", "clip.txt"]);
+    assert_eq!(run_attached_files(&bytes, &[1]).1, b"1");
+    assert_eq!(run_attached_files(&bytes, &[1, 2]).1, b"1clip");
+}
+
 #[test]
 fn attached_files_are_listed_and_written_whatever_their_encoding() {
     let (plain, large) = ("plain".to_owned(), "large ".repeat(1 << 20));
@@ -1251,14 +1334,7 @@ fn attached_files_are_listed_and_written_whatever_their_encoding() {
         }
     }
     let bytes = saved(document);
-    let run = |pages: &[u32]| {
-        let host = crate::file_request_tests::MemoryHost::new(vec![bytes.clone()]);
-        let request = FileRequest {
-            operation: FileOperation::AttachedFiles, source_count: 1, after_page: 0, pages, payload: b"",
-        };
-        let report = FileRequestRunner::new(host.clone()).execute(request).unwrap();
-        (serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(), host.sink_bytes())
-    };
+    let run = |pages: &[u32]| run_attached_files(&bytes, pages);
     let (list, _) = run(&[]);
     assert_eq!(list["damaged"], false);
     let names: Vec<_> = list["files"].as_array().unwrap().iter()

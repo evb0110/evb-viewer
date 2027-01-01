@@ -427,9 +427,7 @@ pub(crate) fn stored_editor_geometry(
             crate::annotation_parse::read_optional(document, dictionary, b"F", Object::as_i64)?
                 .unwrap_or(0);
         const NO_ROTATE: i64 = 16;
-        if flags & NO_ROTATE != 0
-            || !crate::annotations::has_valid_normal_appearance(document, dictionary)
-        {
+        if flags & NO_ROTATE != 0 || !has_valid_normal_appearance(document, dictionary) {
             return Err("Imported FreeText has no page-relative layout".into());
         }
         return Ok((geometry(visible_rect, turn, 0)?.bounds, turn));

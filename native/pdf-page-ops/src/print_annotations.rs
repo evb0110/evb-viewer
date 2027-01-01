@@ -5,11 +5,11 @@ use crate::split_pages::PdfMatrix;
 
 #[path = "print_appearances.rs"]
 mod appearances;
-pub(crate) use appearances::annotation_normal_appearance;
-use appearances::normal_appearance_object;
 #[cfg(test)]
 pub(super) use appearances::write_print_appearances_path;
 pub(crate) use appearances::write_print_appearances_to_source;
+pub(crate) use appearances::{annotation_normal_appearance, has_valid_normal_appearance};
+use appearances::{appearance_geometry, normal_appearance_object};
 pub(super) use appearances::{materialize_print_appearances_for_layout, PrintFonts};
 
 /// Standard ISO 32000-1 Table 169 subtypes plus ISO 32000-2 subtypes the
@@ -257,32 +257,13 @@ pub(super) fn flatten_printable_annotations_on_sheet(
             );
             continue;
         };
-        let Some(bbox) = read_appearance_bbox(document, &appearance) else {
+        let Some((bbox, matrix)) = appearance_geometry(document, &appearance) else {
             report.record_omission(
                 placed_page.page_number,
                 annotation_index,
                 PrintAnnotationOmissionReason::InvalidAppearance,
             );
             continue;
-        };
-        let matrix = match appearance.dict.get(b"Matrix") {
-            Ok(m) => match numbers(document, m, 6) {
-                Some(values)
-                    if values.iter().all(|v| v.is_finite())
-                        && values[0] * values[3] - values[1] * values[2] != 0.0 =>
-                {
-                    values
-                }
-                _ => {
-                    report.record_omission(
-                        placed_page.page_number,
-                        annotation_index,
-                        PrintAnnotationOmissionReason::InvalidAppearance,
-                    );
-                    continue;
-                }
-            },
-            Err(_) => vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };
         let corners = [
             (bbox.x1, bbox.y1),
