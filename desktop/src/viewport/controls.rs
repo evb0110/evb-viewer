@@ -639,7 +639,7 @@ impl Viewer {
             || self.scan_open()
             || self.capture.active()
             || self.editor.selected().is_some()
-            || !self.rail.selection.pages.is_empty()
+            || !self.rail.selection.is_empty()
             || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
             || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
                 !sidebar.text.is_empty()
