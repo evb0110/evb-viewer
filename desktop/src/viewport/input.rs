@@ -1913,7 +1913,13 @@ mod link_tests {
                 source: gpui::ScrollSource::Touch,
                 ..Default::default()
             };
-            viewer.hear(&packet, cx);
+            // Fingers begin every coast.
+            let begin = ScrollEvent {
+                touch_phase: gpui::TouchPhase::Started,
+                source: Default::default(),
+                ..packet.clone()
+            };
+            viewer.hear(&begin, cx);
             let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
             assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
             viewer.activate_link(hit.link.unwrap(), "pointer", cx);

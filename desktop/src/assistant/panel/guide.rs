@@ -206,13 +206,13 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 "dialogs.agentMcp.enableTitle",
                 "dialogs.agentMcp.enableMessage",
                 "dialogs.agentMcp.enableAllow",
-                "dialogs.agentMcp.cancel",
+                "common.cancel",
             ),
             runtime::Pending::InstallCodex => (
                 "dialogs.agentMcp.codexMissingTitle",
                 "dialogs.agentMcp.codexMissingMessage",
                 "dialogs.agentMcp.openInstall",
-                "dialogs.agentMcp.cancel",
+                "common.cancel",
             ),
         };
         let detail = if pending == runtime::Pending::InstallCodex {
@@ -356,7 +356,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             ),
         };
         let copy_text = t(if copied {
-            "assistant.copyMessageCopied"
+            "errors.runtime.copied"
         } else {
             "menu.copy"
         });
@@ -486,7 +486,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 
     Some(
         dialog
-            .button(DialogButton::secondary(t("settings.close"), dismiss))
+            .button(DialogButton::secondary(t("common.close"), dismiss))
             .selected(Some(0))
             .child(
                 body.child(automatic_setup)
@@ -559,15 +559,15 @@ mod tests {
             "settings.agentMcpSetupCursorTitle",
             "settings.agentMcpSetupCursorDescription",
             "settings.agentMcpSetupAvailability",
-            "settings.close",
+            "common.close",
             "common.close",
             "menu.copy",
-            "assistant.copyMessageCopied",
+            "errors.runtime.copied",
             "dialogs.agentMcp.enableTitle",
             "dialogs.agentMcp.enableMessage",
             "dialogs.agentMcp.configDetail",
             "dialogs.agentMcp.enableAllow",
-            "dialogs.agentMcp.cancel",
+            "common.cancel",
             "dialogs.agentMcp.openInstall",
             "dialogs.agentMcp.codexMissingTitle",
             "dialogs.agentMcp.codexMissingMessage",

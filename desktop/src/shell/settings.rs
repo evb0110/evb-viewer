@@ -35,7 +35,7 @@ pub const LABELS: &[&str] = &[
     "settings.defaultScrollMode",
     "settings.rememberDocumentView",
     // M23: the two separate opt-ins of section 12.1, both off by default.
-    "settings.assistantPanel",
+    "assistant.title",
     "settings.agentMcp",
     // Opens the External MCP setup guide (M23); not a preference.
     "settings.agentMcpSetupGuide",

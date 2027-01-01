@@ -3,7 +3,7 @@
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
-        :title="t('print.title')"
+        :title="t('toolbar.print')"
         content-class="print-dialog"
     >
         <template #description>
@@ -17,7 +17,7 @@
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
-                    :legend="t('print.scopeLabel')"
+                    :legend="t('sidebar.pages')"
                     :items="scopeOptions"
                     :range-label="t('print.scopeRange')"
                     :placeholder="t('print.rangePlaceholder')"
@@ -112,7 +112,7 @@
                         :class="['print-submit-icon', { 'app-spin': isPreparing }]"
                         aria-hidden="true"
                     />
-                    <span>{{ t('print.action') }}</span>
+                    <span>{{ t('menu.print') }}</span>
                 </span>
             </AppButton>
         </template>
@@ -275,7 +275,7 @@ const orientationOptions = computed<
 >(() => [
     {
         value: 'auto',
-        label: t('print.orientationAuto'),
+        label: t('settings.uiScaleAuto'),
     },
     {
         value: 'portrait',
@@ -302,7 +302,7 @@ interface IPrintOptionGroup {
 const advancedOptionGroups = computed<IPrintOptionGroup[]>(() => [
     {
         id: 'layout',
-        label: t('print.layoutLabel'),
+        label: t('zoom.sectionLayout'),
         columnClass: 'print-option-group--wide',
         options: layoutOptions.value.map((option) => ({
             value: option.value,
@@ -332,7 +332,7 @@ const printSummary = computed(() =>
     t('print.summary', {
         count: printPageCount.value,
         layout: layoutOptions.value.find((option) => option.value === viewMode.value)?.label ?? t('print.layoutSingle'),
-        orientation: orientationOptions.value.find((option) => option.value === orientation.value)?.label ?? t('print.orientationAuto'),
+        orientation: orientationOptions.value.find((option) => option.value === orientation.value)?.label ?? t('settings.uiScaleAuto'),
     }),
 );
 

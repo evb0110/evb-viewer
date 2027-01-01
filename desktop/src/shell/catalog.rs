@@ -36,8 +36,6 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
-/// Only a known write location identifies the full volume. Combine may carry a file name
-/// instead of diagnostics, so never interpret that name as an OS error.
 /// The catalogue key for an annotation's kind (shared by the comments list and context menu).
 pub(crate) fn annotation_kind_key(entity: &crate::history::annotations::Entity) -> &'static str {
     use crate::history::annotations::Kind;
@@ -55,16 +53,18 @@ pub(crate) fn annotation_kind_key(entity: &crate::history::annotations::Entity) 
         Kind::PlacedImage => "annotations.imageLabel",
         Kind::Shape => match field("tool") {
             Some("draw") => "annotations.freehandLineLabel",
-            Some("line") => "annotations.lineLabel",
-            Some("arrow") => "annotations.arrowLabel",
+            Some("line") => "annotations.line",
+            Some("arrow") => "annotations.arrow",
             Some("rectangle") => "annotations.rectangleLabel",
-            Some("circle") => "annotations.circleLabel",
+            Some("circle") => "annotations.circle",
             Some("polygon") => "annotations.polygonLabel",
             _ => "annotations.annotationLabel",
         },
     }
 }
 
+/// Only a known write location identifies the full volume. Combine may carry a file name
+/// instead of diagnostics, so never interpret that name as an OS error.
 pub(crate) fn file_code(error: &crate::engine::Error) -> &str {
     use crate::engine::UserReason;
     match (&error.user_reason, error.code.as_str()) {
@@ -145,24 +145,23 @@ impl NoticeText {
                 .text(key)
                 .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
             Self::CopyPages(key, pages, total) => {
-                let mut shown = 0;
-                let mut runs = Vec::new();
-                for &(start, end) in &pages.runs {
-                    shown += end - start + 1;
-                    let mut label = strings.format_uint(start as u64);
-                    if start != end {
-                        label.push('–');
-                        label.push_str(&strings.format_uint(end as u64));
-                    }
-                    runs.push(label);
-                }
+                let shown: usize = pages.runs.iter().map(|&(s, e)| e - s + 1).sum();
+                let mut list = crate::page_range::format_runs(
+                    pages.runs.iter().map(|&(s, e)| (s as u32, e as u32)),
+                    "–",
+                    ", ",
+                    |n| strings.format_uint(u64::from(n)),
+                );
                 if shown < pages.count {
-                    runs.push("…".into());
+                    if !list.is_empty() {
+                        list.push_str(", ");
+                    }
+                    list.push('…');
                 }
                 strings
                     .count(key, pages.count)
                     .replace("{total}", &strings.format_uint(*total as u64))
-                    .replace("{pages}", &runs.join(", "))
+                    .replace("{pages}", &list)
             }
             Self::FileName(key, name) => strings
                 .text(key)
@@ -467,25 +466,17 @@ impl Strings {
     }
 
     /// Formats a byte count using Stable's `formatBytes` rules
-    /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
-    /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
+    /// (`app/utils/formatters.ts`): base 1,024, localized units (`common.unit*`),
+    /// localized decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
     pub fn format_bytes(&self, bytes: u64) -> String {
-        self.format_bytes_with_base(bytes, 1024)
-    }
-
-    /// The log export limit is expressed in decimal MB.
-    pub fn format_log_bytes(&self, bytes: u64) -> String {
-        self.format_bytes_with_base(bytes, 1000)
-    }
-
-    fn format_bytes_with_base(&self, bytes: u64, base: u64) -> String {
+        const BASE: u64 = 1024;
         const UNITS: [&str; 4] = [
             "common.unitKilobyte",
             "common.unitMegabyte",
             "common.unitGigabyte",
             "common.unitTerabyte",
         ];
-        if bytes < base {
+        if bytes < BASE {
             return format!(
                 "{} {}",
                 self.format_uint(bytes),
@@ -495,8 +486,8 @@ impl Strings {
         let mut value = bytes as f64;
         let mut unit_index = 0usize;
         loop {
-            value /= base as f64;
-            if value < base as f64 || unit_index + 1 >= UNITS.len() {
+            value /= BASE as f64;
+            if value < BASE as f64 || unit_index + 1 >= UNITS.len() {
                 break;
             }
             unit_index += 1;
@@ -1015,8 +1006,11 @@ mod tests {
     #[test]
     fn counts_follow_locale_without_changing_other_digits() {
         let en = Strings::new(language("en"));
-        assert_eq!(en.count("optimizePdf.summary.pages", 1234), "1,234 pages");
-        assert_eq!(en.count("equalizeSizes.pageCountMany", 1234), "1,234 pages");
+        assert_eq!(en.count("export.pageCount", 1234), "1,234 pages");
+        assert_eq!(
+            en.count("scanCleanup.settings.tabs.pages", 1234),
+            "1,234 pages"
+        );
         assert_eq!(
             en.count("print.summary", 1234),
             "Printing 1,234 pages with {layout} and {orientation} orientation."

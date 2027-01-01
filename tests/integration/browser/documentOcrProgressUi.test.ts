@@ -200,7 +200,7 @@ describe('browser OCR progress', () => {
     it('fits the French page options and language search on a phone and labels the download group in French', async () => {
         const page = await lifecycle.browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
         try {
-            const { toolbar, ocr, common } = LOCALE_MESSAGES.fr;
+            const { toolbar, ocr, common, sidebar } = LOCALE_MESSAGES.fr;
             await seedBrowserViewer(page, lifecycle.origin, { locale: 'fr', theme: 'light', uiScale: 'default' });
             await openBrowserViewer(page, lifecycle.origin);
             await chooseViewerFile(page, 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf', toolbar.openPdf);
@@ -214,7 +214,7 @@ describe('browser OCR progress', () => {
             await page.evaluate(async () => {
                 await document.fonts.ready;
             });
-            await dialog.getByRole('combobox', { name: ocr.pages, exact: true }).click();
+            await dialog.getByRole('combobox', { name: sidebar.pages, exact: true }).click();
             const option = page.getByRole('option', { name: ocr.customRange, exact: true });
             const lines = await option
                 .getByText(ocr.customRange, { exact: true })

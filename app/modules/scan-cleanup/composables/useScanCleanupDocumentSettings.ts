@@ -208,7 +208,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
     const outputItems = computed(() => [
         {
             value: 'auto' as const,
-            label: t('scanCleanup.output.autoShort'),
+            label: t('settings.uiScaleAuto'),
             fullLabel: t('scanCleanup.output.autoDescription'),
         },
         {

@@ -129,7 +129,7 @@ it('exports or shares the saved revision and only removes on explicit confirmati
     button('localPdf.shareSaved').click();
     await nextTick();
     expect(documents.sharePdf).toHaveBeenCalledWith(pdf.ref);
-    button('localPdf.delete').click();
+    button('annotations.delete').click();
     await nextTick();
     expect(confirm()).not.toBeNull();
     window.dispatchEvent(new Event('evb:back', { cancelable: true }));
@@ -137,12 +137,12 @@ it('exports or shares the saved revision and only removes on explicit confirmati
     expect(confirm()).toBeNull();
     expect(remove).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    button('localPdf.delete').click();
+    button('annotations.delete').click();
     await nextTick();
     confirm()!.click();
     await vi.waitFor(() => expect(alert()).toBe('localPdf.closeFirst'));
     expect(row()?.textContent).toContain(pdf.name);
-    button('localPdf.delete').click();
+    button('annotations.delete').click();
     await nextTick();
     confirm()!.click();
     await vi.waitFor(() => expect(host.textContent).toContain('localPdf.empty'));

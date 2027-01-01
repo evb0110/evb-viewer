@@ -532,29 +532,20 @@ impl super::Document {
 
 /// Compact one-based page list for the incomplete-inventory notice (e.g. `2, 4–6`).
 fn format_unreadable_pages(pages: &[u32], compact: bool) -> String {
-    let mut sorted: Vec<u32> = pages.iter().map(|page| page.saturating_add(1)).collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < sorted.len() {
-        let start = sorted[i];
-        let mut end = start;
-        while i + 1 < sorted.len() && sorted[i + 1] == end.saturating_add(1) {
-            i += 1;
-            end = sorted[i];
-        }
-        runs.push(if start == end {
-            start.to_string()
-        } else {
-            format!("{start}\u{2013}{end}")
-        });
-        i += 1;
+    let runs = crate::page_range::runs(pages.iter().map(|&p| p.saturating_add(1)));
+    let limit = if compact && runs.len() > 8 {
+        8
+    } else {
+        runs.len()
+    };
+    let list = crate::page_range::format_runs(runs.iter().take(limit).copied(), "–", ", ", |n| {
+        n.to_string()
+    });
+    if limit < runs.len() {
+        let count: usize = runs.iter().map(|&(a, b)| (b - a) as usize + 1).sum();
+        return format!("{list} … ({count})");
     }
-    if compact && runs.len() > 8 {
-        return format!("{} … ({})", runs[..8].join(", "), sorted.len());
-    }
-    runs.join(", ")
+    list
 }
 
 pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings, compact: bool) -> String {

@@ -33,19 +33,19 @@
     <main
         ref="workspaceSurface"
         class="scan-cleanup-surface"
-        :aria-label="t('scanCleanup.workspaceTitle')"
+        :aria-label="t('scanCleanup.button')"
         :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
         <h1
             v-if="isCompactViewport"
             class="app-visually-hidden"
-            >{{ t('scanCleanup.workspaceTitle') }}</h1
+            >{{ t('scanCleanup.button') }}</h1
         >
         <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
         <AppModal
             v-model:open="controlsOpen"
-            :title="t('scanCleanup.workspaceTitle')"
+            :title="t('scanCleanup.button')"
             :fullscreen="isCompactViewport"
             :transition="!isCompactViewport"
             @after:enter="focusCompactSizeFindings"
@@ -80,7 +80,7 @@
                         variant="ghost"
                         class="app-choice-toggle"
                         :aria-pressed="controlsView === 'pages'"
-                        :label="t('menu.pages')"
+                        :label="t('sidebar.pages')"
                         @click="controlsView = 'pages'"
                     />
                 </div>
@@ -300,7 +300,7 @@
             <div
                 class="compact-scan-mode-bar"
                 role="group"
-                :aria-label="t('scanCleanup.workspaceTitle')"
+                :aria-label="t('scanCleanup.button')"
             >
                 <AppButton
                     ref="controlsTrigger"
@@ -725,7 +725,7 @@ watch(previewDetailError, (failure) => {
         description: failure.message,
         actions: [
             {
-                label: t('scanCleanup.preview.retry'),
+                label: t('common.retry'),
                 color: 'neutral' as const,
                 variant: 'outline' as const,
                 onClick: () => previewPane.value?.scheduleDetailRequest(),
@@ -984,7 +984,7 @@ const scopeLayoutItems = computed(() =>
                   : []),
               {
                   value: 'auto' as const,
-                  label: t('scanCleanup.pages.override.auto'),
+                  label: t('settings.uiScaleAuto'),
               },
               {
                   value: 'single' as const,

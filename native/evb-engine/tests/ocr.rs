@@ -196,6 +196,23 @@ fn sample_layer(text: &str) -> Layer {
     }
 }
 
+fn english_options() -> OcrOptions {
+    OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: Some(1),
+            languages: vec!["eng".into()],
+        },
+        models: vec![],
+        render_dpi: None,
+        quality_profile: None,
+        preprocessing_mode: None,
+        page_segmentation_mode: None,
+        supersession_policy: None,
+        replace_all_acknowledged: None,
+        select_only: None,
+    }
+}
+
 #[test]
 fn ocr_protocol_roundtrip() {
     let json = serde_json::json!({
@@ -247,14 +264,9 @@ fn ocr_validation_refusals() {
                 page_count: None,
                 languages: vec!["eng".into()],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
             supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap_err();
@@ -268,14 +280,9 @@ fn ocr_validation_refusals() {
                 page_count: None,
                 languages: vec!["eng".into()],
             },
-            models: vec![],
             render_dpi: Some(50),
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap_err();
@@ -290,14 +297,8 @@ fn ocr_validation_refusals() {
                 last_page: 5,
                 languages: vec!["eng".into()],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap_err();
@@ -319,14 +320,8 @@ fn ocr_validation_refusals() {
                     },
                 ],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap_err();
@@ -336,18 +331,8 @@ fn ocr_validation_refusals() {
     let err = run(
         &host,
         &OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: Some(1),
-                languages: vec!["eng".into()],
-            },
             models: vec!["eng".into()],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap_err();
@@ -366,14 +351,9 @@ fn ocr_select_only_native_vs_scan() {
                 page_count: None,
                 languages: vec!["eng".into()],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap();
@@ -396,14 +376,8 @@ fn ocr_select_only_native_vs_scan() {
                 page_count: Some(1),
                 languages: vec!["ell".into()],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap();
@@ -423,14 +397,8 @@ fn ocr_select_only_native_vs_scan() {
                 }],
                 languages: vec!["lat".into()],
             },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
             select_only: Some(true),
+            ..english_options()
         },
     )
     .unwrap();
@@ -467,18 +435,8 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
     let report = run(
         &host,
         &OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: Some(1),
-                languages: vec!["eng".into()],
-            },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -509,18 +467,8 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
     let rerun = run(
         &verify_host,
         &OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: Some(1),
-                languages: vec!["eng".into()],
-            },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -547,18 +495,8 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
         edit(&mut saved);
         host.set_scratch("page-1.json", serde_json::to_vec(&saved).unwrap());
         let options = OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: Some(1),
-                languages: vec!["eng".into()],
-            },
-            models: vec![],
             render_dpi: Some(150),
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         };
         run(&host, &options).unwrap().outcome
     };
@@ -604,18 +542,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     let empty_report = run(
         &empty_host,
         &OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: Some(1),
-                languages: vec!["eng".into()],
-            },
-            models: vec![],
-            render_dpi: None,
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -648,14 +575,8 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
                 page_count: Some(2),
                 languages: vec!["eng".into()],
             },
-            models: vec![],
             render_dpi: Some(150),
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -730,14 +651,8 @@ fn ocr_oversized_page_above_45mp_is_refused_and_isolated() {
                 page_count: Some(2),
                 languages: vec!["eng".into()],
             },
-            models: vec![],
             render_dpi: Some(150),
-            quality_profile: None,
-            preprocessing_mode: None,
-            page_segmentation_mode: None,
-            supersession_policy: None,
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -773,13 +688,10 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
             languages: vec!["eng".into()],
         },
         models: vec!["eng".into()],
-        render_dpi: None,
         quality_profile: Some(OcrQualityProfile::Balanced),
         preprocessing_mode: Some(OcrPreprocessingMode::Off),
-        page_segmentation_mode: None,
         supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-        replace_all_acknowledged: None,
-        select_only: None,
+        ..english_options()
     };
 
     let t0 = Instant::now();
@@ -892,13 +804,10 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
                     languages: vec!["deu".into(), "ara".into()],
                 },
                 models: vec!["deu".into(), "ara".into()],
-                render_dpi: None,
                 quality_profile: Some(OcrQualityProfile::Balanced),
                 preprocessing_mode: Some(OcrPreprocessingMode::Off),
-                page_segmentation_mode: None,
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-                replace_all_acknowledged: None,
-                select_only: None,
+                ..english_options()
             },
         )
         .unwrap();
@@ -1088,14 +997,9 @@ fn a_text_note_does_not_hide_the_scan_under_it() {
                     page_count: None,
                     languages: vec!["eng".into()],
                 },
-                models: vec![],
-                render_dpi: None,
-                quality_profile: None,
-                preprocessing_mode: None,
-                page_segmentation_mode: None,
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-                replace_all_acknowledged: None,
                 select_only: Some(true),
+                ..english_options()
             },
         )
         .unwrap()
@@ -1160,13 +1064,10 @@ fn a_table_of_single_digits_is_read() {
                 languages: vec!["eng".into()],
             },
             models: vec!["eng".into()],
-            render_dpi: None,
             quality_profile: Some(OcrQualityProfile::Balanced),
             preprocessing_mode: Some(OcrPreprocessingMode::Off),
-            page_segmentation_mode: None,
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-            replace_all_acknowledged: None,
-            select_only: None,
+            ..english_options()
         },
     )
     .unwrap();
@@ -1337,22 +1238,15 @@ fn letters_without_unicode(content: &[u8]) -> Vec<u8> {
 
 fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> OcrOptions {
     OcrOptions {
-        pages: OcrPageSelection::All {
-            page_count: Some(1),
-            languages: vec!["eng".into()],
-        },
         models: if select_only {
             vec![]
         } else {
             vec!["eng".into()]
         },
-        render_dpi: None,
-        quality_profile: None,
-        preprocessing_mode: None,
-        page_segmentation_mode: None,
         supersession_policy: Some(policy),
         replace_all_acknowledged: (policy == OcrSupersessionPolicy::ReplaceAll).then_some(true),
         select_only: Some(select_only),
+        ..english_options()
     }
 }
 

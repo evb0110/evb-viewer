@@ -214,7 +214,7 @@ const isAlreadyDefaultOpeningPage = computed(() => singleTargetPage.value === 1 
 const menuTitle = computed(() => {
     const [page] = menu.pages;
     if (menu.pages.length === 1 && page !== undefined) {
-        return t('pageOps.pageTarget', { page: formatPageIndicatorWithOptions(page, pageLabels ?? null) });
+        return t('searchResults.page', { page: formatPageIndicatorWithOptions(page, pageLabels ?? null) });
     }
 
     return t('pageOps.pagesSelected', menu.pages.length);

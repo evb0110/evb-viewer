@@ -109,7 +109,7 @@
 
                         <OcrSettingRow
                             v-model="pageRangeModel"
-                            :label="t('ocr.pages')"
+                            :label="t('sidebar.pages')"
                             :items="pageRangeOptions"
                             :content="{ onCloseAutoFocus: focusCustomRange }"
                         />
@@ -304,7 +304,7 @@
                 <AppButton
                     color="primary"
                     icon="i-ph-file-text"
-                    :label="t('ocr.exportDocx')"
+                    :label="t('toolbar.exportDocx')"
                     :disabled="props.isExportingDocx || !props.workingCopyPath"
                     @click="handleExportDocx"
                 />
@@ -486,9 +486,7 @@ const dialogTitle = computed(() =>
           ? t('ocr.recognitionOptions')
           : t('ocr.runTitle'),
 );
-const startLabel = computed(() =>
-    hasSelectedLanguageDownload.value ? t('ocr.languagePicker.downloadAndStart') : t('ocr.languagePicker.startWithoutDownload'),
-);
+const startLabel = computed(() => (hasSelectedLanguageDownload.value ? t('ocr.languagePicker.downloadAndStart') : t('ocr.start')));
 const languageSummary = useTemplateRef<HTMLButtonElement>('languageSummary');
 const optionsSummary = useTemplateRef<HTMLButtonElement>('optionsSummary');
 const languagePicker = useTemplateRef('languagePicker');
@@ -553,7 +551,7 @@ function updateDialogOpen(open: boolean) {
 
 const pageRangeOptions = computed<Array<{ value: TOcrPageRange; label: string }>>(() => [
     { value: 'all', label: t('ocr.allPages', { count: props.totalPages }) },
-    { value: 'current', label: t('ocr.currentPage', { page: props.currentPage }) },
+    { value: 'current', label: t('print.scopeCurrent', { page: props.currentPage }) },
     { value: 'custom', label: t('ocr.customRange') },
 ]);
 const supersessionPolicyItems = computed(() =>

@@ -154,7 +154,7 @@ fn annotation_delete_key(entity: &Entity) -> &'static str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
     match entity.kind {
         Kind::PlacedImage => "contextMenu.deleteImage",
-        Kind::Note => "contextMenu.deleteStickyNote",
+        Kind::Note => "noteWindow.deleteNote",
         Kind::TextMarkup => match field("subtype") {
             Some("Highlight") => "contextMenu.deleteHighlight",
             Some("Underline") => "contextMenu.deleteUnderline",
@@ -330,7 +330,7 @@ impl Viewer {
                             id: annot_id.clone(),
                             generation,
                         }),
-                        strings.text("contextMenu.openPopUpNote"),
+                        strings.text("annotations.openNote"),
                     )
                     .disabled(!editable)
                     .into(),
@@ -496,7 +496,7 @@ impl Viewer {
                         page_point: hit.page_point,
                         generation,
                     }),
-                    strings.text("contextMenu.insertImageFromFile"),
+                    strings.text("menu.insertImageFromFile"),
                 )
                 .disabled(!editable)
                 .into(),
@@ -508,7 +508,7 @@ impl Viewer {
                         page_point: hit.page_point,
                         generation,
                     }),
-                    strings.text("contextMenu.pasteImageFromClipboard"),
+                    strings.text("menu.pasteImageFromClipboard"),
                 )
                 .disabled(!editable)
                 .into(),
@@ -788,7 +788,7 @@ impl Viewer {
             .global::<Settings>()
             .active
             .strings
-            .text("contextMenu.outlineMenu");
+            .text("bookmarks.actions");
         let label = label.to_owned();
         self.record(json!({"event": "bookmark-context-menu"}));
         self.open_menu(
@@ -892,14 +892,14 @@ impl Viewer {
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::MoveUp),
-                strings.text("bookmarks.moveUp"),
+                strings.text("combinePdf.moveUp"),
             )
             .shortcut(alt_key("↑"))
             .disabled(locked || !state.can_move_up)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::MoveDown),
-                strings.text("bookmarks.moveDown"),
+                strings.text("combinePdf.moveDown"),
             )
             .shortcut(alt_key("↓"))
             .disabled(locked || !state.can_move_down)
@@ -949,7 +949,7 @@ impl Viewer {
                 if state.removed > 1 {
                     strings.count("bookmarks.deleteSelectedBookmarks", state.removed)
                 } else {
-                    strings.text("bookmarks.delete").to_owned()
+                    strings.text("annotations.delete").to_owned()
                 },
             )
             .shortcut(delete_hint)
@@ -1004,17 +1004,17 @@ mod tests {
             "annotations.text",
             "annotations.imageLabel",
             "annotations.freehandLineLabel",
-            "annotations.lineLabel",
-            "annotations.arrowLabel",
+            "annotations.line",
+            "annotations.arrow",
             "annotations.rectangleLabel",
-            "annotations.circleLabel",
+            "annotations.circle",
             "annotations.polygonLabel",
             "annotationProperties.color",
             "bookmarks.addBookmark",
             "bookmarks.editBookmark",
             "bookmarks.rename",
-            "bookmarks.moveUp",
-            "bookmarks.moveDown",
+            "combinePdf.moveUp",
+            "combinePdf.moveDown",
             "bookmarks.nest",
             "bookmarks.moveOut",
             "bookmarks.addSiblingAbove",
@@ -1027,11 +1027,11 @@ mod tests {
             "bookmarks.defaultColor",
             "bookmarks.setColor",
             "bookmarks.removeBookmark",
-            "bookmarks.delete",
-            "bookmarks.defaultPageTitle",
+            "annotations.delete",
+            "searchResults.page",
             "bookmarks.removed",
             "contextMenu.annotationMenu",
-            "contextMenu.outlineMenu",
+            "bookmarks.actions",
             "contextMenu.addNote",
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
@@ -1040,12 +1040,12 @@ mod tests {
             "contextMenu.copyWithPageNumber",
             "contextMenu.citedPage",
             "contextMenu.citedPages",
-            "contextMenu.openPopUpNote",
+            "annotations.openNote",
             "contextMenu.insertImage",
-            "contextMenu.insertImageFromFile",
-            "contextMenu.pasteImageFromClipboard",
+            "menu.insertImageFromFile",
+            "menu.pasteImageFromClipboard",
             "contextMenu.deleteImage",
-            "contextMenu.deleteStickyNote",
+            "noteWindow.deleteNote",
             "contextMenu.deleteHighlight",
             "contextMenu.deleteUnderline",
             "contextMenu.deleteStrikethrough",
@@ -1715,7 +1715,7 @@ mod tests {
                 .global::<Settings>()
                 .active
                 .strings
-                .text("contextMenu.deleteStickyNote")
+                .text("noteWindow.deleteNote")
                 .to_owned();
             let has_delete = crate::ui::a11y_nodes(window)
                 .values()

@@ -11,6 +11,7 @@ import { findOcrCustomRangeProblem } from '@app/utils/ocr/parsePageRange';
 import { useOcr } from '@app/composables/useOcr';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { formatBytes } from '@app/utils/formatters';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
 import type { IOcrSearchablePdfResult, IOcrSettings } from '@app/utils/ocr/ocrTypes';
 import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
@@ -221,15 +222,10 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             if (download.retrying) {
                 return retry;
             }
-            const formatMegabytes = (bytes: number) =>
-                (bytes / 1_000_000).toLocaleString(locale.value, {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                });
             const text = t('ocr.modelDownload.progress', {
                 language,
-                received: formatMegabytes(download.receivedBytes),
-                total: formatMegabytes(download.totalBytes),
+                received: formatBytes(download.receivedBytes, { t, locale }),
+                total: formatBytes(download.totalBytes, { t, locale }),
                 percent: Math.min(100, Math.floor((100 * download.receivedBytes) / download.totalBytes)),
             });
             return download.attempt > 1 ? `${text} · ${retry}` : text;

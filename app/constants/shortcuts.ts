@@ -84,7 +84,7 @@ const SHORTCUTS = {
     actualSize: {
         key: '0',
         modifiers: ['mod'],
-        helpLabelKey: 'settings.actualSize',
+        helpLabelKey: 'zoom.actualSize',
     },
     cut: {
         key: 'X',

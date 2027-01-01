@@ -78,6 +78,67 @@ mod equalize_sizes_tests {
         (w, h, (px[off], px[off + 1], px[off + 2]))
     }
 
+    fn render_page(pdf_path: &Path, page_no: u32, w: u32, h: u32) -> Vec<u8> {
+        let bytes = read(pdf_path).unwrap();
+        let mut session =
+            pdf_source::viewer::ViewerSourceSession::request(bytes.as_slice(), bytes.len() as u64)
+                .unwrap();
+        let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+            &mut session,
+            page_no,
+            br#"{"intent":"display"}"#,
+            0,
+        )
+        .unwrap();
+        let mut raster = evb_pdf_tile::SinglePageSlice::open(slice).unwrap();
+        raster
+            .render_tile(
+                w,
+                h,
+                evb_pdf_tile::TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(h)],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)
+            .unwrap()
+    }
+
+    type ExternalRender = (
+        &'static str,
+        &'static str,
+        std::io::Result<std::process::Output>,
+    );
+
+    fn render_with_external_tools(pdf: &Path, scratch_dir: &Path) -> [ExternalRender; 2] {
+        use std::process::Command;
+        fs::create_dir_all(scratch_dir).unwrap();
+        [
+            (
+                "Poppler",
+                "poppler",
+                Command::new("pdftoppm")
+                    .args(["-r", "72"])
+                    .arg(pdf)
+                    .arg(scratch_dir.join("poppler"))
+                    .output(),
+            ),
+            (
+                "Ghostscript",
+                "gs",
+                Command::new("gs")
+                    .args([
+                        "-q",
+                        "-dNOPAUSE",
+                        "-dBATCH",
+                        "-sDEVICE=ppmraw",
+                        "-r72",
+                        &format!("-sOutputFile={}", scratch_dir.join("gs-%d.ppm").display()),
+                    ])
+                    .arg(pdf)
+                    .output(),
+            ),
+        ]
+    }
+
     #[test]
     fn equalize_three_classes_preserves_image_hash_and_text_extraction() {
         let mut doc = Document::with_version("1.7");
@@ -1167,33 +1228,7 @@ mod equalize_sizes_tests {
 
         // 2. Render all 4 pages in Poppler (pdftoppm) and Ghostscript (gs) at 72 DPI.
         let scratch_dir = temp_pdf_path("equalize-render-dir");
-        fs::create_dir_all(&scratch_dir).unwrap();
-        for (engine, prefix, cmd) in [
-            (
-                "Poppler",
-                "poppler",
-                Command::new("pdftoppm")
-                    .args(["-r", "72"])
-                    .arg(&pdf)
-                    .arg(scratch_dir.join("poppler"))
-                    .output(),
-            ),
-            (
-                "Ghostscript",
-                "gs",
-                Command::new("gs")
-                    .args([
-                        "-q",
-                        "-dNOPAUSE",
-                        "-dBATCH",
-                        "-sDEVICE=ppmraw",
-                        "-r72",
-                        &format!("-sOutputFile={}", scratch_dir.join("gs-%d.ppm").display()),
-                    ])
-                    .arg(&pdf)
-                    .output(),
-            ),
-        ] {
+        for (engine, prefix, cmd) in render_with_external_tools(&pdf, &scratch_dir) {
             if let Ok(out) = cmd {
                 assert!(
                     out.status.success(),
@@ -1355,38 +1390,13 @@ mod equalize_sizes_tests {
         let is_red = |r: u8, g: u8, b: u8| r > 170 && g < 80 && b < 80;
 
         // 1. Render all 3 pages in our own engine (SinglePageSlice + evb_pdf_tile) at 72 DPI (600x800).
-        let render_our_engine = |pdf_path: &Path, page_no: u32| -> Vec<u8> {
-            let bytes = read(pdf_path).unwrap();
-            let mut session = pdf_source::viewer::ViewerSourceSession::request(
-                bytes.as_slice(),
-                bytes.len() as u64,
-            )
-            .unwrap();
-            let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
-                &mut session,
-                page_no,
-                br#"{"intent":"display"}"#,
-                0,
-            )
-            .unwrap();
-            let mut raster = evb_pdf_tile::SinglePageSlice::open(slice).unwrap();
-            raster
-                .render_tile(
-                    600,
-                    800,
-                    evb_pdf_tile::TileBackground::OpaqueWhite,
-                    [1.0, 0.0, 0.0, -1.0, 0.0, 800.0],
-                )
-                .and_then(evb_pdf_tile::Rendered::complete)
-                .unwrap()
-        };
         let rgba_at = |buf: &[u8], x: usize, y: usize| -> (u8, u8, u8) {
             let off = (y * 600 + x) * 4;
             (buf[off], buf[off + 1], buf[off + 2])
         };
 
         for page_no in 1..=3 {
-            let rgba = render_our_engine(&pdf, page_no);
+            let rgba = render_page(&pdf, page_no, 600, 800);
             // Inside scaled blue rect: x=200, y_down=550 (y_up=250).
             let (r, g, b) = rgba_at(&rgba, 200, 550);
             assert!(
@@ -1410,33 +1420,7 @@ mod equalize_sizes_tests {
             );
         }
         let scratch_dir = temp_pdf_path("equalize-q-balance-render");
-        fs::create_dir_all(&scratch_dir).unwrap();
-        for (engine, prefix, cmd) in [
-            (
-                "Poppler",
-                "poppler",
-                Command::new("pdftoppm")
-                    .args(["-r", "72"])
-                    .arg(&pdf)
-                    .arg(scratch_dir.join("poppler"))
-                    .output(),
-            ),
-            (
-                "Ghostscript",
-                "gs",
-                Command::new("gs")
-                    .args([
-                        "-q",
-                        "-dNOPAUSE",
-                        "-dBATCH",
-                        "-sDEVICE=ppmraw",
-                        "-r72",
-                        &format!("-sOutputFile={}", scratch_dir.join("gs-%d.ppm").display()),
-                    ])
-                    .arg(&pdf)
-                    .output(),
-            ),
-        ] {
+        for (engine, prefix, cmd) in render_with_external_tools(&pdf, &scratch_dir) {
             if let Ok(out) = cmd {
                 assert!(out.status.success());
                 for page_no in 1..=3 {
@@ -1486,7 +1470,7 @@ mod equalize_sizes_tests {
         with_annots.save(&pdf_annot).unwrap();
 
         for page_no in 1..=3 {
-            let rgba = render_our_engine(&pdf_annot, page_no);
+            let rgba = render_page(&pdf_annot, page_no, 600, 800);
             // Scaled page content MUST still be blue at (200, 550) (viewer_flatten must not pop M cm!).
             let (r, g, b) = rgba_at(&rgba, 200, 550);
             assert!(
@@ -2317,31 +2301,6 @@ mod equalize_sizes_tests {
         );
         assert_eq!(report["modifiedPages"], 3);
 
-        let render_page = |pdf_path: &Path, page_no: u32, w: u32, h: u32| -> Vec<u8> {
-            let bytes = read(pdf_path).unwrap();
-            let mut session = pdf_source::viewer::ViewerSourceSession::request(
-                bytes.as_slice(),
-                bytes.len() as u64,
-            )
-            .unwrap();
-            let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
-                &mut session,
-                page_no,
-                br#"{"intent":"display"}"#,
-                0,
-            )
-            .unwrap();
-            let mut raster = evb_pdf_tile::SinglePageSlice::open(slice).unwrap();
-            raster
-                .render_tile(
-                    w,
-                    h,
-                    evb_pdf_tile::TileBackground::OpaqueWhite,
-                    [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(h)],
-                )
-                .and_then(evb_pdf_tile::Rendered::complete)
-                .unwrap()
-        };
         let px_at = |buf: &[u8], w: usize, x: usize, y: usize| -> (u8, u8, u8) {
             let off = (y * w + x) * 4;
             (buf[off], buf[off + 1], buf[off + 2])

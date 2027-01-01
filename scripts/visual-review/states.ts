@@ -85,7 +85,7 @@ async function showSearch(scene: IScene, query: string) {
 async function printDialog(scene: IScene) {
     const { page, messages } = scene;
     await command(scene, messages.toolbar.print);
-    return page.getByRole('dialog', { name: messages.print.title, exact: true });
+    return page.getByRole('dialog', { name: messages.menu.print, exact: true });
 }
 
 async function scanCommand({ page, messages }: IScene, name: string, role: 'menuitem' | 'menuitemcheckbox' = 'menuitem') {
@@ -269,7 +269,7 @@ export const STATES = [
             await page.mouse.down();
             await page.mouse.move(rect.x + rect.width * 0.85, rect.y + rect.height * 0.72, { steps: 5 });
             await page.mouse.up();
-            return page.getByRole('dialog', { name: messages.crop.dialogTitle, exact: true }).locator('.crop-preview-area');
+            return page.getByRole('dialog', { name: messages.toolbar.crop, exact: true }).locator('.crop-preview-area');
         },
     },
     {

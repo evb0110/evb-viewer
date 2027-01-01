@@ -4234,6 +4234,31 @@ mod tests {
 
     const CENSUS_NEIGHBORHOOD: (usize, usize) = (40, 24);
 
+    fn calibration_at_150_dpi(stroke_width_px: f64, x_height_px: f64) -> PageCalibration {
+        PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px,
+            x_height_px,
+            valid: true,
+            config: CalibrationConfig::default(),
+        }
+    }
+
+    fn calibrated_content(
+        image: &GrayImage,
+        picture: Option<&BinaryImage>,
+        calibration: PageCalibration,
+    ) -> ContentResult {
+        detect_content_and_margins_calibrated(
+            image,
+            picture,
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+    }
+
     #[test]
     fn physical_margins_expand_outward_to_an_integer_raster_crop() {
         let image = GrayImage::new(850, 1_100, 255);
@@ -4755,23 +4780,10 @@ mod tests {
             }
         }
 
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 4.0,
-            x_height_px: 40.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
-        let bounds = detect_content_and_margins_calibrated(
-            &image,
-            None,
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        )
-        .content
-        .expect("authored text is content");
+        let calibration = calibration_at_150_dpi(4.0, 40.0);
+        let bounds = calibrated_content(&image, None, calibration)
+            .content
+            .expect("authored text is content");
         assert!(bounds.x >= 140.0, "gutter fragments survived: {bounds:?}");
         assert!(
             bounds.y >= 90.0,
@@ -5182,13 +5194,7 @@ mod tests {
                 }
             }
         }
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 4.0,
-            x_height_px: 14.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
+        let calibration = calibration_at_150_dpi(4.0, 14.0);
         let qualification = qualify_picture_mask_for_crop_with_authority(&picture, None, None);
         assert_eq!(binary_bounds(&qualification.included), None);
         assert!(
@@ -5225,16 +5231,9 @@ mod tests {
             "the crop envelope did not recognize text beside the rejected rail"
         );
 
-        let bounds = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        )
-        .content
-        .expect("body and margin text are content");
+        let bounds = calibrated_content(&image, Some(&picture), calibration)
+            .content
+            .expect("body and margin text are content");
         assert!(
             bounds.x <= 36.0,
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
@@ -5496,13 +5495,7 @@ mod tests {
                 acquisition.set(x, y, true);
             }
         }
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 3.0,
-            x_height_px: 14.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
+        let calibration = calibration_at_150_dpi(3.0, 14.0);
         let cropped = detect_content_and_margins_calibrated_with_crop_authority(
             &image,
             Some(&picture),
@@ -5574,13 +5567,7 @@ mod tests {
             // Exclusive [x0, x1) x [y0, y1) -> CW: x' = height - y1..height - y0, y' = x0..x1
             (height - y1, x0, height - y0, x1)
         };
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 3.0,
-            x_height_px: 14.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
+        let calibration = calibration_at_150_dpi(3.0, 14.0);
 
         for on_left in [false, true] {
             let (width, height) = (600usize, 800usize);
@@ -5855,23 +5842,10 @@ mod tests {
                 picture.set(x, y, true);
             }
         }
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 4.0,
-            x_height_px: 27.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
-        let bounds = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        )
-        .content
-        .expect("authored title text is content");
+        let calibration = calibration_at_150_dpi(4.0, 27.0);
+        let bounds = calibrated_content(&image, Some(&picture), calibration)
+            .content
+            .expect("authored title text is content");
         assert!(
             bounds.x >= 140.0,
             "lower seam end pinned left crop: {bounds:?}"
@@ -6031,14 +6005,7 @@ mod tests {
     #[test]
     fn accepted_artifact_trim_cannot_cascade_through_picture_or_heading() {
         let (image, picture_mask, calibration) = accepted_top_trim_raster();
-        let result = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture_mask),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        );
+        let result = calibrated_content(&image, Some(&picture_mask), calibration);
         let bounds = result.content.unwrap();
         assert!(
             bounds.y <= 132.0 && bounds.bottom() >= 695.0,
@@ -6080,14 +6047,7 @@ mod tests {
         }
         let calibration = PageCalibration::estimate(&image, 150.0, CalibrationConfig::default());
 
-        let result = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture_mask),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        );
+        let result = calibrated_content(&image, Some(&picture_mask), calibration);
         let bounds = result.content.expect("picture geometry is content");
 
         assert!(bounds.x <= 34.0);
@@ -6108,16 +6068,9 @@ mod tests {
     #[test]
     fn accepted_top_trim_owns_the_side_through_qualified_picture_union() {
         let (image, picture_mask, calibration) = accepted_top_trim_raster();
-        let baseline = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture_mask),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        )
-        .content
-        .expect("the fixture has retained content");
+        let baseline = calibrated_content(&image, Some(&picture_mask), calibration)
+            .content
+            .expect("the fixture has retained content");
         let mut expanded_picture = picture_mask.clone();
         let mut manual_authority = BinaryImage::new(image.width(), image.height());
         for y in 70..100 {
@@ -6158,14 +6111,7 @@ mod tests {
     #[test]
     fn collateral_side_retraction_owns_the_side_through_qualified_picture_union() {
         let (image, picture_mask, calibration) = accepted_top_trim_raster();
-        let baseline = detect_content_and_margins_calibrated(
-            &image,
-            Some(&picture_mask),
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        );
+        let baseline = calibrated_content(&image, Some(&picture_mask), calibration);
         let baseline_bounds = baseline.content.expect("the fixture has retained content");
         let mut expanded_picture = picture_mask.clone();
         let mut manual_authority = BinaryImage::new(image.width(), image.height());
@@ -7117,23 +7063,10 @@ mod tests {
         // raster edge inside the left 1/8 corridor.
         draw_glyph_line(&mut image, 24, 1166, 3, 6, 14, 10);
 
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 2.0,
-            x_height_px: 12.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
-        let bounds = detect_content_and_margins_calibrated(
-            &image,
-            None,
-            150.0,
-            None,
-            Some([0.0; 4]),
-            calibration,
-        )
-        .content
-        .expect("body text plus corner folio produces a content box");
+        let calibration = calibration_at_150_dpi(2.0, 12.0);
+        let bounds = calibrated_content(&image, None, calibration)
+            .content
+            .expect("body text plus corner folio produces a content box");
 
         assert!(
             bounds.x <= 30.0 && bounds.bottom() >= 1175.0,
@@ -7165,13 +7098,7 @@ mod tests {
             }
         }
         let map = ComponentMap::from_binary(&ink);
-        let calibration = PageCalibration {
-            effective_dpi: 150.0,
-            stroke_width_px: 2.0,
-            x_height_px: 12.0,
-            valid: true,
-            config: CalibrationConfig::default(),
-        };
+        let calibration = calibration_at_150_dpi(2.0, 12.0);
         let mut heading = BlockStats::default();
         let mut body = BlockStats::default();
         for c in map.components() {

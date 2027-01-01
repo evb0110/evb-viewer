@@ -18,8 +18,8 @@
                     v-model:range-input="rangeInput"
                     :legend="t('export.scopeLabel')"
                     :items="scopeOptions"
-                    :range-label="t('export.scopeRange')"
-                    :placeholder="t('export.rangePlaceholder')"
+                    :range-label="t('print.scopeRange')"
+                    :placeholder="t('print.rangePlaceholder')"
                     :invalid="rangeError !== null"
                     :described-by="summaryId"
                     @range-blur="rangeTouched = true"
@@ -103,7 +103,7 @@ const dialogTitle = computed(() =>
 );
 
 const dialogActionLabel = computed(() =>
-    mode === 'docx' ? t('toolbar.exportDocx') : mode === 'images' ? t('export.exportImagesAction') : t('export.exportTiffAction'),
+    mode === 'docx' ? t('toolbar.exportDocx') : mode === 'images' ? t('dialogs.exportImages') : t('export.exportTiffAction'),
 );
 
 const rangeSelection = computed(() => parsePrintPageRangeSelectionInput(rangeInput.value, totalPages));
@@ -129,25 +129,25 @@ const scopeOptions = computed(() => {
     }> = [
         {
             value: 'all',
-            label: t('export.scopeAll', { count: totalPages }),
+            label: t('print.scopeAll', { count: totalPages }),
         },
         {
             value: 'current',
-            label: t('export.scopeCurrent', { page: pageCaption.value }),
+            label: t('print.scopeCurrent', { page: pageCaption.value }),
         },
     ];
 
     if (pageSelectionCount(normalizedSelectedPageSelection.value) > 0) {
         options.push({
             value: 'selected',
-            label: t('export.scopeSelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) }),
+            label: t('print.scopeSelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) }),
         });
     }
 
     // Last, so the always-present range field sits directly under it.
     options.push({
         value: 'range',
-        label: t('export.scopeRange'),
+        label: t('print.scopeRange'),
     });
 
     return options;
@@ -155,7 +155,7 @@ const scopeOptions = computed(() => {
 
 const rangeError = computed(() =>
     scope.value === 'range' && rangeTouched.value && rangeInput.value.trim().length > 0 && rangeSelection.value === null
-        ? t('export.invalidRange')
+        ? t('print.invalidRange')
         : null,
 );
 

@@ -1689,6 +1689,33 @@ pub(crate) mod tests {
         }
     }
 
+    fn sidecar_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "{label}-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn finish_image_page(doc: &mut Document, pages_id: ObjectId, page_id: ObjectId) {
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+    }
+
     #[test]
     fn collects_page_sizes_from_inherited_boxes() {
         let (mut document, page_id) = create_test_document();
@@ -1867,14 +1894,7 @@ pub(crate) mod tests {
     #[test]
     fn writes_high_page_count_geometry_in_bounded_chunks() {
         let document = create_test_document_with_pages(513);
-        let output_path = std::env::temp_dir().join(format!(
-            "evb-page-sizes-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let output_path = sidecar_path("evb-page-sizes");
 
         write_page_sizes_sidecar_with_chunk_limit(&document, &output_path, 1_024).unwrap();
         let output = fs::read_to_string(&output_path).unwrap();
@@ -1956,14 +1976,7 @@ pub(crate) mod tests {
             Dictionary::new(),
             b"q 200 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
         )]);
-        let output_path = std::env::temp_dir().join(format!(
-            "evb-page-sizes-analysis-performed-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let output_path = sidecar_path("evb-page-sizes-analysis-performed");
 
         let source = SourcePdf::open(&bytes[..], bytes.len() as u64).unwrap();
         write_page_sizes_sidecar_source(&source, &output_path).unwrap();
@@ -2011,14 +2024,7 @@ pub(crate) mod tests {
     fn sidecar_header_reports_unavailable_dominant_image_analysis_for_structural_input() {
         let (document, _) = create_test_document();
         let source = NoDensePageIds(&document);
-        let output_path = std::env::temp_dir().join(format!(
-            "evb-page-sizes-analysis-unavailable-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let output_path = sidecar_path("evb-page-sizes-analysis-unavailable");
 
         write_page_sizes_sidecar(&source, &output_path).unwrap();
         let output = fs::read_to_string(&output_path).unwrap();
@@ -2046,14 +2052,7 @@ pub(crate) mod tests {
             .get_dictionary_mut(pages_id)
             .unwrap()
             .set("Count", 2);
-        let output_path = std::env::temp_dir().join(format!(
-            "evb-page-sizes-count-mismatch-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let output_path = sidecar_path("evb-page-sizes-count-mismatch");
 
         let error = write_page_sizes_sidecar_with_chunk_limit(&document, &output_path, 1_024)
             .expect_err("mismatched page-tree counts must not publish a sidecar");
@@ -2069,14 +2068,7 @@ pub(crate) mod tests {
         let document = create_repeated_page_tree(1_000_000);
         let source = NoDensePageIds(&document);
         let resolver = PageTreeResolver::new(&source).unwrap();
-        let output_path = std::env::temp_dir().join(format!(
-            "evb-page-sizes-million-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let output_path = sidecar_path("evb-page-sizes-million");
         let mut entries = 0;
 
         reset_page_tree_node_read_count();
@@ -2588,19 +2580,7 @@ pub(crate) mod tests {
             },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let catalog_id = doc.add_object(dictionary! {
-            "Type" => "Catalog",
-            "Pages" => pages_id,
-        });
-        doc.trailer.set("Root", catalog_id);
+        finish_image_page(&mut doc, pages_id, page_id);
 
         let output = collect_page_sizes(&doc).unwrap();
         let entry = &output.pages[0];
@@ -2665,19 +2645,7 @@ pub(crate) mod tests {
             },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let catalog_id = doc.add_object(dictionary! {
-            "Type" => "Catalog",
-            "Pages" => pages_id,
-        });
-        doc.trailer.set("Root", catalog_id);
+        finish_image_page(&mut doc, pages_id, page_id);
 
         let output = collect_page_sizes(&doc).unwrap();
         let json = serde_json::to_value(&output.pages[0]).unwrap();
@@ -2735,19 +2703,7 @@ pub(crate) mod tests {
             },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let catalog_id = doc.add_object(dictionary! {
-            "Type" => "Catalog",
-            "Pages" => pages_id,
-        });
-        doc.trailer.set("Root", catalog_id);
+        finish_image_page(&mut doc, pages_id, page_id);
 
         let output = collect_page_sizes(&doc).unwrap();
         let json = serde_json::to_value(&output.pages[0]).unwrap();

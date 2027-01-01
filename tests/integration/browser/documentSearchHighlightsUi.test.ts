@@ -47,7 +47,7 @@ describe('browser document lifecycle UI', () => {
             await openPdfFromChooser(page, { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
             const sheet = page.locator('.page_container--rendered[data-page="1"]');
             await sheet.locator('canvas').first().waitFor();
-            await page.getByRole('button', { name: 'Find...', exact: true }).click();
+            await page.getByRole('button', { name: 'Find…', exact: true }).click();
             const input = page.locator('#editor-global-search-host input');
             await input.fill('searchable');
             await input.press('Enter');

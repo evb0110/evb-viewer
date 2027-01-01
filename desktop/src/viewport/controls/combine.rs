@@ -7,7 +7,7 @@
 //! reordering, row removal, Clear, `ui::Switch` for matching image widths,
 //! progress with Cancel, and pending-result Save As / Discard / Retry handling.
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
-use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
+use super::{Viewer, settings_page::StartRailSection};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -1491,7 +1491,7 @@ impl Viewer {
                 let can_down = index + 1 < file_count && !locked;
                 let mut detail = file
                     .size
-                    .map_or_else(String::new, |size| format_bytes(size, strings));
+                    .map_or_else(String::new, |size| strings.format_bytes(size));
                 let (note, is_fault) = match file.checked {
                     Some(Checked::Pages(pages)) if !file.is_image || pages > 1 => {
                         (strings.count("export.pageCount", pages), false)
@@ -3264,7 +3264,7 @@ mod tests {
                 "combinePdf.reorderAnnouncement",
                 "combinePdf.progressTitle",
                 "combinePdf.progressReading",
-                "combinePdf.progressPage",
+                "scanCleanup.preview.page",
                 "combinePdf.progressFile",
                 "combinePdf.progressWriting",
                 "combinePdf.outputHint",

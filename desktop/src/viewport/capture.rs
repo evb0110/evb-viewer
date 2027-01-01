@@ -73,7 +73,7 @@ impl Capture {
             Self::Idle | Self::Select { .. } | Self::Confirm(_) => return None,
             Self::Reading { .. } => strings.text("toolbar.captureReading").to_owned(),
             Self::Copying => strings.text("toolbar.captureCopying").to_owned(),
-            Self::Result { failure: None, .. } => strings.text("toolbar.captureCopied").to_owned(),
+            Self::Result { failure: None, .. } => strings.text("errors.runtime.copied").to_owned(),
             Self::Result {
                 failure: Some(reason),
                 ..

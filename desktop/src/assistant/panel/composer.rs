@@ -1199,7 +1199,7 @@ pub(super) fn provider_disabled_reason(
     cx: &App,
 ) -> Option<String> {
     if !has_document {
-        return Some(text(cx, "assistant.noDocumentDescription"));
+        return Some(text(cx, "assistant.emptyWorkspaceDescription"));
     }
     let Some(instance) = selected_instance(owner, cx) else {
         return Some(text(cx, "assistant.instanceMissing"));
@@ -1308,7 +1308,7 @@ pub(super) fn render_composer(
             },
         )
     });
-    let stop_label = text(cx, "assistant.stop");
+    let stop_label = text(cx, "scanCleanup.stop");
 
     let send_target = target.clone();
     let send_button = composer_round_button(
