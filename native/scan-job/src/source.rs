@@ -10,6 +10,7 @@ use evb_scan_cleanup::{
 };
 use serde_json::{json, Value as V};
 
+#[derive(Default)]
 pub struct Sheet {
     pub view: V,
     pub media: Option<V>,
@@ -629,6 +630,25 @@ impl Sheet {
         })
     }
 }
+
+pub(crate) fn plan_page(index: usize, settings: &V, record: &V) -> Result<Page> {
+    let view = record["sourcePageMetadata"].clone();
+    let dpi = view["sourceDpi"].as_f64().unwrap_or(300.);
+    // Calibration reads `sourceCleanupGeometry.leafBoundaries` from `record`
+    // directly; omit it here so legacy v1 records still plan cleanly.
+    let mut rec = std::borrow::Cow::Borrowed(record);
+    if rec["pagePlanEvidence"]["sourceCleanupGeometry"].is_object() {
+        if let Some(ev) = rec.to_mut()["pagePlanEvidence"].as_object_mut() {
+            ev.remove("sourceCleanupGeometry");
+        }
+    }
+    Sheet {
+        view,
+        dpi,
+        ..Sheet::default()
+    }
+    .page(index, settings, &rec, false)
+}
 type Size = (f64, f64);
 type Cell = (i32, i32);
 
@@ -712,13 +732,13 @@ fn oversized(long: f64) -> bool {
     long * 25.4 / 72. > 500.
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum CanvasHalf {
+pub(crate) enum CanvasHalf {
     Full,
     Left,
     Right,
 }
 impl CanvasHalf {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Full => "full",
             Self::Left => "left",
@@ -1031,10 +1051,10 @@ fn offcut_produced_halves(evidence: Option<&V>) -> Vec<CanvasHalf> {
     if let Some(ev) = evidence {
         if let Some(outputs) = ev["outputs"].as_object() {
             let mut reported = Vec::new();
-            if outputs.contains_key("left") {
+            if outputs.get("left").is_some_and(|v| !v.is_null()) {
                 reported.push(CanvasHalf::Left);
             }
-            if outputs.contains_key("right") {
+            if outputs.get("right").is_some_and(|v| !v.is_null()) {
                 reported.push(CanvasHalf::Right);
             }
             if !reported.is_empty() {
@@ -1133,6 +1153,41 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     })
 }
 
+fn compatible_evidence<'a>(p: &Page, record: &'a V) -> Option<&'a V> {
+    let evidence = &record["pagePlanEvidence"];
+    (evidence.is_object()
+        && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
+        && evidence["rotationDegrees"].as_i64() == Some(i64::from(p.options.rotation.degrees())))
+    .then_some(evidence)
+}
+
+/// Whether `p` splits the sheet into two halves and the halves kept after
+/// automatic blank-page filtering. Shared by matched-canvas sizing and ink anchors.
+pub(crate) fn kept_halves(p: &Page, record: &V) -> (bool, Vec<CanvasHalf>) {
+    if p.options.excluded {
+        return (false, Vec::new());
+    }
+    let evidence = compatible_evidence(p, record);
+    let (split_paper, mut halves) = produced_shares_and_halves(p, record, evidence);
+    // Exclude skipped leaves before either tally. Missing evidence cannot
+    // drop a page, and an explicit crop takes precedence over an old verdict.
+    if p.options.skip_blank_pages
+        && compatible_plan(p, record)
+        && p.options.manual_zones.picture.is_empty()
+        && p.options.manual_zones.fill.is_empty()
+        && p.options.annotation_rects.is_empty()
+        && p.options.manual_skew_degrees.is_none()
+    {
+        if let Some(ev) = evidence {
+            halves.retain(|&half| {
+                ev["outputs"][half.key()]["blankVerdict"] != "blank"
+                    || content_box_for_half(p, half, Some(ev)).is_some()
+            });
+        }
+    }
+    (split_paper, halves)
+}
+
 fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<ClassifiedPage> {
     if !p.options.match_page_size || p.options.excluded {
         return None;
@@ -1148,13 +1203,8 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         return None;
     }
     let (mut x, y) = sheet_size(p);
-    let rotation = i64::from(p.options.rotation.degrees());
-    let evidence = &record["pagePlanEvidence"];
-    let evidence_compatible = evidence.is_object()
-        && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
-        && evidence["rotationDegrees"].as_i64() == Some(rotation);
-    let compatible_evidence = evidence_compatible.then_some(evidence);
-    let (split_paper, mut halves) = produced_shares_and_halves(p, record, compatible_evidence);
+    let compatible_evidence = compatible_evidence(p, record);
+    let (split_paper, halves) = kept_halves(p, record);
     let sheet_width = x;
     if split_paper {
         x /= 2.;
@@ -1163,22 +1213,6 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         return None;
     }
     let key = cell((x, y));
-    // Exclude skipped leaves before either tally. Missing evidence cannot
-    // drop a page, and an explicit crop takes precedence over an old verdict.
-    if p.options.skip_blank_pages
-        && compatible_plan(p, record)
-        && p.options.manual_zones.picture.is_empty()
-        && p.options.manual_zones.fill.is_empty()
-        && p.options.annotation_rects.is_empty()
-        && p.options.manual_skew_degrees.is_none()
-    {
-        if let Some(ev) = compatible_evidence {
-            halves.retain(|&half| {
-                ev["outputs"][half.key()]["blankVerdict"] != "blank"
-                    || content_box_for_half(p, half, Some(ev)).is_some()
-            });
-        }
-    }
     let produced_count = halves.len();
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();

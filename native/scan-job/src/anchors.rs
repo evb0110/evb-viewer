@@ -4,7 +4,11 @@
 //! dominant paper cohort and counts vertical and per-side print-frame samples;
 //! pass 2 retains evenly spaced samples (at most 256 vertical and 128 per
 //! physical side) and fits vertical clusters and per-side, per-cohort print frames.
-use crate::{policy::override_for, Result};
+use crate::{
+    source::{kept_halves, CanvasHalf},
+    Result,
+};
+use evb_scan_cleanup::{job::Page, LayoutMode, NormalizedRect, PageAlignment};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as V};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,63 +234,30 @@ fn effective_metadata<'a>(record: &'a V, fallback: Option<&'a V>) -> Option<&'a 
         fallback.filter(|f| f.is_object())
     }
 }
-fn effective_classification(record: &V) -> Option<&str> {
-    record["classification"]
-        .as_str()
-        .or_else(|| record["pagePlanEvidence"]["layoutClassification"].as_str())
-}
-fn resolve_layout<'a>(settings: &'a V, page_override: &'a V) -> &'a str {
-    match page_override["layoutOverride"].as_str() {
-        Some("single") => "force-single",
-        Some("spread") => "force-two-page",
-        Some(side @ ("keep-left" | "keep-right")) => side,
-        _ => settings["layoutMode"].as_str().unwrap_or("auto"),
+fn output_placement(page: &Page, half: CanvasHalf) -> PageAlignment {
+    match half {
+        CanvasHalf::Full => page.options.placement_overrides.full,
+        CanvasHalf::Left => page.options.placement_overrides.left,
+        CanvasHalf::Right => page.options.placement_overrides.right,
     }
+    .unwrap_or(page.options.page_alignment)
 }
-fn produced_halves(settings: &V, page_override: &V, record: &V) -> Vec<&'static str> {
-    match resolve_layout(settings, page_override) {
-        "keep-left" => return vec!["left"],
-        "keep-right" => return vec!["right"],
-        "force-single" => return vec!["full"],
-        "force-two-page" => return vec!["left", "right"],
-        _ if !page_override["manualSplit"].is_null() => return vec!["left", "right"],
-        _ => {}
+fn manual_content_box(page: &Page, half: CanvasHalf) -> Option<NormalizedRect> {
+    match half {
+        CanvasHalf::Full => page.options.manual_content_boxes.full,
+        CanvasHalf::Left => page.options.manual_content_boxes.left,
+        CanvasHalf::Right => page.options.manual_content_boxes.right,
     }
-    match effective_classification(record) {
-        Some("single-uncut-page") => vec!["full"],
-        Some("two-page-spread") => vec!["left", "right"],
-        Some("page-with-offcut") => {
-            let ev = &record["pagePlanEvidence"];
-            let reported: Vec<_> = ["left", "right"]
-                .into_iter()
-                .filter(|h| !ev["outputs"][*h].is_null())
-                .collect();
-            if !reported.is_empty() {
-                return reported;
-            }
-            match ev["automaticSplit"]["xNormalized"].as_f64() {
-                Some(cut) => vec![if cut >= 0.5 { "left" } else { "right" }],
-                None => HALVES.to_vec(),
-            }
-        }
-        _ => HALVES.to_vec(),
-    }
-}
-fn output_placement<'a>(settings: &'a V, page_override: &'a V, half: &str) -> Option<&'a str> {
-    page_override["placementOverrides"][half]
-        .as_str()
-        .or_else(|| settings["pageAlignment"].as_str())
 }
 
 fn collect_ink_tops(
-    settings: &V,
-    page: u32,
+    page: &Page,
     record: &V,
     fallback: Option<&V>,
     ref_h: f64,
 ) -> Vec<(&'static str, f64)> {
-    let ov = override_for(settings, page as usize);
-    if ov["excluded"] == true {
+    let (_, kept) = kept_halves(page, record);
+    if kept.is_empty() {
         return Vec::new();
     }
     let sh = effective_metadata(record, fallback)
@@ -298,17 +269,16 @@ fn collect_ink_tops(
         1.0
     };
     let mut tops = Vec::new();
-    for half in produced_halves(settings, &ov, record) {
-        if output_placement(settings, &ov, half) != Some("ink") {
+    for half in kept {
+        if output_placement(page, half) != PageAlignment::Ink {
             continue;
         }
-        let y = ov["manualContentBoxes"][half]["yNormalized"]
-            .as_f64()
-            .or_else(|| {
-                record["pagePlanEvidence"]["outputs"][half]["contentBox"]["yNormalized"].as_f64()
-            });
+        let key = half.key();
+        let y = manual_content_box(page, half).map(|b| b.y).or_else(|| {
+            record["pagePlanEvidence"]["outputs"][key]["contentBox"]["yNormalized"].as_f64()
+        });
         if let Some(y) = y {
-            tops.push((half, y * scale));
+            tops.push((key, y * scale));
         }
     }
     tops
@@ -476,22 +446,17 @@ struct PrintLeaf {
     trains: bool,
     receives: bool,
 }
-fn collect_print_leaves(
-    settings: &V,
-    page: u32,
-    record: &V,
-    fallback: Option<&V>,
-) -> Vec<PrintLeaf> {
+fn collect_print_leaves(page: &Page, record: &V, fallback: Option<&V>) -> Vec<PrintLeaf> {
     let ev = &record["pagePlanEvidence"];
-    if settings["matchPageSize"] != true || settings["crop"] != true || !ev.is_object() {
+    if !page.options.match_page_size || !page.options.crop_content || !ev.is_object() {
         return Vec::new();
     }
-    let ov = override_for(settings, page as usize);
     let Some(displayed) = effective_metadata(record, fallback).and_then(sheet_rect) else {
         return Vec::new();
     };
-    let ov_rot = ov["rotationDegrees"].as_i64().unwrap_or(0);
-    if ov["excluded"] == true
+    let ov_rot = i64::from(page.options.rotation.degrees());
+    let (split_paper, kept) = kept_halves(page, record);
+    if kept.is_empty()
         || !(displayed.w > 0.0 && displayed.h > 0.0)
         || ev["rotationDegrees"].as_i64().is_some_and(|r| r != ov_rot)
     {
@@ -505,21 +470,15 @@ fn collect_print_leaves(
     } else {
         displayed
     };
-    let layout = resolve_layout(settings, &ov);
-    let produced = produced_halves(settings, &ov, record);
-    let offcut = layout == "auto"
-        && ov["manualSplit"].is_null()
-        && effective_classification(record) == Some("page-with-offcut");
-    let kept_half = matches!(layout, "keep-left" | "keep-right");
-    let spread = !offcut
-        && !kept_half
-        && !produced.contains(&"full")
-        && produced.contains(&"left")
-        && produced.contains(&"right");
-    if offcut || (!spread && !kept_half) {
+    let kept_half = matches!(
+        page.options.layout,
+        LayoutMode::KeepLeft | LayoutMode::KeepRight
+    );
+    let spread = split_paper && !kept_half;
+    if !spread && !kept_half {
         return Vec::new();
     }
-    let manual_cut = ov["manualSplit"]["xNormalized"].as_f64();
+    let manual_cut = page.options.manual_split_x.map(|s| s.x);
     let Some(cut) = manual_cut.or_else(|| ev["automaticSplit"]["xNormalized"].as_f64()) else {
         return Vec::new();
     };
@@ -536,12 +495,16 @@ fn collect_print_leaves(
         .unwrap_or(cut)
         * paper.w;
     let cell = cohort_cell(paper);
+    let page_number = (page.index + 1) as u32;
     let mut leaves = Vec::new();
-    for half in [PhysicalHalf::Left, PhysicalHalf::Right] {
+    for (half, canvas_half) in [
+        (PhysicalHalf::Left, CanvasHalf::Left),
+        (PhysicalHalf::Right, CanvasHalf::Right),
+    ] {
         let hs = half.as_str();
-        if !produced.contains(&hs)
-            || output_placement(settings, &ov, hs) != Some("ink")
-            || !ov["manualContentBoxes"][hs].is_null()
+        if !kept.contains(&canvas_half)
+            || output_placement(page, canvas_half) != PageAlignment::Ink
+            || manual_content_box(page, canvas_half).is_some()
         {
             continue;
         }
@@ -559,7 +522,7 @@ fn collect_print_leaves(
         }
         let frame_w = lm.est_frame.map_or(0.0, |(l, r)| (r - l) * paper.w);
         leaves.push(PrintLeaf {
-            page,
+            page: page_number,
             half,
             cell,
             paper,
@@ -935,8 +898,7 @@ fn match_print_frame(frame: &PrintFrame, leaf: &PrintLeaf) -> Option<FrameMatch>
 
 fn resolve_horizontal(
     frames: &[PrintFrame],
-    settings: &V,
-    page: u32,
+    page: &Page,
     record: &V,
     fallback: Option<&V>,
 ) -> BTreeMap<&'static str, V> {
@@ -950,7 +912,7 @@ fn resolve_horizontal(
             h: f.paper_height_points,
         })
     };
-    for leaf in collect_print_leaves(settings, page, record, fallback) {
+    for leaf in collect_print_leaves(page, record, fallback) {
         if !leaf.receives {
             continue;
         }
@@ -1013,27 +975,20 @@ fn resolve_horizontal(
 
 /// Two bounded streaming passes over source-ordered sheets.
 pub fn calibrate(
-    settings: &V,
-    mut visit: impl FnMut(&mut dyn FnMut(u32, &V, Option<&V>) -> Result<()>) -> Result<()>,
+    mut visit: impl FnMut(&mut dyn FnMut(&Page, &V, Option<&V>) -> Result<()>) -> Result<()>,
 ) -> Result<PlacementAnchorSummary> {
     let (mut tally, mut all_measured) = (PaperCohortTally::new(), true);
     let (mut sample_count, mut census_l, mut census_r) = (0usize, 0usize, 0usize);
     visit(&mut |page, record, fallback| {
-        if override_for(settings, page as usize)["excluded"] != true {
+        let weight = kept_halves(page, record).1.len();
+        if weight > 0 {
             if let Some(rect) = effective_metadata(record, fallback).and_then(sheet_rect) {
-                tally.add(
-                    rect,
-                    if effective_classification(record) == Some("two-page-spread") {
-                        2
-                    } else {
-                        1
-                    },
-                );
+                tally.add(rect, weight);
             } else {
                 all_measured = false;
             }
         }
-        for leaf in collect_print_leaves(settings, page, record, fallback) {
+        for leaf in collect_print_leaves(page, record, fallback) {
             if leaf.trains {
                 match leaf.half {
                     PhysicalHalf::Left => census_l += 1,
@@ -1041,7 +996,7 @@ pub fn calibrate(
                 }
             }
         }
-        sample_count += collect_ink_tops(settings, page, record, fallback, 0.0).len();
+        sample_count += collect_ink_tops(page, record, fallback, 0.0).len();
         Ok(())
     })?;
 
@@ -1061,7 +1016,7 @@ pub fn calibrate(
     let (mut y_ord, mut l_ord, mut r_ord) = (0usize, 0usize, 0usize);
 
     visit(&mut |page, record, fallback| {
-        for leaf in collect_print_leaves(settings, page, record, fallback) {
+        for leaf in collect_print_leaves(page, record, fallback) {
             if !leaf.trains {
                 continue;
             }
@@ -1076,9 +1031,10 @@ pub fn calibrate(
             }
             *ord += 1;
         }
-        for (half, y) in collect_ink_tops(settings, page, record, fallback, ref_h) {
+        let page_number = (page.index + 1) as u32;
+        for (half, y) in collect_ink_tops(page, record, fallback, ref_h) {
             if y_targets.contains(&y_ord) {
-                y_samples.push((page, half, y));
+                y_samples.push((page_number, half, y));
             }
             y_ord += 1;
         }
@@ -1099,20 +1055,13 @@ pub fn calibrate(
 
 pub fn resolve_sheet(
     summary: &PlacementAnchorSummary,
-    settings: &V,
-    page: u32,
+    page: &Page,
     record: &V,
     fallback: Option<&V>,
 ) -> Map<String, V> {
-    let tops = collect_ink_tops(
-        settings,
-        page,
-        record,
-        fallback,
-        summary.reference_height_points,
-    );
+    let tops = collect_ink_tops(page, record, fallback, summary.reference_height_points);
     let vertical = resolve_vertical(summary, &tops);
-    let horizontal = resolve_horizontal(&summary.print_frames, settings, page, record, fallback);
+    let horizontal = resolve_horizontal(&summary.print_frames, page, record, fallback);
     let mut out = Map::new();
     for half in HALVES {
         let (y, x) = (vertical.get(half).copied(), horizontal.get(half));
@@ -1133,14 +1082,14 @@ pub fn resolve_sheet(
 pub fn apply_sheet(
     summary: &PlacementAnchorSummary,
     settings: &V,
-    page: u32,
+    page: &Page,
     record: &mut V,
     fallback: Option<&V>,
 ) {
     if !uses_ink_alignment(settings) {
         return;
     }
-    let mut merged = resolve_sheet(summary, settings, page, record, fallback);
+    let mut merged = resolve_sheet(summary, page, record, fallback);
     if let Some(explicit) = record["placementAnchors"].as_object() {
         for (half, anchor) in explicit {
             merged.insert(half.clone(), anchor.clone());
@@ -1154,6 +1103,7 @@ pub fn apply_sheet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::{plan_page, CanvasAccumulator, Sheet};
 
     fn assert_json_close(actual: &V, expected: &V, ctx: &str) {
         match (actual, expected) {
@@ -1182,6 +1132,10 @@ mod tests {
         }
     }
 
+    fn box_json(x: f64, y: f64, w: f64, h: f64) -> V {
+        json!({"rotationDegrees":0,"xNormalized":x,"yNormalized":y,"widthNormalized":w,"heightNormalized":h})
+    }
+
     #[test]
     fn typescript_calibration_goldens() {
         let cases: Vec<V> = serde_json::from_str(include_str!(
@@ -1192,9 +1146,11 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let options = &case["options"];
             let records = case["records"].as_array().unwrap();
-            let summary = calibrate(options, |f| {
+            let summary = calibrate(|f| {
                 for r in records {
-                    f(r["pageNumber"].as_u64().unwrap() as u32, r, None)?;
+                    let page = r["pageNumber"].as_u64().unwrap() as usize;
+                    let planned = plan_page(page - 1, options, r)?;
+                    f(&planned, r, None)?;
                 }
                 Ok(())
             })
@@ -1205,13 +1161,14 @@ mod tests {
                 &format!("{name}.summary"),
             );
             for (k, expected) in case["resolvedByPage"].as_object().unwrap() {
-                let page: u32 = k.parse().unwrap();
+                let page: usize = k.parse().unwrap();
                 let r = records
                     .iter()
-                    .find(|r| r["pageNumber"].as_u64() == Some(u64::from(page)))
+                    .find(|r| r["pageNumber"].as_u64() == Some(page as u64))
                     .unwrap();
+                let planned = plan_page(page - 1, options, r).unwrap();
                 assert_json_close(
-                    &V::Object(resolve_sheet(&summary, options, page, r, None)),
+                    &V::Object(resolve_sheet(&summary, &planned, r, None)),
                     expected,
                     &format!("{name}.resolvedByPage[{k}]"),
                 );
@@ -1223,9 +1180,10 @@ mod tests {
                     &q["options"]
                 };
                 let r = &q["record"];
-                let page = r["pageNumber"].as_u64().unwrap() as u32;
+                let page = r["pageNumber"].as_u64().unwrap() as usize;
+                let planned = plan_page(page - 1, opts, r).unwrap();
                 assert_json_close(
-                    &V::Object(resolve_sheet(&summary, opts, page, r, None)),
+                    &V::Object(resolve_sheet(&summary, &planned, r, None)),
                     &q["anchors"],
                     &format!("{name}.queries[{}]", q["name"].as_str().unwrap()),
                 );
@@ -1240,11 +1198,15 @@ mod tests {
             json!({
                 "pageNumber": page, "classification": "single-uncut-page",
                 "sourcePageMetadata": {"widthPoints": 612.0, "heightPoints": if page == 512 { 396.0 } else { 792.0 }, "rotation": 0},
-                "pagePlanEvidence": {"pageNumber": page, "rotationDegrees": 0, "layoutClassification": "single-uncut-page", "outputs": {"full": {"contentBox": {"yNormalized": if page == 1 { 0.1 } else { 0.2 }}}}}
+                "pagePlanEvidence": {"pageNumber": page, "rotationDegrees": 0, "layoutClassification": "single-uncut-page", "outputs": {"full": {"contentBox": box_json(0.1, if page == 1 { 0.1 } else { 0.2 }, 0.8, 0.7)}}}
             })
         };
-        let initial = calibrate(&opts, |f| {
-            (1..=1025u32).try_for_each(|p| f(p, &single(p), None))
+        let initial = calibrate(|f| {
+            (1..=1025u32).try_for_each(|p| {
+                let r = single(p);
+                let planned = plan_page(p as usize - 1, &opts, &r)?;
+                f(&planned, &r, None)
+            })
         })
         .unwrap();
         assert_eq!(initial.sample_count, 1025);
@@ -1252,14 +1214,21 @@ mod tests {
         assert!((initial.top_edge_normalized - 0.2).abs() < 1e-12);
 
         opts["pageOverrides"]["1"] = json!({"excluded": true});
-        opts["pageOverrides"]["2"] = json!({"manualContentBoxes": {"full": {"yNormalized": 0.3}}});
+        opts["pageOverrides"]["2"] =
+            json!({"manualContentBoxes": {"full": box_json(0.1, 0.3, 0.8, 0.6)}});
         opts["pageOverrides"]["3"] = json!({"placementOverrides": {"full": "top-center"}});
-        let updated = calibrate(&opts, |f| {
-            (1..=1025u32).try_for_each(|p| f(p, &single(p), None))
+        let updated = calibrate(|f| {
+            (1..=1025u32).try_for_each(|p| {
+                let r = single(p);
+                let planned = plan_page(p as usize - 1, &opts, &r)?;
+                f(&planned, &r, None)
+            })
         })
         .unwrap();
         assert_eq!(updated.sample_count, 1023);
-        let a2 = resolve_sheet(&updated, &opts, 2, &single(2), None);
+        let r2 = single(2);
+        let p2 = plan_page(1, &opts, &r2).unwrap();
+        let a2 = resolve_sheet(&updated, &p2, &r2, None);
         assert!((a2["full"]["yNormalized"].as_f64().unwrap() - 0.1).abs() < 1e-12);
 
         let spread_opts = json!({"layoutMode":"auto","matchPageSize":true,"crop":true,"pageAlignment":"ink","pageOverrides":{}});
@@ -1271,14 +1240,18 @@ mod tests {
                     "pageNumber": page, "rotationDegrees": 0, "layoutClassification": "two-page-spread",
                     "automaticSplit": {"xNormalized": 0.5, "rotationDegrees": 0},
                     "outputs": {
-                        "left": {"contentBox": {"yNormalized": 0.09}, "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.075, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.435, "yNormalized": 0.34}, "headCenter": {"xNormalized": 0.255, "yNormalized": 0.1}, "estimatedFrame": {"leftXNormalized": 0.075, "rightXNormalized": 0.435}}},
-                        "right": {"contentBox": {"yNormalized": 0.094}, "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.565, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.925, "yNormalized": 0.34}, "headCenter": {"xNormalized": 0.745, "yNormalized": 0.1}, "estimatedFrame": {"leftXNormalized": 0.565, "rightXNormalized": 0.925}}}
+                        "left": {"contentBox": box_json(0.075, 0.09, 0.36, 0.7), "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.075, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.435, "yNormalized": 0.34}, "headCenter": {"xNormalized": 0.255, "yNormalized": 0.1}, "estimatedFrame": {"leftXNormalized": 0.075, "rightXNormalized": 0.435}}},
+                        "right": {"contentBox": box_json(0.565, 0.094, 0.36, 0.7), "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.565, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.925, "yNormalized": 0.34}, "headCenter": {"xNormalized": 0.745, "yNormalized": 0.1}, "estimatedFrame": {"leftXNormalized": 0.565, "rightXNormalized": 0.925}}}
                     }
                 }
             })
         };
-        let large = calibrate(&spread_opts, |f| {
-            (1..=1050u32).try_for_each(|p| f(p, &spread(p), None))
+        let large = calibrate(|f| {
+            (1..=1050u32).try_for_each(|p| {
+                let r = spread(p);
+                let planned = plan_page(p as usize - 1, &spread_opts, &r)?;
+                f(&planned, &r, None)
+            })
         })
         .unwrap();
         assert_eq!(large.sample_count, 2100);
@@ -1287,7 +1260,9 @@ mod tests {
         assert_eq!(large.print_frames[1].page_numbers.len(), 128);
         assert_eq!(*large.print_frames[0].page_numbers.first().unwrap(), 1);
         assert_eq!(*large.print_frames[0].page_numbers.last().unwrap(), 1050);
-        let a1040 = resolve_sheet(&large, &spread_opts, 1040, &spread(1040), None);
+        let r1040 = spread(1040);
+        let p1040 = plan_page(1039, &spread_opts, &r1040).unwrap();
+        let a1040 = resolve_sheet(&large, &p1040, &r1040, None);
         assert_eq!(a1040["left"]["x"]["landmark"], "body-left");
         assert_eq!(a1040["right"]["x"]["landmark"], "body-left");
     }
@@ -1301,7 +1276,7 @@ mod tests {
                 "pageNumber": 50, "rotationDegrees": 0, "layoutClassification": "two-page-spread",
                 "automaticSplit": {"xNormalized": 0.5, "rotationDegrees": 0},
                 "outputs": {
-                    "left": {"contentBox": {"yNormalized": 0.09}, "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.075, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.435, "yNormalized": 0.34}, "estimatedFrame": {"leftXNormalized": 0.075, "rightXNormalized": 0.435}}}
+                    "left": {"contentBox": box_json(0.075, 0.09, 0.36, 0.7), "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.075, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.435, "yNormalized": 0.34}, "estimatedFrame": {"leftXNormalized": 0.075, "rightXNormalized": 0.435}}}
                 }
             }
         });
@@ -1331,7 +1306,112 @@ mod tests {
             clusters: Vec::new(),
             print_frames: vec![rival(0.0), rival(60.0)],
         };
-        let anchors = resolve_sheet(&summary, &opts, 50, &record, None);
+        let planned = plan_page(49, &opts, &record).unwrap();
+        let anchors = resolve_sheet(&summary, &planned, &record, None);
         assert!(anchors.get("left").is_none_or(|a| a["x"].is_null()));
+    }
+
+    #[test]
+    fn canvas_and_anchors_agree_on_kept_halves() {
+        let lm = |x: f64| json!({"bodyRows":14,"bodyLeft":{"xNormalized":x,"yNormalized":0.34},"bodyRight":{"xNormalized":x+0.36,"yNormalized":0.34},"headCenter":{"xNormalized":x+0.18,"yNormalized":0.1},"estimatedFrame":{"leftXNormalized":x,"rightXNormalized":x+0.36}});
+        let half = |x: f64, y: f64, blank: bool, with_box: bool| {
+            let mut v = json!({"blankVerdict": if blank { "blank" } else { "kept" }, "printLandmarks": lm(x)});
+            if !blank || with_box {
+                v["contentBox"] = box_json(x, y, 0.36, 0.7);
+            }
+            v
+        };
+        let spread = |p: usize, h: f64, lb: bool, rb: bool, with_box: bool| json!({"pageNumber":p,"classification":"two-page-spread","sourcePageMetadata":{"widthPoints":800.0,"heightPoints":h,"rotation":0,"sourceDpi":300.0},"pagePlanEvidence":{"pageNumber":p,"rotationDegrees":0,"layoutClassification":"two-page-spread","automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},"outputs":{"left":half(0.075,0.09,lb,with_box),"right":half(0.565,0.094,rb,with_box)}}});
+
+        // Sheets 1..=5: 800x600 spreads (10 kept); 6..=8: 800x900 blank spreads (6 blank);
+        // 9: 800x600 half-blank (left blank, right kept). Skipping -> ref_h 600; keeping -> 900.
+        // (name, own_files, lossless, dewarp, ev_box, manual_box, expect_kept)
+        let cases = [
+            ("blank-half", false, false, false, false, false, false),
+            ("own-files", true, false, false, false, false, true),
+            ("lossless", false, true, false, false, false, true),
+            ("dewarp", false, false, true, false, false, true),
+            ("evidence-box", false, false, false, true, false, true),
+            ("manual-box", false, false, false, false, true, true),
+        ];
+        for (name, own_files, lossless, dewarp, ev_box, manual_box, expect_kept) in cases {
+            let mut opts = json!({"layoutMode":"auto","matchPageSize":true,"crop":true,"pageAlignment":"ink","skipBlankPages":true,"preserveOriginalQuality":lossless,"autoDewarp":dewarp,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+            if manual_box {
+                let both = json!({"manualContentBoxes":{"left":box_json(0.075,0.09,0.36,0.7),"right":box_json(0.565,0.094,0.36,0.7)}});
+                for p in ["6", "7", "8"] {
+                    opts["pageOverrides"][p] = both.clone();
+                }
+                opts["pageOverrides"]["9"] =
+                    json!({"manualContentBoxes":{"left":box_json(0.075,0.09,0.36,0.7)}});
+            }
+            let build = |s: &V| -> Vec<(Page, V)> {
+                (1..=9usize)
+                    .map(|p| {
+                        let (h, lb, rb) = match p {
+                            1..=5 => (600.0, false, false),
+                            6..=8 => (900.0, true, true),
+                            _ => (600.0, true, false),
+                        };
+                        let r = spread(p, h, lb, rb, ev_box);
+                        let sh = Sheet {
+                            view: r["sourcePageMetadata"].clone(),
+                            dpi: 300.0,
+                            has_associated_files: own_files && p >= 6,
+                            ..Sheet::default()
+                        };
+                        (sh.page(p - 1, s, &r, false).unwrap(), r)
+                    })
+                    .collect()
+            };
+            let pages = build(&opts);
+            let summary = calibrate(|f| pages.iter().try_for_each(|(p, r)| f(p, r, None))).unwrap();
+            let a9 = resolve_sheet(&summary, &pages[8].0, &pages[8].1, None);
+            let expected_h = if expect_kept { 900.0 } else { 600.0 };
+            assert_eq!(summary.reference_height_points, expected_h, "ref_h {name}");
+            assert_eq!(a9.get("left").is_some(), expect_kept, "left {name}");
+            assert_eq!(a9["right"]["x"]["landmark"], "body-left", "right {name}");
+            if expect_kept && !manual_box {
+                assert_eq!(a9["left"]["x"]["landmark"], "body-left", "left x {name}");
+            } else if manual_box {
+                assert!(a9["left"]["yNormalized"].is_f64(), "manual y {name}");
+            }
+
+            let canvas_h = |ps: &[(Page, V)], s: &V| {
+                let mut acc = CanvasAccumulator::new(false);
+                for (p, r) in ps {
+                    acc.add(p, r, s);
+                }
+                acc.finish_with_review(true).0.unwrap().canvas.height_points
+            };
+            let mut paper_opts = opts.clone();
+            paper_opts["crop"] = json!(false);
+            assert_eq!(
+                canvas_h(&build(&paper_opts), &paper_opts),
+                expected_h,
+                "canvas {name}"
+            );
+            let crop_h = canvas_h(&pages, &opts);
+            if ev_box || manual_box {
+                assert!(crop_h > 600.0, "crop keeps blank box {name}");
+            } else if !expect_kept {
+                assert!(crop_h < 500.0, "crop skips blank {name}");
+            }
+        }
+
+        // Unknown classification emits only Full in both canvas sizing and anchors.
+        let opts = json!({"layoutMode":"auto","matchPageSize":true,"crop":false,"pageAlignment":"ink","pageOverrides":{}});
+        let unknown = json!({"pageNumber":1,"sourcePageMetadata":{"widthPoints":800.0,"heightPoints":600.0,"rotation":0,"sourceDpi":300.0},"pagePlanEvidence":{"pageNumber":1,"rotationDegrees":0,"outputs":{"full":{"contentBox":box_json(0.1,0.15,0.8,0.7)},"left":{"contentBox":box_json(0.05,0.1,0.4,0.7)},"right":{"contentBox":box_json(0.55,0.2,0.4,0.7)}}}});
+        let page = plan_page(0, &opts, &unknown).unwrap();
+        let mut acc = CanvasAccumulator::new(false);
+        acc.add(&page, &unknown, &opts);
+        let width = acc.finish_with_review(true).0.unwrap().canvas.width_points;
+        assert_eq!(width, 800.0);
+        let summary = calibrate(|f| f(&page, &unknown, None)).unwrap();
+        assert_eq!(summary.sample_count, 1);
+        let keys: Vec<_> = resolve_sheet(&summary, &page, &unknown, None)
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(keys, vec!["full"]);
     }
 }

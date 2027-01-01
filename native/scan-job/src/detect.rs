@@ -324,7 +324,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     // Calibration may visit the records twice. Tally each sheet once.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
     let mut canvas_acc = CanvasAccumulator::new(false);
-    let summary = crate::anchors::calibrate(&options.settings, |visit| {
+    let summary = crate::anchors::calibrate(|visit| {
         for i in 0..count {
             let bytes = host
                 .scratch(&format!("record-{i}"))
@@ -350,12 +350,11 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     ],
                 ));
             }
+            let page = sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
             if collect_sizes {
-                let page =
-                    sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
                 canvas_acc.add(&page, &record, &options.settings);
             }
-            visit(i + 1, &record, None)?;
+            visit(&page, &record, None)?;
         }
         collect_sizes = false;
         Ok(())

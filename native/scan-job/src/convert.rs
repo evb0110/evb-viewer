@@ -1014,11 +1014,13 @@ fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> 
     };
     let summary = match supplied_summary(review)? {
         Some(summary) if page.is_some() => summary,
-        _ => crate::anchors::calibrate(&options.settings, |visit| {
+        _ => crate::anchors::calibrate(|visit| {
             for n in 1..=count {
                 let record = load_record(host, options, review, count, n)?;
                 if record["inspectionError"].is_null() {
-                    visit(n, &record, None)?;
+                    let planned =
+                        crate::source::plan_page(n as usize - 1, &options.settings, &record)?;
+                    visit(&planned, &record, None)?;
                 }
             }
             Ok(())
@@ -1027,12 +1029,9 @@ fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> 
     let placement_anchors = match page {
         Some(n) => {
             let record = load_record(host, options, review, count, n)?;
+            let planned = crate::source::plan_page(n as usize - 1, &options.settings, &record)?;
             Some(V::Object(crate::anchors::resolve_sheet(
-                &summary,
-                &options.settings,
-                n,
-                &record,
-                None,
+                &summary, &planned, &record, None,
             )))
         }
         None => None,
@@ -1119,7 +1118,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     {
         match supplied_summary(review)? {
             Some(summary) => Some(summary),
-            None => Some(crate::anchors::calibrate(&options.settings, |visit| {
+            None => Some(crate::anchors::calibrate(|visit| {
                 for n in 1..=count {
                     let index = n as usize - 1;
                     let record = load_record(host, options, review, count, n)?;
@@ -1128,8 +1127,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     {
                         continue;
                     }
+                    let page = sheets[index].page(index, &options.settings, &record, false)?;
                     let fallback = sheets[index].view(record["alternateView"] == true);
-                    visit(n, &record, Some(fallback))?;
+                    visit(&page, &record, Some(fallback))?;
                 }
                 Ok(())
             })?),
@@ -1175,21 +1175,26 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     .into());
             }
         }
+        let mut page = s
+            .counted_page(&mut source, index, &options.settings, &record, &canvas_acc)
+            .map_err(|error| page_error(index + 1, error))?;
         if keep {
             if let Some(summary) = &anchor_summary {
                 let fallback = s.view(record["alternateView"] == true);
                 crate::anchors::apply_sheet(
                     summary,
                     &options.settings,
-                    n,
+                    &page,
                     &mut record,
                     Some(fallback),
                 );
+                if !record["placementAnchors"].is_null() {
+                    page.options.placement_anchors =
+                        serde_json::from_value(record["placementAnchors"].clone())
+                            .map_err(|error| page_error(index + 1, error.into()))?;
+                }
             }
         }
-        let page = s
-            .counted_page(&mut source, index, &options.settings, &record, &canvas_acc)
-            .map_err(|error| page_error(index + 1, error))?;
         if keep
             && !page.options.excluded
             && options.preview.is_none()
