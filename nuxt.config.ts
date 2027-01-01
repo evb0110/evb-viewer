@@ -632,18 +632,21 @@ export default defineNuxtConfig({
                                 name: 'vendor-vueuse',
                                 test: /node_modules[\\/]@vueuse[\\/]core[\\/]/,
                             },
-                            // Group only shared startup modules. Pulling dependencies
-                            // recursively would also move lazy code into this chunk.
-                            ...(isHostedWebBuild
-                                ? [
-                                      {
-                                          name: 'viewer-startup',
-                                          tags: ['$initial' as const],
-                                          minShareCount: 2,
-                                          includeDependenciesRecursively: false,
-                                      },
-                                  ]
-                                : []),
+                            isHostedWebBuild
+                                ? {
+                                      // Pulling dependencies recursively would also move lazy code into this chunk.
+                                      name: 'viewer-startup',
+                                      tags: ['$initial' as const],
+                                      minShareCount: 2,
+                                      includeDependenciesRecursively: false,
+                                  }
+                                : {
+                                      // Keep startup PDF helpers such as page selection out of the entry
+                                      // without pulling in tools used only by lazy features.
+                                      name: 'pdf-core',
+                                      tags: ['$initial' as const],
+                                      test: /[\\/]packages[\\/]pdf-core[\\/]/,
+                                  },
                         ],
                     },
                 },
