@@ -1304,6 +1304,12 @@ pub(super) fn idle_preview_bytes(page_box: PageBox) -> Option<u64> {
     )
 }
 
+/// Measuring only. EVB_BASE: unset as today, 0 after the next page, else milliseconds at rest.
+fn measure_base() -> Option<u64> {
+    static MODE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| std::env::var("EVB_BASE").ok()?.parse().ok())
+}
+
 impl Viewer {
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
@@ -5323,7 +5329,9 @@ impl Viewer {
             && (turning || !document.tiles.base_pending())
         {
             while document.tiles.in_flight_len() < max_in_flight
-                && !(document.tiles.base_pending() && document.tiles.next_landing_read())
+                && !(measure_base() == Some(0)
+                    && document.tiles.base_pending()
+                    && document.tiles.next_landing_read())
             {
                 let next_id = self.tile_request_id.wrapping_add(1);
                 let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
@@ -5337,7 +5345,20 @@ impl Viewer {
             }
         }
         // A base can start only when the reader is idle.
+        let rests = measure_base()
+            .is_none_or(|ms| !turning || self.last_input.elapsed() >= Duration::from_millis(ms));
         if failed.is_none()
+            && settled
+            && !rests
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|d| d.tiles.base_pending())
+        {
+            retry_base = true;
+        }
+        if failed.is_none()
+            && rests
             && settled
             && !started_text
             && let Some(document) = self.document.as_mut()
