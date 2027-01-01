@@ -1,4 +1,5 @@
 use super::*;
+use crate::annotation_parse::{annotation_subtype_name, for_each_tolerant_page, TolerantPageSlot};
 use crate::internal_destinations::walk_name_tree;
 use crate::terminal_xref::ByteSourceReadSeek;
 use std::io::{self, Read};
@@ -154,46 +155,126 @@ fn attached_files<'a>(
     Ok((entries, associated, whole && walked))
 }
 
-/// A file attached to the whole document. Name and size are what the document says.
+/// A file attached to the document. Name and size are what the document says.
 #[derive(serde::Serialize)]
 pub(crate) struct AttachedFile {
     name: String,
     size: Option<i64>,
+    /// The annotations on pages that open it, named as the viewer names them.
+    links: Vec<String>,
     #[serde(skip)]
     stream: ObjectId,
 }
 
-/// The files attached to the whole document, and whether some of the list is damaged.
-pub(crate) fn listed_attachments(source: &Document) -> Result<(Vec<AttachedFile>, bool)> {
-    let (entries, associated, whole) = attached_files(source, &[], |_| {}, |_| true)?;
+/// The files attached to the document, then those only a page's paper clip holds, and whether some
+/// of the list is damaged. Without `pages`, the document's own files alone.
+pub(crate) fn listed_attachments(
+    source: &Document,
+    pages: bool,
+) -> Result<(Vec<AttachedFile>, bool)> {
+    let (entries, associated, mut whole) = attached_files(source, &[], |_| {}, |_| true)?;
     let named = entries.into_iter().map(|(key, file)| (Some(key), file));
-    let files = named.chain(associated.into_iter().map(|(_, file)| (None, file)));
-    let mut seen = HashSet::new();
-    let listed = files.filter_map(|(key, file)| {
-        let specification = deref_local(source, file)?.as_dict().ok()?;
-        // Without /EF it only names a file elsewhere.
-        let streams = action_dictionary(source, specification, b"EF")?;
-        let stream = [b"UF".as_slice(), b"F", b"Unix", b"Mac", b"DOS"]
-            .into_iter()
-            .find_map(|entry| streams.get(entry).ok())?;
-        let (id, stream) = deref_local_with_id(source, stream)?;
-        let name = shown_name(source, specification).or_else(|| key.map(text));
-        let name = name.unwrap_or_default();
-        let id = id.filter(|&id| seen.insert((id, name.clone())))?;
-        let size = action_dictionary(source, &stream.as_stream().ok()?.dict, b"Params")
-            .and_then(|params| {
-                deref_local(source, params.get(b"Size").ok()?)?
-                    .as_i64()
-                    .ok()
-            })
-            .filter(|&size| size >= 0);
-        Some(AttachedFile {
-            name,
-            size,
-            stream: id,
-        })
+    let mut files: Vec<AttachedFile> = Vec::new();
+    let (mut seen, mut keys, mut streams) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for (key, file) in named.chain(associated.into_iter().map(|(_, file)| (None, file))) {
+        let Some(file) = listed_file(source, key, file) else {
+            continue;
+        };
+        let place = (file.stream, file.name.clone());
+        let at = *seen.entry(place).or_insert(files.len());
+        streams.entry(file.stream).or_insert(at);
+        if let Some(key) = key {
+            keys.entry(text(key)).or_insert(at);
+        }
+        if at == files.len() {
+            files.push(file);
+        }
+    }
+    if !pages {
+        return Ok((files, !whole));
+    }
+    let mut work = MAX_COLLECTION_ITEMS;
+    // Pages can share one list of annotations.
+    let mut left = 10 * MAX_COLLECTION_ITEMS;
+    let walked = for_each_tolerant_page(source, |page, slot| {
+        let TolerantPageSlot::Readable(id) = slot else {
+            whole = false;
+            return Ok(());
+        };
+        let annots = source.get_dictionary(id)?.get(b"Annots").ok();
+        let annots = annots.and_then(|annots| deref_local(source, annots)?.as_array().ok());
+        for (slot, annot) in annots.into_iter().flatten().enumerate() {
+            left = left.checked_sub(1).ok_or("Too many annotations")?;
+            let Some((id, Object::Dictionary(annot))) = deref_local_with_id(source, annot) else {
+                continue;
+            };
+            let at = match annotation_subtype_name(source, annot).as_str() {
+                "FileAttachment" => {
+                    // A name alone is a file elsewhere.
+                    let file = (annot.get(b"FS").ok())
+                        .filter(|f| !matches!(deref_local(source, f), Some(Object::String(..))));
+                    let sound = file.filter(|f| file_objects(source, f, &mut work).is_some());
+                    whole &= file.is_some() == sound.is_some();
+                    let file = sound.and_then(|file| listed_file(source, None, file));
+                    file.map(|file| {
+                        let at = *streams.entry(file.stream).or_insert(files.len());
+                        if at == files.len() {
+                            files.push(file);
+                        }
+                        at
+                    })
+                }
+                "Link" => embedded_target(source, annot).and_then(|key| keys.get(&key).copied()),
+                _ => None,
+            };
+            if let Some(at) = at {
+                files[at].links.push(match id {
+                    Some(id) => format_pdf_object_ref(id),
+                    None => format!("inline_{}_{slot}", page + 1),
+                });
+            }
+        }
+        Ok(())
     });
-    Ok((listed.collect(), !whole))
+    Ok((files, !(whole && walked.is_ok())))
+}
+
+/// The file that a specification embeds. Without /EF it only names a file elsewhere.
+fn listed_file(source: &Document, key: Option<&Object>, file: &Object) -> Option<AttachedFile> {
+    let specification = deref_local(source, file)?.as_dict().ok()?;
+    let streams = action_dictionary(source, specification, b"EF")?;
+    let stream = [b"UF".as_slice(), b"F", b"Unix", b"Mac", b"DOS"]
+        .into_iter()
+        .find_map(|entry| streams.get(entry).ok())?;
+    let (id, stream) = deref_local_with_id(source, stream)?;
+    let name = shown_name(source, specification).or_else(|| key.map(text));
+    let size = action_dictionary(source, &stream.as_stream().ok()?.dict, b"Params")
+        .and_then(|params| {
+            deref_local(source, params.get(b"Size").ok()?)?
+                .as_i64()
+                .ok()
+        })
+        .filter(|&size| size >= 0);
+    Some(AttachedFile {
+        name: name.unwrap_or_default(),
+        size,
+        links: Vec::new(),
+        stream: id?,
+    })
+}
+
+/// The key of the attached file that a link goes to. Another file (/F), or one inside the attached
+/// file (/T), is none of this document.
+fn embedded_target(source: &Document, link: &Dictionary) -> Option<String> {
+    let action = action_dictionary(source, link, b"A")?;
+    let target = action_dictionary(source, action, b"T")?;
+    let name = |dict: &Dictionary, key: &[u8], name: &[u8]| {
+        let value = dict.get(key).ok().and_then(|v| deref_local(source, v));
+        value.is_some_and(|value| value.as_name().ok() == Some(name))
+    };
+    let here = name(action, b"S", b"GoToE") && name(target, b"R", b"C");
+    let key = deref_local(source, target.get(b"N").ok()?)?;
+    (here && !action.has(b"F") && !target.has(b"T") && key.as_str().is_ok()).then(|| text(key))
 }
 
 /// Hands the content of `file` to `write` in blocks. `false`: it is damaged, and what was written is no
