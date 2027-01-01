@@ -291,6 +291,10 @@ impl Area {
 }
 
 type Picture = (Bounds<Pixels>, Arc<RenderImage>);
+pub(super) type HeldSheets = (
+    (u32, u16, Vec<Bounds<Pixels>>),
+    Vec<(crate::tiles::TileKey, Bounds<Pixels>)>,
+);
 
 fn paint_sheet(pictures: &[Picture], window: &mut gpui::Window) {
     for (rect, image) in pictures {
@@ -318,7 +322,7 @@ impl Viewer {
         let page = self.scan.page;
         if let Some(records) = &records {
             shared.update(cx, |doc, cx| {
-                doc.prepare_scan(records.clone(), self.pages(), cx)
+                doc.prepare_scan(records.clone(), self.pages(), page, cx)
             });
         }
         let owner = shared.read(cx);
@@ -336,11 +340,11 @@ impl Viewer {
                         p.matches(generation, e.content(), r, &owner.scan.options)
                     })
             })
-            .and_then(|p| Some((p.stop.run(), p.shown.as_ref()?)));
-        let result_id = proof.map(|(run, p)| !(run * 2 + u64::from(p.corrected.is_some())));
+            .and_then(|p| p.shown.as_ref());
+        let result_id = proof.map(|p| !p.run);
         let changed = self.scan.result.as_ref().map(|r| r.id) != result_id;
         if changed {
-            let data = proof.map(|(_, proof)| {
+            let data = proof.map(|proof| {
                 (
                     proof.opened.reader.clone(),
                     proof.opened.pages.clone(),
@@ -594,11 +598,26 @@ impl Viewer {
             return (vec![], false);
         };
         self.scan.demand = keys.iter().map(|(k, _)| k.clone()).collect();
+        let view = (self.scan.page, turn, sheets.to_vec());
+        let whole = doc.tiles.all_ready(&self.scan.demand);
+        // The finished book takes over from the page cleaned alone only when it can draw it.
+        if let Some((held, before)) = &self.scan.held
+            && !whole
+            && !halves.is_empty()
+            && *held == view
+            && doc.tiles.all_ready(before.iter().map(|(k, _)| k))
+        {
+            (self.scan.demand).extend(before.iter().map(|(k, _)| k.clone()));
+            keys = before.clone();
+        } else {
+            self.scan.held = (whole && !halves.is_empty()).then(|| (view, keys.clone()));
+        }
         // During the switch, keep a complete source page in place until
         // the same scan in the finished file has all its visible tiles.
         let mut original = false;
         if !halves.is_empty()
-            && !doc.tiles.all_ready(&self.scan.demand)
+            && !whole
+            && self.scan.held.is_none()
             && let Some(shown) = &self.scan.geometry
         {
             let (w, h) = shown.turned;

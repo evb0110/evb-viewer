@@ -1275,7 +1275,7 @@ export default {
             highlightColorTitle: 'Markeringskleur',
             underlineColorTitle: 'Onderstrepingskleur',
             strikethroughColorTitle: 'Doorhalingskleur',
-            squigglyColorTitle: 'Kleur van kronkellijn',
+            squigglyColorTitle: 'Kleur van golvende onderstreping',
             textColorTitle: 'Tekstkleur',
             drawingColorTitle: 'Tekenkleur',
             shapeColorTitle: 'Vormkleur',

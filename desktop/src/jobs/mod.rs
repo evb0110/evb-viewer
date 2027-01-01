@@ -930,7 +930,7 @@ impl Supervisor {
         self.run_with_progress_named(spec, None, false, stop, progress)
     }
 
-    fn run_with_progress_named(
+    pub(crate) fn run_with_progress_named(
         &self,
         spec: Spec,
         display_name: Option<String>,
@@ -1411,9 +1411,9 @@ impl Shared {
                             report: Value::Null,
                         };
                     }
-                    // A one-page correction is not the book the button resumes.
-                    let correction = limit.is_some() && spec.job["options"]["pages"].is_array();
-                    holder.release(keep_checkpoint && !correction);
+                    // A page cleaned alone is not the book the button resumes.
+                    let alone = limit.is_some() && spec.job["options"]["pages"].is_array();
+                    holder.release(keep_checkpoint && !alone);
                     let cleaned = asked.elapsed() - gone;
                     crate::app_log::info(&format!(
                         "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
