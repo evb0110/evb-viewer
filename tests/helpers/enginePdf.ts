@@ -1,4 +1,4 @@
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { range } from 'es-toolkit/math';
@@ -9,6 +9,7 @@ import { nativeTextPage, readNativePageText } from '@pdf-core/nativeTextPage';
 import type { IPageText } from '@pdf-core/pageText';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import { runEngine } from '@scripts/lib/runEngine';
+import { removeTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
 export type TPdfTextPurpose = Extract<TextPurpose, 'catalog' | 'visible-search'>;
 
@@ -17,7 +18,7 @@ async function withScratch<T>(use: (directory: string) => Promise<T>) {
     try {
         return await use(directory);
     } finally {
-        await rm(directory, { recursive: true, force: true });
+        await removeTemporaryDirectory(directory);
     }
 }
 

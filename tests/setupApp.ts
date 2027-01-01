@@ -67,7 +67,7 @@ installDefaultNuxtGlobals();
 // The hosted app installs its platform implementation before any page mounts;
 // component tests start from an inert browser fixture the same way.
 beforeEach(() => {
-    setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser' }));
+    setBrowserPlatformApi(createPlatformApiFixture());
     // Re-stub Nuxt globals per test because tests that call vi.unstubAllGlobals()
     // clear top-level stubs for subsequent tests in the same file or worker.
     installDefaultNuxtGlobals();

@@ -8,6 +8,7 @@ import {
 } from '@app/platform/browser-api/optimizeBrowserPdfAsCopy';
 import { browserDocumentsMenuCapability } from '@app/platform/browser-api/documentsMenuCapability';
 import { createRequestId } from '@contracts/shared';
+import { openOpfsWorkingCopy, runInlineWorker } from './acceptanceHelpers';
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
@@ -81,7 +82,9 @@ function writeOptimizeFixture() {
             handle.truncate(0);
             handle.truncate(position);
             for (const part of parts) {
-                handle.write(part.bytes, { at: part.at });
+                if (handle.write(part.bytes, { at: part.at }) !== part.bytes.byteLength) {
+                    throw new Error('The fixture did not fit');
+                }
             }
             handle.flush();
             self.postMessage(handle.getSize());
@@ -91,21 +94,8 @@ function writeOptimizeFixture() {
     };
 }
 
-async function createFixture(name: string, layout: IOptimizeFixtureLayout) {
-    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeOptimizeFixture.toString()})()`], { type: 'text/javascript' })));
-    try {
-        return await new Promise<number>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data as number);
-            worker.onerror = (event) => reject(new Error(event.message));
-            worker.postMessage({ name, layout });
-        });
-    } finally {
-        worker.terminate();
-    }
-}
-
-async function opfsFile(name: string) {
-    return (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
+function createFixture(name: string, layout: IOptimizeFixtureLayout) {
+    return runInlineWorker<{ name: string; layout: IOptimizeFixtureLayout }, number>(writeOptimizeFixture, { name, layout });
 }
 
 const WHOLE_READ_BYTES = 64 * 1024 * 1024;
@@ -143,12 +133,7 @@ function serializeError(error: unknown) {
 
 const scenarios = {
     createFixture,
-    /** A working copy of the OPFS file `name`, opened through its handle as a picked file is: no copy is made. */
-    async open(name: string) {
-        const handle = await opfsFile(name);
-        const source = await browserDocumentStore.registerFile(await handle.getFile(), { saveHandle: handle });
-        return browserDocumentStore.cloneAsWorkingCopy(source);
-    },
+    open: openOpfsWorkingCopy,
     /** The store's document directories, by name: what every run must leave as it found. */
     async storeDocuments() {
         const root = await navigator.storage.getDirectory();
