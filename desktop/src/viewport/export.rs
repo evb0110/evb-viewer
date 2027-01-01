@@ -1019,6 +1019,7 @@ impl Viewer {
             .child(
                 Button::outline("djvu-banner-convert", action_label, theme, scale)
                     .small()
+                    .truncated()
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
                     })),
