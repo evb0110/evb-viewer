@@ -1,14 +1,9 @@
 import type { IAnnotationCommentSummary } from '@app/types/annotations';
-import { parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
-import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import { resolvePdfAnnotationCommentRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
 import type { IPdfNoteGeometryUpdate } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
 import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
-
-function resolveNativeNoteGeometryUpdateRef(comment: IAnnotationCommentSummary) {
-    return parsePdfAnnotationStableKeyRef(comment.stableKey)?.ref ?? parsePdfAnnotationRef(comment.annotationId);
-}
 
 function isImportedStickyNote(comment: IAnnotationCommentSummary) {
     const normalizedSubtype = comment.subtype?.trim().toLowerCase();
@@ -38,7 +33,7 @@ export function nativeNoteGeometryProjection(
     const updates: IPdfNoteGeometryUpdate[] = [];
     const seenRefs = new Set<string>();
     for (const comment of candidates) {
-        const targetRef = resolveNativeNoteGeometryUpdateRef(comment);
+        const targetRef = resolvePdfAnnotationCommentRef(comment);
         const markerRect = comment.markerRect;
         if (
             !targetRef ||

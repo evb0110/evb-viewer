@@ -542,4 +542,30 @@ describe('usePdfAnnotationLayerRenderer', () => {
         expect(annotationLayerRender).not.toHaveBeenCalled();
         expect(annotationLayerDiv.innerHTML).toContain('existingAnnotation');
     });
+
+    it('ignores empty destination arrays instead of labeling them as internal links', async () => {
+        const renderer = createRenderer();
+        const pdfPage = createPageProxy([
+            {
+                id: 'empty-dest-link',
+                annotationType: 2,
+                dest: [],
+            },
+        ]);
+        const annotationLayerDiv = document.createElement('div');
+
+        await renderer.renderAnnotationLayer(
+            pdfPage as never,
+            annotationLayerDiv,
+            {
+                width: 200,
+                height: 300,
+                rotation: 0,
+            } as never,
+            1,
+        );
+
+        const anchor = annotationLayerDiv.querySelector<HTMLAnchorElement>('a[data-element-id="empty-dest-link"]');
+        expect(anchor?.getAttribute('aria-label')).toBeNull();
+    });
 });

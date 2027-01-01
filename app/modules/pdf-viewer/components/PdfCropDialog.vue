@@ -145,6 +145,7 @@ import { parsePageRangeInput } from '@app/modules/document-viewer/public/pageLab
 import { createRangePageSelection, materializePageSelection, pageSelectionCount } from '@app/utils/pdfPageSelection';
 import type { TPageSelection } from '@app/utils/pdfPageSelection';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 
 interface ICropMarginField {
@@ -166,12 +167,14 @@ const {
     currentPage,
     initialMargins,
     geometry,
+    pageLabels = null,
     selectedPages,
     selectedPageSelection = undefined,
     totalPages,
 } = defineProps<{
     totalPages: number;
     currentPage: number;
+    pageLabels?: TDocumentPageLabelLookup;
     selectedPages: number[];
     initialMargins: ICropMargins;
     geometry: IPageGeometry;
@@ -262,14 +265,23 @@ function resolveRangeSelection() {
     return range ? createRangePageSelection(totalPages, range.startPage, range.endPage) : null;
 }
 
-const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } =
-    usePdfPageScopeSelection({
-        totalPages: () => totalPages,
-        currentPage: () => currentPage,
-        selectedPages: () => selectedPages,
-        selectedPageSelection: () => selectedPageSelection ?? null,
-        resolveRangeSelection,
-    });
+const {
+    scope,
+    rangeInput,
+    rangeTouched,
+    currentPageCaption,
+    normalizedSelectedPageSelection,
+    resetScopeForOpen,
+    resolveScopedPageSelection,
+} = usePdfPageScopeSelection({
+    totalPages: () => totalPages,
+    currentPage: () => currentPage,
+    pageLabels: () => pageLabels,
+    formatPdfPage: (page) => t('common.pdfPage', { page }),
+    selectedPages: () => selectedPages,
+    selectedPageSelection: () => selectedPageSelection ?? null,
+    resolveRangeSelection,
+});
 
 const scopeOptions = computed(() => {
     const options: Array<{
@@ -282,7 +294,7 @@ const scopeOptions = computed(() => {
         },
         {
             value: 'current',
-            label: t('print.scopeCurrent', { page: currentPage }),
+            label: t('print.scopeCurrent', { page: currentPageCaption.value }),
         },
         {
             value: 'even',

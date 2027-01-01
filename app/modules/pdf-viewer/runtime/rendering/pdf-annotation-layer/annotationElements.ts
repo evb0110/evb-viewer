@@ -31,7 +31,7 @@ const STATIC_KIND_CLASS_NAMES: ReadonlyMap<TAnnotationElementKind, string> = new
 
 const MARKUP_KINDS: ReadonlySet<TAnnotationElementKind> = new Set(['highlight', 'underline', 'squiggly', 'strikeout']);
 
-function isPdfDestination(value: unknown): value is string | unknown[] {
+export function isPdfDestination(value: unknown): value is string | unknown[] {
     return (typeof value === 'string' && value.trim().length > 0) || (Array.isArray(value) && value.length > 0);
 }
 
