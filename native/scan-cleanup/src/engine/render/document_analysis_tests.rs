@@ -1181,6 +1181,19 @@ fn each_leaf_written_in_columns_is_darkened_by_its_own_columns() {
     // A picture over the last four columns takes them out of the count.
     let protect = Some((640.0 + 6.0 * 46.0 + 30.0) / 1200.0);
     assert_eq!(darkened_lines(&gray, protect), [vec![8, 7], vec![8, 7]]);
+    // A leaf whose columns all belong to a picture has no line left.
+    let protect = Some(0.51);
+    assert_eq!(darkened_lines(&gray, protect), [vec![8, 0], vec![8, 0]]);
+}
+
+#[test]
+fn a_leaf_in_rows_beside_a_leaf_in_columns_is_darkened_by_its_rows() {
+    let places: Vec<_> = (0..8)
+        .flat_map(|column| (0..26).map(move |sign| (90 + column * 55, 140 + sign * 18)))
+        .chain((0..9).flat_map(|row| (0..24).map(move |sign| (660 + sign * 18, 150 + row * 50))))
+        .collect();
+    let gray = sign_spread(14, &places);
+    assert_eq!(darkened_lines(&gray, None), [vec![8, 9], vec![8, 9]]);
 }
 
 #[test]
