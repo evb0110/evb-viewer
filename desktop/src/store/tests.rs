@@ -525,6 +525,32 @@ fn an_edit_saves_exactly_once_and_reopens_clean() {
 }
 
 #[test]
+fn a_short_base_cannot_be_committed_after_undo() {
+    let fixture = Fixture::new("short-base");
+    let (_, mut doc) = fixture.book();
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[1]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    doc.retain(&[1, first.id]).unwrap();
+    doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
+        .unwrap();
+    let path = fixture.doc_dir().join(&first.file);
+    hooks::on("s2-drafts-written", move || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(first.length - 1)
+    });
+    let result = doc.mutate(Some(first.id), Mutation::new(Change::Append(EDIT_B)));
+    hooks::clear();
+    assert!(
+        matches!(&result, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{result:?}"
+    );
+    assert_eq!(doc.state().current.unwrap().id, first.id);
+}
+
+#[test]
 fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let fixture = Fixture::new("undo");
     let (_, mut doc) = fixture.book();
