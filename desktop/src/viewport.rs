@@ -104,6 +104,8 @@ use std::{
 const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
 /// How long a page rests before the pages and zoom steps left behind go.
 const REST_RELEASE: Duration = Duration::from_secs(3);
+/// How long a tab is hidden before only its page stays. Quick switching back reads nothing again.
+const HIDDEN_RELEASE: Duration = Duration::from_secs(1);
 /// After this pause, replace any unfinished sample with the final view.
 const ZOOM_GRACE: Duration = Duration::from_millis(28);
 
@@ -1095,8 +1097,8 @@ pub struct Viewer {
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
     pane_visible: bool,
-    /// Gives back what the reader left behind once the page has rested for `REST_RELEASE`.
-    rest_release: Option<Task<()>>,
+    /// See `release_later`.
+    release_task: Option<Task<()>>,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1372,7 +1374,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             sides: Default::default(),
             pane_visible: true,
-            rest_release: None,
+            release_task: None,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1471,7 +1473,7 @@ impl Viewer {
         viewer
     }
 
-    /// Returns true when the view just went off screen. It then keeps only what shows it again at once.
+    /// Returns true when the view just went off screen.
     pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
         let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
@@ -1479,17 +1481,38 @@ impl Viewer {
         }
         let hidden = self.pane_visible && !shown;
         self.set_pane_visible(shown);
-        if hidden {
-            let (_, mut retired) = self.release_for_memory(ReleaseScope::KeepShown);
-            if let Some(doc) = &mut self.document {
-                retired.extend(doc.tiles.release_textures(&mut self.ledger));
-            }
-            self.drop_on_owner_window(retired, cx);
-        }
         if resumed {
             self.refresh_pdf(false, cx);
         }
         hidden
+    }
+
+    /// Gives back what the view does not need once it stayed hidden or at rest for a moment.
+    /// `reader_too`: no other tab shows this document, so its reader lets go as well.
+    pub(crate) fn release_later(&mut self, reader_too: bool, cx: &mut Context<Self>) {
+        let hidden = !self.pane_visible;
+        let wait = if hidden { HIDDEN_RELEASE } else { REST_RELEASE };
+        self.release_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.pane_visible == hidden || !(hidden || viewer.rested) {
+                    return;
+                }
+                let scope = if hidden {
+                    ReleaseScope::KeepShown
+                } else {
+                    ReleaseScope::KeepNear
+                };
+                let (_, mut retired) = viewer.release_for_memory(scope);
+                if hidden && let Some(doc) = &mut viewer.document {
+                    retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
+                }
+                viewer.drop_on_owner_window(retired, cx);
+                if hidden && reader_too {
+                    viewer.request_engine_release(false);
+                }
+            });
+        }));
     }
 
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
@@ -6038,15 +6061,7 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
-        self.rest_release = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REST_RELEASE).await;
-            let _ = this.update(cx, |viewer, cx| {
-                if viewer.rested && viewer.pane_visible {
-                    let (_, retired) = viewer.release_for_memory(ReleaseScope::KeepNear);
-                    viewer.drop_on_owner_window(retired, cx);
-                }
-            });
-        }));
+        self.release_later(false, cx);
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm(cx) {
