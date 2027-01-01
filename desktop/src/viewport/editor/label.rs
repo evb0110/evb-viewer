@@ -277,6 +277,7 @@ impl Viewer {
         };
         let (bounds, handles) = doc.label_handles(&draft.note, rect)?;
         let offset = bounds.origin - pane.origin;
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         let ink = crate::viewport::annotations::color(draft.note.label_field("color"), 1.)
             .unwrap_or_else(|| gpui::rgb(0x111827).into());
         let content = size(
@@ -287,6 +288,7 @@ impl Viewer {
         let view = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let palette = crate::ui::contrast::palette(settings.dark);
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         let border = gpui::rgba(if self.editor.refused_label == Some(draft.id()) {
             palette.error
         } else {
@@ -367,47 +369,47 @@ impl Viewer {
             let grip = move_grip(handles[1], handles[5], pane);
             self.edit_buttons.push(("label-move", grip));
             let offset = grip.origin - pane.origin;
-            layer = layer.child(
-                div()
-                    .id("label-move")
-                    .debug_selector(|| "label-move".into())
-                    .role(Role::Button)
-                    .aria_label(title.clone())
-                    .app_tooltip(title, "")
-                    .absolute()
-                    .left(offset.x)
-                    .top(offset.y)
-                    .w(grip.size.width)
-                    .h(grip.size.height)
-                    .bg(gpui::rgba(palette.bg))
-                    .border_1()
-                    .border_color(border)
-                    .cursor(CursorStyle::OpenHand)
-                    .rounded(px(tokens::RADIUS_XS))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            viewer.start_label_drag(
-                                event.position,
-                                Grip::Move,
-                                CursorStyle::ClosedHand,
-                                rect,
-                            );
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        svg()
-                            .path("ph:arrows-out-cardinal")
-                            .size(px(tokens::SPACE_12XL))
-                            .text_color(gpui::rgba(palette.text)),
-                    ),
-            );
+            #[expect(clippy::disallowed_methods, reason = "document: colour, cursor")]
+            let child = div()
+                .id("label-move")
+                .debug_selector(|| "label-move".into())
+                .role(Role::Button)
+                .aria_label(title.clone())
+                .app_tooltip(title, "")
+                .absolute()
+                .left(offset.x)
+                .top(offset.y)
+                .w(grip.size.width)
+                .h(grip.size.height)
+                .bg(gpui::rgba(palette.bg))
+                .border_1()
+                .border_color(border)
+                .cursor(CursorStyle::OpenHand)
+                .rounded(px(tokens::RADIUS_XS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        viewer.start_label_drag(
+                            event.position,
+                            Grip::Move,
+                            CursorStyle::ClosedHand,
+                            rect,
+                        );
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    svg()
+                        .path("ph:arrows-out-cardinal")
+                        .size(px(tokens::SPACE_12XL))
+                        .text_color(gpui::rgba(palette.text)),
+                );
+            layer = layer.child(child);
         }
         Some(layer.into_any_element())
     }

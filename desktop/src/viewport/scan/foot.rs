@@ -1277,6 +1277,7 @@ impl Viewer {
                 .app_tooltip(full, "")
                 .child(words)
         };
+        #[expect(clippy::disallowed_methods, reason = "to move: state")]
         let middle_action = |id: &'static str, words: String| {
             div()
                 .id(id)

@@ -196,6 +196,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let palette = crate::ui::contrast::palette(active.dark);
+        #[expect(clippy::disallowed_methods, reason = "to move: colour")]
         let shadows: Vec<BoxShadow> = palette
             .shadow_sm
             .iter()

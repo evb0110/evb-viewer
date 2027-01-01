@@ -467,6 +467,7 @@ enum Source {
     Djvu(Djvu),
 }
 
+#[expect(clippy::disallowed_types, reason = "to move: waiting")]
 pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
 thread_local! {
@@ -845,6 +846,7 @@ fn paint_shell_page_label(
     let run = gpui::TextRun {
         len: label.len(),
         font,
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         color: hsla(0.0, 0.0, 0.42, 0.24),
         background_color: None,
         underline: None,
@@ -1095,12 +1097,19 @@ pub struct Viewer {
     #[cfg(test)]
     drawn_place: (String, (f64, f64)),
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     opening_delay: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     busy_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     working_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     tab_busy_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     review_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     search_loading: DelayedLoading,
+    #[expect(clippy::disallowed_types, reason = "to move: waiting")]
     scan_choices_loading: DelayedLoading,
     notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
     bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
@@ -1382,13 +1391,13 @@ impl Viewer {
             pane: Default::default(),
             #[cfg(test)]
             drawn_place: Default::default(),
-            opening_delay: DelayedLoading::default(),
-            busy_loading: DelayedLoading::default(),
-            working_loading: DelayedLoading::default(),
-            tab_busy_loading: DelayedLoading::default(),
-            review_loading: DelayedLoading::default(),
-            search_loading: DelayedLoading::default(),
-            scan_choices_loading: DelayedLoading::default(),
+            opening_delay: Default::default(),
+            busy_loading: Default::default(),
+            working_loading: Default::default(),
+            tab_busy_loading: Default::default(),
+            review_loading: Default::default(),
+            search_loading: Default::default(),
+            scan_choices_loading: Default::default(),
             notes_import: crate::ui::Kept::new(),
             bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
@@ -6426,13 +6435,16 @@ fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
 /// and blur scale with the page (#2516). The reader and Scan Cleanup both draw their sheets here.
 fn paint_paper(window: &mut Window, page: Bounds<Pixels>, zoom: f32) {
     let shadow = [BoxShadow {
+        #[expect(clippy::disallowed_methods, reason = "document: colour")]
         color: hsla(0.0, 0.0, 0.0, 0.18),
         offset: point(px(0.0), px(zoom)),
         blur_radius: px(4.0 * zoom),
         spread_radius: px(0.0),
         inset: false,
     }];
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     window.paint_drop_shadows(page, Corners::default(), &shadow);
+    #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
     window.paint_quad(fill(page, rgb(0xffffff)));
 }
 
@@ -6651,6 +6663,7 @@ impl Render for Viewer {
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
+        #[expect(clippy::disallowed_methods, reason = "document: cursor")]
         let area = div()
             .id("pages")
             .role(Role::Document)
@@ -6857,6 +6870,10 @@ impl Render for Viewer {
                             evb_pointer::frames::painted_rows(actual);
                         }
                         if let Some(area) = frame.area {
+                            #[expect(
+                                clippy::disallowed_methods,
+                                reason = "document: colour, paint"
+                            )]
                             window.paint_quad(
                                 fill(area, hsla(0.58, 0.6, 0.5, 0.18))
                                     .border_widths(px(1.0))

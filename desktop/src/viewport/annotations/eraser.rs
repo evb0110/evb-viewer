@@ -257,6 +257,7 @@ impl Viewer {
         cx.notify();
     }
 
+    #[expect(clippy::disallowed_methods, reason = "document: paint")]
     pub(in crate::viewport) fn pen_ring(&self, cx: &App) -> Option<[gpui::PaintQuad; 2]> {
         let (position, source) = self.editor.pen_hover?;
         let prefs = &cx.global::<Settings>().active;

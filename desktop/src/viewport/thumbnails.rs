@@ -23,7 +23,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window,
-    canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
+    canvas, div, fill, hsla, point, prelude::*, px, rgb, size, svg,
 };
 use std::{
     collections::HashSet,
@@ -196,7 +196,7 @@ impl ThumbnailReveal {
 /// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
 /// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
 pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
-    rgba(crate::ui::contrast::palette(dark).bg_accented).into()
+    crate::shell::theme::Theme::new(dark).bg_accented
 }
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
@@ -1705,7 +1705,7 @@ impl Viewer {
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
-        let primary_fg: Hsla = rgba(crate::ui::contrast::palette(active.dark).primary_fg).into();
+        let primary_fg: Hsla = theme.on_primary;
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
@@ -2285,6 +2285,7 @@ impl Viewer {
                         };
                         let dropping = viewer.rail.drag_pointer;
                         let page_shadow = [BoxShadow {
+                            #[expect(clippy::disallowed_methods, reason = "to move: colour")]
                             color: hsla(0.0, 0.0, 0.0, 0.14),
                             offset: point(px(0.0), px(1.0)),
                             blur_radius: px(3.0),
@@ -2327,6 +2328,7 @@ impl Viewer {
                                     } else {
                                         (item.row_bounds, row_radius, gpui::BorderStyle::Solid)
                                     };
+                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_quad(gpui::quad(
                                     outline_bounds,
                                     outline_radius,
@@ -2343,7 +2345,12 @@ impl Viewer {
                                 && let Some((painted_key, image)) =
                                     document.tiles.thumbnail_image(key)
                             {
+                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
+                                #[expect(
+                                    clippy::disallowed_methods,
+                                    reason = "to move: colour, paint"
+                                )]
                                 window.paint_quad(
                                     fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
                                 );
@@ -2360,6 +2367,7 @@ impl Viewer {
                                     blank_rows += 1;
                                 }
                             } else {
+                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_quad(
                                     fill(item.bounds, placeholder_bg).corner_radii(thumb_radius),
                                 );
@@ -2367,6 +2375,7 @@ impl Viewer {
                             }
                             // The raster and its card fill are painted on the rail canvas.
                             if dragged(item.page, is_selected) {
+                                #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                                 window.paint_quad(fill(
                                     item.row_bounds,
                                     theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
@@ -2387,6 +2396,7 @@ impl Viewer {
                         });
                         rows.paint(window, cx);
                         if let Some(bar) = drop_bar {
+                            #[expect(clippy::disallowed_methods, reason = "to move: paint")]
                             window.paint_quad(
                                 fill(bar, theme.primary).corner_radii(px(DROP_BAR_THICKNESS / 2.0)),
                             );

@@ -24,7 +24,7 @@ use crate::{
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
-    Subscription, Window, canvas, div, prelude::*, px, rgba,
+    Subscription, Window, canvas, div, prelude::*, px,
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
@@ -1762,8 +1762,7 @@ impl Viewer {
 
         let dark = cx.global::<Settings>().active.dark;
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let cell_bg: Hsla = rgba(palette.bg).into();
+        let cell_bg: Hsla = theme.bg;
 
         let has_correction = draft.as_ref().is_some_and(|(page, draft)| {
             !draft.paragraphs.is_empty() && review::correction(page, &draft.paragraphs).is_some()
@@ -2200,6 +2199,7 @@ impl Viewer {
                             }
                             table_grid = table_grid.child(cell_el);
                         }
+                        #[expect(clippy::disallowed_methods, reason = "to move: scroll")]
                         let table_wrap = div()
                             .id(("review-region", index))
                             .w_full()
@@ -2371,6 +2371,7 @@ impl Viewer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn review_paragraph_element(
         &self,
         id: usize,

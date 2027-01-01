@@ -1,5 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#![cfg_attr(test, allow(clippy::print_stderr))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::print_stderr,
+        clippy::disallowed_methods,
+        clippy::disallowed_types
+    )
+)]
 #![cfg_attr(all(test, some_tests), allow(unused))]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
@@ -48,6 +55,11 @@ mod crash_report;
 mod default_app;
 mod djvu;
 mod engine;
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "an owner in clippy.toml"
+)]
 pub mod field;
 mod history;
 mod job_check;
@@ -83,6 +95,11 @@ mod task_manager;
 mod test_exec;
 mod text_layout;
 mod tiles;
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "an owner in clippy.toml"
+)]
 mod ui;
 mod viewport;
 mod viewport_djvu;

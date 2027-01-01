@@ -357,6 +357,7 @@ struct WorkGroupTrigger {
 }
 
 impl RenderOnce for WorkGroupTrigger {
+    #[expect(clippy::disallowed_methods, reason = "to move: state")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let group_id = self.group_id;
         let open = self.open;
