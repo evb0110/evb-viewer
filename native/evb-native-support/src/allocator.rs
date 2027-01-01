@@ -35,6 +35,43 @@ pub fn return_freed_buffers() {
 #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
 pub fn return_freed_buffers() {}
 
+/// Returns freed allocator pages back to the OS once a process goes idle.
+pub fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: glibc's malloc_trim(0) is thread-safe and releases free heap pages across arenas.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(
+                zone: *mut libc::c_void,
+                goal: libc::size_t,
+            ) -> libc::size_t;
+        }
+        // SAFETY: NULL relieves all malloc zones; goal 0 frees all unused cached blocks and pages.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetProcessHeap() -> *mut core::ffi::c_void;
+            fn HeapCompact(heap: *mut core::ffi::c_void, flags: u32) -> usize;
+        }
+        // SAFETY: HeapCompact(heap, 0) coalesces and decommits free blocks in the process heap.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                HeapCompact(heap, 0);
+            }
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 const LARGE_MMAP_THRESHOLD: usize = 8 * 1024 * 1024;
 

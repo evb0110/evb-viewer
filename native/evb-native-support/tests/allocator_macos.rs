@@ -99,4 +99,24 @@ fn repeated_large_doubling_decodes_leave_no_resident_growth() {
         total_kept < 24.0 && growth < 16.0,
         "large decode buffers stayed resident on macOS: before={before:.1} MiB after_0={after_first:.1} MiB after_7={after_last:.1} MiB"
     );
+
+    // Sub-threshold blocks (< 8 MiB) sit in libmalloc's MallocLargeCache until
+    // `trim_allocator()` relieves zone pressure.
+    let before_sub = phys_footprint_mib();
+    let sub: Vec<_> = (0..16)
+        .map(|i| {
+            let mut block = vec![0u8; 4 << 20];
+            for off in (0..block.len()).step_by(4096) {
+                block[off] = (i as u8).wrapping_add((off >> 12) as u8);
+            }
+            block
+        })
+        .collect();
+    drop(black_box(sub));
+    evb_native_support::allocator::trim_allocator();
+    let kept_sub = (phys_footprint_mib() - before_sub).max(0.0);
+    assert!(
+        kept_sub < 16.0,
+        "{kept_sub:.1} MiB stayed resident after trimming 64 MiB of sub-threshold blocks on macOS"
+    );
 }
