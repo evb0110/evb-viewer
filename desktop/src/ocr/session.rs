@@ -116,7 +116,7 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
-    /// Since a run was stopped, the page choice each file revision was left with, so an Undo brings
+    /// Since a run left pages out, the page choice each file revision was left with, so an Undo brings
     /// it back, and the reader's own one that returns once its pages are read.
     choices: BTreeMap<u64, (Choice, Choice)>,
     /// The current one of these revisions.
@@ -183,7 +183,7 @@ impl Session {
         self.choose(revision, shown, own);
     }
 
-    /// The page choice shown, and the reader's own one: another if a Stop left the shown one.
+    /// The page choice shown, and the reader's own one: another if a run left the shown one.
     fn choice(&self) -> (Choice, Choice) {
         let shown = (self.settings.page_range, self.settings.custom.clone());
         let kept = (self.choices.get(&self.revision)).filter(|(choice, _)| *choice == shown);
