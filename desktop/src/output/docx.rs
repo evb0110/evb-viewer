@@ -96,13 +96,12 @@ impl Request {
             }
         };
         let input = &snapshot.inputs[0];
-        let failed = |failure| match failure {
-            Failure::Failed(error)
-                if stop.stopped() && error.kind() == io::ErrorKind::Interrupted =>
-            {
+        let failed = |failure: Failure| {
+            if failure.cancelled(stop) {
                 Ok(Outcome::Cancelled)
+            } else {
+                Err(failure.report(strings))
             }
-            failure => Err(failure.report(strings)),
         };
         let mut unreadable = 0usize;
         let target_pages: Vec<u32> = match &self.pages {

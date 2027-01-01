@@ -4,6 +4,7 @@ use super::*;
 use crate::updates::linux::{Handoff, Linux, from_package, packaged, packaged_helper, send};
 use evb_updater::Identity;
 use evb_updater::linux::{Request, Work};
+use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 /// What the helper does first: the request line, then exactly the bytes.
@@ -528,6 +529,13 @@ fn nobody_starts_into_a_package_that_is_being_replaced() {
 
     let ended = |desk: &Desk| says(desk.start(OLD, || Work::Ended, || Some(true)));
     assert_eq!(ended(&other), None);
+    // A start that cannot be recorded has told nobody, so the next one still can.
+    let profile = |mode| {
+        fs::set_permissions(one.probe.root.path(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    profile(0o500);
+    drop(one.start(OLD, || Work::Ended, || Some(true)));
+    profile(0o700);
     assert_eq!(ended(&one), Some(Problem::Other));
     assert_eq!(ended(&one), None);
 }
@@ -597,6 +605,11 @@ fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
             .is_some_and(|legacy| legacy.installation_applied);
         assert_eq!(applied, problem.is_none(), "{problem:?}");
     }
+
+    // A later version came another way.
+    let desk = Desk::new();
+    desk.unanswered();
+    assert_eq!(says(desk.start(NEWER, ended, || Some(true))), None);
 
     // Another user, who has no trace of the update, starts too.
     let started = Desk::new().start(VERSION, ended, || Some(false));
