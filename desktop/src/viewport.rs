@@ -1019,6 +1019,8 @@ pub struct Viewer {
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The text of the page under the mouse, so that the cursor changes over it without a redraw.
+    text_hitboxes: Vec<Hitbox>,
     /// The cursor last shown over the page. It stays until the page under a still mouse is read.
     page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
@@ -1343,6 +1345,7 @@ impl Viewer {
             gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
+            text_hitboxes: Vec::new(),
             page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
@@ -6777,6 +6780,10 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                viewer.text_hitboxes = (viewer.document.iter())
+                                    .flat_map(|doc| doc.text.text_boxes(window.mouse_position()))
+                                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                                    .collect();
                                 viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document

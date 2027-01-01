@@ -1059,6 +1059,27 @@ impl Layer {
         gpui::CursorStyle::Arrow
     }
 
+    /// Boxes around the text of the page under `position`, in window coordinates.
+    pub fn text_boxes(&self, position: Point<Pixels>) -> Vec<Bounds<Pixels>> {
+        let Some((number, _)) = self.pdf_point(position) else {
+            return Vec::new();
+        };
+        let page = &self.pages[&number];
+        let State::Ready(text) = &page.state else {
+            return Vec::new();
+        };
+        let at = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+        (text.runs.iter())
+            .filter_map(|run| window_rect(page.placement, &[run.area()]))
+            .map(|[x0, y0, x1, y1]| Bounds::from_corners(at(x0, y0), at(x1, y1)))
+            .filter(|area| {
+                page.painted_slices()
+                    .iter()
+                    .any(|band| band.intersects(area))
+            })
+            .collect()
+    }
+
     /// Whether a read still owed can change `cursor(position)`. Beside every page, `current` decides.
     pub fn cursor_pending(&self, position: Point<Pixels>, current: usize) -> bool {
         let hit = self.pdf_point(position);
