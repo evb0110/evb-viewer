@@ -2,9 +2,10 @@
 
 import { readFileSync } from 'node:fs';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import PdfPageDropdown from '@app/modules/pdf-viewer/components/PdfPageDropdown.vue';
 import PdfOpenBatchProgress from '@app/modules/pdf-viewer/components/PdfOpenBatchProgress.vue';
+import PdfToolbar from '@app/modules/pdf-viewer/components/PdfToolbar.vue';
 import { createPageLabelModel } from '@app/modules/document-viewer/pageLabels';
 
 function mount(render: () => ReturnType<typeof h>) {
@@ -21,6 +22,7 @@ function mount(render: () => ReturnType<typeof h>) {
                     slots.default?.(),
         }),
     );
+    app.component('AppDropdownMenu', app.component('AppTooltip')!);
     app.component('AppIcon', { setup: () => () => h('span') });
     app.component(
         'AppButton',
@@ -137,4 +139,21 @@ it('bounds the compact app menu panel independently of the current submenu conte
     expect(source).toMatch(
         /(?::global\()?\.app-menu \.app-dropdown-item__label\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
     );
+});
+
+it('shows the Settings gear on the toolbar when the menubar does not host it', async () => {
+    const showSettings = ref(false);
+    const onOpenSettings = vi.fn();
+    const doc = { hasPdf: true, canSave: false, canUndo: false, canRedo: false, isSaving: false, isSavingAs: false };
+    const state = { isAnySaving: false, isHistoryBusy: false, isFitWidthActive: false, isFitHeightActive: false };
+    const ui = { continuousScroll: true, showSidebar: false, dragMode: false };
+    const host = mount(() =>
+        h(PdfToolbar, { ...doc, ...state, ...ui, annotationTool: 'none', showSettingsButton: showSettings.value, onOpenSettings }),
+    );
+    const gear = () => host.querySelector<HTMLButtonElement>('button[aria-label="toolbar.settings"]');
+    expect(gear()).toBeNull();
+    showSettings.value = true;
+    await nextTick();
+    gear()?.click();
+    expect(onOpenSettings).toHaveBeenCalledOnce();
 });

@@ -22,6 +22,7 @@ describe('the status bar zoom', () => {
 
     it('keeps the box of the widest zoom it can show, so a zoom change moves nothing beside it', async () => {
         const zoomLabel = ref('Zoom: 75%');
+        const saveState = ref<'clean' | 'idle'>('clean');
         app = createApp({
             render: () =>
                 h(PdfStatusBar, {
@@ -31,7 +32,7 @@ describe('the status bar zoom', () => {
                     canShowInFolder: true,
                     showInFolderTooltip: 'Show in folder',
                     showInFolderAriaLabel: 'Show in folder',
-                    saveState: 'clean',
+                    saveState: saveState.value,
                     saveDotTooltip: 'Saved',
                     saveDotAriaLabel: 'Saved',
                     canSave: false,
@@ -55,5 +56,12 @@ describe('the status bar zoom', () => {
         expect(zoom().textContent!.trim()).toBe('Zoom: 125%');
         // Long work shows in its pane's activity chip; the status bar carries no activity of its own.
         expect(host.querySelector('[role="status"]')).toBeNull();
+
+        saveState.value = 'idle';
+        await nextTick();
+        const saveButton = host.querySelector<HTMLButtonElement>('.status-save-dot-button');
+        expect(saveButton?.disabled).toBe(true);
+        expect(saveButton?.classList.contains('is-idle')).toBe(true);
+        expect(host.querySelector('.status-save-label')).toBeNull();
     });
 });

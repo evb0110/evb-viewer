@@ -91,8 +91,10 @@
                     v-model:equalize-page-widths="equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
+                    :show-settings-button="!wideMenus && !isCompactViewport"
                     v-on="readerToolbarListeners"
                     @open-search="windowMenuListeners['open-search']"
+                    @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
             </div>
