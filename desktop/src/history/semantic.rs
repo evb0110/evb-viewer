@@ -109,7 +109,7 @@ const NAMED: [(&str, &str); 17] = [
     ("yellow", "#ffff00"),
 ];
 
-fn normalize_color_str(raw: &str) -> Cow<'_, str> {
+pub(crate) fn normalize_color_str(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if trimmed.len() == 7
         && trimmed.starts_with('#')

@@ -1,6 +1,9 @@
 //! One answer to "may I do this now?". A control holds its action or the refusal of it, never
 //! both, so what looks grey does nothing for the mouse, the keys and a screen reader alike.
-use gpui::{App, ClickEvent, SharedString, Window};
+use gpui::{
+    App, ClickEvent, InteractiveElement, MouseButton, SharedString, StatefulInteractiveElement,
+    Window,
+};
 use std::rc::Rc;
 
 type Action<V> = Rc<dyn Fn(&V, &mut Window, &mut App)>;
@@ -67,6 +70,20 @@ impl<V> Clone for Press<V> {
             Self::Refused(reason) => Self::Refused(reason.clone()),
         }
     }
+}
+
+/// A grey control keeps the press of the mouse, so nothing behind it acts and the keyboard stays
+/// where it is. The wheel, the hover and the tooltip go on.
+pub fn keep<E: InteractiveElement>(el: E) -> E {
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+}
+
+/// [`keep`] for a control that a screen reader hears as unavailable.
+pub fn refuse<E: StatefulInteractiveElement>(el: E) -> E {
+    keep(el).a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
 }
 
 /// Whether a reader may change a field. What is read-only can still be selected and copied.

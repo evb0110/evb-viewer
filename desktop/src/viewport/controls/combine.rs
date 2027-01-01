@@ -20,14 +20,13 @@ use crate::{
         combine::{self, Checked},
         combine_progress::{self, Progress},
     },
-    shell::{
-        catalog::Strings,
-        icons,
-        settings::Settings,
-        theme::{KeyboardControl, Theme},
-    },
+    shell::{catalog::Strings, icons, settings::Settings, theme::Theme},
     store::reach,
-    ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _,
+        drag::{self, Moved},
+        tokens,
+    },
     worker,
     workspace::{
         attention,
@@ -96,8 +95,8 @@ pub(in crate::viewport) struct CombinePage {
     selected: Option<usize>,
     /// The user moved a row, so the order is theirs now.
     reordered: bool,
-    /// Pointer drag-to-reorder source index.
-    drag_from: Option<usize>,
+    /// The file being moved, by its id.
+    drag: ui::RowDrag<u64>,
     /// Polite status announcement for assistive tech after reordering.
     announcement: Option<String>,
     /// One-time warning or failure routed into the window toast stack.
@@ -202,7 +201,7 @@ impl CombinePage {
             running: None,
             selected: None,
             reordered: false,
-            drag_from: None,
+            drag: Default::default(),
             announcement: None,
             notice: None,
             next_notice_seq: 0,
@@ -337,7 +336,6 @@ impl CombinePage {
                 continue;
             }
             self.files.remove(index);
-            self.drag_from = None;
             self.selected = self
                 .selected
                 .map(|selected| selected - usize::from(selected > index))
@@ -375,10 +373,8 @@ impl CombinePage {
         include: impl Fn(&CombineFile) -> bool,
         compare: impl Fn(&CombineFile, &CombineFile) -> Ordering,
     ) {
-        // The user can be choosing or dragging a row while more arrive.
-        let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
-        let selected = id(self.selected, &self.files);
-        let dragged = id(self.drag_from, &self.files);
+        // The user can have chosen a row while more arrive.
+        let selected = self.selected.and_then(|row| Some(self.files.get(row)?.id));
         let (rows, mut sent): (Vec<_>, Vec<_>) = self
             .files
             .iter()
@@ -390,11 +386,7 @@ impl CombinePage {
         for (row, file) in rows.into_iter().zip(sent) {
             self.files[row] = file;
         }
-        let row = |id: Option<u64>| {
-            let id = id?;
-            self.files.iter().position(|file| file.id == id)
-        };
-        (self.selected, self.drag_from) = (row(selected), row(dragged));
+        self.selected = selected.and_then(|id| self.files.iter().position(|file| file.id == id));
     }
 
     pub(super) fn clear_files(&mut self) -> bool {
@@ -404,7 +396,7 @@ impl CombinePage {
         self.probing = None;
         self.files.clear();
         self.selected = None;
-        self.drag_from = None;
+        self.drag.end();
         self.announcement = None;
         self.notice = None;
         true
@@ -421,6 +413,16 @@ impl CombinePage {
             Some(index.min(self.files.len() - 1))
         };
         true
+    }
+
+    /// How many files stay above the carried one if it is dropped now.
+    fn drop_slot(&self) -> Option<usize> {
+        let y = self.drag.over(self.scroll.bounds())?.y - self.scroll.offset().y;
+        let above = |row: &usize| {
+            let row = self.scroll.bounds_for_item(*row);
+            row.is_some_and(|row| row.center().y < y)
+        };
+        Some((0..self.files.len()).filter(above).count())
     }
 
     pub(super) fn move_file(&mut self, from: usize, to: usize, strings: &Strings) -> bool {
@@ -803,7 +805,43 @@ impl Viewer {
     /// Ends a held row drag; the files keep their order.
     pub(in crate::viewport) fn cancel_combine_drag(&mut self) {
         if let Some(page) = self.controls.combine_page.as_mut() {
-            page.drag_from = None;
+            page.drag.end();
+        }
+    }
+
+    fn scroll_dragged_file(&mut self, cx: &mut Context<Self>) -> bool {
+        let moved = self.controls.combine_page.as_ref().is_some_and(|page| {
+            let step = page.drag.edge_step(page.scroll.bounds());
+            ui::drag::scroll_by(&page.scroll, step)
+        });
+        if moved {
+            cx.notify();
+        }
+        moved
+    }
+
+    fn carry_file(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.controls.combine_page.as_mut()
+            && page.drag.moved(event) != Moved::Nothing
+        {
+            let list = page.scroll.bounds();
+            page.drag.follow_edge(list, cx, Self::scroll_dragged_file);
+            cx.notify();
+        }
+    }
+
+    /// Beside the list the files keep their order.
+    fn drop_file(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            let slot = page.drop_slot();
+            if let Some((id, _)) = page.drag.end() {
+                let from = page.files.iter().position(|file| file.id == id);
+                if let (Some(from), Some(slot)) = (from, slot) {
+                    page.move_file(from, slot - usize::from(slot > from), &strings);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -821,8 +859,7 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         match key {
             "escape" if !m.modified() => {
-                if page.drag_from.is_some() {
-                    page.drag_from = None;
+                if page.drag.end().is_some() {
                     cx.notify();
                 } else if page.is_running() {
                     self.combine_cancel(cx);
@@ -1368,24 +1405,10 @@ impl Viewer {
                 .min_h_0()
                 .py(bleed);
 
-            let list_bounds = page.scroll.bounds();
-            let pointer = window.mouse_position();
-            let content_y = crate::viewport::thumbnails::drag_content_y(
-                pointer.y.into(),
-                list_bounds.origin.y.into(),
-                -f32::from(page.scroll.offset().y),
-                page.scroll.max_offset().y.into(),
-            );
+            let drop_slot = page.drop_slot();
             for (index, file) in page.files.iter().enumerate() {
                 let selected = page.selected == Some(index);
-                let is_dragging = page.drag_from == Some(index);
-                let is_drop_target = page.drag_from.is_some()
-                    && !is_dragging
-                    && list_bounds.contains(&pointer)
-                    && page.scroll.bounds_for_item(index).is_some_and(|row| {
-                        let top = f32::from(row.origin.y - list_bounds.origin.y);
-                        (top..top + f32::from(row.size.height)).contains(&content_y)
-                    });
+                let is_dragging = page.drag.row() == Some(&file.id);
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
                 let mut detail = file
@@ -1405,76 +1428,47 @@ impl Viewer {
                 let tone = if is_fault { theme.error } else { theme.muted };
                 let file_kind = super::view::FileTypeKind::from_name(&file.name);
 
-                let row_icon_btn =
-                    |id: (&'static str, u64), icon: &'static str, label: String, enabled: bool| {
-                        div()
-                            .id(id)
-                            .role(Role::Button)
-                            .aria_label(label.clone())
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(26.0 * scale))
-                            .rounded(px(tokens::RADIUS_SM))
-                            .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                            .app_tooltip(label, "")
-                            .keyboard_button(theme, theme.row, enabled.then_some(ui::Held::Off))
-                    };
+                let row_button = |id: &'static str, icon: &'static str, label: &String| {
+                    ui::IconButton::new((id, file.id), icon, label.clone())
+                        .size(px(26.0 * scale))
+                        .icon_size(px(13.5 * scale))
+                        .radius(px(tokens::RADIUS_SM))
+                        .icon_color(theme.muted)
+                        .hover_fg(theme.muted)
+                        .states(theme.row)
+                };
+                let move_to = |may: bool, to: usize| {
+                    Press::when(
+                        may,
+                        cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            let strings = cx.global::<Settings>().active.strings.clone();
+                            if let Some(page) = viewer.controls.combine_page.as_mut()
+                                && page.move_file(index, to, &strings)
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                };
+                let up_btn = row_button("combine-up", "ph:caret-up", &move_up_label)
+                    .press(move_to(can_up, index.saturating_sub(1)));
+                let down_btn = row_button("combine-down", "ph:caret-down", &move_down_label)
+                    .press(move_to(can_down, index + 1));
+                let remove_btn =
+                    row_button("combine-remove", "ph:x", &remove_label).press(Press::once(
+                        !locked,
+                        cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            if let Some(page) = viewer.controls.combine_page.as_mut()
+                                && page.remove_file(index)
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    ));
 
-                let up_btn = row_icon_btn(
-                    ("combine-up", file.id),
-                    "ph:caret-up",
-                    move_up_label.clone(),
-                    can_up,
-                )
-                .when(can_up, |b| {
-                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        let strings = cx.global::<Settings>().active.strings.clone();
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.move_file(index, index - 1, &strings)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
-
-                let down_btn = row_icon_btn(
-                    ("combine-down", file.id),
-                    "ph:caret-down",
-                    move_down_label.clone(),
-                    can_down,
-                )
-                .when(can_down, |b| {
-                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        let strings = cx.global::<Settings>().active.strings.clone();
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.move_file(index, index + 1, &strings)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
-
-                let remove_btn = row_icon_btn(
-                    ("combine-remove", file.id),
-                    "ph:x",
-                    remove_label.clone(),
-                    !locked,
-                )
-                .when(!locked, |b| {
-                    b.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                        if crate::ui::press::first_click(event.click_count())
-                            && let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.remove_file(index)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                });
-
+                let id = file.id;
                 let grip = div()
-                    .id(("combine-drag", file.id))
+                    .id(("combine-drag", id))
                     .debug_selector(move || format!("combine-drag-{index}"))
                     .flex_none()
                     .flex()
@@ -1487,9 +1481,9 @@ impl Viewer {
                     .when(!locked, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
+                            cx.listener(move |viewer, event: &MouseDownEvent, _, cx| {
                                 if let Some(page) = viewer.controls.combine_page.as_mut() {
-                                    page.drag_from = Some(index);
+                                    page.drag.press(id, event.position);
                                     page.selected = Some(index);
                                     cx.notify();
                                 }
@@ -1527,49 +1521,19 @@ impl Viewer {
                                 .bg(divider),
                         )
                     })
-                    // The drag outline is an overlay, so it never moves the row's content.
-                    .when(is_dragging || is_drop_target, |s| {
-                        s.rounded(px(tokens::CONTROL_RADIUS)).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .border_1()
-                                .border_color(theme.primary)
-                                .rounded(px(tokens::CONTROL_RADIUS)),
-                        )
+                    .when(is_dragging, |s| s.opacity(drag::CARRIED))
+                    .control_states(theme.raised, selected)
+                    .when(drop_slot == Some(index), |s| {
+                        s.child(drag::line(&theme).top_0().left_0().right_0())
                     })
-                    .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
-                    .control_states(theme.raised, selected && !is_dragging)
+                    .when(is_last && drop_slot == Some(file_count), |s| {
+                        s.child(drag::line(&theme).bottom_0().left_0().right_0())
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
                                 page.selected = Some(index);
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.drag_from.is_some()
-                        {
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                page.drag_from = None;
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, _: &MouseUpEvent, _, cx| {
-                            let strings = cx.global::<Settings>().active.strings.clone();
-                            if let Some(page) = viewer.controls.combine_page.as_mut()
-                                && let Some(from) = page.drag_from.take()
-                            {
-                                let _ = page.move_file(from, index, &strings);
                                 cx.notify();
                             }
                         }),
@@ -1785,28 +1749,9 @@ impl Viewer {
                 .flex_auto()
                 .min_w_0()
                 .bg(app_bg)
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.drag_from.is_some()
-                        {
-                            page.drag_from = None;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.drag_from.is_some()
-                        {
-                            page.drag_from = None;
-                            cx.notify();
-                        }
-                    }),
-                )
+                .child(drag::pointer(cx.entity(), Self::carry_file))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::drop_file))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drop_file))
                 .child(wb_header)
                 .children(page.announcement.as_ref().map(|msg| {
                     div()
@@ -1942,7 +1887,6 @@ mod tests {
         page.add_sent_prepared(prepare(file("scan 10.png")), &strings);
         page.add_prepared(prepare(file("cover.pdf")), &strings);
         page.add_sent_prepared(prepare(file("scan 2.png")), &strings);
-        page.drag_from = Some(0);
         page.add_sent_prepared(prepare(file("Scan 1.png")), &strings);
         page.add_sent_prepared(prepare(file("scan.png")), &strings);
         assert_eq!(
@@ -1957,7 +1901,6 @@ mod tests {
             "the file added by hand stays the second"
         );
         assert_eq!(page.selected, Some(4), "the same file stays chosen");
-        assert_eq!(page.drag_from, Some(3), "the same file is dragged");
 
         assert!(page.move_file(4, 0, &strings));
         page.add_sent_prepared(prepare(file("scan 3.png")), &strings);
@@ -2552,9 +2495,16 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn the_arrow_keys_keep_the_chosen_file_in_view(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-keys", cx);
+    /// The Combine page with `00.pdf` to `29.pdf`, more than it can show at once.
+    fn thirty_files<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
         let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i:02}.pdf"))).collect();
         for file in &files {
             std::fs::write(file, b"%PDF-1.4\n").unwrap();
@@ -2568,6 +2518,32 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_file_held_at_the_edge_is_carried_past_the_files_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-edge", cx);
+        let none = gpui::Modifiers::none();
+        let grip = cx.debug_bounds("combine-drag-0").unwrap().center();
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let edge = gpui::point(grip.x, list.bottom() - px(8.));
+        cx.simulate_mouse_down(grip, MouseButton::Left, none);
+        cx.simulate_mouse_move(edge, MouseButton::Left, none);
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        let names = cx.read(|cx| view.read(cx).combine_names_for_test());
+        assert_eq!(names.last().map(String::as_str), Some("00.pdf"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_keep_the_chosen_file_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = thirty_files("combine-keys", cx);
         // Down to the last file, carry it to the top, and down again.
         for (keys, chosen) in [("down ", 29), ("alt-up ", 0), ("down ", 29)] {
             cx.simulate_keystrokes(keys.repeat(29).trim());
@@ -2655,8 +2631,8 @@ mod tests {
 
         cx.update(|_, cx| {
             let page = view.read(cx).controls.combine_page.as_ref().unwrap();
-            assert_eq!(
-                page.drag_from, None,
+            assert!(
+                !page.drag.held(),
                 "mouse-up outside workbench must end drag"
             );
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
@@ -2687,17 +2663,19 @@ mod tests {
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });
 
-        // Normal drag-and-drop inside the list still reorders row 0 -> 2.
-        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
-        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
-        cx.simulate_mouse_up(row2, MouseButton::Left, gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        cx.update(|_, cx| {
-            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
-            assert_eq!(page.drag_from, None);
-            assert_eq!(page.file_names(), vec!["b.pdf", "c.pdf", "a.pdf"]);
-        });
+        // The line shows in the half of the row the pointer is on, and the file lands there.
+        for (dy, order) in [
+            (-9., ["b.pdf", "a.pdf", "c.pdf"]),
+            (9., ["a.pdf", "c.pdf", "b.pdf"]),
+        ] {
+            let at = row2 + gpui::point(px(0.), px(dy));
+            cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let names = cx.read(|cx| view.read(cx).combine_names_for_test());
+            assert_eq!(names, order);
+        }
 
         let _ = std::fs::remove_dir_all(dir);
     }
