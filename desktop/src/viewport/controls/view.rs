@@ -11,6 +11,7 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::{Button, ButtonLook};
 use crate::ui::{ControlStates as _, Held};
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
@@ -3301,36 +3302,13 @@ impl Viewer {
                 let tooltip = if icon_only_actions {
                     remove_gone.clone()
                 } else {
-                    remove_gone_hint.clone()
+                    remove_gone_hint
                 };
                 row.child(
-                    div()
-                        .id("recent-remove-unavailable")
-                        .debug_selector(|| "recent-remove-unavailable".into())
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(remove_gone.clone())
-                        .aria_description(remove_gone_hint.clone())
-                        .app_tooltip(tooltip, "")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1p5()
-                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px_2()
-                        .rounded_md()
-                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                        .text_color(theme.muted)
-                        .whitespace_nowrap()
-                        .control_states(theme.bar.lifting(theme.text), false)
-                        .child(
-                            svg()
-                                .path("ph:x-circle")
-                                .size(px(tokens::CONTROL_ICON_MD * scale))
-                                .flex_none()
-                                .text_color(theme.muted),
-                        )
-                        .when(!icon_only_actions, |b| b.child(remove_gone))
+                    Button::quiet("recent-remove-unavailable", remove_gone, theme, scale)
+                        .icon("ph:x-circle")
+                        .icon_only(icon_only_actions)
+                        .tooltip(tooltip)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.view_event("remove-unavailable-recent");
                             session::remove_gone_recent(cx);
@@ -3338,47 +3316,14 @@ impl Viewer {
                 )
             })
             .child(
-                div()
-                    .id("clear-history")
-                    .debug_selector(|| "clear-history".into())
-                    .role(Role::Button)
-                    .aria_label(clear_aria.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                    .px_2()
-                    .rounded_md()
-                    .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .when(has_recent, |b| {
-                        b.keyboard_control(theme)
-                            .control_states(theme.bar, false)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.dispatch(
-                                    Action::ClearRecent,
-                                    Origin::Toolbar,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                    })
-                    .when(!has_recent, |b| {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .child(
-                        svg()
-                            .path("ph:trash")
-                            .size(px(tokens::CONTROL_ICON_MD * scale))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
-                    .when(!icon_only_actions, |b| b.child(clear))
-                    .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), "")),
+                Button::quiet("clear-history", clear, theme, scale)
+                    .icon("ph:trash")
+                    .icon_only(icon_only_actions)
+                    .aria_label(clear_aria)
+                    .disabled(!has_recent)
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                    })),
             )
         };
 
@@ -3481,22 +3426,9 @@ impl Viewer {
                         .child(err_text),
                 )
                 .child(
-                    div()
-                        .id("recent-retry")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(retry_text.clone())
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.text)
-                        .control_states(theme.bar, retrying)
-                        .child(retry_text)
-                        .when(!retrying, |button| {
-                            button.on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx))
-                        }),
+                    Button::outline("recent-retry", retry_text, theme, scale)
+                        .disabled(retrying)
+                        .on_click(|_, _, cx| session::retry_recent(cx)),
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
@@ -4007,30 +3939,9 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .id("open-document")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
+                Button::primary("open-document", open_label, theme, scale)
+                    .icon("ph:folder-open")
                     .aria_label(open_aria)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tokens::SPACE_3XL * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .px(px(tokens::SPACE_12XL * scale))
-                    .py(px(tokens::SPACE_3XL * scale))
-                    .bg(theme.primary)
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.chrome)
-                    .hover(|s| s.opacity(0.9))
-                    .child(
-                        svg()
-                            .path("ph:folder-open")
-                            .size(px(tokens::ICON_SIZE_LG * scale))
-                            .text_color(theme.chrome),
-                    )
-                    .child(open_label)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         if viewer.opening_in_progress(cx) {
                             return;
@@ -4349,7 +4260,7 @@ impl Viewer {
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
                         (false, i) if i == last => crate::ui::DialogButton::new(
-                            crate::ui::dialog::ButtonKind::DangerGhost,
+                            crate::ui::ButtonLook::QuietDanger,
                             label,
                             row(index),
                         )

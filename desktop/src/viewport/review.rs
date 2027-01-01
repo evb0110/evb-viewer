@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::{ControlStates as _, Held};
+use crate::ui::Button;
 use crate::{
     field::Field,
     ocr::{
@@ -18,16 +18,13 @@ use crate::{
         layout::{Direction, Kind},
         review::{self, Choice, Draft, Page, ReviewRegion},
     },
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl as _, Theme},
-    },
+    shell::{settings::Settings, theme::Theme},
     ui::{self, tokens},
 };
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
-    SharedString, Subscription, Window, canvas, div, prelude::*, px, rgba, svg,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
+    Subscription, Window, canvas, div, prelude::*, px, rgba,
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
@@ -383,14 +380,6 @@ fn review_paragraph_typography(kind: Option<Kind>, scale: f32) -> (f32, f32) {
     };
     let line_height = (font_size * 1.7).round();
     (font_size, line_height)
-}
-
-fn keyboard_focus_ring(theme: Theme) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(0.), theme.primary)
-            .spread_radius(px(2.))
-            .inset(),
-    ]
 }
 
 impl Viewer {
@@ -1774,8 +1763,6 @@ impl Viewer {
         let dark = cx.global::<Settings>().active.dark;
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let cell_bg: Hsla = rgba(palette.bg).into();
 
         let has_correction = draft.as_ref().is_some_and(|(page, draft)| {
@@ -1818,12 +1805,11 @@ impl Viewer {
             tokens::TEXT_SIZE_TITLE_LG
         };
         let xs_btn = px(tokens::CONTROL_HEIGHT_XS * scale);
-        let sm_btn = ui::font_px(cx, tokens::CONTROL_HEIGHT_SM);
         let icon_sm = px(tokens::CONTROL_ICON_SM);
         let highlight_tool = |el: gpui::Div, tool: Tool| {
             el.when(selected_tool == Some(tool), |el| {
                 el.rounded(px(tokens::CONTROL_RADIUS))
-                    .shadow(keyboard_focus_ring(theme))
+                    .shadow(ui::state::focus_ring(theme, None))
             })
         };
 
@@ -1977,44 +1963,13 @@ impl Viewer {
             );
 
             let reset_label = text(cx, "textReview.reset");
-            let mut reset_button = div()
-                .id("review-reset")
-                .debug_selector(|| "review-reset".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(reset_label.clone()))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(xs_btn)
-                .px(px(tokens::SPACE_3XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .text_color(theme.text)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::Reset), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(reset_label);
-            reset_button = if can_reset {
-                reset_button
-                    .keyboard_control(theme)
-                    .control_states(theme.raised, false)
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::Reset, window, cx);
-                    }))
-            } else {
-                reset_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
+            let reset_button = Button::quiet("review-reset", reset_label, theme, scale)
+                .small()
+                .disabled(!can_reset)
+                .hosted(selected_tool == Some(Tool::Reset))
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.review_activate(Tool::Reset, window, cx);
+                }));
 
             let edit_group = div()
                 .id("review-tool-group")
@@ -2036,106 +1991,33 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|(m, _)| m.read(cx).is_open());
             let copy_label = text(cx, "menu.copy");
-            let mut copy_button = div()
-                .id("review-copy")
-                .debug_selector(|| "review-copy".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(copy_label.clone()))
-                .aria_expanded(copy_open)
+            let copy_button = div()
                 .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(tokens::SPACE_SM))
-                .h(xs_btn)
-                .px(px(tokens::SPACE_6XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(theme.chrome)
-                .border_1()
-                .border_color(if copy_open {
-                    theme.primary
-                } else {
-                    theme.strong_border
-                })
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .text_color(theme.text)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::Copy), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(copy_label)
                 .child(
-                    svg()
-                        .path("ph:caret-down")
-                        .size(px(tokens::CONTROL_ICON_XS))
-                        .flex_none()
-                        .text_color(theme.dimmed),
+                    Button::outline("review-copy", copy_label, theme, scale)
+                        .small()
+                        .trailing("ph:caret-down")
+                        .opens(copy_open)
+                        .disabled(!can_copy)
+                        .hosted(selected_tool == Some(Tool::Copy))
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.review_activate(Tool::Copy, window, cx);
+                        })),
                 )
                 .child(
                     canvas(move |bounds, _, _| copy_bounds.set(bounds), |_, _, _, _| {})
                         .absolute()
                         .inset_0(),
                 );
-            copy_button = if can_copy {
-                copy_button
-                    .keyboard_control(theme)
-                    .control_states(theme.raised, if copy_open { Held::Open } else { Held::Off })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::Copy, window, cx);
-                    }))
-            } else {
-                copy_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
 
             let export_label = text(cx, "toolbar.exportDocx");
-            let mut export_button = div()
-                .id("review-exportdocx")
-                .debug_selector(|| "review-exportdocx".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(export_label.clone()))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(xs_btn)
-                .px(px(tokens::SPACE_6XL))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(theme.primary)
-                .border_1()
-                .border_color(theme.primary)
-                .text_size(px(tokens::FONT_SIZE_XS * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(primary_fg)
-                .whitespace_nowrap()
-                .when(selected_tool == Some(Tool::ExportDocx), |el| {
-                    el.shadow(keyboard_focus_ring(theme))
-                        .aria_active_descendant()
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(export_label);
-            export_button = if can_export {
-                export_button
-                    .keyboard_control(theme)
-                    .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::ExportDocx, window, cx);
-                    }))
-            } else {
-                export_button
-                    .opacity(tokens::OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            };
+            let export_button = Button::primary("review-exportdocx", export_label, theme, scale)
+                .small()
+                .disabled(!can_export)
+                .hosted(selected_tool == Some(Tool::ExportDocx))
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.review_activate(Tool::ExportDocx, window, cx);
+                }));
 
             let action_group = div()
                 .id("review-actions")
@@ -2211,45 +2093,12 @@ impl Viewer {
         {
             if has_correction {
                 let apply_label = text(cx, "textReview.apply");
-                let mut apply_button = div()
-                    .id("review-apply")
-                    .debug_selector(|| "review-apply".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(apply_label.clone()))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(sm_btn)
-                    .px(px(tokens::SPACE_6XL))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .bg(theme.chrome)
-                    .border_1()
-                    .border_color(theme.strong_border)
-                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .when(selected_tool == Some(Tool::Apply), |el| {
-                        el.shadow(keyboard_focus_ring(theme))
-                            .aria_active_descendant()
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .child(apply_label);
-                apply_button = if tools.contains(&(Tool::Apply, true)) {
-                    apply_button
-                        .keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.review_activate(Tool::Apply, window, cx);
-                        }))
-                } else {
-                    apply_button
-                        .opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                };
+                let apply_button = Button::outline("review-apply", apply_label, theme, scale)
+                    .disabled(!tools.contains(&(Tool::Apply, true)))
+                    .hosted(selected_tool == Some(Tool::Apply))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::Apply, window, cx);
+                    }));
                 Some(
                     div()
                         .flex()

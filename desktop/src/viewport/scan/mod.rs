@@ -1553,7 +1553,7 @@ mod tests {
                     tree.contains("Loading settings")
                 };
                 assert!(!says_so(cx), "{state:?}: a quick load shows no words");
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 cx.simulate_click(button.center(), gpui::Modifiers::none());
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
                 assert_eq!(pressed, !held, "{state:?}: the button waits from the start");
@@ -1568,7 +1568,7 @@ mod tests {
                 cx.refresh().unwrap();
                 cx.run_until_parked();
                 assert_eq!(says_so(cx), held, "{state:?}");
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 cx.simulate_click(button.center(), gpui::Modifiers::none());
                 // The sample cannot be cleaned, so a press that gets through is refused.
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
@@ -1676,7 +1676,7 @@ mod tests {
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
-                    "scan-cleanup",
+                    "scan-run-button",
                     "scan-status",
                 ] {
                     let Some(bounds) = cx.debug_bounds(id) else {
@@ -1705,7 +1705,7 @@ mod tests {
                 }
                 // The one button stays in sight in the single top row without scrolling.
                 let toolbar = cx.debug_bounds("scan-toolbar").unwrap();
-                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                let button = cx.debug_bounds("scan-run-button").unwrap();
                 assert!(
                     button.top() >= toolbar.top()
                         && button.bottom() <= toolbar.bottom()
@@ -1721,11 +1721,11 @@ mod tests {
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let clean_page = cx
-                    .debug_bounds("scan-cleanuppage")
-                    .expect("scan-cleanuppage on Page tab");
+                    .debug_bounds("scan-page-cleanup")
+                    .expect("scan-page-cleanup on Page tab");
                 assert!(
                     clean_page.left() >= px(0.) && clean_page.right() <= px(width),
-                    "{locale} {width}: scan-cleanuppage {clean_page:?}"
+                    "{locale} {width}: scan-page-cleanup {clean_page:?}"
                 );
             }
         }
@@ -1733,11 +1733,11 @@ mod tests {
         cx.simulate_resize(size(px(480.), px(320.)));
         cx.run_until_parked();
         let visible = |bounds: Bounds<Pixels>| bounds.top() < px(320.) && bounds.bottom() > px(0.);
-        let button = cx.debug_bounds("scan-cleanup").unwrap();
+        let button = cx.debug_bounds("scan-run-button").unwrap();
         assert!(button.top() >= px(0.) && button.bottom() <= px(320.));
         let mut seen_preview = false;
         for _ in 0..8 {
-            assert_eq!(cx.debug_bounds("scan-cleanup").unwrap(), button);
+            assert_eq!(cx.debug_bounds("scan-run-button").unwrap(), button);
             seen_preview |= visible(cx.debug_bounds("scan-preview").unwrap());
             cx.simulate_event(ScrollEvent {
                 position: point(px(300.), px(200.)),
@@ -1786,7 +1786,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             for id in [
                 "scan-back",
-                "scan-cleanup",
+                "scan-run-button",
                 "scan-zoomout",
                 "scan-zoomreset",
                 "scan-zoomin",

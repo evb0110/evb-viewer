@@ -5,6 +5,7 @@
 //! The current row of a list and the current page are "on" too: one soft blue shape in
 //! round corners with bold blue text, never a stripe.
 use super::{contrast, tokens::Palette};
+use crate::shell::theme::Theme;
 use gpui::{
     BorderStyle, Bounds, BoxShadow, Corners, Hsla, Pixels, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, prelude::FluentBuilder, px, quad, rgba,
@@ -187,8 +188,21 @@ impl StateColors {
     }
 }
 
+/// The keyboard's one ring. It lies inside the control over every state, so it moves nothing and
+/// no scroll area cuts it off. On a solid fill, which may be as blue as the ring, a second line
+/// in the `ink` of the control shows it.
+pub fn focus_ring(theme: Theme, ink: Option<Hsla>) -> Vec<BoxShadow> {
+    let line = |color, width| {
+        BoxShadow::new(px(0.), px(0.), color)
+            .spread_radius(px(width))
+            .inset()
+    };
+    let inner = ink.map(|ink| line(ink, 4.));
+    inner.into_iter().chain([line(theme.primary, 2.)]).collect()
+}
+
 /// Every control draws its states through this, after its own colours. The keyboard's ring is
-/// `KeyboardControl` and lies over all of them.
+/// [`focus_ring`] and lies over all of them.
 pub trait ControlStates: StatefulInteractiveElement + Styled + FluentBuilder {
     fn control_states(self, colors: StateColors, held: impl Into<Held>) -> Self {
         self.control_states_in_group(colors, held, None)

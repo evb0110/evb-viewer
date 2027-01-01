@@ -4,6 +4,7 @@
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
 pub mod bidi_text;
+pub mod button;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
@@ -36,6 +37,8 @@ pub mod tokens;
 pub mod tooltip;
 
 #[allow(unused_imports)]
+pub use button::{Button, ButtonLook};
+#[allow(unused_imports)]
 pub use checkbox::{Checkbox, CheckboxSize, CheckboxState};
 #[allow(unused_imports)]
 pub use choice::{
@@ -49,10 +52,6 @@ pub use color_picker::{
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
 pub use disclosure::{CaretSide, Disclosure};
-pub use gpui_component::{
-    Sizable, Size as ButtonSize,
-    button::{Button, ButtonVariants},
-};
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
 #[allow(unused_imports)]
@@ -125,11 +124,14 @@ pub(crate) fn nested_vertical_wheel(
 
 /// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
 pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
-    let scale = cx
-        .try_global::<Settings>()
+    px(size * text_scale(cx))
+}
+
+/// The scale of [`font_px`], for a part that takes one.
+pub(crate) fn text_scale(cx: &App) -> f32 {
+    cx.try_global::<Settings>()
         .filter(|s| !cfg!(windows) || s.active.scale_id() != "auto")
-        .map_or(1., |s| s.active.scale());
-    px(size * scale)
+        .map_or(1., |s| s.active.scale())
 }
 
 /// Give a control the hand cursor when it navigates to a destination.

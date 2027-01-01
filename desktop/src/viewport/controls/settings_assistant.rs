@@ -12,6 +12,7 @@ use super::{
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::swatch;
+use crate::ui::{Button, ButtonLook};
 use crate::{
     assistant::{
         self,
@@ -580,165 +581,6 @@ fn matches_mcp_query(query: &str, cx: &App) -> bool {
     matches_query(query, &haystacks)
 }
 
-struct ActionButtonSpec {
-    debug_name: String,
-    icon: &'static str,
-    label: String,
-    primary: bool,
-    disabled: bool,
-    dark: bool,
-}
-
-/// Renders a fixed-border button with leading icon and label that keeps constant geometry
-/// across hover, focus, and press.
-fn action_button(
-    id: impl Into<gpui::ElementId>,
-    spec: ActionButtonSpec,
-    layout: AssistantSectionLayout,
-    on_activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = layout.theme;
-    let scale = layout.scale;
-    let palette = crate::ui::contrast::palette(spec.dark);
-    let primary_fg: Hsla = rgba(palette.primary_fg).into();
-    let primary_hover: Hsla = rgba(palette.primary_hover).into();
-    let primary = spec.primary;
-    let fg = if primary { primary_fg } else { theme.text };
-    let border = if primary { theme.primary } else { theme.border };
-    let debug_name = spec.debug_name;
-
-    let mut btn = div()
-        .id(id)
-        .debug_selector(move || debug_name.clone())
-        .role(Role::Button)
-        .aria_label(SharedString::from(spec.label.clone()))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .gap(px(tokens::SPACE_SM * scale))
-        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .px(px(tokens::SPACE_9XL * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(border)
-        .when(primary, |d| d.bg(theme.primary))
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(
-            svg()
-                .path(spec.icon)
-                .size(px(tokens::ICON_SIZE_XS * scale))
-                .flex_none()
-                .text_color(fg),
-        )
-        .child(div().whitespace_nowrap().child(spec.label));
-
-    if spec.disabled {
-        btn = btn
-            .opacity(tokens::OPACITY_DISABLED)
-            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-    } else {
-        let key_act = on_activate.clone();
-        btn = btn
-            .keyboard_control(theme)
-            .map(|btn| {
-                if primary {
-                    btn.hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-                } else {
-                    btn.control_states(theme.raised, false)
-                }
-            })
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    key_act(window, cx);
-                    cx.stop_propagation();
-                }
-            });
-    }
-    btn
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ButtonLook {
-    Outline,
-    Ghost,
-    Primary,
-}
-
-/// Stable's `size="xs"` button with a label. `id` is also its debug selector.
-fn compact_button(
-    id: &'static str,
-    look: ButtonLook,
-    icon: Option<&'static str>,
-    label: String,
-    disabled: bool,
-    layout: AssistantSectionLayout,
-    on_activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
-    let theme = layout.theme;
-    let scale = layout.scale;
-    let (bg, ink, border, hover) = match look {
-        ButtonLook::Outline => (
-            gpui::transparent_black(),
-            theme.text,
-            theme.strong_border,
-            theme.raised.hover,
-        ),
-        ButtonLook::Ghost => (
-            gpui::transparent_black(),
-            theme.text,
-            gpui::transparent_black(),
-            theme.raised.hover,
-        ),
-        ButtonLook::Primary => (
-            theme.primary,
-            theme.chrome,
-            theme.primary,
-            theme.primary.opacity(0.9),
-        ),
-    };
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(Role::Button)
-        .aria_label(SharedString::from(label.clone()))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .gap(px(tokens::SPACE_SM * scale))
-        .h(px(tokens::CONTROL_HEIGHT_XS * scale))
-        .px(px(tokens::SPACE_3XL * scale))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
-        .children(
-            icon.map(|icon| crate::ui::motion::icon(icon, px(tokens::ICON_SIZE_XS * scale), ink)),
-        )
-        .child(div().whitespace_nowrap().child(label))
-        .when(disabled, |d| {
-            d.opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-        })
-        .when(!disabled, |d| {
-            d.keyboard_control(theme)
-                .hover(move |s| s.bg(hover))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-        })
-        .into_any_element()
-}
-
 /// Renders EVB Assistant (panel toggle + Providers split manager) and External MCP sections.
 pub(super) fn render_sections(
     state: &Entity<AssistantSettingsState>,
@@ -905,19 +747,22 @@ fn render_assistant_band(
                         ),
                 ),
         )
-        .child(compact_button(
-            "settings-assistant-refresh-all",
-            ButtonLook::Ghost,
-            Some(if any_checking && spin_checking {
+        .child(
+            Button::quiet(
+                "settings-assistant-refresh-all",
+                refresh_label(any_checking, last_checked, strings),
+                theme,
+                scale,
+            )
+            .small()
+            .icon(if any_checking && spin_checking {
                 "ph:circle-notch"
             } else {
                 "ph:arrows-clockwise"
-            }),
-            refresh_label(any_checking, last_checked, strings),
-            any_checking,
-            layout,
-            move |_, cx| refresh_all_providers(selected_for_refresh.clone(), cx),
-        ));
+            })
+            .disabled(any_checking)
+            .on_click(move |_, _, cx| refresh_all_providers(selected_for_refresh.clone(), cx)),
+        );
 
     let error_banner = error.map(|error| {
         div()
@@ -1608,19 +1453,20 @@ fn render_status_section(
         .collect();
     let refresh_instance = instance.clone();
     let spin_checking = runtime::checking_indicator_shown(cx);
-    let refresh = compact_button(
+    let refresh = Button::outline(
         "settings-provider-refresh",
-        ButtonLook::Outline,
-        Some(if checking && spin_checking {
-            "ph:circle-notch"
-        } else {
-            "ph:arrows-clockwise"
-        }),
         strings.text("assistant.refresh").to_owned(),
-        checking,
-        layout,
-        move |_, cx| refresh_single_provider(refresh_instance.clone(), cx),
-    );
+        theme,
+        scale,
+    )
+    .small()
+    .icon(if checking && spin_checking {
+        "ph:circle-notch"
+    } else {
+        "ph:arrows-clockwise"
+    })
+    .disabled(checking)
+    .on_click(move |_, _, cx| refresh_single_provider(refresh_instance.clone(), cx));
 
     let color = instance.accent_color.as_deref();
     let accent_label = strings.text("assistant.accentColor").to_owned();
@@ -1694,15 +1540,18 @@ fn render_status_section(
         .compact(),
     )
     .children(color.map(|_| {
-        div().flex().child(compact_button(
-            "settings-provider-accent-clear",
-            ButtonLook::Ghost,
-            Some("ph:x"),
-            strings.text("assistant.clearAccentColor").to_owned(),
-            false,
-            layout,
-            act(state, |s, window, cx| s.set_accent(None, window, cx)),
-        ))
+        let clear = act(state, |s, window, cx| s.set_accent(None, window, cx));
+        div().flex().child(
+            Button::quiet(
+                "settings-provider-accent-clear",
+                strings.text("assistant.clearAccentColor").to_owned(),
+                theme,
+                scale,
+            )
+            .small()
+            .icon("ph:x")
+            .on_click(move |_, window, cx| clear(window, cx)),
+        )
     }));
     let accent = ui::popover(
         &read.accent_popover,
@@ -1967,15 +1816,21 @@ fn render_environment_section(
                         layout,
                     )),
             )
-            .child(compact_button(
-                "settings-env-add",
-                ButtonLook::Outline,
-                Some("ph:plus"),
-                strings.text("assistant.addEnvironment").to_owned(),
-                !layout.editable,
-                layout,
-                act(state, |s, window, cx| s.add_variable(window, cx)),
-            )),
+            .child(
+                Button::outline(
+                    "settings-env-add",
+                    strings.text("assistant.addEnvironment").to_owned(),
+                    layout.theme,
+                    scale,
+                )
+                .small()
+                .icon("ph:plus")
+                .disabled(!layout.editable)
+                .on_click({
+                    let add = act(state, |s, window, cx| s.add_variable(window, cx));
+                    move |_, window, cx| add(window, cx)
+                }),
+            ),
     )
     // Always laid out, so a message never moves the rows below it.
     .child(
@@ -2132,10 +1987,9 @@ fn render_models_section(
     let all_hidden = hidden_count == reported_ids.len();
     let toggle_all = (!reported_ids.is_empty()).then(|| {
         let next = if all_hidden { Vec::new() } else { reported_ids };
-        compact_button(
+        let set = act(state, move |s, _, cx| s.set_hidden(next.clone(), cx));
+        Button::quiet(
             "settings-models-toggle-all",
-            ButtonLook::Ghost,
-            None,
             strings
                 .text(if all_hidden {
                     "assistant.enableAllModels"
@@ -2143,10 +1997,12 @@ fn render_models_section(
                     "assistant.disableAllModels"
                 })
                 .to_owned(),
-            !layout.editable,
-            layout,
-            act(state, move |s, _, cx| s.set_hidden(next.clone(), cx)),
+            theme,
+            scale,
         )
+        .small()
+        .disabled(!layout.editable)
+        .on_click(move |_, window, cx| set(window, cx))
     });
     let toolbar = div()
         .flex()
@@ -2179,15 +2035,21 @@ fn render_models_section(
                 ),
         )
         .when(!read.adding_model, |d| {
-            d.child(div().ml_auto().child(compact_button(
-                "settings-models-add",
-                ButtonLook::Ghost,
-                Some("ph:plus"),
-                strings.text("assistant.addCustomModel").to_owned(),
-                !layout.editable,
-                layout,
-                act(state, |s, window, cx| s.open_model_form(window, cx)),
-            )))
+            let open = act(state, |s, window, cx| s.open_model_form(window, cx));
+            d.child(
+                div().ml_auto().child(
+                    Button::quiet(
+                        "settings-models-add",
+                        strings.text("assistant.addCustomModel").to_owned(),
+                        theme,
+                        scale,
+                    )
+                    .small()
+                    .icon("ph:plus")
+                    .disabled(!layout.editable)
+                    .on_click(move |_, window, cx| open(window, cx)),
+                ),
+            )
         });
 
     let listed: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
@@ -2223,24 +2085,27 @@ fn render_models_section(
                     .flex()
                     .flex_none()
                     .gap(px(tokens::SPACE_SM * scale))
-                    .child(compact_button(
-                        "settings-model-add",
-                        ButtonLook::Primary,
-                        None,
-                        strings.text("assistant.addModelAction").to_owned(),
-                        !layout.editable,
-                        layout,
-                        add,
-                    ))
-                    .child(compact_button(
-                        "settings-model-cancel",
-                        ButtonLook::Ghost,
-                        None,
-                        strings.text("common.cancel").to_owned(),
-                        false,
-                        layout,
-                        cancel,
-                    )),
+                    .child(
+                        Button::primary(
+                            "settings-model-add",
+                            strings.text("assistant.addModelAction").to_owned(),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .disabled(!layout.editable)
+                        .on_click(move |_, window, cx| add(window, cx)),
+                    )
+                    .child(
+                        Button::quiet(
+                            "settings-model-cancel",
+                            strings.text("common.cancel").to_owned(),
+                            theme,
+                            scale,
+                        )
+                        .small()
+                        .on_click(move |_, window, cx| cancel(window, cx)),
+                    ),
             )
     });
     let form_error = read.model_error.map(|key| {
@@ -2481,14 +2346,14 @@ pub(super) fn render_modal(
                     "assistant.resetProviderTitle",
                     "assistant.resetProviderConfirm",
                     "assistant.resetProvider",
-                    ui::dialog::ButtonKind::Primary,
+                    ButtonLook::Primary,
                 )
             } else {
                 (
                     "assistant.deleteProviderTitle",
                     "assistant.deleteProviderConfirm",
                     "assistant.deleteInstance",
-                    ui::dialog::ButtonKind::Danger,
+                    ButtonLook::Danger,
                 )
             };
             let remove = act(state, |s, window, cx| s.remove(window, cx));
@@ -2851,22 +2716,19 @@ fn render_mcp_band(
     // Switching off always works: also with a settings file that cannot be written, and while Codex
     // is still busy.
     let ends = active.agent_mcp && !needs_repair;
-    let primary_btn = action_button(
-        "settings-mcp-primary",
-        ActionButtonSpec {
-            debug_name: "settings-mcp-primary".into(),
-            icon: primary_icon,
-            label: primary_label,
-            primary: primary_solid,
-            disabled: if ends {
-                !crate::application::update::accepting(cx)
-            } else {
-                !layout.editable || mcp.busy
-            },
-            dark,
-        },
-        layout,
-        move |window, cx| {
+    let look = if primary_solid {
+        ButtonLook::Primary
+    } else {
+        ButtonLook::Outline
+    };
+    let primary_btn = Button::new(look, "settings-mcp-primary", primary_label, theme, scale)
+        .icon(primary_icon)
+        .disabled(if ends {
+            !crate::application::update::accepting(cx)
+        } else {
+            !layout.editable || mcp.busy
+        })
+        .on_click(move |_, window, cx| {
             if ends {
                 return runtime::end_external(cx);
             }
@@ -2879,45 +2741,35 @@ fn render_mcp_band(
                 runtime::repair(window, cx);
                 assistant::panel::open_guide(window, cx);
             }
-        },
-    );
+        });
     // What needs repair can be switched off instead.
     let disable_btn = needs_repair.then(|| {
-        action_button(
+        Button::outline(
             "settings-mcp-disable",
-            ActionButtonSpec {
-                debug_name: "settings-mcp-disable".into(),
-                icon: "ph:warning-circle",
-                label: strings.text("settings.agentMcpDisable").to_owned(),
-                primary: false,
-                disabled: !crate::application::update::accepting(cx),
-                dark,
-            },
-            layout,
-            |_, cx| runtime::end_external(cx),
+            strings.text("settings.agentMcpDisable").to_owned(),
+            theme,
+            scale,
         )
+        .icon("ph:warning-circle")
+        .disabled(!crate::application::update::accepting(cx))
+        .on_click(|_, _, cx| runtime::end_external(cx))
     });
 
     let opener = guide_focus.clone();
-    let guide_btn = action_button(
+    let guide_btn = Button::outline(
         "settings-mcp-guide",
-        ActionButtonSpec {
-            debug_name: "settings-mcp-guide".into(),
-            icon: "ph:info",
-            label: strings.text("settings.agentMcpSetupGuide").to_owned(),
-            primary: false,
-            disabled: false,
-            dark,
-        },
-        layout,
-        move |window, cx| {
-            if cx.has_global::<Assistant>() {
-                window.focus(&opener, cx);
-                assistant::panel::open_guide(window, cx);
-            }
-        },
+        strings.text("settings.agentMcpSetupGuide").to_owned(),
+        theme,
+        scale,
     )
-    .track_focus(guide_focus);
+    .icon("ph:info")
+    .focus_handle(guide_focus)
+    .on_click(move |_, window, cx| {
+        if cx.has_global::<Assistant>() {
+            window.focus(&opener, cx);
+            assistant::panel::open_guide(window, cx);
+        }
+    });
 
     let refresh_btn = IconButton::new(
         "settings-mcp-refresh",
@@ -3090,20 +2942,15 @@ fn render_mcp_band(
                     .child(strings.text("settings.agentMcpInstallHint").to_owned()),
             )
             .child(
-                action_button(
+                Button::outline(
                     "settings-mcp-install-codex",
-                    ActionButtonSpec {
-                        debug_name: "settings-mcp-install-codex".into(),
-                        icon: "ph:arrow-square-out",
-                        label: strings.text("settings.agentMcpInstallCodex").to_owned(),
-                        primary: false,
-                        disabled: false,
-                        dark,
-                    },
-                    layout,
-                    |_, cx| cx.open_url(codex_registration::INSTALL_URL),
+                    strings.text("settings.agentMcpInstallCodex").to_owned(),
+                    theme,
+                    scale,
                 )
-                .map(crate::ui::navigation_cursor),
+                .icon("ph:arrow-square-out")
+                .navigates()
+                .on_click(|_, _, cx| cx.open_url(codex_registration::INSTALL_URL)),
             )
     });
 

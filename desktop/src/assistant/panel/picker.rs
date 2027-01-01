@@ -9,6 +9,7 @@ use super::{
     provider_icon::{instance_badge, render_provider_icon},
     selected_instance, sign_in_needed, text,
 };
+use crate::ui::Button;
 use crate::ui::{ControlStates as _, Held};
 use crate::{
     assistant::{
@@ -1613,35 +1614,21 @@ fn render_picker_content(
                             let owner = owner.clone();
                             el.child(
                                 div().flex().child(
-                                    div()
-                                        .id("assistant-picker-retry")
-                                        .role(A11y::Button)
-                                        .aria_label(SharedString::from(retry_label.clone()))
-                                        .keyboard_control(theme)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(tokens::SPACE_SM))
-                                        .px(px(tokens::SPACE_3XL))
-                                        .py(px(tokens::SPACE_SM))
-                                        .rounded(px(tokens::RADIUS_SM))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.chrome)
-                                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
-                                        .text_color(theme.text)
-                                        .control_states(theme.raised, false)
-                                        .on_click(move |_: &ClickEvent, window, cx| {
+                                    Button::outline(
+                                        "assistant-picker-retry",
+                                        retry_label,
+                                        theme,
+                                        ui::text_scale(cx),
+                                    )
+                                    .small()
+                                    .icon("ph:arrows-clockwise")
+                                    .on_click(
+                                        move |_, window, cx| {
                                             focus_search(&owner, window, cx);
                                             runtime::probe(&inst, true, cx);
                                             cx.refresh_windows();
-                                        })
-                                        .child(
-                                            svg()
-                                                .path("ph:arrows-clockwise")
-                                                .size(px(tokens::ICON_SIZE_XS))
-                                                .text_color(theme.muted),
-                                        )
-                                        .child(retry_label),
+                                        },
+                                    ),
                                 ),
                             )
                         }),

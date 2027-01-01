@@ -539,7 +539,7 @@ fn settled_chrome_controls_fit() {
                             "scan-title",
                             "scan-status",
                             "scan-advanced",
-                            "scan-cleanup",
+                            "scan-run-button",
                         ],
                         &case,
                         &mut failures,

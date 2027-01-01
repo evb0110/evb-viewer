@@ -5,6 +5,7 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, header, key_of, picker, selected_instance,
     sign_in_needed, text,
 };
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     application::update,
@@ -1119,7 +1120,7 @@ pub(super) fn render_presets(
     cx: &App,
 ) -> AnyElement {
     let disabled = disabled || !update::accepting(cx);
-    let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
+    let scale = crate::ui::text_scale(cx);
     let mut row = div()
         .id("assistant-presets")
         .debug_selector(|| "assistant-presets".to_owned())
@@ -1129,65 +1130,23 @@ pub(super) fn render_presets(
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, preset) in PRESETS.iter().enumerate() {
+    for preset in &PRESETS {
         let label = text(cx, preset.label_key);
         let description = preset.description_key.map(|key| text(cx, key));
         let accessible_name = description.clone().unwrap_or_else(|| label.clone());
         let preset_target = target.clone();
-        let key_target = target.clone();
         let sent = accessible_name.clone();
-        let key_sent = accessible_name.clone();
         let kind = preset.kind;
-        let selector = preset.id;
         row = row.child(
-            div()
-                .id(("assistant-preset", index))
-                .debug_selector(move || selector.to_owned())
-                .role(A11y::Button)
-                .aria_label(SharedString::from(accessible_name))
-                .max_w_full()
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_SM))
-                .px(px(tokens::SPACE_3XL))
-                .h(crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
-                .rounded(px(tokens::RADIUS_SM))
-                .border_1()
-                .border_color(theme.strong_border)
-                .bg(rgba(palette.bg))
-                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
-                .text_color(theme.text)
-                .when(disabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .cursor_default()
-                })
-                .when(!disabled, |el| {
-                    el.keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            send_preset(&preset_target, sent.clone(), kind, window, cx);
-                        })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                send_preset(&key_target, key_sent.clone(), kind, window, cx);
-                                cx.stop_propagation();
-                            }
-                        })
-                })
-                .when_some(description, |el, desc| {
-                    el.app_tooltip(SharedString::from(desc), "")
-                })
-                .child(
-                    svg()
-                        .path(preset.icon)
-                        .size(px(tokens::ICON_SIZE_XS))
-                        .flex_none()
-                        .text_color(theme.text),
-                )
-                .child(div().whitespace_nowrap().child(label)),
+            Button::outline(preset.id, label, theme, scale)
+                .small()
+                .icon(preset.icon)
+                .aria_label(accessible_name)
+                .disabled(disabled)
+                .when_some(description, Button::tooltip)
+                .on_click(move |_, window, cx| {
+                    send_preset(&preset_target, sent.clone(), kind, window, cx);
+                }),
         );
     }
     row.into_any_element()

@@ -5,10 +5,10 @@ use crate::shell::{
     settings::Settings,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::ControlStates as _;
+use crate::ui::{Button, ButtonLook};
 use gpui::{
-    AvailableSpace, Bounds, ClickEvent, Context, FontWeight, MouseButton, Pixels, Point, Role,
-    Size, canvas, div, point, prelude::*, px, size,
+    AvailableSpace, Bounds, ClickEvent, Context, FontWeight, Pixels, Point, Role, Size, canvas,
+    div, point, prelude::*, px, size,
 };
 
 // PdfImagePlacementOverlay places the rotation handle 2.4 rem from the frame
@@ -122,28 +122,23 @@ impl Viewer {
             })
             .children(
                 [
-                    ("image-cancel", "annotations.cancelImagePlacement", false),
-                    ("image-apply", "annotations.embedImageToPage", true),
+                    (
+                        "image-cancel",
+                        "annotations.cancelImagePlacement",
+                        ButtonLook::Quiet,
+                    ),
+                    (
+                        "image-apply",
+                        "annotations.embedImageToPage",
+                        ButtonLook::Primary,
+                    ),
                 ]
-                .map(|(id, key, apply)| {
-                    let label = strings.text(key).to_owned();
-                    div()
-                        .id(id)
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .keyboard_control(theme)
-                        .cursor_default()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if apply { theme.primary } else { theme.border })
-                        .when(!apply, |el| el.bg(theme.elevated).text_color(theme.strong))
-                        .control_states(theme.raised, apply)
-                        .py_1()
-                        .px_3()
-                        .child(label)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .map(|(id, key, look)| {
+                    let scale = crate::ui::text_scale(cx);
+                    Button::new(look, id, strings.text(key).to_owned(), theme, scale)
+                        .small()
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            viewer.finish_image(apply, cx);
+                            viewer.finish_image(id == "image-apply", cx);
                             window.focus(&viewer.focus, cx);
                         }))
                 }),

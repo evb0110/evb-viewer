@@ -14,7 +14,7 @@ use crate::shell::{
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::ControlStates as _;
-use crate::ui::{tokens, tooltip::TooltipExt as _};
+use crate::ui::{Button, ButtonLook, tokens, tooltip::TooltipExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, ClipboardItem,
     Context, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -115,7 +115,6 @@ enum ToastActionStyle {
     Stop,
     Outline,
     Primary,
-    Soft,
 }
 
 /// An actionable button inside a toast (e.g. Retry, Save As, Show in Folder).
@@ -155,11 +154,6 @@ impl ToastAction {
     #[cfg(test)]
     pub fn is_primary(&self) -> bool {
         matches!(self.style, ToastActionStyle::Primary)
-    }
-
-    pub fn soft(mut self) -> Self {
-        self.style = ToastActionStyle::Soft;
-        self
     }
 
     pub fn icon(mut self, icon: &'static str) -> Self {
@@ -1142,47 +1136,35 @@ impl Render for ToastHost {
             .is_some_and(|settings| settings.active.dark);
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let (
-            popover_bg,
-            popover_fg,
-            muted_bg,
-            muted_fg,
-            border_default,
-            primary_bg,
-            primary_fg,
-            tone_colors,
-        ) = match cx.try_global::<gpui_component::theme::Theme>() {
-            Some(ui_theme) => (
-                ui_theme.popover,
-                ui_theme.popover_foreground,
-                ui_theme.muted,
-                ui_theme.muted_foreground,
-                ui_theme.border,
-                ui_theme.primary,
-                ui_theme.primary_foreground,
-                (
-                    ui_theme.info,
-                    ui_theme.success,
-                    ui_theme.warning,
-                    ui_theme.danger,
+        let (popover_bg, popover_fg, muted_bg, muted_fg, border_default, tone_colors) =
+            match cx.try_global::<gpui_component::theme::Theme>() {
+                Some(ui_theme) => (
+                    ui_theme.popover,
+                    ui_theme.popover_foreground,
+                    ui_theme.muted,
+                    ui_theme.muted_foreground,
+                    ui_theme.border,
+                    (
+                        ui_theme.info,
+                        ui_theme.success,
+                        ui_theme.warning,
+                        ui_theme.danger,
+                    ),
                 ),
-            ),
-            None => (
-                theme.overlay,
-                theme.text,
-                rgba(palette.bg_muted).into(),
-                theme.muted,
-                theme.border,
-                theme.primary,
-                rgba(palette.primary_fg).into(),
-                (
-                    theme.info,
-                    theme.success,
-                    rgba(palette.warning_ink).into(),
-                    theme.error,
+                None => (
+                    theme.overlay,
+                    theme.text,
+                    rgba(palette.bg_muted).into(),
+                    theme.muted,
+                    theme.border,
+                    (
+                        theme.info,
+                        theme.success,
+                        rgba(palette.warning_ink).into(),
+                        theme.error,
+                    ),
                 ),
-            ),
-        };
+            };
         let shadows = popup_shadows(dark);
         let labels = self.labels.clone();
         let show_dismiss_all = self.dismissible_count() >= 2;
@@ -1257,97 +1239,45 @@ impl Render for ToastHost {
                 let details_text = item.details.clone();
                 let has_copy = item.copy_text.is_some();
 
-                let button = |key: String, label: SharedString, style| {
-                    div()
-                        .id(SharedString::from(key))
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(label)
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_SM))
-                        .px(px(tokens::SPACE_3XL))
-                        .h(super::font_px(cx, tokens::CONTROL_HEIGHT_XS))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
-                        .border_1()
-                        .map(|btn| match style {
-                            ToastActionStyle::Primary => btn
-                                .border_color(primary_bg)
-                                .bg(primary_bg)
-                                .text_color(primary_fg)
-                                .hover(move |s| s.opacity(0.9)),
-                            ToastActionStyle::Soft => btn
-                                .border_color(gpui::transparent_black())
-                                .bg(theme.raised.on)
-                                .text_color(primary_bg)
-                                .control_states(theme.raised, true),
-                            ToastActionStyle::Outline | ToastActionStyle::Stop => btn
-                                .children(
-                                    matches!(style, ToastActionStyle::Stop)
-                                        .then_some(super::stop_place::StopPlace),
-                                )
-                                .border_color(border_default)
-                                .bg(popover_bg)
-                                .text_color(popover_fg)
-                                .control_states(theme.raised, false),
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            window.prevent_default();
-                        })
+                let scale = super::text_scale(cx);
+                let button = |id: String, label: SharedString| {
+                    Button::outline(SharedString::from(id), label, theme, scale).small()
                 };
                 let mut action_buttons: Vec<AnyElement> = item
                     .actions
                     .iter()
                     .map(|action| {
                         let on_click = action.on_click.clone();
-                        let action_label = action.label.clone();
-                        button(
-                            format!("toast-action-{id}-{}", action.id),
-                            action_label.clone(),
-                            action.style,
-                        )
-                        .debug_selector(|| format!("toast-action-{}", action.id))
-                        .cursor_default()
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            on_click(window, cx);
-                        })
-                        .when_some(action.icon, |btn, icon| {
-                            btn.child(
-                                Icon::empty()
-                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
-                                    .path(icon),
-                            )
-                        })
-                        .child(action_label)
-                        .into_any_element()
+                        let look = match action.style {
+                            ToastActionStyle::Primary => ButtonLook::Primary,
+                            ToastActionStyle::Outline | ToastActionStyle::Stop => {
+                                ButtonLook::Outline
+                            }
+                        };
+                        let key = SharedString::from(format!("toast-action-{}", action.id));
+                        Button::new(look, key, action.label.clone(), theme, scale)
+                            .small()
+                            .icon(action.icon)
+                            .stops(matches!(action.style, ToastActionStyle::Stop))
+                            .on_click(move |_, window, cx| on_click(window, cx))
+                            .into_any_element()
                     })
                     .collect();
 
                 if has_copy {
                     let copy_id = id.clone();
-                    let copy_label = if copied {
-                        labels.copied.clone()
+                    let (copy_label, copy_icon) = if copied {
+                        (labels.copied.clone(), "ph:check")
                     } else {
-                        labels.copy.clone()
+                        (labels.copy.clone(), "ph:copy")
                     };
-                    let copy_icon = if copied { "ph:check" } else { "ph:copy" };
                     action_buttons.push(
-                        button(
-                            format!("toast-copy-{id}"),
-                            copy_label.clone(),
-                            ToastActionStyle::Outline,
-                        )
-                        .on_click(cx.listener(move |host, _: &ClickEvent, _, cx| {
-                            host.copy_toast(&copy_id, cx);
-                        }))
-                        .child(
-                            Icon::empty()
-                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
-                                .path(copy_icon),
-                        )
-                        .child(copy_label)
-                        .into_any_element(),
+                        button(format!("toast-copy-{id}"), copy_label)
+                            .icon(copy_icon)
+                            .on_click(cx.listener(move |host, _: &ClickEvent, _, cx| {
+                                host.copy_toast(&copy_id, cx);
+                            }))
+                            .into_any_element(),
                     );
                 }
 
@@ -1362,21 +1292,10 @@ impl Render for ToastHost {
                         .unwrap_or_else(|| "Show Log".to_owned())
                         .into();
                     action_buttons.push(
-                        button(
-                            format!("toast-show-log-{id}"),
-                            log_label.clone(),
-                            ToastActionStyle::Outline,
-                        )
-                        .on_click(|_: &ClickEvent, _, cx| {
-                            crate::app_log::reveal(cx);
-                        })
-                        .child(
-                            Icon::empty()
-                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
-                                .path("ph:folder-open"),
-                        )
-                        .child(log_label)
-                        .into_any_element(),
+                        button(format!("toast-show-log-{id}"), log_label)
+                            .icon("ph:folder-open")
+                            .on_click(|_, _, cx| crate::app_log::reveal(cx))
+                            .into_any_element(),
                     );
                 }
 
