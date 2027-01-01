@@ -36,7 +36,6 @@ const driverMocks = vi.hoisted(() => ({
         canceled: false,
         jobId: 'djvu-print-job',
     })),
-    nativePrintDialogOpenedListener: null as ((event: { requestId: string }) => void) | null,
 }));
 
 const platformApi = createPlatformApiFixture({
@@ -46,16 +45,6 @@ const platformApi = createPlatformApiFixture({
             cleanupTemp: driverMocks.cleanupTemp as never,
             getJobState: driverMocks.getJobState as never,
             printDjvuPath: driverMocks.printDjvuPath as never,
-        },
-        documentPdf: {
-            onNativePrintDialogOpened: vi.fn((callback: (event: { requestId: string }) => void) => {
-                driverMocks.nativePrintDialogOpenedListener = callback;
-                return () => {
-                    if (driverMocks.nativePrintDialogOpenedListener === callback) {
-                        driverMocks.nativePrintDialogOpenedListener = null;
-                    }
-                };
-            }) as never,
         },
     },
 });
@@ -76,7 +65,6 @@ vi.mock('@app/modules/document-viewer/public/projection', async (importOriginal)
 describe('WorkspaceDocumentDriver', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        driverMocks.nativePrintDialogOpenedListener = null;
     });
 
     it('uses the source filename when a PDF has a generic managed working copy', () => {
@@ -138,58 +126,6 @@ describe('WorkspaceDocumentDriver', () => {
         );
         expect(driverMocks.getJobState).toHaveBeenCalledWith('djvu-print-job');
         expect(driverMocks.getJobState.mock.invocationCallOrder[0]).toBeLessThan(onNativePrintHandoffStart.mock.invocationCallOrder[0]!);
-    });
-
-    it('invokes onNativePrintHandoffStart immediately when native print dialog opens for the DjVu print request', async () => {
-        const pendingPrint = Promise.withResolvers<{ success: boolean; canceled: boolean; jobId: string }>();
-        let observedRequestId: string | undefined;
-        driverMocks.printDjvuPath.mockImplementationOnce(async (_path, options) => {
-            observedRequestId = options.requestId;
-            return pendingPrint.promise;
-        });
-        const driver = useWorkspaceDocumentDriver({
-            djvuSourcePath: ref<TDocumentRef | null>(requireDocumentRef('/managed/source.djvu')),
-            isDjvuMode: ref(true),
-            pdfSrc: ref<TPdfSource | null>(null),
-            workingCopyPath: ref<TDocumentRef | null>(null),
-        }).activeDocumentDriver.value!;
-        const onNativePrintHandoffStart = vi.fn();
-        const runPromise = driver.run({
-            kind: 'prepare-print',
-            request: {
-                pageNumbers: [1],
-                orientation: 'auto',
-                viewMode: 'single',
-            },
-            fileName: 'source.djvu',
-            sourceCapabilities: {
-                annotations: false,
-                directImageExport: true,
-                outline: false,
-                pageEdits: false,
-                search: false,
-                text: false,
-            },
-            onNativePrintHandoffStart,
-        });
-
-        await vi.waitFor(() => {
-            expect(observedRequestId).toBeDefined();
-            expect(driverMocks.nativePrintDialogOpenedListener).not.toBeNull();
-        });
-
-        // Unrelated request IDs do not trigger handoff.
-        driverMocks.nativePrintDialogOpenedListener!({ requestId: 'djvu-print-other' });
-        expect(onNativePrintHandoffStart).not.toHaveBeenCalled();
-
-        // Matching request ID notifies handoff immediately while printDjvuPath is still pending.
-        driverMocks.nativePrintDialogOpenedListener!({ requestId: observedRequestId! });
-        expect(onNativePrintHandoffStart).toHaveBeenCalledOnce();
-
-        pendingPrint.resolve({ success: true, canceled: false, jobId: 'djvu-print-job' });
-        await expect(runPromise).resolves.toEqual({ status: 'completed' });
-        expect(onNativePrintHandoffStart).toHaveBeenCalledOnce();
-        expect(driverMocks.nativePrintDialogOpenedListener).toBeNull();
     });
 
     it.each(['canceled', 'rejected'] as const)('releases an unpublished browser print after output validation is %s', async (failure) => {

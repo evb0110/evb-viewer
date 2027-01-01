@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
         readFileRange: vi.fn(),
         statFile: vi.fn(),
         writeFile: vi.fn(),
-        getPdfOpeningGeometry: vi.fn(),
         getDocumentRevision: vi.fn(),
     },
     documentOpen: {
@@ -112,7 +111,6 @@ describe('createDocumentOpenFlow restore ownership', () => {
             warnings: [],
         });
         mocks.documentRecentFiles.recentFiles.get.mockResolvedValue([]);
-        mocks.documentFiles.getPdfOpeningGeometry.mockResolvedValue(undefined);
         mocks.documentFiles.getDocumentRevision.mockResolvedValue(undefined);
     });
 
