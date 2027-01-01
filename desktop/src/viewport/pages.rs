@@ -2068,6 +2068,12 @@ mod tests {
                 .find(|t| t.title.as_ref() == "Rotated 1 page")
                 .and_then(|t| t.actions.into_iter().next())
         };
+        // A save keeps the button in its place, grey.
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        for saving in [true, false] {
+            shared.update(cx, |doc, _| doc.saving = saving);
+            assert_eq!(cx.read(|cx| action(cx).unwrap().enabled), !saving);
+        }
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.controls.start_page_shown = true;
