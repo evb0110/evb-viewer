@@ -998,7 +998,9 @@ impl Action {
                 && !focus.modal
                 && !focus.busy
                 && (!focus.loading || self.beside_open())
-                && (!focus.scan || self.beside_scan()),
+                && (!focus.scan
+                    || self.beside_scan()
+                    || self == Reader(ToggleSidebar) && focus.sidebar),
         }
     }
 
