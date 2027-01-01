@@ -156,7 +156,7 @@ pnpm install --frozen-lockfile
 pnpm exec nuxt prepare
 node scripts/build-android-web.mjs
 ./android/gradlew -p android :app:verifyNoPlayServices :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk --debug
+node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk arm64-v8a x86_64
 ```
 
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.

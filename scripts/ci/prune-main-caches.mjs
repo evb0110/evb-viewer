@@ -18,13 +18,12 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^desktop-cargo-v2-(?<desktopCargo>(?:desktop-test|desktop-clippy|desktop-check|desktop-debug|desktop-win-release)-(?:x86_64-unknown-linux-gnu-Linux-X64|aarch64-apple-darwin-macOS-ARM64|x86_64-pc-windows-msvc-Windows-X64))-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}$/iu,
     /^desktop-cargo-registry-v1-(?<desktopRegistry>[0-9a-f]{8})$/iu,
     /^v0-rust-(?<shard>native-test-fast-v3|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v0-rust-(?<shard>android-ndk-v1)-ndk-[0-9a-f]{12}-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin(?:-engine)?-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|native-tools-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
+    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|gradle-v1-Linux-X64|native-tools-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
 ]);
 
 // Retired cache families whose jobs moved to newer keys or Linux-only CI stores.
@@ -51,17 +50,15 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
 
 // Daily/non-desktop intermediate caches paused ONLY while `CI_POLICY_MODE` in
 // `scripts/ci/lanes.ts` is `'desktop-focus'` so all active desktop families,
-// both Nightly `release-deps-v1` caches, AND the two timeout-sensitive daily
-// caches (`v0-rust-android-ndk-v1`, `v0-rust-windows-native-ci-v2`) keep
-// > 1.75 GiB headroom under 10 GiB while every paused job stays < 60% of its
-// `timeout-minutes` when cold. Flipping `CI_POLICY_MODE` back to `'full'`
-// restores all paused caches automatically in one line.
+// both Nightly `release-deps-v1` caches, the Gradle downloads AND the
+// timeout-sensitive `v0-rust-windows-native-ci-v2` fit under 10 GiB while every
+// paused job stays < 60% of its `timeout-minutes` when cold. Flipping
+// `CI_POLICY_MODE` back to `'full'` restores all paused caches in one line.
 const DESKTOP_FOCUS_PAUSED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^wasm-pr-v1-Linux-.+$/u,
     /^wasm-simd-oracle-pr-v1-Linux-.+$/u,
-    /^gradle-v1-Linux-X64-.+$/u,
     /^v0-rust-native-ci-linux-x64-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
 ]);

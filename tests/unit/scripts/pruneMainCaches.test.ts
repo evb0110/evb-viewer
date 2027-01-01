@@ -64,9 +64,6 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-0dd2f6ac-3f846d66', { policyMode: 'full' })).toBe(
             'native-x64:scan-cleanup-catastrophe-v2',
         );
-        expect(classifyMainRustCacheFamily('v0-rust-android-ndk-v1-ndk-0123456789ab-Linux-x64-0dd2f6ac-3f846d66')).toBe(
-            'native-x64:android-ndk-v1',
-        );
         expect(classifyMainRustCacheFamily('v0-rust-windows-native-ci-v2-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
             'native-win-x64:windows-native-ci-v2',
         );
@@ -139,7 +136,6 @@ describe('prune-main-caches classification', () => {
             'v3-rust-wasm-pr-6e920e18bd86871b05a92eac61198170df7c8a17633d7c950e8ad0abd2de8c33-Linux-x64-0dd2f6ac-a6b332cc',
             'wasm-pr-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-ffb28b57',
             'wasm-simd-oracle-pr-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-2083514b',
-            'gradle-v1-Linux-X64-f13d67948f20bd0d',
             'v0-rust-native-ci-linux-x64-Linux-x64-0dd2f6ac-3f846d66',
             'v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-0dd2f6ac-3f846d66',
         ];
@@ -147,13 +143,11 @@ describe('prune-main-caches classification', () => {
             expect(classifyMainRustCacheFamily(key, { policyMode: 'desktop-focus' }), key).toMatch(/^retired:desktop-focus:/u);
             expect(classifyMainRustCacheFamily(key, { policyMode: 'full' }) ?? '', key).not.toMatch(/^retired:/u);
         }
-        // Final built wasm-v6, release-deps-v1, android-ndk-v1, and windows-native-ci-v2 stay protected in both modes.
+        // Final built wasm-v6, release-deps-v1, gradle-v1, and windows-native-ci-v2 stay protected in both modes.
         expect(classifyMainRustCacheFamily('wasm-v6-Linux-50c09dfd-ffb28b57', { policyMode: 'desktop-focus' })).toBeNull();
-        expect(
-            classifyMainRustCacheFamily('v0-rust-android-ndk-v1-ndk-0123456789ab-Linux-x64-0dd2f6ac-3f846d66', {
-                policyMode: 'desktop-focus',
-            }),
-        ).toBe('native-x64:android-ndk-v1');
+        expect(classifyMainRustCacheFamily('gradle-v1-Linux-X64-f13d67948f20bd0d', { policyMode: 'desktop-focus' })).toBe(
+            'rolling:gradle-v1-Linux-X64',
+        );
         expect(
             classifyMainRustCacheFamily('v0-rust-windows-native-ci-v2-Windows_NT-x64-0dd2f6ac-3f846d66', {
                 policyMode: 'desktop-focus',
@@ -177,7 +171,6 @@ describe('prune-main-caches classification', () => {
         ]) {
             expect(classifyMainRustCacheFamily(key), key).toBeNull();
         }
-        expect(classifyMainRustCacheFamily('gradle-v1-Linux-X64-f13d67948f20bd0d', { policyMode: 'full' })).toBeNull();
     });
 });
 

@@ -1546,7 +1546,7 @@ describe('changed-area classifier', () => {
             // 4. Android Build restores and saves Gradle wrapper/module caches on main only.
             const androidSteps = jobs.android_build!.steps;
             const gradleRestoreIdx = androidSteps.findIndex(({ name }) => name === 'Restore Gradle cache');
-            const gradleRunIdx = androidSteps.findIndex(({ name }) => name === 'Run Android unit tests and assemble APKs');
+            const gradleRunIdx = androidSteps.findIndex(({ name }) => name === 'Assemble Android APKs');
             const gradleSaveIdx = androidSteps.findIndex(({ name }) => name === 'Save Gradle cache on main');
             expect(gradleRestoreIdx).toBeGreaterThan(-1);
             expect(gradleRestoreIdx).toBeLessThan(gradleRunIdx);
@@ -1954,7 +1954,13 @@ describe('changed-area classifier', () => {
                     ),
                 ) as { runs: { steps: (typeof gate)['steps'] } }
             ).runs;
-            for (const jobName of ['strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
+            for (const jobName of [
+                'strict_build',
+                'browser_integration_esbuild',
+                'browser_integration',
+                'android_build',
+                'android_e2e',
+            ] as const) {
                 const step = jobs[jobName]!.steps.find(({ uses }) => uses === './.github/actions/restore-browser-wasm');
                 expect(step?.with, jobName).toEqual({ needs: '${{ toJSON(needs) }}' });
             }

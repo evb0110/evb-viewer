@@ -59,22 +59,21 @@ export function assertAndroidBundle(bundle) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     if (!process.argv[2]) {
-        throw new Error('Usage: node scripts/android/assertAndroidBundle.mjs <apk-or-public-directory> [--debug]');
+        throw new Error('Usage: node scripts/android/assertAndroidBundle.mjs <apk-or-public-directory> [processor ...]');
     }
     const files = assertAndroidBundle(path.resolve(process.argv[2]));
     if (!statSync(process.argv[2]).isDirectory()) {
-        assertEngine(process.argv[2], process.argv.includes('--debug'));
+        assertEngine(process.argv[2], process.argv.length > 3 ? process.argv.slice(3) : ['arm64-v8a']);
         console.log('Verified Android engine ABIs and 16 KiB ELF and APK alignment');
     }
     console.log(`Verified Android WASM hashes and ABI (${files.filter((file) => file.startsWith('wasm/')).length} files)`);
 }
 
-/** @param {string} apk @param {boolean} debug */
-function assertEngine(apk, debug) {
+/** @param {string} apk @param {readonly string[]} abis */
+function assertEngine(apk, abis) {
     const paths = execFileSync('unzip', ['-Z1', apk], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
         .split(/\r?\n/u)
         .filter((file) => file.startsWith('lib/') && !file.endsWith('/'));
-    const abis = debug ? ['arm64-v8a', 'x86_64'] : ['arm64-v8a'];
     if (paths.length !== abis.length) {
         throw new Error('Unexpected Android native libraries: ' + paths.join(', '));
     }
