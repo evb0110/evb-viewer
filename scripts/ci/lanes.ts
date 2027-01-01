@@ -631,14 +631,6 @@ export const CI_LANES = [
         platform: 'linux-x64',
         reason: 'Summarizes daily ci-nightly.yml health and fails loudly on any red nightly lane',
     },
-    {
-        id: 'landing_health_watchdog',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'landing_health_watchdog' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Checks public landing deployment availability',
-    },
 ] as const satisfies readonly ICiLaneDefinition[];
 
 export function getLaneTier(lane: ICiLaneDefinition, mode: TCiPolicyMode = CI_POLICY_MODE): TCiTier {
