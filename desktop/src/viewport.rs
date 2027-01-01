@@ -5730,16 +5730,18 @@ impl Viewer {
                 PageReveal::StandIns(stand_ins) => {
                     frame.missing += page_keys.len();
                     for (key, image) in stand_ins {
-                        settled = settled || key.revision == probe.revision;
+                        let same_revision = key.revision == probe.revision;
+                        settled |= same_revision;
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
-                        // PDF tiles use the exact transform. Only DjVu fits a whole pixel grid.
+                        // Zoom preserves PDF coordinates. After a page edit even the paper
+                        // can have changed size, so fit the previous picture to the new sheet.
                         let (sx, sy) = match document.source {
-                            Source::Pdf(_) => {
+                            Source::Pdf(_) if same_revision => {
                                 let ratio = page.scale / f64::from_bits(key.scale);
                                 (ratio, ratio)
                             }
-                            Source::Djvu(_) => (
+                            Source::Pdf(_) | Source::Djvu(_) => (
                                 f64::from(page.raster.0) / f64::from(rw.max(1)),
                                 f64::from(page.raster.1) / f64::from(rh.max(1)),
                             ),
@@ -10595,6 +10597,42 @@ mod tests {
                 assert!(v.key(unavailable, [0, 0, 1, 1]).is_none());
             });
         }
+    }
+
+    #[gpui::test]
+    fn splitting_a_page_keeps_the_waiting_picture_inside_the_first_half(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(1.);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(700.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.seed_memory_test_tiles_for_test(&[], 0, cx);
+            let before = viewer.prepare(bounds, 1., false, cx);
+            assert!(!before.images.is_empty());
+
+            // Split the first page vertically. The new reader has sizes but no pixels yet.
+            let doc = viewer.document.as_mut().unwrap();
+            let map = crate::history::pages::PageMap::split(doc.pages.len() as u32, &[0]).unwrap();
+            doc.pages[0].view_box[2] /= 2.;
+            doc.pages.insert(1, doc.pages[0]);
+            doc.pages_generation += 1;
+            doc.id += 1;
+            doc.revision = Arc::from("split");
+            let old = std::mem::take(&mut doc.tiles);
+            doc.tiles
+                .adopt_stand_ins(old, doc.id, Some(&map), doc.pages.len(), &mut viewer.ledger);
+            let frame = viewer.prepare(bounds, 1., false, cx);
+            let paper = frame.pages[0];
+            assert!(paper.size.width < before.pages[0].size.width);
+            assert!(!frame.images.is_empty(), "blank while the split page loads");
+            for (image, _, _) in frame.images {
+                assert!(
+                    image.right() <= paper.right(),
+                    "{image:?} outside {paper:?}"
+                );
+            }
+        });
     }
 
     #[gpui::test]
