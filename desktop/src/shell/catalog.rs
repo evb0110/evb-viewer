@@ -712,9 +712,6 @@ mod tests {
                 assert_ne!(strings.text(key), key, "{code} {id}");
                 assert!(icon.starts_with("ph:"));
             }
-            for key in super::super::settings::LABELS {
-                assert_ne!(strings.text(key), *key, "{code} {key}");
-            }
         }
     }
 

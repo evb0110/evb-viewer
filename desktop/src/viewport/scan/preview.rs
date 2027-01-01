@@ -291,10 +291,24 @@ impl Area {
 }
 
 type Picture = (Bounds<Pixels>, Arc<RenderImage>);
-pub(super) type HeldSheets = (
-    (u32, u16, Vec<Bounds<Pixels>>),
-    Vec<(crate::tiles::TileKey, Bounds<Pixels>)>,
-);
+
+/// What the stage last drew whole. It stays until the next picture is whole, whatever changed
+/// but the zoom and the place under it.
+pub(super) struct HeldStage {
+    page: u32,
+    /// Ends it once the reader went on to another page.
+    left: Option<gpui::Task<()>>,
+    stage: Bounds<Pixels>,
+    zoom: (f32, (f32, f32)),
+    sheets: Vec<Bounds<Pixels>>,
+    tiles: Vec<(crate::tiles::TileKey, Bounds<Pixels>)>,
+}
+
+impl HeldStage {
+    pub(super) fn has(&self, key: &crate::tiles::TileKey) -> bool {
+        self.tiles.iter().any(|(held, _)| held == key)
+    }
+}
 
 fn paint_sheet(pictures: &[Picture], window: &mut gpui::Window) {
     for (rect, image) in pictures {
@@ -302,9 +316,20 @@ fn paint_sheet(pictures: &[Picture], window: &mut gpui::Window) {
     }
 }
 
+fn paint_kept(
+    sheets: &[Bounds<Pixels>],
+    pictures: &[Picture],
+    zoom: f32,
+    window: &mut gpui::Window,
+) {
+    for &sheet in sheets {
+        paint_paper(window, sheet, zoom);
+    }
+    paint_sheet(pictures, window);
+}
+
 impl Viewer {
     pub(super) fn scan_release_result(&mut self) {
-        self.scan.demand.clear();
         if let Some(result) = self.scan.result.take()
             && let Some(document) = &mut self.document
         {
@@ -318,7 +343,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (records, settings, _) = self.scan_preview_plan(cx);
+        let (records, settings, check_failed) = self.scan_preview_plan(cx);
         let page = self.scan.page;
         if let Some(records) = &records {
             shared.update(cx, |doc, cx| {
@@ -341,8 +366,20 @@ impl Viewer {
                     })
             })
             .and_then(|p| p.shown.as_ref());
-        let result_id = proof.map(|p| !p.run);
-        let changed = self.scan.result.as_ref().map(|r| r.id) != result_id;
+        let shown = self.scan.result.as_ref();
+        // A cleaned page stays until a newer one can take its place.
+        let stays = proof.is_none_or(|p| !p.pages.contains_key(&page))
+            && shown.is_some_and(|r| r.mapping.contains_key(&page))
+            && (self.scan.geometry.as_ref()).is_some_and(|g| g.key.generation == generation)
+            && !owner.scan.options.page_ref(page).excluded
+            && !check_failed
+            && !(owner.scan.preparation.as_ref()).is_some_and(|p| p.stop.stopped());
+        let result_id = if stays {
+            shown.map(|r| r.id)
+        } else {
+            proof.map(|p| !p.run)
+        };
+        let changed = shown.map(|r| r.id) != result_id;
         if changed {
             let data = proof.map(|proof| {
                 (
@@ -379,7 +416,6 @@ impl Viewer {
         {
             return;
         }
-        self.scan.demand.clear();
         let options = &owner.scan.options;
         let own = options.page_ref(page);
         let record = records.as_ref().and_then(|r| r.page(page));
@@ -589,56 +625,62 @@ impl Viewer {
         scale: f32,
         halves: &[Half],
         cx: &mut Context<Self>,
-    ) -> (Vec<Picture>, bool) {
+    ) -> (Vec<Picture>, Option<Vec<Bounds<Pixels>>>) {
         self.scan.preview_ui.stage_scale_factor = scale;
         let turn = self.scan.geometry.as_ref().map_or(0, |g| g.rotation);
         let at = (self.scan.page, turn);
         let mut keys = self.scan_sheet_tiles(at, stage, sheets, scale, halves);
         let Some(doc) = &self.document else {
-            return (vec![], false);
+            return (vec![], None);
         };
         self.scan.demand = keys.iter().map(|(k, _)| k.clone()).collect();
-        let view = (self.scan.page, turn, sheets.to_vec());
+        let zoom = (self.scan.zoom, self.scan.pan);
         let whole = doc.tiles.all_ready(&self.scan.demand);
-        // The finished book takes over from the page cleaned alone only when it can draw it.
-        if let Some((held, before)) = &self.scan.held
-            && !whole
-            && !halves.is_empty()
-            && *held == view
-            && doc.tiles.all_ready(before.iter().map(|(k, _)| k))
-        {
-            (self.scan.demand).extend(before.iter().map(|(k, _)| k.clone()));
-            keys = before.clone();
-        } else {
-            self.scan.held = (whole && !halves.is_empty()).then(|| (view, keys.clone()));
-        }
-        // During the switch, keep a complete source page in place until
-        // the same scan in the finished file has all its visible tiles.
-        let mut original = false;
-        if !halves.is_empty()
-            && !whole
-            && self.scan.held.is_none()
-            && let Some(shown) = &self.scan.geometry
-        {
-            let (w, h) = shown.turned;
-            let source = zoomed_bounds(
-                fit(stage, w as f32, h as f32),
-                self.scan.zoom,
-                self.scan.pan,
-            );
-            let fallback = self.scan_sheet_tiles(at, stage, &[source], scale, &[]);
-            if doc.tiles.all_ready(fallback.iter().map(|(k, _)| k)) {
-                self.scan
-                    .demand
-                    .extend(fallback.iter().map(|(k, _)| k.clone()));
-                original = true;
-                keys = fallback;
+        let mut kept = None;
+        if whole {
+            if self.scan.entering.take().is_some() {
+                cx.notify();
             }
+            let (sheets, tiles) = (sheets.to_vec(), keys.clone());
+            self.scan.held = Some(HeldStage {
+                page: self.scan.page,
+                left: None,
+                stage,
+                zoom,
+                sheets,
+                tiles,
+            });
+        } else if let Some(held) = &mut self.scan.held
+            && held.zoom == zoom
+            && (held.stage == stage || !halves.is_empty())
+            && doc.tiles.all_ready(held.tiles.iter().map(|(k, _)| k))
+        {
+            (self.scan.demand).extend(held.tiles.iter().map(|(k, _)| k.clone()));
+            keys = held.tiles.clone();
+            kept = Some(held.sheets.clone());
+            if held.page != self.scan.page {
+                held.left.get_or_insert_with(|| {
+                    cx.spawn(async move |this, cx| {
+                        (cx.background_executor()
+                            .timer(super::super::PAGE_TURN_HOLD_LIMIT))
+                        .await;
+                        let _ = this.update(cx, |viewer, cx| {
+                            viewer.scan.held = None;
+                            cx.notify();
+                        });
+                    })
+                });
+            }
+            // Nothing on another picture can be taken hold of.
+            self.scan.image = None;
+        } else {
+            self.scan.held = None;
         }
         if halves.is_empty()
+            && kept.is_none()
             && let ([sheet], Some((probe, _))) = (sheets, keys.first())
         {
-            if doc.tiles.all_ready(&self.scan.demand) {
+            if whole {
                 self.last_complete_frame = None;
             } else if let Some((available, _)) = doc.tiles.whole_page_stand_in(probe) {
                 // The request remains for this stage's exact device scale.
@@ -650,7 +692,7 @@ impl Viewer {
         }
         self.plan_scan_thumbnails(cx);
         let Some(doc) = &mut self.document else {
-            return (vec![], false);
+            return (vec![], None);
         };
         let mut ready = vec![];
         for (key, rect) in keys {
@@ -659,7 +701,7 @@ impl Viewer {
                 ready.push((rect, image));
             }
         }
-        (ready, original)
+        (ready, kept)
     }
 
     /// The next and the previous page as a step would show them, once the visible page is
@@ -721,6 +763,54 @@ impl Viewer {
         (ahead, near)
     }
 
+    /// The reader's last picture over all but the page list, until the stage has its page whole.
+    pub(super) fn scan_entry_cover(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        self.scan.entering.as_ref()?;
+        let area = self.page_hitbox.as_ref()?.bounds;
+        let list = match self.scan_page_count() {
+            0 | 1 => 0.,
+            _ => self.scan.page_list_width,
+        };
+        let sidebar = f32::from(self.pane.width - area.size.width).max(0.);
+        let (entity, backdrop) = (cx.entity(), theme.canvas);
+        let picture = canvas(
+            move |bounds, window, cx| {
+                let mut back = div().size_full().bg(backdrop).into_any_element();
+                back.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                back
+            },
+            move |_, mut back, window, cx| {
+                if entity.read(cx).scan.entering.is_some() {
+                    back.paint(window, cx);
+                }
+                let viewer = entity.read(cx);
+                let (Some(_), Some(frame)) = (&viewer.scan.entering, &viewer.last_complete_frame)
+                else {
+                    return;
+                };
+                window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+                    for page in &frame.pages {
+                        paint_paper(window, *page, frame.zoom);
+                    }
+                    for (index, picture) in frame.images.iter().enumerate() {
+                        let clip = frame.clips.get(index);
+                        let mask = clip.map(|&bounds| gpui::ContentMask { bounds });
+                        window.with_content_mask(mask, |window| {
+                            paint_sheet(std::slice::from_ref(picture), window);
+                        });
+                    }
+                });
+            },
+        );
+        let place = div().absolute().inset_0().left(px(sidebar.min(list)));
+        Some(
+            place
+                .occlude()
+                .child(picture.size_full())
+                .into_any_element(),
+        )
+    }
+
     // The reader may have only tiles of a zoomed page, not a whole-page stand-in.
     fn paint_scan_entry(&self, window: &mut gpui::Window) {
         if let Some(frame) = &self.last_complete_frame
@@ -752,7 +842,6 @@ impl Viewer {
         self.scan_wants_original(cx)
             || !self.scan_result_available()
             || self.scan_current_preview(cx).is_none()
-            || self.scan_awaits_detection(cx)
     }
 
     /// Effective output mode of the currently previewed page, mirroring Stable's
@@ -1271,8 +1360,10 @@ impl Viewer {
             && let Some(shared) = self.shared()
         {
             let review = &shared.read(cx).scan;
+            let newest = (review.preparation.as_ref()).and_then(|p| Some(!p.shown.as_ref()?.run));
             let pending = if self.scan_result_available()
                 && let (Some(doc), Some(result)) = (&self.document, &self.scan.result)
+                && newest == Some(result.id)
             {
                 let tiles = self.scan.demand.iter().filter(|k| k.document == result.id);
                 shown.is_some_and(|s| !s.outputs.is_empty()) && !doc.tiles.all_ready(tiles)
@@ -1512,30 +1603,35 @@ impl Viewer {
                                         let unzoomed = fit(bounds, orig_w as f32, orig_h as f32);
                                         let fitted = zoomed_bounds(unzoomed, zoom, pan);
                                         let scale_factor = window.scale_factor();
-                                        let (pictures, _) = entity_orig.update(cx, |viewer, cx| {
-                                            viewer.scan_measure_fit(
-                                                bounds,
-                                                unzoomed,
-                                                orig_h as f32,
-                                                cx,
-                                            );
-                                            viewer.scan_painted(Some(fitted), scale_factor, cx);
-                                            viewer.scan_pictures(
-                                                bounds,
-                                                &[fitted],
-                                                scale_factor,
-                                                &[],
-                                                cx,
-                                            )
-                                        });
+                                        let (pictures, kept) =
+                                            entity_orig.update(cx, |viewer, cx| {
+                                                viewer.scan_measure_fit(
+                                                    bounds,
+                                                    unzoomed,
+                                                    orig_h as f32,
+                                                    cx,
+                                                );
+                                                viewer.scan_painted(Some(fitted), scale_factor, cx);
+                                                viewer.scan_pictures(
+                                                    bounds,
+                                                    &[fitted],
+                                                    scale_factor,
+                                                    &[],
+                                                    cx,
+                                                )
+                                            });
                                         let over = window
                                             .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
                                         let over = Stage { hitbox: over, held };
-                                        (fitted, pictures, over)
+                                        (fitted, pictures, kept, over)
                                     },
-                                    move |_, (fitted, image, over), window, cx| {
+                                    move |_, (fitted, image, kept, over), window, cx| {
                                         if image.is_empty() {
                                             entry.read(cx).paint_scan_entry(window);
+                                            return;
+                                        }
+                                        if let Some(sheets) = kept {
+                                            paint_kept(&sheets, &image, zoom, window);
                                             return;
                                         }
                                         paint_paper(window, fitted, zoom);
@@ -1675,7 +1771,7 @@ impl Viewer {
                                         let (fitted_union, _, half_rects) =
                                             fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
                                         let scale_factor = window.scale_factor();
-                                        let (pictures, fallback) =
+                                        let (pictures, kept) =
                                             entity_clean.update(cx, |viewer, cx| {
                                                 let height = canvas_sizes
                                                     .iter()
@@ -1701,14 +1797,14 @@ impl Viewer {
                                                     cx,
                                                 )
                                             });
-                                        (half_rects, pictures, fallback)
+                                        (half_rects, pictures, kept)
                                     },
-                                    move |_, (half_rects, pictures, fallback), window, _| {
-                                        if fallback || pictures.is_empty() {
-                                            paint_sheet(&pictures, window);
+                                    move |_, (half_rects, pictures, kept), window, _| {
+                                        if let Some(sheets) = kept {
+                                            paint_kept(&sheets, &pictures, zoom, window);
                                             return;
                                         }
-                                        if half_rects.is_empty() {
+                                        if half_rects.is_empty() || pictures.is_empty() {
                                             return;
                                         }
 

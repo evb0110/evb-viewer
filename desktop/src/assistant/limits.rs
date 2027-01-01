@@ -43,10 +43,21 @@ pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
 /// Matches `MAX_MESSAGE_BYTES` so echoing any MCP tool answer never kills the stream.
 pub const MAX_PROVIDER_LINE: usize = MAX_MESSAGE_BYTES;
 
+const _: () = {
+    assert!(MAX_PROVIDER_LINE >= MAX_MESSAGE_BYTES && MAX_MESSAGE_BYTES >= MAX_HTTP_BODY);
+    assert!(
+        super::http::MAX_BODY == MAX_HTTP_BODY && super::process::MAX_LINE == MAX_PROVIDER_LINE
+    );
+    // Worst-case 50-page read at 30,000 chars/page with 6-byte JSON escapes (~9 MB) fits cleanly.
+    assert!(MAX_MESSAGE_BYTES > 50 * 30_000 * 6 * 2);
+    // Worst-case 5,000-bookmark apply request (~3 MB) fits comfortably inside MAX_HTTP_BODY.
+    assert!(MAX_HTTP_BODY > 5_000 * 600 * 2);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assistant::{http, mcp, process, providers::codex};
+    use crate::assistant::{mcp, providers::codex};
 
     #[test]
     fn outer_tool_timeout_covers_every_assistant_job_and_matches_codex_and_pi() {
@@ -74,28 +85,5 @@ mod tests {
             "Pi extension must read Next's EVB_MCP_TOOL_TIMEOUT_MS override"
         );
         assert_eq!(TOOL_CALL_TIMEOUT_MS, 14_400_000);
-    }
-
-    #[test]
-    fn transport_size_limits_fit_largest_real_requests_and_answers() {
-        const {
-            assert!(MAX_PROVIDER_LINE >= MAX_MESSAGE_BYTES);
-            assert!(MAX_MESSAGE_BYTES >= MAX_HTTP_BODY);
-        }
-        assert_eq!(http::MAX_BODY, MAX_HTTP_BODY);
-        assert_eq!(process::MAX_LINE, MAX_PROVIDER_LINE);
-
-        // Worst-case 50-page read at 30,000 chars/page with 6-byte JSON escapes (~9 MB) fits cleanly.
-        let worst_read_pages = 50usize * 30_000 * 6;
-        assert!(
-            MAX_MESSAGE_BYTES > worst_read_pages * 2,
-            "MAX_MESSAGE_BYTES must comfortably fit worst-case 50-page text responses"
-        );
-        // Worst-case 5,000-bookmark apply request (~3 MB) fits comfortably inside MAX_HTTP_BODY.
-        let worst_bookmarks_apply = 5_000usize * 600;
-        assert!(
-            MAX_HTTP_BODY > worst_bookmarks_apply * 2,
-            "MAX_HTTP_BODY must comfortably fit 5,000-bookmark apply payloads"
-        );
     }
 }
