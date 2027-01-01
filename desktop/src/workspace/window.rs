@@ -553,8 +553,8 @@ impl Opening {
         cx: &mut Context<WorkspaceWindow>,
     ) -> Self {
         let tab = id.clone();
-        // A new file gets its tab after a while. A tab that is in the strip already, and shown as
-        // chosen there, leaves the last picture until it has one of its own.
+        // A new file gets its tab after a while. A tab that is in the strip already leaves the last
+        // picture, with the opening mark over it, until it has one of its own.
         let hold = source.is_some().then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
