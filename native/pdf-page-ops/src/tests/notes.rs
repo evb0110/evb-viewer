@@ -1,3 +1,42 @@
+fn note_rect(left: f64, top: f64, width: f64, height: f64) -> MarkerRect {
+    MarkerRect {
+        left,
+        top,
+        width,
+        height,
+    }
+}
+
+fn normal_appearance_ref(annotation: &Dictionary) -> ObjectId {
+    annotation
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap()
+}
+
+fn write_append_pair(document: &mut Document, input: &Path, output: &Path) -> Vec<u8> {
+    let bytes = saved_bytes(document);
+    write(input, &bytes).unwrap();
+    write(output, &bytes).unwrap();
+    bytes
+}
+
+fn note_text_change(id: ObjectId, text: &str) -> NativeMutationsFile {
+    NativeMutationsFile {
+        updates: vec![NoteTextUpdate {
+            object_number: id.0,
+            generation_number: id.1,
+            text: text.to_string(),
+        }],
+        ..NativeMutationsFile::default()
+    }
+}
+
 struct RemovePdfFilesOnDrop<const N: usize>([PathBuf; N]);
 
 impl<const N: usize> Drop for RemovePdfFilesOnDrop<N> {
@@ -244,12 +283,7 @@ fn saves_a_changed_note_whose_popup_names_no_parent_but_not_a_foreign_one() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.6,
-                    top: 0.25,
-                    width: 0.15,
-                    height: 0.12,
-                },
+                marker_rect: note_rect(0.6, 0.25, 0.15, 0.12),
                 color: None,
                 open: None,
             }],
@@ -342,12 +376,7 @@ fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.2,
-                    top: 0.3,
-                    width: 0.15,
-                    height: 0.12,
-                },
+                marker_rect: note_rect(0.2, 0.3, 0.15, 0.12),
                 color: Some(Some("#336699".to_string())),
                 open: Some(true),
             }],
@@ -397,12 +426,7 @@ fn saves_a_changed_note_whose_popup_is_not_in_the_file() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.6,
-                    top: 0.25,
-                    width: 0.15,
-                    height: 0.12,
-                },
+                marker_rect: note_rect(0.6, 0.25, 0.15, 0.12),
                 color: None,
                 open: None,
             }],
@@ -482,10 +506,7 @@ fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
 
     let input_path = temp_pdf_path("append-note-geometry-input");
     let output_path = temp_pdf_path("append-note-geometry-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    write_append_pair(&mut document, &input_path, &output_path);
 
     let modified_at = "D:20260609123456Z";
     append_native_mutations(
@@ -496,19 +517,14 @@ fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 page_index: 1,
-                marker_rect: MarkerRect {
-                    left: 0.6,
-                    top: 0.25,
-                    width: 0.15,
-                    height: 0.12,
-                },
+                marker_rect: note_rect(0.6, 0.25, 0.15, 0.12),
                 color: Some(Some("#336699".to_string())),
                 open: Some(true),
             }, NoteGeometryUpdate {
                 object_number: label_id.0,
                 generation_number: label_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect { left: 0.25, top: 0.6, width: 0.5, height: 0.3 },
+                marker_rect: note_rect(0.25, 0.6, 0.5, 0.3),
                 color: Some(Some("#f59e0b".to_string())),
                 open: None,
             }],
@@ -598,22 +614,12 @@ fn appends_note_text_update_as_incremental_revision() {
     let (mut document, target_id, popup_id) = create_test_note_pdf();
     let input_path = temp_pdf_path("append-input");
     let output_path = temp_pdf_path("append-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
 
     append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "incremental hello".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "incremental hello"),
         "D:20260609123456+03'00'",
     )
     .unwrap();
@@ -644,23 +650,13 @@ fn validates_incremental_append_tail_without_full_document_load() {
     let (mut document, target_id, popup_id) = create_test_note_pdf();
     let input_path = temp_pdf_path("append-tail-valid-input");
     let output_path = temp_pdf_path("append-tail-valid-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
     let previous_document = Document::load(&input_path).unwrap();
 
     append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "tail validation".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "tail validation"),
         "D:20260609123456+03'00'",
     )
     .unwrap();
@@ -683,23 +679,13 @@ fn rejects_incremental_append_tail_with_corrupt_object_header() {
     document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     let input_path = temp_pdf_path("append-tail-corrupt-input");
     let output_path = temp_pdf_path("append-tail-corrupt-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
     let previous_document = Document::load(&input_path).unwrap();
 
     append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "tail corruption".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "tail corruption"),
         "D:20260609123456+03'00'",
     )
     .unwrap();
@@ -735,8 +721,7 @@ fn append_note_text_update_requires_output_copy() {
     let (mut document, target_id, _) = create_test_note_pdf();
     let input_path = temp_pdf_path("append-copy-input");
     let output_path = temp_pdf_path("append-copy-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     let wrong_same_size_bytes = vec![b'x'; original_bytes.len()];
     write(&input_path, &original_bytes).unwrap();
     write(&output_path, &wrong_same_size_bytes).unwrap();
@@ -744,14 +729,7 @@ fn append_note_text_update_requires_output_copy() {
     let error = append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "incremental hello".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "incremental hello"),
         "D:20260609123456+03'00'",
     )
     .unwrap_err()
@@ -849,21 +827,13 @@ fn append_seed_check_detects_same_file_aliases() {
 fn appends_note_text_update_when_input_and_output_are_same_file() {
     let (mut document, target_id, popup_id) = create_test_note_pdf();
     let pdf_path = temp_pdf_path("append-in-place");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations(
         &pdf_path,
         &pdf_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "same path update".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "same path update"),
         "D:20260609123456+03'00'",
     )
     .unwrap();
@@ -889,21 +859,13 @@ fn appends_note_text_update_when_input_and_output_are_same_file() {
 fn appends_private_staged_mutations_in_place_and_rolls_back_failed_revisions() {
     let (mut document, target_id, _) = create_test_note_pdf();
     let pdf_path = temp_pdf_path("append-private-stage-in-place");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations_in_place(
         &pdf_path,
         &pdf_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "private staged update".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "private staged update"),
         "D:20260609123456+03'00'",
         None,
     )
@@ -1008,22 +970,12 @@ fn rejects_private_staged_append_to_a_distinct_output_path() {
     let (mut document, target_id, _) = create_test_note_pdf();
     let input_path = temp_pdf_path("append-private-stage-input");
     let output_path = temp_pdf_path("append-private-stage-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
 
     let error = append_native_mutations_in_place(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "must be rejected".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "must be rejected"),
         "D:20260609123456Z",
         None,
     )
@@ -1062,10 +1014,7 @@ fn appends_annotation_delete_as_incremental_revision() {
     );
     let input_path = temp_pdf_path("append-delete-input");
     let output_path = temp_pdf_path("append-delete-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
 
     append_native_mutations(
         &input_path,
@@ -1151,8 +1100,7 @@ fn deletes_popup_free_text_by_stable_key_when_page_geometry_is_unavailable() {
     ]);
     let input_path = &temp_paths.0[0];
     let output_path = &temp_paths.0[1];
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(input_path, &original_bytes).unwrap();
     write(output_path, &original_bytes).unwrap();
 
@@ -1732,8 +1680,7 @@ fn annotation_delete_postconditions_check_the_explicit_p_page() {
 fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("append-free-text-delete-stable-key");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations(
@@ -1747,12 +1694,7 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "delete me".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.0016,
-                    height: 0.0016,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.0016, 0.0016),
                 author: None,
                 color: None,
                 created_at: Some(1781009077000),
@@ -1810,10 +1752,7 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
     let (mut document, page_id) = create_test_document();
     let input_path = temp_pdf_path("append-free-text-input");
     let output_path = temp_pdf_path("append-free-text-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    let original_bytes = write_append_pair(&mut document, &input_path, &output_path);
 
     append_native_mutations(
         &input_path,
@@ -1826,12 +1765,7 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "native editor note".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.0016,
-                    height: 0.0016,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.0016, 0.0016),
                 author: Some("Tester".to_string()),
                 color: Some("rgba(255, 204, 0, 0.8)".to_string()),
                 created_at: Some(1781009077000),
@@ -1918,10 +1852,7 @@ fn canonical_notes_input_also_writes_a_text_annotation() {
     let (mut document, page_id) = create_test_document();
     let input_path = temp_pdf_path("append-canonical-text-note-input");
     let output_path = temp_pdf_path("append-canonical-text-note-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    write_append_pair(&mut document, &input_path, &output_path);
 
     append_native_mutations(
         &input_path,
@@ -1934,12 +1865,7 @@ fn canonical_notes_input_also_writes_a_text_annotation() {
                 page_index: 0,
                 stable_key: "canonical-note".to_string(),
                 text: "canonical text".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.3,
-                    top: 0.4,
-                    width: 0.001,
-                    height: 0.001,
-                },
+                marker_rect: note_rect(0.3, 0.4, 0.001, 0.001),
                 author: Some("Canonical author".to_string()),
                 color: Some("#336699".to_string()),
                 created_at: None,
@@ -2061,22 +1987,12 @@ fn first_edit_converts_only_the_target_marker_and_preserves_its_payload() {
     let untouched_before = document.get_object(untouched_id).unwrap().clone();
     let input_path = temp_pdf_path("marker-conversion-input");
     let output_path = temp_pdf_path("marker-conversion-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
-    write(&input_path, &original_bytes).unwrap();
-    write(&output_path, &original_bytes).unwrap();
+    write_append_pair(&mut document, &input_path, &output_path);
 
     append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "edited note".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "edited note"),
         "D:20260831123000Z",
     )
     .unwrap();
@@ -2172,14 +2088,7 @@ fn editing_a_marker_through_its_popup_converts_the_parent_note() {
     append_native_mutations(
         &input_path,
         &output_path,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: popup_id.0,
-                generation_number: popup_id.1,
-                text: "popup edit".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(popup_id, "popup edit"),
         "D:20260831123100Z",
     )
     .unwrap();
@@ -2245,12 +2154,7 @@ fn geometry_edit_uses_the_save_timestamp_when_converting_a_marker() {
             object_number: marker_id.0,
             generation_number: marker_id.1,
             page_index: 0,
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.2,
-                width: 0.001,
-                height: 0.001,
-            },
+            marker_rect: note_rect(0.1, 0.2, 0.001, 0.001),
             color: None,
             open: None,
         }],
@@ -2374,8 +2278,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("append-visible-free-text-editor");
     let _cleanup = RemovePdfFilesOnDrop([pdf_path.clone()]);
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     for (text, modified_at) in [
@@ -2431,15 +2334,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
     assert!(
         String::from_utf8_lossy(dict.get(b"DA").unwrap().as_str().unwrap()).contains("/Helv 16 Tf")
     );
-    let appearance_ref = dict
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let appearance_ref = normal_appearance_ref(dict);
     let appearance = loaded
         .get_object(appearance_ref)
         .unwrap()
@@ -2461,8 +2356,7 @@ fn text_box_create_round_trips_canonical_properties_and_metadata() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("append-text-box-create-parse");
     let _cleanup = RemovePdfFilesOnDrop([pdf_path.clone()]);
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     let text = "Wrapping text box";
@@ -2541,15 +2435,7 @@ fn text_box_create_round_trips_canonical_properties_and_metadata() {
     assert_approximately(parsed_text_box.rect.width, 0.5);
     assert_approximately(parsed_text_box.rect.height, 0.6);
 
-    let appearance_ref = dict
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let appearance_ref = normal_appearance_ref(dict);
     let appearance = loaded
         .get_object(appearance_ref)
         .unwrap()
@@ -2575,8 +2461,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("combined-note-geometry-text-box");
     let _cleanup = RemovePdfFilesOnDrop([pdf_path.clone()]);
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, original_bytes).unwrap();
 
     append_native_mutations(
@@ -2630,12 +2515,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
                 object_number: text_box_id.0,
                 generation_number: text_box_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.5,
-                    height: 0.6,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.5, 0.6),
                 color: None,
                 open: None,
             }],
@@ -2998,7 +2878,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         apply_native_mutations(&mut unfilled, &edit, "D:20260831140000Z").unwrap();
         let label = unfilled.get_dictionary(foreign_id).unwrap();
         assert!(label.get(b"C").is_err(), "the /C its appearance never painted goes");
-        let normal = label.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+        let normal = normal_appearance_ref(label);
         let content = String::from_utf8(unfilled.get_object(normal).unwrap().as_stream().unwrap().content.clone()).unwrap();
         assert!(!content.contains(" re f") && content.contains("0 G 2 w 1 J 0 j"), "{content}");
         assert_eq!(frame_of(&unfilled), (2.0, Some("#000000".to_string()), None), "it reopens unfilled");
@@ -3031,7 +2911,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     apply_native_mutations(&mut inline, &edit, "D:20260831140000Z").unwrap();
     let label = inline.get_dictionary(foreign_id).unwrap();
     assert!(label.get(b"C").is_ok(), "the filled label keeps its /C");
-    let normal = label.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+    let normal = normal_appearance_ref(label);
     let content = String::from_utf8(inline.get_object(normal).unwrap().as_stream().unwrap().content.clone()).unwrap();
     assert!(content.starts_with("q 0 0 0 rg 20 25 140 55 re f Q"), "{content}");
 }
@@ -3113,8 +2993,7 @@ fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
         .set("Annots", vec![Object::Reference(imported_ref)]);
     let pdf_path = temp_pdf_path("append-imported-free-text-editor");
     let _cleanup = RemovePdfFilesOnDrop([pdf_path.clone()]);
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations(
@@ -3164,8 +3043,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("append-mixed-free-text-mutations");
     let _cleanup = RemovePdfFilesOnDrop([pdf_path.clone()]);
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations(
@@ -3179,12 +3057,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "popup note".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.0016,
-                    height: 0.0016,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.0016, 0.0016),
                 author: None,
                 color: None,
                 created_at: Some(1_787_783_296_280),
@@ -3305,8 +3178,7 @@ fn accepts_pdfjs_free_text_border_rounding_past_the_page_edge() {
 fn repeated_free_text_note_append_updates_existing_named_note() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("append-free-text-repeat");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     append_native_mutations(
@@ -3320,12 +3192,7 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "first text".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.0016,
-                    height: 0.0016,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.0016, 0.0016),
                 author: None,
                 color: None,
                 created_at: None,
@@ -3348,12 +3215,7 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "second text".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.0016,
-                    height: 0.0016,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.0016, 0.0016),
                 author: None,
                 color: None,
                 created_at: None,
@@ -3425,12 +3287,7 @@ fn same_page_free_text_batch_indexes_initial_annots_once_and_preserves_order() {
             page_index: 0,
             stable_key: format!("existing-{index}"),
             text: format!("updated-{index}"),
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.2,
-                width: 0.2,
-                height: 0.1,
-            },
+            marker_rect: note_rect(0.1, 0.2, 0.2, 0.1),
             author: None,
             color: None,
             created_at: None,
@@ -3468,8 +3325,7 @@ fn same_page_free_text_batch_indexes_initial_annots_once_and_preserves_order() {
 fn incremental_same_batch_duplicate_note_reuses_the_indexed_annotation() {
     let (mut document, page_id) = create_test_document();
     let pdf_path = temp_pdf_path("incremental-free-text-same-batch");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, original_bytes).unwrap();
     let mut incremental = IncrementalDocument::load(&pdf_path).unwrap();
     let notes: Vec<FreeTextNote> = ["first", "second"]
@@ -3481,12 +3337,7 @@ fn incremental_same_batch_duplicate_note_reuses_the_indexed_annotation() {
             page_index: 0,
             stable_key: "same-batch".to_string(),
             text: text.to_string(),
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.2,
-                width: 0.2,
-                height: 0.1,
-            },
+            marker_rect: note_rect(0.1, 0.2, 0.2, 0.1),
             author: None,
             color: None,
             created_at: None,
@@ -3536,8 +3387,7 @@ fn incremental_same_batch_duplicate_note_reuses_the_indexed_annotation() {
 fn appended_revision_reads_written_objects_over_the_untouched_base_revision() {
     let (mut document, target_id, _) = create_test_note_pdf();
     let pdf_path = temp_pdf_path("appended-revision-overlay");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     let mut incremental = IncrementalDocument::load(&pdf_path).unwrap();
@@ -3584,8 +3434,7 @@ fn appended_revision_reads_written_objects_over_the_untouched_base_revision() {
 fn appended_revision_postconditions_reject_text_that_was_not_written() {
     let (mut document, target_id, _) = create_test_note_pdf();
     let pdf_path = temp_pdf_path("appended-revision-mismatch");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
 
     let mut incremental = IncrementalDocument::load(&pdf_path).unwrap();
@@ -3602,14 +3451,7 @@ fn appended_revision_postconditions_reject_text_that_was_not_written() {
 
     let error = validate_appended_revision_postconditions(
         &incremental,
-        &NativeMutationsFile {
-            updates: vec![NoteTextUpdate {
-                object_number: target_id.0,
-                generation_number: target_id.1,
-                text: "some other text".to_string(),
-            }],
-            ..NativeMutationsFile::default()
-        },
+        &note_text_change(target_id, "some other text"),
         "D:20260609123456Z",
     )
     .unwrap_err()
@@ -3630,8 +3472,7 @@ fn append_compares_a_seeded_output_past_the_first_read_chunk() {
     )));
     let input_path = temp_pdf_path("append-seed-chunked-input");
     let output_path = temp_pdf_path("append-seed-chunked-output");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     assert!(original_bytes.len() > 64 * 1024);
     write(&input_path, &original_bytes).unwrap();
 
@@ -3665,8 +3506,7 @@ fn append_compares_a_seeded_output_past_the_first_read_chunk() {
 fn reports_an_unreadable_append_payload_as_an_invalid_request() {
     let (mut document, _, _) = create_test_note_pdf();
     let pdf_path = temp_pdf_path("append-invalid-payload");
-    let mut original_bytes = Vec::new();
-    document.save_to(&mut original_bytes).unwrap();
+    let original_bytes = saved_bytes(&mut document);
     write(&pdf_path, &original_bytes).unwrap();
     let mutations_path = pdf_path.with_extension("mutations.json");
     write(&mutations_path, b"{\"updates\":\"not-a-list\"}").unwrap();
@@ -3955,7 +3795,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
             apply_native_mutations(&mut document, &recolour, "D:20260908000000Z").unwrap();
             let dict = document.get_dictionary(id).unwrap();
             assert_eq!(geometry(dict), written);
-            let normal = dict.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+            let normal = normal_appearance_ref(dict);
             let content = String::from_utf8(document.get_object(normal).unwrap().as_stream().unwrap().content.clone()).unwrap();
             // /RD and the border apply to /Rect's own left, bottom, right and top.
             let r = parse_rect(dict.get(b"Rect").unwrap()).unwrap();
@@ -4686,12 +4526,7 @@ fn pdf_2_0_new_notes_write_note_icon_appearance_for_header_and_catalog_version()
                 page_index: 0,
                 stable_key: "pdf2-note".to_string(),
                 text: "New PDF 2.0 note".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.08,
-                    height: 0.1,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.08, 0.1),
                 author: Some("Alice".to_string()),
                 color: color.map(str::to_string),
                 created_at: None,
@@ -4788,12 +4623,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
             page_index: 0,
             stable_key: "pdf2-note".to_string(),
             text: "New PDF 2.0 note".to_string(),
-            marker_rect: MarkerRect {
-                left: 0.1,
-                top: 0.2,
-                width: 0.08,
-                height: 0.1,
-            },
+            marker_rect: note_rect(0.1, 0.2, 0.08, 0.1),
             author: None,
             color: None,
             created_at: None,
@@ -4834,12 +4664,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
                 page_index: 0,
                 stable_key: "pdf17-note".to_string(),
                 text: "PDF 1.7 note".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.08,
-                    height: 0.1,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.08, 0.1),
                 author: None,
                 color: None,
                 created_at: None,
@@ -4927,12 +4752,7 @@ fn a_recoloured_note_gets_a_picture_in_its_new_colour() {
                     object_number: note_id.0,
                     generation_number: note_id.1,
                     page_index: 0,
-                    marker_rect: MarkerRect {
-                        left: 0.4,
-                        top: 0.3,
-                        width: 0.08,
-                        height: 0.1,
-                    },
+                    marker_rect: note_rect(0.4, 0.3, 0.08, 0.1),
                     color: Some(Some(color.to_string())),
                     open: Some(false),
                 }],
@@ -5037,17 +4857,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
         reloaded_text.get_dictionary(note_id).unwrap().get(b"Rect").unwrap(),
         doc.get_dictionary(note_id).unwrap().get(b"Rect").unwrap()
     );
-    let ap_ref = reloaded_text
-        .get_dictionary(note_id)
-        .unwrap()
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let ap_ref = normal_appearance_ref(reloaded_text.get_dictionary(note_id).unwrap());
     assert_eq!(ap_ref, custom_ap_id);
     assert_eq!(
         reloaded_text
@@ -5065,12 +4875,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
             object_number: note_id.0,
             generation_number: note_id.1,
             page_index: 0,
-            marker_rect: MarkerRect {
-                left: 0.4,
-                top: 0.3,
-                width: 0.08,
-                height: 0.1,
-            },
+            marker_rect: note_rect(0.4, 0.3, 0.08, 0.1),
             color: Some(None),
             open: Some(true),
         }],
@@ -5080,17 +4885,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
         append_native_mutations_to_bytes(&after_text.data, &geom_edit, modified).unwrap();
     let reloaded_geom = Document::load_mem(&after_geom.data).unwrap();
     assert_eq!(non_xref_object_count(&reloaded_geom), base_count);
-    let geom_ap_ref = reloaded_geom
-        .get_dictionary(note_id)
-        .unwrap()
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let geom_ap_ref = normal_appearance_ref(reloaded_geom.get_dictionary(note_id).unwrap());
     assert_eq!(geom_ap_ref, custom_ap_id);
 
     // 3. Recovery of deleted imported /Text note preserves producer /AP stream.
@@ -5122,12 +4917,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
             page_index: 0,
             stable_key: "imported-ap-note".to_string(),
             text: "Restored text".to_string(),
-            marker_rect: MarkerRect {
-                left: 0.4,
-                top: 0.3,
-                width: 0.08,
-                height: 0.1,
-            },
+            marker_rect: note_rect(0.4, 0.3, 0.08, 0.1),
             author: Some("Producer".to_string()),
             color: None,
             created_at: None,
@@ -5144,17 +4934,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
         .filter_map(|o| o.as_reference().ok())
         .find(|id| annotation_subtype(reloaded_restore.get_dictionary(*id).unwrap()) == "text")
         .unwrap();
-    let restored_ap_ref = reloaded_restore
-        .get_dictionary(restored_id)
-        .unwrap()
-        .get(b"AP")
-        .unwrap()
-        .as_dict()
-        .unwrap()
-        .get(b"N")
-        .unwrap()
-        .as_reference()
-        .unwrap();
+    let restored_ap_ref = normal_appearance_ref(reloaded_restore.get_dictionary(restored_id).unwrap());
     assert_eq!(
         reloaded_restore
             .get_object(restored_ap_ref)
@@ -5189,15 +4969,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
         assert_note_icon_appearance(&reloaded, marker_a, "1 1 0 rg");
         let untouched = reloaded.get_dictionary(marker_b).unwrap();
         assert_eq!(annotation_subtype(untouched), "freetext");
-        let untouched_ap_ref = untouched
-            .get(b"AP")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .get(b"N")
-            .unwrap()
-            .as_reference()
-            .unwrap();
+        let untouched_ap_ref = normal_appearance_ref(untouched);
         assert!(
             reloaded
                 .get_object(untouched_ap_ref)
@@ -5215,12 +4987,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 object_number: marker_b.0,
                 generation_number: marker_b.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.5,
-                    top: 0.4,
-                    width: 0.08,
-                    height: 0.1,
-                },
+                marker_rect: note_rect(0.5, 0.4, 0.08, 0.1),
                 color: Some(Some("#00aa55".to_string())),
                 open: Some(false),
             }],
@@ -5244,12 +5011,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 page_index: 0,
                 stable_key: "stable-marker".to_string(),
                 text: "upserted".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.25,
-                    top: 0.35,
-                    width: 0.08,
-                    height: 0.1,
-                },
+                marker_rect: note_rect(0.25, 0.35, 0.08, 0.1),
                 author: Some("Alice".to_string()),
                 color: None,
                 created_at: None,
@@ -5261,17 +5023,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
         let reloaded_upsert = Document::load_mem(&after_upsert.data).unwrap();
         assert_note_icon_appearance(&reloaded_upsert, upsert_marker, "1 1 0 rg");
         let count_after_first = non_xref_object_count(&reloaded_upsert);
-        let ap_ref_after_first = reloaded_upsert
-            .get_dictionary(upsert_marker)
-            .unwrap()
-            .get(b"AP")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .get(b"N")
-            .unwrap()
-            .as_reference()
-            .unwrap();
+        let ap_ref_after_first = normal_appearance_ref(reloaded_upsert.get_dictionary(upsert_marker).unwrap());
         let after_replay =
             append_native_mutations_to_bytes(&after_upsert.data, &upsert, modified).unwrap();
         let reloaded_replay = Document::load_mem(&after_replay.data).unwrap();
@@ -5329,12 +5081,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 page_index: 0,
                 stable_key: "rec-marker".to_string(),
                 text: "recovered marker".to_string(),
-                marker_rect: MarkerRect {
-                    left: 0.3,
-                    top: 0.4,
-                    width: 0.08,
-                    height: 0.1,
-                },
+                marker_rect: note_rect(0.3, 0.4, 0.08, 0.1),
                 author: Some("Legacy author".to_string()),
                 color: None,
                 created_at: None,
@@ -5727,12 +5474,7 @@ fn zero_width_space_and_inner_bom_round_trip_in_notes_and_text_boxes() {
                 page_index: 0,
                 stable_key: "zwsp-note".into(),
                 text: sample.into(),
-                marker_rect: MarkerRect {
-                    left: 0.2,
-                    top: 0.3,
-                    width: 0.04,
-                    height: 0.04,
-                },
+                marker_rect: note_rect(0.2, 0.3, 0.04, 0.04),
                 author: None,
                 color: Some("#f59e0b".into()),
                 created_at: None,
@@ -5856,12 +5598,7 @@ fn reversed_annotation_rects_parse_as_editable_edit_ordered_and_leave_unedited_b
                 object_number: edited_id.0,
                 generation_number: edited_id.1,
                 page_index: 0,
-                marker_rect: MarkerRect {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.04,
-                    height: 0.04,
-                },
+                marker_rect: note_rect(0.1, 0.2, 0.04, 0.04),
                 color: None,
                 open: None,
             }],

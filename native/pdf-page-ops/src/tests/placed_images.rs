@@ -608,20 +608,8 @@ fn editing_a_stamp_preserves_shared_appearance_and_raster_pixels_in_both_writers
                 let before = temp_pdf_path("shared-stamp-before");
                 let after = temp_pdf_path("shared-stamp-after");
                 source.save(&before).unwrap();
-                let form_bytes = source
-                    .get_object(other_form)
-                    .unwrap()
-                    .as_stream()
-                    .unwrap()
-                    .content
-                    .clone();
-                let image_bytes = source
-                    .get_object(pixels)
-                    .unwrap()
-                    .as_stream()
-                    .unwrap()
-                    .content
-                    .clone();
+                let form_bytes = stamp_stream_bytes(&source, other_form);
+                let image_bytes = stamp_stream_bytes(&source, pixels);
                 let mutation = if raster {
                     let mut replacement = Vec::new();
                     jpeg_encoder::Encoder::new(&mut replacement, 100)
@@ -717,6 +705,16 @@ fn editing_a_stamp_preserves_shared_appearance_and_raster_pixels_in_both_writers
             }
         }
     }
+}
+
+fn stamp_stream_bytes(document: &Document, id: ObjectId) -> Vec<u8> {
+    document
+        .get_object(id)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .content
+        .clone()
 }
 
 fn solid_rgb_jpeg(width: u16, height: u16, rgb: [u8; 3]) -> Vec<u8> {
@@ -991,20 +989,8 @@ fn nested_stamp_sharing_intermediate_form_preserves_sibling_on_edit() {
                     "Annots",
                     vec![Object::Reference(edited_id), Object::Reference(sibling_id)],
                 );
-                let orig_image_bytes = source
-                    .get_object(image_id)
-                    .unwrap()
-                    .as_stream()
-                    .unwrap()
-                    .content
-                    .clone();
-                let orig_inner_bytes = source
-                    .get_object(inner_form_id)
-                    .unwrap()
-                    .as_stream()
-                    .unwrap()
-                    .content
-                    .clone();
+                let orig_image_bytes = stamp_stream_bytes(&source, image_id);
+                let orig_inner_bytes = stamp_stream_bytes(&source, inner_form_id);
                 let mutation = if raster {
                     let replacement = solid_rgb_jpeg(16, 16, [20, 200, 40]);
                     let mut image = placed_jpeg_mutation();
@@ -1099,18 +1085,18 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         );
     };
 
-    // 1. Sibling draw (extra filled rectangle beside Do)
-    {
+    let check_outer_content = |label: &str, content: &[u8]| {
         let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
         doc.get_object_mut(outer_id)
             .unwrap()
             .as_stream_mut()
             .unwrap()
-            .content = b"q 1 0 0 rg 0 0 10 10 re f 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
-        assert_foreign_and_refused("sibling-draw", doc);
-    }
+            .content = content.to_vec();
+        assert_foreign_and_refused(label, doc);
+    };
+    check_outer_content("sibling-draw", b"q 1 0 0 rg 0 0 10 10 re f 60 0 0 30 0 0 cm /Nested Do Q\n");
 
-    // 2. Multiple XObjects in Resources
+    // Multiple XObjects in Resources
     {
         let (mut doc, _, _, _, inner_id, image_id, _) =
             build_nested_managed_stamp_document([200, 0, 0]);
@@ -1124,7 +1110,7 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         assert_foreign_and_refused("multiple-xobjects", doc);
     }
 
-    // 3. Nested mask (SMask on terminal image under nested Form chain)
+    // Nested mask (SMask on terminal image under nested Form chain)
     {
         let (mut doc, _, _, _, _, image_id, _) = build_nested_managed_stamp_document([200, 0, 0]);
         let mask_id = doc.add_object(Stream::new(
@@ -1147,7 +1133,7 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         assert_foreign_and_refused("nested-smask", doc);
     }
 
-    // 4. Transparency group on Form
+    // Transparency group on Form
     {
         let (mut doc, _, _, _, inner_id, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
         doc.get_object_mut(inner_id)
@@ -1162,18 +1148,9 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         assert_foreign_and_refused("transparency-group", doc);
     }
 
-    // 5. Clipping operators in content stream
-    {
-        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
-        doc.get_object_mut(outer_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content = b"q 0 0 30 30 re W n 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
-        assert_foreign_and_refused("clipping-operator", doc);
-    }
+    check_outer_content("clipping-operator", b"q 0 0 30 30 re W n 60 0 0 30 0 0 cm /Nested Do Q\n");
 
-    // 6. BBox clipping (transformed image extends outside inner Form BBox)
+    // BBox clipping (transformed image extends outside inner Form BBox)
     {
         let (mut doc, _, _, _, inner_id, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
         doc.get_object_mut(inner_id)
@@ -1185,51 +1162,12 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         assert_foreign_and_refused("bbox-clipping", doc);
     }
 
-    // 7. Extra paint state (gs)
-    {
-        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
-        doc.get_object_mut(outer_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content = b"q /GS1 gs 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
-        assert_foreign_and_refused("extra-paint-state", doc);
-    }
+    check_outer_content("extra-paint-state", b"q /GS1 gs 60 0 0 30 0 0 cm /Nested Do Q\n");
+    check_outer_content("skewed-matrix", b"q 60 0 15 30 0 0 cm /Nested Do Q\n");
+    check_outer_content("flipped-matrix", b"q -60 0 0 30 60 0 cm /Nested Do Q\n");
+    check_outer_content("unbalanced-q", b"q 60 0 0 30 0 0 cm /Nested Do\n");
 
-    // 8. Skewed / sheared matrix
-    {
-        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
-        doc.get_object_mut(outer_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content = b"q 60 0 15 30 0 0 cm /Nested Do Q\n".to_vec();
-        assert_foreign_and_refused("skewed-matrix", doc);
-    }
-
-    // 9. Flipped matrix (negative determinant)
-    {
-        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
-        doc.get_object_mut(outer_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content = b"q -60 0 0 30 60 0 cm /Nested Do Q\n".to_vec();
-        assert_foreign_and_refused("flipped-matrix", doc);
-    }
-
-    // 10. Unbalanced q/Q
-    {
-        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
-        doc.get_object_mut(outer_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content = b"q 60 0 0 30 0 0 cm /Nested Do\n".to_vec();
-        assert_foreign_and_refused("unbalanced-q", doc);
-    }
-
-    // 11. Form XObject cycle
+    // Form XObject cycle
     {
         let (mut doc, _, _, outer_id, inner_id, _, _) =
             build_nested_managed_stamp_document([200, 0, 0]);
@@ -1247,7 +1185,7 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         assert_foreign_and_refused("form-cycle", doc);
     }
 
-    // 12. Unread base stream Form must never be mistaken for an empty Form
+    // Unread base stream Form must never be mistaken for an empty Form
     {
         let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
         let mut dict = doc
