@@ -3477,11 +3477,12 @@ fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
             let first_id = root.get(b"First").unwrap().as_reference().unwrap();
             let first = out.get_dictionary(first_id).unwrap();
             assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
-            // Split needs coordinates to pick an output half; a copy only needs the page.
-            if name == "outline-short-dest" && op == "extract" {
+            // A copy leaves the view as written; a split writes it with its axes open.
+            let open = if op == "split" { vec![Object::Null; 3] } else { Vec::new() };
+            if name == "outline-short-dest" {
                 assert_eq!(
                     first.get(b"Dest").unwrap().as_array().unwrap(),
-                    &vec![Object::Reference(out_p1), "XYZ".into()]
+                    &[vec![Object::Reference(out_p1), "XYZ".into()], open].concat()
                 );
             } else {
                 assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
@@ -4477,6 +4478,38 @@ fn page_edits_keep_incomplete_and_overlong_destinations_on_kept_pages() {
         .map(|shape| Some([vec![Object::Reference(pages[&1])], shape].concat()))
         .collect::<Vec<_>>();
     assert_eq!(destinations, expected);
+
+    let split = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let out = Document::load_mem(&crate::split_pages::split_pages_bytes(&bytes, &split).unwrap().data).unwrap();
+    let pages = out.get_pages();
+    let links = crate::split_navigation::source_annotation_entries(&out, pages[&1]).unwrap();
+    assert_eq!(links.len(), expected.len());
+    for (link, shape) in links.iter().zip(expected) {
+        let link = out.resolved(link).unwrap().as_dict().unwrap();
+        let target = link.get(b"Dest").ok().and_then(|dest| dest.as_array().ok()?.first());
+        assert_eq!(target, Some(&Object::Reference(pages[&2])), "{shape:?}");
+    }
+}
+
+#[test]
+fn page_edits_keep_a_bookmark_branch_without_a_count_folded() {
+    let (mut doc, catalog, p1, _) = ws09_two_page_doc();
+    let [root, branch, leaf] = [(); 3].map(|()| doc.new_object_id());
+    doc.set_object(root, dictionary! {"First" => branch, "Last" => branch, "Count" => 1});
+    doc.set_object(branch, dictionary! {
+        "Title" => Object::string_literal("branch"), "Parent" => root,
+        "First" => leaf, "Last" => leaf,
+    });
+    doc.set_object(leaf, dictionary! {
+        "Title" => Object::string_literal("leaf"), "Parent" => branch,
+        "Dest" => vec![Object::Reference(p1), "Fit".into()],
+    });
+    doc.get_dictionary_mut(catalog).unwrap().set("Outlines", root);
+    let edited = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&ws09_save(&mut doc)]);
+    let out = Document::load_mem(&edited.unwrap().data).unwrap();
+    let root = out.catalog().unwrap().get_deref(b"Outlines", &out).unwrap().as_dict().unwrap();
+    let branch = root.get_deref(b"First", &out).unwrap().as_dict().unwrap();
+    assert_eq!(branch.get(b"Count").unwrap().as_i64().unwrap(), -1);
 }
 
 #[test]
