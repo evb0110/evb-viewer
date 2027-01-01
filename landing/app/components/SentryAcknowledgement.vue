@@ -53,11 +53,6 @@ const { t } = useTypedI18n();
   opacity: 0.72;
 }
 
-.sentry-wordmark-link:focus-visible {
-  outline: 0.15rem solid var(--landing-accent);
-  outline-offset: 0.2rem;
-}
-
 .sentry-wordmark {
   display: block;
   width: 5.5rem;

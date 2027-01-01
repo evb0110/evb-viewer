@@ -59,36 +59,14 @@
         </picture>
       </div>
     </div>
-    <figcaption class="film-controls">
-      <button
-        class="film-toggle"
-        type="button"
-        :aria-label="playing ? pauseLabel : playLabel"
-        @click="toggle"
-      >
-        <AppIcon :name="playing ? 'i-ph-pause-fill' : 'i-ph-play-fill'" />
-      </button>
-      <div
-        class="film-track"
-        role="slider"
-        tabindex="0"
-        :aria-label="positionLabel"
-        :aria-valuemin="0"
-        :aria-valuemax="Math.round(duration)"
-        :aria-valuenow="Math.round(time)"
-        @pointerdown="startScrub"
-        @pointermove="moveScrub"
-        @lostpointercapture="endScrub"
-        @keydown.left.prevent="seekTo(time - 1)"
-        @keydown.right.prevent="seekTo(time + 1)"
-      >
-        <div
-          class="film-fill"
-          :style="{ width: `${(time / Math.max(duration, 0.001)) * 100}%` }"
-        />
-      </div>
-      <span class="film-time">{{ time.toFixed(1) }}s</span>
-    </figcaption>
+    <PlayerControls
+      class="film-controls"
+      :playing="playing"
+      :time="time"
+      :duration="duration"
+      @toggle="toggle"
+      @seek="seekTo"
+    />
   </figure>
 </template>
 
@@ -116,9 +94,6 @@ const { locale, theme } = defineProps<{
   locale: string;
   theme: TFilmTheme;
   label: string;
-  playLabel: string;
-  pauseLabel: string;
-  positionLabel: string;
   title: string;
 }>();
 
@@ -227,7 +202,7 @@ function seekTo(seconds: number) {
   if (!element || !duration.value) {
     return;
   }
-  time.value = Math.min(duration.value, Math.max(0, seconds));
+  time.value = seconds;
   // Reduced-motion visitors see the cleaned preview without downloading the film.
   // A first interaction may be a scrub rather than Play.
   if (element.readyState === 0) {
@@ -239,37 +214,6 @@ function seekTo(seconds: number) {
   } else {
     element.currentTime = time.value;
   }
-}
-
-// A scrub belongs to the pointer that started it. Capture keeps its moves on the track, and the
-// track's own listeners go away with it, so a cancelled or lost pointer leaves nothing behind.
-let scrubPointerId: number | null = null;
-
-function seekFromPointer(event: PointerEvent) {
-  if (!(event.currentTarget instanceof HTMLElement)) {
-    return;
-  }
-  const rect = event.currentTarget.getBoundingClientRect();
-  seekTo(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * duration.value);
-}
-
-function startScrub(event: PointerEvent) {
-  if (!(event.currentTarget instanceof HTMLElement)) {
-    return;
-  }
-  scrubPointerId = event.pointerId;
-  event.currentTarget.setPointerCapture(event.pointerId);
-  seekFromPointer(event);
-}
-
-function moveScrub(event: PointerEvent) {
-  if (event.pointerId === scrubPointerId) {
-    seekFromPointer(event);
-  }
-}
-
-function endScrub() {
-  scrubPointerId = null;
 }
 
 // timeupdate fires only a few times a second; follow the playhead every frame instead.
@@ -435,52 +379,7 @@ onMounted(() => {
 }
 
 .film-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
   margin-top: 0.875rem;
-  padding: 0 0.25rem;
-}
-
-.film-toggle {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 1.875rem;
-  height: 1.875rem;
-  border-radius: 0.5rem;
-  color: var(--landing-ink);
-  cursor: pointer;
-}
-
-.film-toggle:hover,
-.film-toggle:focus-visible {
-  background: var(--landing-surface-strong);
-}
-
-.film-track {
-  position: relative;
-  flex: 1;
-  height: 0.25rem;
-  overflow: hidden;
-  border-radius: 0.125rem;
-  background: var(--landing-border);
-  cursor: pointer;
-
-  /* Horizontal drags scrub; a vertical drag pans the page and ends the scrub through pointercancel. */
-  touch-action: pan-y;
-}
-
-.film-fill {
-  height: 100%;
-  background: var(--landing-accent);
-}
-
-.film-time {
-  min-width: 2.75rem;
-  color: var(--landing-muted);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  text-align: right;
+  border-radius: 0.7rem;
 }
 </style>
