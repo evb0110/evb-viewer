@@ -2,8 +2,16 @@
 //! loopback ports serve HTTP, whether a provider or the embedded
 //! server exists), and the confirmed External MCP changes with Codex.
 use super::*;
-use crate::assistant::http::serves_http;
 use std::ffi::OsString;
+
+fn external_answers_health(cx: &gpui::TestAppContext) -> bool {
+    cx.read(|cx| {
+        cx.global::<Assistant>()
+            .external
+            .as_ref()
+            .is_some_and(|running| running.answers_health())
+    })
+}
 
 fn profile_with(dir: &std::path::Path, assistant: bool, mcp: bool) {
     let settings = serde_json::json!({"version": 2, "assistantPanelEnabled": assistant, "agentMcpEnabled": mcp});
@@ -65,7 +73,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
             }
         });
         if mcp {
-            assert!(serves_http(port));
+            assert!(external_answers_health(cx));
             assert!(
                 profile
                     .path()
@@ -77,13 +85,20 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
             profile_with(profile.path(), assistant, false);
             cx.update(|cx| cx.set_global(Settings::load(Some(profile.path()))));
             cx.run_until_parked();
-            assert!(cx.read(|cx| cx.global::<Assistant>().external.is_none()));
-            assert!(!serves_http(port));
+            assert!(cx.read(|cx| {
+                let state = cx.global::<Assistant>();
+                let servers = state.opened_servers.lock().unwrap();
+                state.external.is_none()
+                    && !servers.is_empty()
+                    && servers
+                        .iter()
+                        .all(|server| !server.is_serving() && server.is_closed())
+            }));
         } else {
             assert!(cx.read(|cx| {
                 let state = cx.global::<Assistant>();
                 state.reserved_listener.lock().unwrap().is_some()
-                    && state.opened_ports.lock().unwrap().is_empty()
+                    && state.opened_servers.lock().unwrap().is_empty()
             }));
             assert!(!profile.path().join("agent-mcp").exists());
         }
@@ -136,7 +151,6 @@ struct Rig {
     codex_home: tempfile::TempDir,
     home: tempfile::TempDir,
     port: u16,
-    externally_occupied: bool,
     window: AnyWindowHandle,
 }
 
@@ -162,7 +176,6 @@ impl Rig {
             codex_home: tempfile::tempdir().unwrap(),
             home: tempfile::tempdir().unwrap(),
             port,
-            externally_occupied: reserved.is_none(),
             window: cx.add_window(|_, _| gpui::Empty).into(),
         };
         std::fs::write(
@@ -192,28 +205,15 @@ impl Rig {
         rig
     }
 
-    fn opened_ports(&self, cx: &gpui::TestAppContext) -> Vec<u16> {
+    fn serves(&self, cx: &gpui::TestAppContext) -> bool {
         cx.read(|cx| {
             cx.global::<Assistant>()
-                .opened_ports
+                .opened_servers
                 .lock()
                 .unwrap()
-                .clone()
+                .iter()
+                .any(crate::assistant::http::ServerState::is_serving)
         })
-    }
-
-    fn serves(&self, cx: &gpui::TestAppContext) -> bool {
-        let (reserved_held, opened) = cx.read(|cx| {
-            let state = cx.global::<Assistant>();
-            (
-                state.reserved_listener.lock().unwrap().is_some(),
-                state.opened_ports.lock().unwrap().clone(),
-            )
-        });
-        if opened.iter().any(|&p| serves_http(p)) {
-            return true;
-        }
-        !self.externally_occupied && !reserved_held && serves_http(self.port)
     }
 
     /// What the next start would take from the settings file.
@@ -264,9 +264,16 @@ impl Rig {
 
     fn assert_off(&self, cx: &gpui::TestAppContext) {
         assert!(!self.stored());
-        for port in self.opened_ports(cx) {
-            assert!(!serves_http(port), "opened port {port} must be closed");
-        }
+        cx.read(|cx| {
+            let state = cx.global::<Assistant>();
+            assert!(state.external.is_none());
+            for server in state.opened_servers.lock().unwrap().iter() {
+                assert!(
+                    !server.is_serving() && server.is_closed(),
+                    "opened server must be closed"
+                );
+            }
+        });
         assert!(!self.serves(cx));
     }
 }
@@ -302,7 +309,7 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
         assert!(
             state.external.is_none()
                 && state.reserved_listener.lock().unwrap().is_some()
-                && state.opened_ports.lock().unwrap().is_empty(),
+                && state.opened_servers.lock().unwrap().is_empty(),
             "no socket on the UI thread"
         );
     });
@@ -333,7 +340,7 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
             && !config.contains("PLACEHOLDER"),
         "{config}"
     );
-    assert!(serves_http(rig.port));
+    assert!(external_answers_health(cx));
     assert!(rig.stored(), "the next start takes the yes over");
     cx.read(|cx| {
         assert_eq!(
@@ -344,7 +351,15 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
 
     cx.update(|cx| {
         end_external(cx);
-        assert!(!serves_http(rig.port), "the access ends at once");
+        assert!(
+            cx.global::<Assistant>()
+                .opened_servers
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|server| !server.is_serving()),
+            "the access ends at once"
+        );
         assert!(cx.global::<Assistant>().pending.is_none());
     });
     cx.run_until_parked();
@@ -366,7 +381,7 @@ fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppConte
     rig.ask(cx);
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
-    assert!(rig.stored() && serves_http(rig.port));
+    assert!(rig.stored() && external_answers_health(cx));
     cx.read(|cx| {
         assert_eq!(
             cx.global::<Assistant>()
@@ -491,7 +506,7 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
         "initial enable was not stored (guide.error={error:?})"
     );
     assert!(
-        serves_http(rig.port),
+        external_answers_health(cx),
         "initial enable did not serve on {} (guide.error={error:?})",
         rig.port
     );
@@ -513,7 +528,7 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
         "re-enable after close_external left external server absent (guide.error={error:?})"
     );
     assert!(
-        serves_http(rig.port),
+        external_answers_health(cx),
         "re-enable after close_external did not serve on {} (guide.error={error:?})",
         rig.port
     );
@@ -950,7 +965,7 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
         install_with_reserved_listener(Some(profile.path().to_owned()), false, env, reserved, cx);
     });
     cx.run_until_parked();
-    assert!(serves_http(port));
+    assert!(external_answers_health(cx));
 
     // macOS installs `true` at `/usr/bin/true`, Linux at `/bin/true` or `/usr/bin/true`;
     // picking the existing absolute path also stays independent of the app's empty PATH.
@@ -1008,7 +1023,10 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
                 state.guide.error
             );
         });
-        assert!(serves_http(port), "server not serving on round {round}");
+        assert!(
+            external_answers_health(cx),
+            "server not serving on round {round}"
+        );
     }
     cx.update(shutdown);
     assert!(
@@ -1160,7 +1178,7 @@ fn guide_keeps_the_running_key_when_the_file_becomes_shared(cx: &mut gpui::TestA
         );
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    assert!(serves_http(port));
+    assert!(external_answers_health(cx));
     cx.update(shutdown);
 }
 
