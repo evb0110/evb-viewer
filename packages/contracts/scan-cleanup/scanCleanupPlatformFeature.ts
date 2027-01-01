@@ -1,4 +1,3 @@
-import type { TDocumentRef } from '@contracts/documentRef';
 import type {
     IScanCleanupDetectionRequest,
     IScanCleanupJobClosure,
@@ -53,8 +52,6 @@ export interface IScanCleanupPlatformCapability {
     subscribeJob: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupJobState | null>;
     reconnectJob: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupJobState | null>;
     pruneGeneratedOutputs: () => Promise<number>;
-    getPendingCompletedOutputs?: () => Promise<TDocumentRef[]>;
-    acknowledgeCompletedOutputs?: (paths: TDocumentRef[]) => Promise<void>;
     getSettings?: (request: IScanCleanupSettingsReadRequest) => Promise<IScanCleanupSettingsResult>;
     updateSettings?: (request: IScanCleanupSettingsUpdateRequest) => Promise<IScanCleanupSettingsResult>;
     onPreviewRaw: (callback: (payload: IScanCleanupRawPreviewEvent) => void) => () => void;

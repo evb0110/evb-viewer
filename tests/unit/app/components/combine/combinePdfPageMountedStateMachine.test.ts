@@ -11,7 +11,7 @@ import CombinePdfPage from '@app/modules/combine/components/CombinePdfPage.vue';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
 import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     combinePdfFiles: vi.fn(),
@@ -49,12 +49,14 @@ vi.mock('@app/modules/combine/combinePdfFiles', () => ({
     isCombineCancellationSupported: mocks.isCombineCancellationSupported,
     getCombinePdfCapabilities: () => ({ supportedExtensions: ['.pdf'] }),
 }));
-const platformApi = createElectronPlatformApiFixture({
-    documentFiles: {
-        savePdfAs: mocks.savePdfAs,
-        getDocumentRevision: mocks.getDocumentRevision,
+const platformApi = createPlatformApiFixture({
+    overrides: {
+        documentFiles: {
+            savePdfAs: mocks.savePdfAs,
+            getDocumentRevision: mocks.getDocumentRevision,
+        },
+        documentWorkingCopy: { cleanupFile: mocks.cleanupFile },
     },
-    documentWorkingCopy: { cleanupFile: mocks.cleanupFile },
 });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, nextTick, ref, shallowRef } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import type { IPdfDocumentTransition, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import { createDocumentOpenSurfaceSession, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import { createDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
@@ -36,11 +36,13 @@ vi.mock('@app/platform/browser-api/public', () => ({
     loadBrowserPdfDocument: browserPdfLoader.loadBrowserPdfDocument,
 }));
 
-const electronApi = createElectronPlatformApiFixture({
-    documentFiles: {
-        getDocumentRevision: rustDocuments.getDocumentRevision,
-        getPdfViewerData: rustDocuments.getPdfViewerData,
-        getPdfPageImage: rustDocuments.getPdfPageImage,
+const electronApi = createPlatformApiFixture({
+    overrides: {
+        documentFiles: {
+            getDocumentRevision: rustDocuments.getDocumentRevision,
+            getPdfViewerData: rustDocuments.getPdfViewerData,
+            getPdfPageImage: rustDocuments.getPdfPageImage,
+        },
     },
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => electronApi }));

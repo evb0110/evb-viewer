@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
     readFile: vi.fn(),
     readFileRange: vi.fn(),
     cancelPdfPrint: vi.fn(async () => ({ canceled: true })),
-    onNativePrintDialogOpened: vi.fn(() => () => undefined),
     layoutReportListener: null as ((event: IPdfPrintLayoutReportEvent) => void) | null,
     preparePdfForBrowserPrint: vi.fn(),
     openBrowserPrintableRevision: vi.fn(),
@@ -38,7 +37,6 @@ vi.mock('@app/utils/platformDocuments', () => ({
         printPdfPath: mocks.printPdfPath,
         printPdfData: mocks.printPdfData,
         cancelPdfPrint: mocks.cancelPdfPrint,
-        onNativePrintDialogOpened: mocks.onNativePrintDialogOpened,
         onPrintLayoutReport: (callback: (event: IPdfPrintLayoutReportEvent) => void) => {
             mocks.layoutReportListener = callback;
             return () => {
