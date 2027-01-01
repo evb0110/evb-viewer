@@ -387,11 +387,9 @@ fn a_scroll_keeps_to_what_it_began_on_until_a_press_or_a_key(cx: &mut TestAppCon
     let on = send(&mut rig, pages, Moved, -10.);
     assert!(on.1 > listed.1 + 60., "a modifier alone ends nothing");
     rig.view.simulate_keystrokes("f7");
-    if !cfg!(windows) {
-        let more = send(&mut rig, list, Moved, -10.);
-        assert!(more.0 == on.0 && more.1 > on.1, "the finger scrolls on");
-        rig.view.simulate_keystrokes("f7");
-    }
+    let more = send(&mut rig, list, Moved, -10.);
+    assert!(more.0 == on.0 && more.1 > on.1, "the finger scrolls on");
+    rig.view.simulate_keystrokes("f7");
     let on = places(&mut rig);
     assert_eq!(coast(&mut rig, list), on, "after a key");
     send(&mut rig, list, Ended, 0.);
