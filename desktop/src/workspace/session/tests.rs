@@ -19421,6 +19421,16 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
             );
             answer.try_recv().unwrap()
         };
+        use crate::application::update::{self, StateSummary, test_support};
+        test_support::install_mock(
+            StateSummary::Exiting {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        assert!(!forward(cx));
+        assert!(crate::application::queued_for_test(cx).is_empty());
+        test_support::set_state(StateSummary::Idle, cx);
         crate::application::shutdown::test_support::log_off();
         quit(cx);
         assert!(!forward(cx));
@@ -19429,6 +19439,17 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
         quit(cx);
         assert!(forward(cx));
         assert!(!is_quitting(cx));
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        assert!(crate::application::handle_activation(
+            Activation::Open(vec![a_pdf]),
+            cx
+        ));
+        assert!(update::accepting(cx));
     });
     wait_for_open(&mut view_a, &mut seen);
 
