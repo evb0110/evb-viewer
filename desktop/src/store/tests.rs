@@ -463,18 +463,36 @@ fn save_as_leaves_another_whiteboard_intact() {
         .unwrap()
         .join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
     fs::create_dir_all(&boards).unwrap();
-    let target = boards.join("Whiteboard 1999-01-02 03.04.pdf");
-    fs::File::create_new(&target).unwrap();
-    fs::write(&target, EXTERNAL).unwrap();
-    let (_, mut doc) = fixture.edited_book();
-    let result = doc.save(SaveOptions {
-        expected: doc.state().current.map(|rev| rev.id),
-        save_as: Some(&target),
-        save_as_expected: Expected::Version(witness::approval(&target).unwrap().unwrap()),
-        ..SaveOptions::default()
-    });
-    assert_eq!(fs::read(&target).unwrap(), EXTERNAL, "{result:?}");
-    assert!(matches!(result, Err(StoreError::ReservedTarget(_))) && doc.state().dirty);
+    let own = boards.join("Whiteboard 1999-01-02 03.03.pdf");
+    let other = boards.join("Whiteboard 1999-01-02 03.04.pdf");
+    let alias = boards.join("alias.pdf");
+    for (path, bytes) in [(&own, ORIGINAL), (&other, EXTERNAL)] {
+        use std::io::Write as _;
+        fs::File::create_new(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    fs::hard_link(&other, &alias).unwrap();
+    let mut doc = fixture.open_from(&own);
+    append(&mut doc, EDIT_A);
+    let save_to = |doc: &mut DocumentDirectory, target: &Path| {
+        doc.save(SaveOptions {
+            expected: doc.state().current.map(|rev| rev.id),
+            save_as: Some(target),
+            save_as_expected: Expected::Version(witness::approval(target).unwrap().unwrap()),
+            ..SaveOptions::default()
+        })
+    };
+    for target in [&other, &alias] {
+        let result = save_to(&mut doc, target);
+        assert_eq!(fs::read(target).unwrap(), EXTERNAL, "{result:?}");
+        assert!(matches!(result, Err(StoreError::ReservedTarget(_))) && doc.state().dirty);
+    }
+    assert_saved(&save_to(&mut doc, &own).unwrap());
+    assert_eq!(fs::read(&own).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&other).unwrap(), EXTERNAL);
+    assert!(!doc.state().dirty);
 }
 
 #[cfg(unix)]

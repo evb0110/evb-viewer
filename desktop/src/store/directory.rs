@@ -25,7 +25,7 @@ use super::manifest::{
 };
 use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
-use super::{Store, StoreError, drill, fsio, gate, publication, reach, witness};
+use super::{Store, StoreError, drill, fsio, gate, guard, publication, reach, witness};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -1915,12 +1915,16 @@ impl DocumentDirectory {
                 "Choose a folder with a valid Unicode path".into(),
             ));
         }
-        if super::guard::reserved_for_output(target, &self.root)
-            .map_err(|error| StoreError::ReservedTarget(error.to_string()))?
-        {
-            return Err(StoreError::ReservedTarget(
-                "cannot save into the application's own state".into(),
-            ));
+        match guard::reserved_for_output(target, &self.root) {
+            Ok(false) => {}
+            // Unlike export, Save As may write back to the open whiteboard.
+            Err(error) if guard::is_whiteboard_refusal(&error) && self.is_destination(target) => {}
+            Err(error) => return Err(StoreError::ReservedTarget(error.to_string())),
+            Ok(true) => {
+                return Err(StoreError::ReservedTarget(
+                    "cannot save into the application's own state".into(),
+                ));
+            }
         }
         if self.names_unproved_original(target) {
             return match fsio::entry(target) {
