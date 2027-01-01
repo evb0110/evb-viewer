@@ -139,9 +139,8 @@ impl WindowOverlays {
         close: impl Fn(&mut Window, &mut App) + 'static,
     ) -> OverlayHandle {
         let here = window.window_handle().window_id();
-        let to_close: Vec<Rc<OverlayEntry>> = cx
-            .default_global::<Self>()
-            .entries
+        let entries = cx.default_global::<Self>().entries.clone();
+        let to_close: Vec<Rc<OverlayEntry>> = entries
             .borrow()
             .iter()
             .rev()
@@ -152,7 +151,6 @@ impl WindowOverlays {
             (entry.close)(window, cx);
         }
         Self::dismiss_tooltips(window, cx);
-        let entries = cx.default_global::<Self>().entries.clone();
         let entry = Rc::new(OverlayEntry {
             window: here,
             kind,
