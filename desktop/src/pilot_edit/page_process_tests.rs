@@ -1718,7 +1718,11 @@ fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
     assert_eq!(highlighted(&result), [0]);
     assert_eq!(catalog(&result)["bookmarks"][0]["pageIndex"], 0);
     assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
-    undo(&mut doc);
+    // As in SharedDocument::import, an already loaded history keeps its unsaved edits.
+    // A fresh catalog import here would replace the pending bookmark with the empty disk list.
+    assert!(doc.edits.undo());
+    assert!(doc.edits.ready());
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
     assert_eq!(
         doc.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
         1
