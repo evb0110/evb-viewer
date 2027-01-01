@@ -7,7 +7,7 @@ use super::{Press, press::keep};
 use crate::shell::theme::Theme;
 use evb_ui::Look;
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Disableable, Sizable, Size, switch::Switch as Base};
@@ -145,6 +145,10 @@ impl RenderOnce for Switch {
         if let Some(description) = self.description {
             copy = copy.child(
                 div()
+                    .id("description")
+                    .role(Role::Label)
+                    .aria_label(description.clone())
+                    .aria_value(description.clone())
                     .text_size(look.font_px(FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(description),

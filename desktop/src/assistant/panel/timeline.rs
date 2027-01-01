@@ -1035,8 +1035,7 @@ fn render_timeline_contents(
                                     div()
                                         .id(("assistant-notice", index))
                                         .debug_selector(move || format!("assistant-notice-{index}"))
-                                        .role(A11y::Status)
-                                        .aria_label(SharedString::from(rendered.clone()))
+                                        .message(Voice::Quiet, rendered.clone())
                                         .pb(px(tokens::SPACE_9XL))
                                         .min_w_0()
                                         .truncate()
@@ -1066,8 +1065,6 @@ fn render_timeline_contents(
                                 div()
                                     .id(("assistant-error", index))
                                     .debug_selector(move || format!("assistant-error-{index}"))
-                                    .role(A11y::Alert)
-                                    .aria_label(SharedString::from(rendered.clone()))
                                     .mb(px(tokens::SPACE_12XL))
                                     .pl(px(tokens::SPACE_9XL))
                                     .py(px(tokens::SPACE_XS))
@@ -1078,6 +1075,8 @@ fn render_timeline_contents(
                                     .gap(px(tokens::SPACE_LG))
                                     .child(
                                         div()
+                                            .id("text")
+                                            .message(Voice::Alert, rendered.clone())
                                             .flex_1()
                                             .min_w_0()
                                             .text_size(small)
@@ -1113,12 +1112,17 @@ fn render_timeline_contents(
                                     }),
                             );
                         } else {
+                            // An old conversation opens without reading its notices aloud.
+                            let voice = if index + 1 == conversation.messages.len() {
+                                Voice::Status
+                            } else {
+                                Voice::Quiet
+                            };
                             content = content.child(
                                 div()
                                     .id(("assistant-notice", index))
                                     .debug_selector(move || format!("assistant-notice-{index}"))
-                                    .role(A11y::Status)
-                                    .aria_label(SharedString::from(rendered.clone()))
+                                    .message(voice, rendered.clone())
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
                                     .text_size(kicker)
