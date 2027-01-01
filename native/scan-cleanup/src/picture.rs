@@ -1441,7 +1441,12 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                     cells += 1;
                     darkened += usize::from(relief.dark.get(x, y));
                 }
-                if pixels == relief.cell * relief.cell {
+                // Beside the cut, the straight edge of a spine looks like grain.
+                let at_cut = folds
+                    .into_iter()
+                    .flatten()
+                    .any(|fold| centre.abs_diff(fold) <= 2 * relief.cell);
+                if pixels == relief.cell * relief.cell && !at_cut {
                     whole += 1;
                     grained += usize::from(relief.grain.get(x, y));
                 }
