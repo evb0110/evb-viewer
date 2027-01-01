@@ -1988,7 +1988,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.commit_zoom_popover(FocusReturn::None, window, cx);
+        self.commit_zoom_popover(FocusReturn::None, false, window, cx);
         self.entry.clear();
         if let Some(editor) = &self.controls.page_editor {
             let focus = editor.field.focus_handle(cx);
@@ -2099,7 +2099,7 @@ impl Viewer {
     /// Toggles the anchored zoom popover (`PdfZoomDropdown.vue`).
     pub(super) fn toggle_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.zoom_popover.is_some() {
-            self.commit_zoom_popover(FocusReturn::Page, window, cx);
+            self.commit_zoom_popover(FocusReturn::Page, false, window, cx);
         } else {
             self.open_zoom_popover(window, cx);
         }
@@ -2128,12 +2128,12 @@ impl Viewer {
         });
         let popover_focus = cx.focus_handle();
         let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
-            viewer.commit_zoom_popover(FocusReturn::None, window, cx);
+            viewer.commit_zoom_popover(FocusReturn::None, false, window, cx);
         });
         let viewer = cx.entity().downgrade();
         let shown = ui::menu::Shown::popover(window, cx, move |window, cx| {
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.commit_zoom_popover(FocusReturn::Page, window, cx)
+                viewer.commit_zoom_popover(FocusReturn::Page, false, window, cx)
             });
         });
         self.controls.zoom_popover = Some(ZoomPopover {
@@ -2148,31 +2148,32 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Commits a valid edited custom zoom value on blur or leave, keeping the
-    /// current zoom unchanged when empty, invalid, or untouched, then closes.
+    /// Enter resets invalid text for another try. Leaving discards it.
     pub(super) fn commit_zoom_popover(
         &mut self,
         return_focus: FocusReturn,
+        submitted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(popover) = self.controls.zoom_popover.as_ref() else {
+        let Some(popover) = &self.controls.zoom_popover else {
             return;
         };
-        if popover.field.read(cx).is_composing() {
+        let Some(raw) = popover.field.read(cx).entry() else {
             return;
-        }
-        let parsed = popover.field.read(cx).entry().and_then(|raw| {
-            let trimmed = raw.trim();
-            if trimmed == popover.synced_percent {
-                return None;
+        };
+        let text = raw.trim();
+        if text != popover.synced_percent {
+            if let Some(percent) = ui::parse_localized_number(text, Some("%")).filter(|v| *v > 0.) {
+                let scale = crate::layout::clamp_manual_zoom(percent / 100.);
+                self.zoom_to(Zoom::Manual(scale), self.centre());
+            } else if submitted {
+                popover.field.update(cx, |field, cx| {
+                    field.sync_text(&popover.synced_percent, true, Some(window), cx)
+                });
+                cx.notify();
+                return;
             }
-            ui::parse_localized_number(trimmed, Some("%")).filter(|v| *v > 0.0)
-        });
-        if let Some(percent) = parsed {
-            let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
-            let centre = self.centre();
-            self.zoom_to(Zoom::Manual(clamped), centre);
         }
         self.close_zoom_popover(return_focus, window, cx);
     }
@@ -2230,7 +2231,7 @@ impl Viewer {
         if !keep_page_editor {
             self.commit_page_editor(FocusReturn::None, window, cx);
         }
-        self.commit_zoom_popover(FocusReturn::None, window, cx);
+        self.commit_zoom_popover(FocusReturn::None, false, window, cx);
         self.commit_style_inline_editors(window, cx);
         if let Some(page) = self
             .tab
@@ -2275,37 +2276,6 @@ impl Viewer {
         self.close_zoom_popover(FocusReturn::Page, window, cx);
     }
 
-    /// Applies the custom zoom percentage on Enter (`PdfZoomDropdown.vue::applyCustomZoom`).
-    pub(super) fn commit_zoom_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.controls.zoom_popover.as_ref() else {
-            return;
-        };
-        if popover.field.read(cx).is_composing() {
-            return;
-        }
-        let parsed = popover
-            .field
-            .read(cx)
-            .entry()
-            .and_then(|raw| ui::parse_localized_number(raw, Some("%")))
-            .filter(|v| *v > 0.0);
-        if let Some(percent) = parsed {
-            let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
-            let centre = self.centre();
-            self.zoom_to(Zoom::Manual(clamped), centre);
-            self.close_zoom_popover(FocusReturn::Page, window, cx);
-        } else {
-            let current = self.zoom_percent().to_string();
-            if let Some(popover) = &mut self.controls.zoom_popover {
-                popover.synced_percent = current.clone();
-                popover.field.update(cx, |field, cx| {
-                    field.sync_text(&current, true, Some(window), cx)
-                });
-            }
-            cx.notify();
-        }
-    }
-
     /// Keeps open inline toolbar editors synchronized with document state on render.
     pub(super) fn sync_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.controls.page_editor {
@@ -2320,7 +2290,7 @@ impl Viewer {
         }
         if self.controls.zoom_popover.is_some() {
             if self.document.is_none() || self.is_tool_page() || self.scan_open() {
-                self.commit_zoom_popover(FocusReturn::None, window, cx);
+                self.commit_zoom_popover(FocusReturn::None, false, window, cx);
             } else {
                 let percent = self.zoom_percent().to_string();
                 if let Some(popover) = &mut self.controls.zoom_popover
