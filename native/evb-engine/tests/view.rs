@@ -761,6 +761,34 @@ fn a_large_drawing_is_prepared_once_and_its_view_drawn_at_once() {
 }
 
 #[test]
+fn moving_to_another_page_releases_the_previous_view_picture() {
+    let scratch = Scratch::new("view-release");
+    let pdf = scratch.0.join("two.pdf");
+    fs::write(&pdf, scan_pdf(&[(64, 64), (64, 64)])).unwrap();
+    let tile = |generation, page| {
+        json!({
+            "render": {
+                "generation": generation, "page": page, "matrix": [4, 0, 0, -4, 0, 512],
+                "width": 512, "height": 256, "opaque": true,
+                "view": [0, 0, 512, 512], "slice": {"intent": "display"},
+            }
+        })
+        .to_string()
+    };
+    let view_bytes = 512 * 512 * 4;
+    view(&[open(&pdf, "r"), tile(1, 1)]);
+    let one = evb_pdf_page_ops::prepared_tile_page_bytes();
+    assert!(one >= view_bytes, "active page retains its view ({one})");
+
+    view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
+    let two = evb_pdf_page_ops::prepared_tile_page_bytes();
+    assert!(
+        (view_bytes..2 * view_bytes).contains(&two),
+        "turning to page 2 must drop page 1's view picture (got {two}, view={view_bytes})"
+    );
+}
+
+#[test]
 fn a_page_prepared_ahead_is_ready_for_its_first_tile_and_looks_the_same() {
     let scratch = Scratch::new("ahead");
     let prepare = |page: u32| {

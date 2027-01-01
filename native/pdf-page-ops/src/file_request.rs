@@ -159,7 +159,7 @@ pub fn prepared_tile_page_bytes() -> usize {
 /// Fonts and raster scratch are not part of a page's retained bytes, so small
 /// pages need a limit of their own. It covers the pages in view and read ahead.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-const MAX_PREPARED_PAGES: usize = 8;
+const MAX_PREPARED_PAGES: usize = 4;
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 #[derive(PartialEq)]
@@ -560,12 +560,25 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         .position(|(old, _)| Some(old) == key.as_ref())
                         .map(|index| pages.remove(index).1)
                         .and_then(|mut page| page.reuse_with_image_budget(&images).then_some(page));
-                    // Only one oversized picture is ever decoded at a time.
-                    for (_, page) in &pages {
+                    // Only one oversized picture or whole-view picture is kept at a time.
+                    for (_, page) in &mut pages {
                         page.hold_oversized_picture(false);
+                        if !tile.prepare && !tile.preview {
+                            page.release_view();
+                        }
                     }
                     if cached.is_none() {
                         trim_prepared_pages(&mut pages, limit, 0);
+                        if !tile.preview {
+                            if !tile.prepare {
+                                let reserve =
+                                    pages.last().map_or(0, |(_, page)| page.retained_bytes());
+                                trim_prepared_pages(&mut pages, limit.saturating_sub(reserve), 1);
+                            }
+                            if pages.len() == MAX_PREPARED_PAGES {
+                                pages.remove(0);
+                            }
+                        }
                     }
                     PREPARED_PAGES.set(pages);
                     let new_preview = tile.preview && cached.is_none();
