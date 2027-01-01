@@ -5,12 +5,9 @@
 mod atspi_tests;
 pub mod bidi_text;
 pub mod button;
-pub mod checkbox;
-pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
-pub mod disclosure;
 pub mod icon_button;
 pub mod kept;
 pub mod markdown;
@@ -22,7 +19,6 @@ mod press_tests;
 #[cfg(test)]
 mod sash_tests;
 pub mod search_field;
-pub mod segmented;
 pub mod select;
 pub mod slider;
 #[cfg(test)]
@@ -38,22 +34,24 @@ pub use evb_ui::{
 
 #[allow(unused_imports)]
 pub use button::{Button, ButtonLook};
-#[allow(unused_imports)]
-pub use checkbox::{Checkbox, CheckboxSize, CheckboxState};
-#[allow(unused_imports)]
-pub use choice::{
-    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
-    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
-};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
     color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
-pub use disclosure::{CaretSide, Disclosure};
+pub use evb_ui::checkbox::{Checkbox, CheckboxSize, CheckboxState};
+#[allow(unused_imports)]
+pub use evb_ui::choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
+#[allow(unused_imports)]
+pub use evb_ui::disclosure::{CaretSide, Disclosure};
 #[cfg(test)]
 pub use evb_ui::sash;
+#[allow(unused_imports)]
+pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
 pub use evb_ui::{
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashChange, SashPanel},
@@ -81,8 +79,6 @@ pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
-#[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};

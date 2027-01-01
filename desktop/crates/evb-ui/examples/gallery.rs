@@ -1,11 +1,16 @@
 //! Every part of the crate in every state, in a program that knows no application:
 //! `cargo run -p evb-ui --example gallery`, from `desktop/`.
 use evb_ui::{
-    ControlStates as _, Held, KeyboardControl as _, Look, StateColors, Theme, contrast, handle,
-    list_bar, motion, panel,
+    ControlStates as _, Held, KeyboardControl as _, Look, Press, StateColors, Theme,
+    checkbox::{Checkbox, CheckboxState},
+    choice::{Badge, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup, RadioGroup},
+    contrast,
+    disclosure::Disclosure,
+    handle, list_bar, motion, panel,
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashPanel},
     scroll_x, scroll_y,
+    segmented::{SegmentOption, SegmentedControl},
     swatch::swatch,
     tokens,
 };
@@ -98,6 +103,19 @@ fn form(theme: Theme) -> Div {
     line("panel").child(form.child(row(false)).child(row(true)))
 }
 
+fn badges() -> Div {
+    use BadgeTone::{Error, Info, Neutral, Primary, Success, Warning};
+    use BadgeVariant::{Outline, Soft, Solid, Subtle};
+    line("badges").children(
+        [Subtle, Soft, Solid, Outline]
+            .into_iter()
+            .flat_map(|variant| {
+                let tones = [Primary, Neutral, Success, Info, Warning, Error];
+                tones.map(|tone| Badge::new("Badge").tone(tone).variant(variant))
+            }),
+    )
+}
+
 fn progress() -> Div {
     use ProgressBarVariant::{Edge, Inline, Wide};
     let bar = |at, variant, value| {
@@ -165,6 +183,62 @@ impl Gallery {
                 self.open
                     .then(|| motion::expand(body(), "opened", self.height.clone())),
             )
+    }
+
+    /// Every kind of choice shares one value, so each follows the others.
+    fn choices(&self, cx: &mut Context<Self>) -> Div {
+        let this = cx.entity();
+        let choose = move |may| {
+            let this = this.clone();
+            Press::when(may, move |&at: &usize, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.chosen = at;
+                    cx.notify();
+                });
+            })
+        };
+        let words = ["First", "Second", "Refused"];
+        let row = |id: &'static str, at: usize| {
+            let press = choose(at < 2);
+            let press = Press::when(at < 2, move |_, window, cx| press.go(&at, window, cx));
+            ChoiceRow::new((id, at), words[at], self.chosen == at, press)
+        };
+        let radios = (0..3).fold(RadioGroup::new("radios", "Radios", None), |group, at| {
+            group.option(row("radio", at))
+        });
+        let segments = words.iter().enumerate();
+        let segments = segments.map(|(at, word)| SegmentOption::new(at, *word).refused(at == 2));
+        let segments =
+            SegmentedControl::new("segments", "Segments", segments.collect(), self.chosen);
+        let cards = words.iter().enumerate();
+        let cards = cards.map(|(at, word)| RadioCard::new(at, *word).refused(at == 2));
+        let cards = RadioCardGroup::new("cards", "Cards", cards.collect(), Some(self.chosen));
+        let states = [
+            CheckboxState::Unchecked,
+            CheckboxState::Checked,
+            CheckboxState::Indeterminate,
+        ];
+        let boxes = states.into_iter().enumerate().map(|(at, state)| {
+            let choose = choose(true);
+            let press = Press::when(at < 2, move |&on: &bool, window, cx| {
+                choose.go(&usize::from(on), window, cx);
+            });
+            Checkbox::new(("box", at), state).label("Box").press(press)
+        });
+        let toggle = cx.listener(|this, &open: &bool, _, cx| {
+            this.open = open;
+            cx.notify();
+        });
+        let more = Disclosure::new("more", "More", self.open, move |open, window, cx| {
+            toggle(&open, window, cx)
+        });
+        line("choices")
+            .children((0..3).map(|at| row("choice", at)))
+            .child(radios)
+            .child(div().w(px(240.)).child(segments.press(choose(true))))
+            .child(div().w(px(200.)).child(cards.press(choose(true))))
+            .children(boxes)
+            .child(div().w(px(120.)).child(more.child("Opened")))
     }
 
     fn edge(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -251,6 +325,8 @@ impl Render for Gallery {
             .child(handles(theme))
             .child(self.motion(theme, cx))
             .child(progress())
+            .child(badges())
+            .child(self.choices(cx))
             .child(form(theme))
             .child(self.edge(theme, cx))
             .child(self.scrolling(theme, cx))

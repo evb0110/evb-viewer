@@ -11,7 +11,7 @@ publish = false
 
 [features]
 # What the tests of an application set by hand.
-test-support = []
+test-support = ["gpui/test-support"]
 
 [dependencies]
 gpui = "=0.3.0"

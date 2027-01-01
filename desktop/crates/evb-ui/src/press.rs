@@ -99,3 +99,16 @@ impl Access {
         if may { Self::Edit } else { Self::ReadOnly }
     }
 }
+
+/// A whole key press: `simulate_keystrokes` never releases the key.
+#[cfg(any(test, feature = "test-support"))]
+pub fn activate_key(cx: &mut gpui::VisualTestContext, key: &str) {
+    let keystroke =
+        cx.update(|_, cx| gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+}
