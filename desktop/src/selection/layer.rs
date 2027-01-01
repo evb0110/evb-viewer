@@ -1628,6 +1628,7 @@ impl Layer {
                 && let Some(page) = self.pages.get(&mark.page)
             {
                 let color = if mark.current { CURRENT_MARK } else { MARK };
+                #[expect(clippy::disallowed_methods, reason = "document: colour")]
                 paint_at_color_clipped(
                     window,
                     page.placement,
@@ -1643,6 +1644,7 @@ impl Layer {
         if let Some(bounds) = self.focused_link.and_then(|key| self.link_bounds(key)) {
             // A double outline stays visible on light and dark PDF content.
             for (pad, color) in [(4., 0xffffff), (2., 0x163e60)] {
+                #[expect(clippy::disallowed_methods, reason = "document: colour, paint")]
                 window.paint_quad(
                     gpui::outline(
                         bounds.dilate(px(pad)),
@@ -1695,6 +1697,7 @@ impl Layer {
 
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
         if let Some(page) = self.pages.get(&number) {
+            #[expect(clippy::disallowed_methods, reason = "document: colour")]
             paint_at_color_clipped(
                 window,
                 page.placement,
@@ -1991,6 +1994,7 @@ pub(crate) fn paint_mark(
 
 /// Fills page-space quads on a placed page, clipped to the page.
 fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+    #[expect(clippy::disallowed_methods, reason = "document: colour")]
     paint_at_color(window, placement, quads, rgba(color).into());
 }
 

@@ -227,11 +227,13 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
             None,
         ),
     };
-    let fill_color: gpui::Hsla = gpui::rgba(fill).into();
-    let stroke_color: gpui::Hsla = gpui::rgba(stroke).into();
-    let fold_color: gpui::Hsla = gpui::rgba(fold).into();
-    let badge_fg: gpui::Hsla = gpui::rgba(palette.file_icon_badge_fg).into();
-    let doc_line: gpui::Hsla = gpui::rgba(palette.file_icon_doc_line).into();
+    #[expect(clippy::disallowed_methods, reason = "to move: colour")]
+    let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+    let fill_color: gpui::Hsla = color(fill);
+    let stroke_color: gpui::Hsla = color(stroke);
+    let fold_color: gpui::Hsla = color(fold);
+    let badge_fg: gpui::Hsla = color(palette.file_icon_badge_fg);
+    let doc_line: gpui::Hsla = color(palette.file_icon_doc_line);
 
     let mut page = div()
         .relative()
@@ -299,7 +301,7 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
         .child(page);
 
     if let Some((badge_bg, label, width, font_size)) = badge {
-        let badge_color: gpui::Hsla = gpui::rgba(badge_bg).into();
+        let badge_color: gpui::Hsla = color(badge_bg);
         let left = if width > 20.0 { 2.5 } else { 3.5 };
         container = container.child(
             div()

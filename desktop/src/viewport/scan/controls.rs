@@ -2871,38 +2871,38 @@ impl Viewer {
                         let viewer_jump = cx.entity();
                         let target_page = driver.page;
                         let page_label = driver.page_label;
-                        drivers_row = drivers_row.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .gap(s(tokens::SPACE_XS))
-                                .child(div().child(driver.prefix))
-                                .child(
-                                    div()
-                                        .id(("scan-matched-size-driver", idx))
-                                        .role(Role::Button)
-                                        .aria_label(SharedString::from(page_label.clone()))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.primary)
-                                        .keyboard_control(*theme)
-                                        .map(crate::ui::navigation_cursor)
-                                        .hover(|st| st.underline())
-                                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                            window.prevent_default()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            viewer_jump.update(cx, |viewer, cx| {
-                                                viewer.scan_select_page(
-                                                    target_page,
-                                                    Modifiers::default(),
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                        .child(page_label),
-                                ),
-                        );
+                        #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                        let child = div()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap(s(tokens::SPACE_XS))
+                            .child(div().child(driver.prefix))
+                            .child(
+                                div()
+                                    .id(("scan-matched-size-driver", idx))
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(page_label.clone()))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.primary)
+                                    .keyboard_control(*theme)
+                                    .map(crate::ui::navigation_cursor)
+                                    .hover(|st| st.underline())
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default()
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        viewer_jump.update(cx, |viewer, cx| {
+                                            viewer.scan_select_page(
+                                                target_page,
+                                                Modifiers::default(),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child(page_label),
+                            );
+                        drivers_row = drivers_row.child(child);
                     }
                     summary_el = summary_el.child(drivers_row);
                 }
@@ -3363,68 +3363,66 @@ impl Viewer {
             );
             let reset_page_label = t("scanCleanup.settings.resetPage");
             let viewer_reset_page = cx.entity();
-            root = root.child(
-                div()
-                    .id("scan-page-changed-banner")
-                    .debug_selector(|| "scan-page-changed-banner".into())
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .justify_between()
-                    .w_full()
-                    .min_w_0()
-                    .px(s(tokens::SPACE_6XL))
-                    .py(s(tokens::SPACE_4XL))
-                    .gap_x(s(tokens::SPACE_3XL))
-                    .gap_y(s(tokens::SPACE_XS))
-                    .rounded(s(tokens::RADIUS_MD))
-                    .bg(theme.elevated)
-                    .child(
-                        div()
-                            .id("scan-page-changed-text")
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                            .text_color(theme.text)
-                            .child(changed_text),
-                    )
-                    .child(
-                        div()
-                            .id("scan-page-reset-overrides")
-                            .debug_selector(|| "scan-page-reset-overrides".into())
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(reset_page_label.clone()))
-                            .flex_none()
-                            .rounded(s(tokens::RADIUS_XS))
-                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.primary)
-                            .whitespace_nowrap()
-                            .when(wait.is_some(), |el| {
-                                el.opacity(tokens::OPACITY_DISABLED)
-                                    .a11y_synthetic_children(|tree| {
-                                        tree.parent_node().set_disabled()
-                                    })
-                            })
-                            .when(wait.is_none(), |el| {
-                                el.map(crate::ui::navigation_cursor)
-                                    .keyboard_control(*theme)
-                                    .hover(|st| st.underline())
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        viewer_reset_page.update(cx, |viewer, cx| {
-                                            viewer.scan_reset_page_overrides(cx);
-                                        });
-                                    })
-                            })
-                            .child(reset_page_label),
-                    ),
-            );
+            #[expect(clippy::disallowed_methods, reason = "to move: state")]
+            let child = div()
+                .id("scan-page-changed-banner")
+                .debug_selector(|| "scan-page-changed-banner".into())
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .justify_between()
+                .w_full()
+                .min_w_0()
+                .px(s(tokens::SPACE_6XL))
+                .py(s(tokens::SPACE_4XL))
+                .gap_x(s(tokens::SPACE_3XL))
+                .gap_y(s(tokens::SPACE_XS))
+                .rounded(s(tokens::RADIUS_MD))
+                .bg(theme.elevated)
+                .child(
+                    div()
+                        .id("scan-page-changed-text")
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .text_color(theme.text)
+                        .child(changed_text),
+                )
+                .child(
+                    div()
+                        .id("scan-page-reset-overrides")
+                        .debug_selector(|| "scan-page-reset-overrides".into())
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(reset_page_label.clone()))
+                        .flex_none()
+                        .rounded(s(tokens::RADIUS_XS))
+                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .whitespace_nowrap()
+                        .when(wait.is_some(), |el| {
+                            el.opacity(tokens::OPACITY_DISABLED)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        })
+                        .when(wait.is_none(), |el| {
+                            el.map(crate::ui::navigation_cursor)
+                                .keyboard_control(*theme)
+                                .hover(|st| st.underline())
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(move |_, _, cx| {
+                                    viewer_reset_page.update(cx, |viewer, cx| {
+                                        viewer.scan_reset_page_overrides(cx);
+                                    });
+                                })
+                        })
+                        .child(reset_page_label),
+                );
+            root = root.child(child);
         }
 
         let column = self.settings_column(scale);
@@ -3796,79 +3794,79 @@ impl Viewer {
             if let Some(status_text) = divider_status {
                 let viewer_split_reset = cx.entity();
                 let find_auto_label = t("scanCleanup.settings.findAutomatically");
-                manual_section = manual_section.child(
-                    div()
-                        .id("scan-page-split-row")
-                        .debug_selector(|| "scan-page-split-row".into())
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .min_w_0()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div()
-                                .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.strong)
-                                .child(t("scanCleanup.settings.divider")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .justify_between()
-                                .w_full()
-                                .min_w_0()
-                                .gap_x(s(tokens::SPACE_3XL))
-                                .gap_y(s(tokens::SPACE_XS))
-                                .child(
-                                    div()
-                                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                                        .text_color(theme.muted)
-                                        .child(status_text),
-                                )
-                                .child(
-                                    div()
-                                        .id("scan-page-split-clear")
-                                        .debug_selector(|| "scan-page-split-clear".into())
-                                        .role(Role::Button)
-                                        .aria_label(SharedString::from(find_auto_label.clone()))
-                                        .rounded(s(tokens::RADIUS_XS))
-                                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.primary)
-                                        .whitespace_nowrap()
-                                        .when(wait.is_some(), |el| {
-                                            el.opacity(tokens::OPACITY_DISABLED)
-                                                .a11y_synthetic_children(|tree| {
-                                                    tree.parent_node().set_disabled()
-                                                })
-                                                .app_tooltip(wait.clone().unwrap_or_default(), "")
-                                        })
-                                        .when(wait.is_none(), |el| {
-                                            el.map(crate::ui::navigation_cursor)
-                                                .keyboard_control(*theme)
-                                                .hover(|st| st.underline())
-                                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                                    window.prevent_default()
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    viewer_split_reset.update(cx, |viewer, cx| {
-                                                        viewer.scan_edit_page(
-                                                            |p| p.manual_split = None,
-                                                            cx,
-                                                        );
-                                                    });
-                                                })
-                                        })
-                                        .child(find_auto_label),
-                                ),
-                        ),
-                );
+                #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                let child = div()
+                    .id("scan-page-split-row")
+                    .debug_selector(|| "scan-page-split-row".into())
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.strong)
+                            .child(t("scanCleanup.settings.divider")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .justify_between()
+                            .w_full()
+                            .min_w_0()
+                            .gap_x(s(tokens::SPACE_3XL))
+                            .gap_y(s(tokens::SPACE_XS))
+                            .child(
+                                div()
+                                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                                    .text_color(theme.muted)
+                                    .child(status_text),
+                            )
+                            .child(
+                                div()
+                                    .id("scan-page-split-clear")
+                                    .debug_selector(|| "scan-page-split-clear".into())
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(find_auto_label.clone()))
+                                    .rounded(s(tokens::RADIUS_XS))
+                                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.primary)
+                                    .whitespace_nowrap()
+                                    .when(wait.is_some(), |el| {
+                                        el.opacity(tokens::OPACITY_DISABLED)
+                                            .a11y_synthetic_children(|tree| {
+                                                tree.parent_node().set_disabled()
+                                            })
+                                            .app_tooltip(wait.clone().unwrap_or_default(), "")
+                                    })
+                                    .when(wait.is_none(), |el| {
+                                        el.map(crate::ui::navigation_cursor)
+                                            .keyboard_control(*theme)
+                                            .hover(|st| st.underline())
+                                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                                window.prevent_default()
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                viewer_split_reset.update(cx, |viewer, cx| {
+                                                    viewer.scan_edit_page(
+                                                        |p| p.manual_split = None,
+                                                        cx,
+                                                    );
+                                                });
+                                            })
+                                    })
+                                    .child(find_auto_label),
+                            ),
+                    );
+                manual_section = manual_section.child(child);
             }
             if any_manual_crop {
                 let crop_state = AutoValueState::Manual(t("scanCleanup.settings.manual"));
@@ -3978,6 +3976,7 @@ impl Viewer {
                     .opacity(tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                     .app_tooltip(wait, ""),
+                #[expect(clippy::disallowed_methods, reason = "to move: state")]
                 None => el
                     .keyboard_control(*theme)
                     .hover(move |st| st.text_color(hover_fg))

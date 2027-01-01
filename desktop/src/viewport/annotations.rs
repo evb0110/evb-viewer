@@ -1410,7 +1410,9 @@ impl Viewer {
             }
         }
         if let Some([surround, ring]) = self.pen_ring(cx) {
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(surround);
+            #[expect(clippy::disallowed_methods, reason = "document: paint")]
             window.paint_quad(ring);
         }
         painted
@@ -1422,12 +1424,14 @@ impl Viewer {
 const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
 const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
 
+#[expect(clippy::disallowed_methods, reason = "document: colour")]
 fn selection_color() -> Hsla {
     gpui::rgba(SELECTION_OUTLINE).into()
 }
 
 pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     let [r, g, b] = kinds::rgb(value)?;
+    #[expect(clippy::disallowed_methods, reason = "document: colour")]
     let mut color: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
     color.a = alpha;
     Some(color)
@@ -1901,6 +1905,7 @@ fn paint_entity(
             Kind::TextBox | Kind::PlacedImage => {
                 // A FreeText note without its preview yet, or a picture without its pixels.
                 if let Some(frame) = Frame::of(entity, placed.page) {
+                    #[expect(clippy::disallowed_methods, reason = "document: colour")]
                     let edge = color(entity.fields.get("color"), alpha)
                         .unwrap_or(hsla(0., 0., 0.3, alpha));
                     let corners = frame_corners(&placed, frame);
@@ -1913,6 +1918,7 @@ fn paint_entity(
             }
             Kind::Shape => {
                 let width = placed.shape_width(entity);
+                #[expect(clippy::disallowed_methods, reason = "document: colour")]
                 let ink = color(entity.fields.get("strokeColor"), opacity * alpha).unwrap_or(hsla(
                     0.,
                     0.,

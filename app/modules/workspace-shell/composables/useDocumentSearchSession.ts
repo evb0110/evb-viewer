@@ -7,6 +7,7 @@ import { DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIMIT } from '@c
 import {
     DEFAULT_DOCUMENT_SEARCH_OPTIONS,
     getDocumentSearchQueryError,
+    getDocumentSearchRegexErrorKey,
     resolveDocumentSearchQuery,
 } from '@app/modules/document-viewer/public/search';
 import type {
@@ -213,7 +214,8 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
                 currentSourceGeneration === sourceGeneration &&
                 currentDocumentRevision === toValue(options.documentRevision)
             ) {
-                error.value = (options.normalizeError ?? defaultSearchError)(caught);
+                const regexErrorKey = getDocumentSearchRegexErrorKey(caught);
+                error.value = regexErrorKey ? t(regexErrorKey) : (options.normalizeError ?? defaultSearchError)(caught);
             }
             return false;
         } finally {

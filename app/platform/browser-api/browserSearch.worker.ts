@@ -24,7 +24,7 @@ import {
     SEARCH_INDEX_RESPONSE_SCHEMA,
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
-import { SearchRegexLimitError, validateSearchQuery } from '@pdf-core/pdfSearchCore';
+import { SearchRegexError } from '@pdf-core/pdfSearchCore';
 import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
@@ -131,6 +131,9 @@ const pdfSearchWasm = createNativeWasmToolLoader({
 async function runWasm(request: Uint8Array, observer: INativeWasmRequestObserver) {
     const outcome = await pdfSearchWasm.call(request, undefined, observer);
     if (outcome.status === 'failed') {
+        if (outcome.error.message.startsWith('Invalid search regex')) {
+            throw new SearchRegexError('SEARCH_REGEX_INVALID', outcome.error.message);
+        }
         // Release cached index bytes on WASM failure/memory pressure.
         evictWorkerIndexCache();
         throw new Error(outcome.error.message);
@@ -183,7 +186,6 @@ async function handleSearchRequest(
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['search']> {
     const { documentKey, indexBytes, documentRevision, query, options, limit, contextChars, resultOffset } = request.payload;
-    validateSearchQuery(query, options);
     const cacheEpoch = workerIndexCacheEvictionEpoch;
     const effectiveIndexBytes = indexBytes ?? (documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision));
     if (effectiveIndexBytes === null) {
@@ -264,15 +266,6 @@ async function handleMatchPageTextRequest(
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageText']> {
     const { text, query, options, maxMatches, resultOffset } = request.payload;
-    validateSearchQuery(query, options);
-    if (text.length === 0) {
-        return {
-            matches: [],
-            truncated: false,
-            matchCount: 0,
-            matchingMs: 0,
-        };
-    }
     await pdfSearchWasm.load(observer);
     const startedAtMs = Date.now();
     self.postMessage({
@@ -291,7 +284,6 @@ async function handleMatchPageBatchRequest(
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageBatch']> {
     const { pages, query, options, maxMatches, resultOffset } = request.payload;
-    validateSearchQuery(query, options);
     if (pages.every((page) => page.text.length === 0)) {
         return {
             pages: pages.map((page) => ({
@@ -412,7 +404,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             id: request.id,
             ok: false,
             error: getErrorMessage(error),
-            ...(error instanceof SearchRegexLimitError ? { errorCode: 'SEARCH_REGEX_LIMIT' as const } : {}),
+            ...(error instanceof SearchRegexError ? { errorCode: 'SEARCH_REGEX_INVALID' as const } : {}),
             ...readDiagnostics(),
         } satisfies TBrowserSearchWorkerResponse);
     }

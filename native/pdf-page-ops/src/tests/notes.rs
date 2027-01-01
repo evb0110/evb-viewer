@@ -2980,9 +2980,10 @@ fn deletes_text_box_and_its_popup_by_canonical_stable_key() {
 #[test]
 fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
     let (mut document, page_id) = create_test_document();
+    let subtype = document.add_object(Object::Name(b"FreeText".to_vec()));
     let imported_ref = document.add_object(dictionary! {
         "Type" => "Annot",
-        "Subtype" => "FreeText",
+        "Subtype" => subtype,
         "Rect" => vec![20.into(), 30.into(), 180.into(), 80.into()],
         "Contents" => Object::string_literal("original imported text"),
         "DA" => Object::string_literal("/Helv 12 Tf 0 0 0 rg"),
@@ -4069,8 +4070,9 @@ fn a_foreign_label_moved_and_edited_in_one_save_keeps_its_frame_rule() {
         dictionary! {"Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 140.into(), 50.into()]},
         b"BT /Helv 12 Tf 2 2 Td (label) Tj ET".to_vec(),
     ));
+    let subtype = document.add_object(Object::Name(b"FreeText".to_vec()));
     let label = document.add_object(dictionary! {
-        "Type" => "Annot", "Subtype" => "FreeText", "P" => first,
+        "Type" => "Annot", "Subtype" => subtype, "P" => first,
         "Rect" => vec![20.into(), 30.into(), 160.into(), 80.into()],
         "NM" => Object::string_literal("moved-label"),
         "Contents" => Object::string_literal("label"),

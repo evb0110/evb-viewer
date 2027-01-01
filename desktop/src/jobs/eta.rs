@@ -136,11 +136,6 @@ impl Estimate {
             stall: (3. * page).max(10.),
         })
     }
-
-    /// `text` with the time left after it, once that is known.
-    pub fn after(&self, text: String, strings: &Strings) -> String {
-        with_time(text, self.left(), strings)
-    }
 }
 
 pub struct Countdown {

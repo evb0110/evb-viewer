@@ -3,7 +3,7 @@ import {
     getRelevantHighlightMatches,
     type IPdfSearchHighlightMatchRange,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
-import { assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange } from '@pdf-core';
+import { assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange, normalizeSearchText } from '@pdf-core';
 import { restorePdfRtlItemTexts } from '@pdf-core/pdfTextItems';
 import type { IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions } from '@contracts/search';
 import type { IPdfTextContent } from '@app/types/pdfDocument';
@@ -479,7 +479,7 @@ export function createTextLayerRangesForSearchOccurrence(
 }
 
 function normalizeContextSnippet(value: string, matchCase: boolean) {
-    const collapsed = value.normalize('NFC').replace(/\p{White_Space}+/gu, '');
+    const collapsed = normalizeSearchText(value).replace(/\p{White_Space}+/gu, '');
     return matchCase ? collapsed : collapsed.toLocaleLowerCase();
 }
 
