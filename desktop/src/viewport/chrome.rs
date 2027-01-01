@@ -588,7 +588,9 @@ impl Render for SharedToolbar {
                 });
             })
             .on_action(move |_: &field::CommitZoom, window, cx| {
-                commit_zoom.update(cx, |v, cx| v.commit_zoom_custom(window, cx));
+                commit_zoom.update(cx, |v, cx| {
+                    v.commit_zoom_popover(super::controls::FocusReturn::Page, true, window, cx)
+                });
             })
             .on_action(move |_: &field::CancelZoom, window, cx| {
                 cancel_zoom.update(cx, |v, cx| {
