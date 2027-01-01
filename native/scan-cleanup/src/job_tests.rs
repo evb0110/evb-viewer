@@ -1357,7 +1357,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "pale-collapse-matched-preview",
-            page: 0x8f29_46ea_184a_c9cb,
+            page: 0xc63d_1bd8_a3e8_471e,
             meta: 0x2253_df6a_9dcb_82d5,
             mode: "grayscale",
             skew: false,
@@ -1365,7 +1365,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "pale-collapse-final",
-            page: 0x7635_0189_0386_7105,
+            page: 0xb3ed_552e_b779_be84,
             meta: 0xe655_b8bc_d35b_39e0,
             mode: "grayscale",
             skew: false,

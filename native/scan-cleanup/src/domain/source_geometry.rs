@@ -17,7 +17,8 @@
 use crate::OrthogonalRotation;
 use serde::{Deserialize, Serialize};
 
-pub const SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION: u32 = 1;
+/// Version 1 ended the leaves beside a fold band instead of at the cut.
+pub const SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION: u32 = 2;
 pub const MAX_OWNERSHIP_RIBBONS: usize = 32;
 pub const MAX_RIBBON_KNOTS: usize = 32;
 /// The serialized record's cap, ribbons and leaf boundaries included.

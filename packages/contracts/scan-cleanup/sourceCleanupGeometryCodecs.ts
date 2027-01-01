@@ -15,7 +15,7 @@ export const SCAN_CLEANUP_PRINT_LANDMARK_KINDS = [
     'body-right',
     'head-center',
 ] as const satisfies readonly TScanCleanupPrintLandmarkKind[];
-export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION = 1;
+export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION = 2;
 export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_MAX_BYTES = 4096;
 export const SCAN_CLEANUP_OWNERSHIP_MAX_RIBBONS = 32;
 export const SCAN_CLEANUP_OWNERSHIP_MAX_KNOTS = 32;
