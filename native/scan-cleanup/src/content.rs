@@ -2978,7 +2978,7 @@ fn with_written_columns(
         columns.push((left, right, inked[0], inked[inked.len() - 1]));
         column_ink += band.iter().sum::<usize>();
     }
-    if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= histogram.iter().sum() {
+    if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= histogram.iter().sum::<usize>() {
         return text;
     }
     let mut filled = BinaryImage::new(content.width(), content.height());
