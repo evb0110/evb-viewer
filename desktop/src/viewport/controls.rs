@@ -41,7 +41,8 @@ pub(super) struct UndoNotice {
     pub(super) seq: u64,
     pub(super) content: u64,
     pub(super) key: &'static str,
-    pub(super) pages: Option<usize>,
+    pub(super) page_op: bool,
+    pub(super) count: Option<usize>,
 }
 
 #[cfg(test)]
@@ -760,13 +761,15 @@ impl Viewer {
         &mut self,
         content: u64,
         key: &'static str,
-        pages: Option<usize>,
+        page_op: bool,
+        count: Option<usize>,
     ) {
         self.controls.undo_notice = Some(UndoNotice {
             seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
             content,
             key,
-            pages,
+            page_op,
+            count,
         });
     }
 

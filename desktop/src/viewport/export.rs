@@ -646,6 +646,13 @@ impl Viewer {
                 format!("export-{tab_id}"),
                 if *warn {
                     ToastTone::Warning
+                } else if line.as_str() == strings.text("print.cancelled")
+                    || line.ends_with(&format!(
+                        " · {}",
+                        strings.text("annotations.replyStatus.cancelled")
+                    ))
+                {
+                    ToastTone::Info
                 } else {
                     ToastTone::Success
                 },

@@ -477,7 +477,7 @@ export default {
                 other: '{count} pagine meritano un’occhiata',
             }),
         },
-        estimateExact: '{input} scansioni diventano {output} pagine',
+        estimateExact: 'Scansioni: {input} → pagine: {output}',
         detectAll: {
             action: 'Controlla tutte le pagine',
             cancelDetection: 'Interrompi il controllo delle pagine: le pagine già controllate mantengono il risultato',
@@ -1097,7 +1097,7 @@ export default {
         stopPrintTitle: 'Interrompere la stampa di {name}?',
         stopOptimizeTitle: 'Interrompere l’ottimizzazione di {name}?',
         stopCombineTitle: 'Interrompere l’unione dei file?',
-        jobPagesDone: '{done} pagine su {total} sono pronte.',
+        jobPagesDone: 'Pagine pronte: {done} su {total}.',
         closeStopsOcr: 'La chiusura interrompe l’OCR.',
         closeStopsCleanup: 'La chiusura interrompe la pulizia.',
         closeStopsExport: 'La chiusura interrompe l’esportazione.',
@@ -1202,7 +1202,10 @@ export default {
         moreOptions: 'Altre opzioni',
         turnOffMode: 'Disattiva {mode}',
         filteredCount: '{shown} di {total}',
-        removed: 'Annotazione rimossa',
+        removed: plural({
+            one: 'Annotazione rimossa',
+            other: '{count} annotazioni rimosse',
+        }),
         addWhiteboardPage: 'Aggiungi pagina',
         penTabletMode: 'Modalità tavoletta grafica',
         penTabletModeDescription:
@@ -1567,7 +1570,7 @@ export default {
         keepReading: 'Puoi chiudere questa finestra e continuare a leggere o ad aggiungere note.',
         cancel: 'Annulla OCR',
         stopping: 'Interruzione in corso. Aggiunta delle pagine completate…',
-        stopped: 'Testo aggiunto a {done} pagine su {total}',
+        stopped: 'Testo aggiunto: {done} su {total} pagine',
         changedPages:
             'Il testo non è stato aggiunto a queste pagine perché sono cambiate durante l’OCR: {pages}. Esegui di nuovo l’OCR su di esse.',
         recognizing: 'Riconoscimento del testo',
@@ -1661,7 +1664,7 @@ export default {
         printable: 'Aspetti stampabili',
         topToBottom: 'Dall’alto in basso',
         split: 'Dividi',
-        splitSummary: '{count} pagine su {total} saranno divise in due.',
+        splitSummary: 'Pagine da dividere in due: {count} su {total}.',
         splitNone: 'Nessuna pagina doppia trovata. Per dividere comunque delle pagine, sceglile sopra.',
         missingCombined: 'Impossibile mostrare un campo o un segno a pagina {page}. Scegli altre pagine.',
         firstPageSingle: 'Lascia sola la prima pagina',
@@ -2211,8 +2214,7 @@ export default {
         noResults: 'Nessun risultato trovato',
         noResultsInCoverage: 'Nessuna corrispondenza nelle pagine esaminate',
         incompleteText: 'Non è stato possibile leggere parte del testo. I risultati della ricerca potrebbero essere incompleti.',
-        incompleteCoverage:
-            'Sono state esaminate solo {processed} pagine su {total} perché l’indice di testo ha raggiunto il limite di dimensione.',
+        incompleteCoverage: 'Pagine esaminate: {processed} su {total}, perché l’indice di testo ha raggiunto il limite di dimensione.',
         incompleteCoverageHint: 'Per continuare, estrai le pagine {nextPage}–{total} in un nuovo PDF ed esegui la ricerca al suo interno.',
         noResultsHint: 'Prova un altro termine o esegui l’OCR se il testo visibile nelle pagine scansionate non viene trovato.',
         noTextHint: 'Queste pagine non contengono testo in cui cercare. Il riconoscimento del testo (OCR) può aggiungerlo.',

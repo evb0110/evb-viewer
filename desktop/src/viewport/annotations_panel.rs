@@ -647,7 +647,7 @@ impl Viewer {
                 .debug_selector(|| "annotation-read-only-notice".into())
                 .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                 .text_color(theme.muted)
-                .child(labels.text("annotations.readOnlyBorderStyle").to_owned())
+                .child(labels.text(controls.read_only_key).to_owned())
                 .into_any_element();
         }
         let active_number_fields: Vec<&'static str> = controls
@@ -3036,7 +3036,6 @@ mod tests {
                 "annotations.moreOptions",
                 "annotations.turnOffMode",
                 "annotations.filteredCount",
-                "annotations.removed",
                 "annotations.copyAll",
                 "annotations.saveAsText",
                 "annotations.saveAsWord",
@@ -3053,6 +3052,24 @@ mod tests {
             assert!(many.contains('3'), "{code} copyShown(3): {many}");
             if *code != "en" {
                 assert_ne!(one, english.count("annotations.copyShown", 1), "{code}");
+            }
+            let removed_one = strings.count("annotations.removed", 1);
+            let removed_many = strings.count("annotations.removed", 3);
+            assert!(
+                removed_many.contains('3'),
+                "{code} removed(3): {removed_many}"
+            );
+            if *code != "en" {
+                assert_ne!(
+                    removed_one,
+                    english.count("annotations.removed", 1),
+                    "{code}"
+                );
+                assert_ne!(
+                    removed_many,
+                    english.count("annotations.removed", 3),
+                    "{code}"
+                );
             }
             assert!(
                 strings

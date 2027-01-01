@@ -398,12 +398,15 @@ impl Viewer {
                 });
             }
             if read_only {
-                entries.push(ui::MenuEntry::Label(
-                    strings
-                        .text("annotations.readOnlyBorderStyle")
-                        .to_owned()
-                        .into(),
-                ));
+                let key = if group
+                    .iter()
+                    .any(|entity| crate::pilot_edit::locked(entity) && entity.kind == Kind::Note)
+                {
+                    "errors.annotation.lockedNote"
+                } else {
+                    "annotations.readOnlyBorderStyle"
+                };
+                entries.push(ui::MenuEntry::Label(strings.text(key).to_owned().into()));
             }
             entries.push(
                 ui::MenuItem::new(
@@ -1771,6 +1774,16 @@ mod tests {
             assert!(
                 has_delete,
                 "read-only annotation menu must still show Delete item ({delete_label})"
+            );
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert!(
+                tree.contains(strings.text("errors.annotation.lockedNote")),
+                "locked note menu must explain locked note: {tree}"
+            );
+            assert!(
+                !tree.contains(strings.text("annotations.readOnlyBorderStyle")),
+                "locked note menu must not blame label border style: {tree}"
             );
         });
 

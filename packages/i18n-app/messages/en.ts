@@ -443,7 +443,7 @@ export default {
         stopPrintTitle: 'Stop printing {name}?',
         stopOptimizeTitle: 'Stop optimizing {name}?',
         stopCombineTitle: 'Stop combining files?',
-        jobPagesDone: '{done} of {total} pages are done.',
+        jobPagesDone: 'Pages done: {done} of {total}.',
         closeStopsOcr: 'Closing stops OCR.',
         closeStopsCleanup: 'Closing stops the cleanup.',
         closeStopsExport: 'Closing stops the export.',
@@ -547,7 +547,10 @@ export default {
         moreOptions: 'More options',
         turnOffMode: 'Turn off {mode}',
         filteredCount: '{shown} of {total}',
-        removed: 'Annotation removed',
+        removed: plural({
+            one: 'Annotation removed',
+            other: '{count} annotations removed',
+        }),
         addWhiteboardPage: 'Add page',
         penTabletMode: 'Pen tablet mode',
         penTabletModeDescription:
@@ -1391,7 +1394,7 @@ export default {
                 other: '{count} pages need a look',
             }),
         },
-        estimateExact: '{input} scans become {output} pages',
+        estimateExact: 'Scans: {input} → pages: {output}',
         detectAll: {
             action: 'Check all pages',
             cancelDetection: 'Stop checking pages — pages already checked keep their results',

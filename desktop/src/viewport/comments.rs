@@ -3491,6 +3491,16 @@ mod tests {
             "toast must clear after clicking Undo"
         );
 
+        // Deleting a group of annotations uses the plural notice with the removed count.
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.delete_annotations(&["alpha".into(), "beta".into()], cx));
+        });
+        let group_toast = removed_toast(cx).expect("group delete Undo toast");
+        assert_eq!(group_toast.title.as_ref(), "2 annotations removed");
+        let undo_group = group_toast.actions[0].on_click.clone();
+        cx.update(|window, cx| undo_group(window, cx));
+        cx.run_until_parked();
+
         // Two consecutive deletions bump the revision; a later unrelated edit suppresses the stale Undo toast.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));

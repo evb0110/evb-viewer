@@ -556,6 +556,16 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         })
     };
     let is_no_text = |d: &&super::run::Diagnostic| d.code == "OCR_NO_TEXT_RECOGNIZED";
+    let error_line = |error: &str| {
+        let translated = strings.size_refusal(error, "");
+        if !translated.is_empty() {
+            translated
+        } else if error.contains("exceeds the ") && error.contains(" px") {
+            strings.text("errors.file.pageTooLarge").to_owned()
+        } else {
+            error.to_owned()
+        }
+    };
     match outcome {
         Outcome::Cancelled => (
             format!(
@@ -573,7 +583,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
-                .cloned()
+                .map(|error| error_line(error))
                 .chain(
                     outline
                         .warnings()
@@ -666,7 +676,11 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         ),
         Outcome::Failed { code, outline } => {
             let no_text = outline.no_text_pages();
-            let mut lines: Vec<String> = outline.errors.clone();
+            let mut lines: Vec<String> = outline
+                .errors
+                .iter()
+                .map(|error| error_line(error))
+                .collect();
             lines.extend(
                 outline
                     .warnings()
@@ -939,6 +953,27 @@ mod tests {
                     "unresolved placeholder in {code}: {line}"
                 );
             }
+        }
+
+        // Oversized embedded image errors become the localized imageOverLimit sentence.
+        let raw =
+            "Embedded image resource 10000x10000 (100000000 px) exceeds the 50000000 px ceiling";
+        let failed = Outcome::Failed {
+            code: "PDF_RENDER_FAILED".into(),
+            outline: super::super::run::Outline {
+                errors: vec![raw.into()],
+                ..Default::default()
+            },
+        };
+        for code in ["en", "ru"] {
+            let loc = Strings::new(crate::shell::catalog::language(code));
+            let (_, warn, lines) = outcome(&failed, &loc);
+            assert!(warn);
+            assert_eq!(
+                lines,
+                vec![loc.size_refusal(raw, "errors.file.pageTooLarge")]
+            );
+            assert!(!lines[0].contains("Embedded image resource"));
         }
     }
 }

@@ -475,7 +475,7 @@ export default {
                 other: '{count} pages méritent un coup d’œil',
             }),
         },
-        estimateExact: '{input} scans deviennent {output} pages',
+        estimateExact: 'Scans : {input} → pages : {output}',
         detectAll: {
             action: 'Vérifier toutes les pages',
             cancelDetection: 'Arrêter la vérification des pages — les pages déjà vérifiées conservent leur résultat',
@@ -616,7 +616,7 @@ export default {
             elapsed: '{time} écoulé',
             totalElapsed: 'Total {time}',
         },
-        runCount: '{completed} pages sur {total}',
+        runCount: '{completed} sur {total} pages',
         runStatus: '{phase} — {counter}',
         summary: 'Pages sources : {input}. Pages de sortie : {output}.',
         summaryDetails: {
@@ -1101,7 +1101,7 @@ export default {
         stopPrintTitle: 'Arrêter l’impression de {name} ?',
         stopOptimizeTitle: 'Arrêter l’optimisation de {name} ?',
         stopCombineTitle: 'Arrêter la combinaison des fichiers ?',
-        jobPagesDone: '{done} pages sur {total} sont terminées.',
+        jobPagesDone: 'Pages terminées : {done} sur {total}.',
         closeStopsOcr: 'La fermeture arrête l’OCR.',
         closeStopsCleanup: 'La fermeture arrête le nettoyage.',
         closeStopsExport: 'La fermeture arrête l’exportation.',
@@ -1208,7 +1208,10 @@ export default {
         moreOptions: 'Plus d’options',
         turnOffMode: 'Désactiver {mode}',
         filteredCount: '{shown} sur {total}',
-        removed: 'Annotation supprimée',
+        removed: plural({
+            one: 'Annotation supprimée',
+            other: '{count} annotations supprimées',
+        }),
         addWhiteboardPage: 'Ajouter une page',
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
@@ -1571,7 +1574,7 @@ export default {
         keepReading: 'Vous pouvez fermer cette fenêtre et continuer à lire ou à ajouter des notes.',
         cancel: 'Annuler l’OCR',
         stopping: 'Arrêt en cours. Ajout des pages terminées…',
-        stopped: 'Texte ajouté à {done} pages sur {total}',
+        stopped: 'Texte ajouté : {done} sur {total} pages',
         changedPages:
             'Le texte n’a pas été ajouté à ces pages, car elles ont été modifiées pendant l’OCR : {pages}. Relancez l’OCR sur ces pages.',
         recognizing: 'Reconnaissance du texte',
@@ -1665,7 +1668,7 @@ export default {
         printable: 'Aspects imprimables',
         topToBottom: 'De haut en bas',
         split: 'Diviser',
-        splitSummary: '{count} pages sur {total} seront divisées en deux.',
+        splitSummary: 'Pages à diviser en deux : {count} sur {total}.',
         splitNone: 'Aucune double page trouvée. Pour diviser quand même des pages, choisissez-les ci-dessus.',
         missingCombined: 'Impossible d’afficher un champ ou une marque de la page {page}. Choisissez d’autres pages.',
         firstPageSingle: 'Garder la première page seule',
@@ -2217,7 +2220,7 @@ export default {
         noResults: 'Aucun résultat trouvé',
         noResultsInCoverage: 'Aucun résultat dans les pages examinées',
         incompleteText: 'Certains passages sont illisibles. Les résultats de recherche peuvent être incomplets.',
-        incompleteCoverage: 'Seules {processed} pages sur {total} ont été examinées, car l’index de texte a atteint sa taille limite.',
+        incompleteCoverage: 'Pages examinées : {processed} sur {total}, car l’index de texte a atteint sa taille limite.',
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',
         noResultsHint: 'Essayez un autre terme ou lancez l’OCR si le texte visible sur les pages numérisées est introuvable.',

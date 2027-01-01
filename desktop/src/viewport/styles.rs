@@ -146,6 +146,7 @@ pub(super) enum Target {
 pub(super) struct Controls {
     pub(super) target: Target,
     pub(super) read_only: bool,
+    pub(super) read_only_key: &'static str,
     pub(super) has_color: bool,
     pub(super) steppers: Vec<(Stepper, Current<f64>, Option<Setting>)>,
     pub(super) fill: Option<Current<Option<String>>>,
@@ -185,6 +186,7 @@ impl Viewer {
             return Some(Controls {
                 target: Target::Selected,
                 read_only: false,
+                read_only_key: "annotations.readOnlyBorderStyle",
                 has_color: true,
                 steppers: vec![(SELECTED_TEXT_SIZE, Current::new(size), None)],
                 fill: None,
@@ -201,6 +203,7 @@ impl Viewer {
             return Some(Controls {
                 target: Target::Selected,
                 read_only,
+                read_only_key: "errors.annotation.lockedNote",
                 has_color: !read_only,
                 steppers: vec![],
                 fill: None,
@@ -215,6 +218,7 @@ impl Viewer {
             return Some(Controls {
                 target: Target::Selected,
                 read_only: false,
+                read_only_key: "annotations.readOnlyBorderStyle",
                 has_color: false,
                 steppers: vec![],
                 fill: None,
@@ -242,9 +246,18 @@ impl Viewer {
                 .iter()
                 .any(|e| e.fields.get("readOnly") == Some(&Value::Bool(true)))
             {
+                let read_only_key = if entities
+                    .iter()
+                    .any(|e| crate::pilot_edit::locked(e) && e.kind == Kind::Note)
+                {
+                    "errors.annotation.lockedNote"
+                } else {
+                    "annotations.readOnlyBorderStyle"
+                };
                 return Some(Controls {
                     target: Target::Selected,
                     read_only: true,
+                    read_only_key,
                     has_color: false,
                     steppers: vec![],
                     fill: None,
@@ -323,6 +336,7 @@ impl Viewer {
             return Some(Controls {
                 target: Target::Selected,
                 read_only: false,
+                read_only_key: "annotations.readOnlyBorderStyle",
                 has_color,
                 steppers,
                 fill,
@@ -384,6 +398,7 @@ impl Viewer {
         Some(Controls {
             target: Target::Tool,
             read_only: false,
+            read_only_key: "annotations.readOnlyBorderStyle",
             has_color: true,
             steppers,
             fill,

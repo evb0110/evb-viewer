@@ -477,7 +477,7 @@ export default {
                 other: '{count} pagina’s zijn het bekijken waard',
             }),
         },
-        estimateExact: '{input} scans worden {output} pagina’s',
+        estimateExact: 'Scans: {input} → pagina’s: {output}',
         detectAll: {
             action: 'Alle pagina’s controleren',
             cancelDetection: 'Stoppen met pagina’s controleren — al gecontroleerde pagina’s behouden hun resultaat',
@@ -1096,7 +1096,7 @@ export default {
         stopPrintTitle: 'Afdrukken van {name} stoppen?',
         stopOptimizeTitle: 'Optimaliseren van {name} stoppen?',
         stopCombineTitle: 'Samenvoegen van bestanden stoppen?',
-        jobPagesDone: '{done} van {total} pagina’s zijn klaar.',
+        jobPagesDone: 'Klaar: {done} van {total} pagina’s.',
         closeStopsOcr: 'Sluiten stopt de OCR.',
         closeStopsCleanup: 'Sluiten stopt het opschonen.',
         closeStopsExport: 'Sluiten stopt het exporteren.',
@@ -1202,7 +1202,10 @@ export default {
         moreOptions: 'Meer opties',
         turnOffMode: '{mode} uitschakelen',
         filteredCount: '{shown} van {total}',
-        removed: 'Annotatie verwijderd',
+        removed: plural({
+            one: 'Annotatie verwijderd',
+            other: '{count} annotaties verwijderd',
+        }),
         addWhiteboardPage: 'Pagina toevoegen',
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
@@ -1658,7 +1661,7 @@ export default {
         printable: 'Afdrukbare weergaven',
         topToBottom: 'Van boven naar beneden',
         split: 'Splitsen',
-        splitSummary: '{count} van {total} pagina’s worden in tweeën gesplitst.',
+        splitSummary: 'Pagina’s om in tweeën te splitsen: {count} van {total}.',
         splitNone: 'Geen dubbele pagina’s gevonden. Kies hierboven pagina’s om ze toch te splitsen.',
         missingCombined: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Kies andere pagina’s.',
         firstPageSingle: 'Eerste pagina los houden',

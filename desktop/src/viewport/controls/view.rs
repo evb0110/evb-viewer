@@ -2606,7 +2606,7 @@ impl Viewer {
         // A step that runs decides whether this is still so.
         if let Some(notice) = self.controls.undo_notice
             && running.is_none()
-            && (notice.pages.is_none() || !self.keeping_start_while_opening(cx))
+            && (!notice.page_op || !self.keeping_start_while_opening(cx))
             && self.current_undo_notice(notice, cx)
         {
             let clear = move |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
@@ -2619,15 +2619,18 @@ impl Viewer {
                     cx.notify();
                 }
             };
-            let (id, title) = match notice.pages {
-                Some(count) => (
-                    "page-op",
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .count(notice.key, count),
-                ),
-                None => ("annotation-removed", text(cx, notice.key)),
+            let id = if notice.page_op {
+                "page-op"
+            } else {
+                "annotation-removed"
+            };
+            let title = match notice.count {
+                Some(count) => cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .count(notice.key, count),
+                None => text(cx, notice.key),
             };
             let dismiss = weak.clone();
             let expire = weak.clone();
@@ -2640,7 +2643,7 @@ impl Viewer {
                 .on_expire(move |cx| {
                     let _ = expire.update(cx, clear);
                 });
-            if notice.pages.is_none() || self.page_undo_available(notice, cx) {
+            if !notice.page_op || self.page_undo_available(notice, cx) {
                 let undo = weak.clone();
                 toast = toast.action(
                     ToastAction::new("undo", text(cx, "menu.undo"), move |window, cx| {
@@ -2649,7 +2652,7 @@ impl Viewer {
                                 clear(viewer, cx);
                                 return;
                             }
-                            if notice.pages.is_some() {
+                            if notice.page_op {
                                 if !viewer.page_undo_available(notice, cx) {
                                     return;
                                 }
@@ -6898,6 +6901,7 @@ mod tests {
                 .export_toast("tab-1", &view, cx)
                 .expect("cancelled print toast");
             assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
+            assert_eq!(toast.tone, crate::ui::ToastTone::Info);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
