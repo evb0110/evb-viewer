@@ -78,6 +78,8 @@ const MIN_DASH_MM: f64 = 4.0;
 /// Physical x-heights of type in which the outer zones trust the declared
 /// resolution.
 const ZONE_X_HEIGHT_MM: (f64, f64) = (0.7, 5.0);
+/// Stretch of a binding bar its width is measured over, beside a leaf's edge.
+const BAR_STEP_MM: f64 = 2.0;
 const DASH_X_HEIGHTS: f64 = 2.5;
 
 /// Paper luminance from the 90th percentile of fixed tiles, interpolated
@@ -848,7 +850,18 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
     }
     // An outer acquisition zone owns its side whole, so a track ribbon inside
     // it adds nothing and the zones always keep their places under the cap.
-    let zones = outer_zones(search, &scale, &components, color_model.as_ref(), &ribbons);
+    let beyond_leaf: Vec<(usize, usize)> = accepted
+        .iter()
+        .flat_map(|track| track.beyond_leaf.iter().copied())
+        .collect();
+    let zones = outer_zones(
+        search,
+        &scale,
+        &components,
+        color_model.as_ref(),
+        &ribbons,
+        &beyond_leaf,
+    );
     let inside = |zone: &[Knot], knots: &[Knot]| {
         let (first, last) = (zone[0], zone[zone.len() - 1]);
         knots.iter().all(|knot| {
@@ -990,6 +1003,7 @@ fn divider_core(
     }
     let owned = OwnedTrack {
         is_bar: false,
+        beyond_leaf: vec![],
         track,
         flare: vec![],
         cap_gaps: vec![],
@@ -1182,13 +1196,15 @@ fn fit_divider(owner: &Divider, width: usize, scale: &Scale) -> Vec<Vec<Knot>> {
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
 /// the leaves first, then head and tail, where the side zones and binding
-/// tracks cross.
+/// tracks cross. A leaf that lies inside the sheet turns its corners on the
+/// rows in `beyond_leaf`.
 fn outer_zones(
     search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
     color_model: Option<&PaperColorModel>,
     tracks: &[(f64, Vec<Knot>)],
+    beyond_leaf: &[(usize, usize)],
 ) -> Vec<Vec<Knot>> {
     use outer_zone::{outer_zone, Side};
     // The zone measures physical structures in millimetres. A page whose own
@@ -1261,7 +1277,7 @@ fn outer_zones(
         .into_iter()
         .zip(search.outer_sides)
         .filter(|&(_, outer)| outer)
-        .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, &[]))
+        .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, beyond_leaf))
         .collect();
     let column = |value: u16| (f64::from(value) / f64::from(u16::MAX) * width as f64) as usize;
     // Allow the same one-pixel rounding as `inside` at a rail junction.
@@ -1584,6 +1600,9 @@ struct OwnedTrack {
     track: Track,
     /// A binding bar that runs off the sheet at both ends.
     is_bar: bool,
+    /// The rows past the head and tail of the leaves, ends exclusive, where
+    /// the bar shows them.
+    beyond_leaf: Vec<(usize, usize)>,
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
     /// Bridged gaps connecting narrow collinear detached caps to the trunk.
@@ -1687,7 +1706,49 @@ fn bar_off_sheet(
     };
     let off_sheet = follow(&mut (sheet_top..start.y).rev(), sheet_top)
         && follow(&mut (start.y + 1..=sheet_bottom), sheet_bottom);
-    off_sheet.then_some(bar)
+    off_sheet.then(|| {
+        bar.sort_unstable_by_key(|run| run.y);
+        bar
+    })
+}
+
+/// The rows past the leaves' head and tail, through the corridor a zone keeps
+/// clean. The leaves cover the bar down to a slit and past them it shows its
+/// whole width, so their edge is the line that leaves the bar where its width
+/// changes. A printed line cannot change the bar.
+fn rows_beyond_leaf(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    bar: &[RowRun],
+    (sheet_top, sheet_bottom): (usize, usize),
+) -> Vec<(usize, usize)> {
+    let step = scale.px(BAR_STEP_MM);
+    let corridor = scale.px(outer_zone::ZONE_CORRIDOR_MM);
+    let window = scale.px(outer_zone::ZONE_WINDOW_MM).min(bar.len() / 4);
+    let width = |runs: &[RowRun]| {
+        let mut widths: Vec<usize> = runs.iter().map(|run| run.width()).collect();
+        *widths.select_nth_unstable(runs.len() / 2).1
+    };
+    let edge = |i: &usize| {
+        let (run, outward) = (bar[*i], *i < bar.len() / 2);
+        let (before, after) = (width(&bar[i - step..*i]), width(&bar[i + 1..=i + step]));
+        let (outside, inside) = if outward {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        2 * outside >= 3 * inside
+            && run_at(&search.ink.ink, run.y, run.center() as usize)
+                .is_some_and(|line| line.width() > scale.px(MAX_BINDING_RUN_MM))
+    };
+    let head = (step..window).find(edge);
+    let tail = (bar.len() - window..bar.len().saturating_sub(step))
+        .rev()
+        .find(edge);
+    head.map(|i| (sheet_top, bar[i].y + corridor))
+        .into_iter()
+        .chain(tail.map(|i| (bar[i].y.saturating_sub(corridor), sheet_bottom + 1)))
+        .collect()
 }
 
 /// The share of an adjacent 1 mm strip that carries continuing tone.
@@ -1837,6 +1898,9 @@ fn qualify(
         search, scale, &fitted, false, sheet,
     ));
     let is_bar = bar.is_some();
+    let beyond_leaf = bar
+        .as_deref()
+        .map_or_else(Vec::new, |bar| rows_beyond_leaf(search, scale, bar, sheet));
     flare.extend(bar.into_iter().flatten());
     let priority = span
         * track.hit_share()
@@ -1848,6 +1912,7 @@ fn qualify(
     Some(OwnedTrack {
         track,
         is_bar,
+        beyond_leaf,
         flare,
         cap_gaps,
         priority,
