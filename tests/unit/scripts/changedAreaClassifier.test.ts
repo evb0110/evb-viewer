@@ -1777,22 +1777,18 @@ describe('changed-area classifier', () => {
                 expect(jobs.desktop_native_linux_build?.needs).toBe('changed_areas');
                 expect(jobs.desktop_native_linux_tests?.needs).toBe('changed_areas');
                 expect(jobs.desktop_native_linux_tests?.strategy?.matrix.tests).toEqual(['1-2/5', '3-4/5', '5/5']);
-                expect(gate.steps.some(({ name }) => name === 'Verify Linux desktop test accounting')).toBe(true);
+                expect(gate.steps.some(({ name }) => name === 'Verify desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
-                expect(jobs.desktop_native_parts?.needs).toEqual(['changed_areas', 'desktop_native']);
+                expect(jobs.desktop_native_parts?.needs).toBe('changed_areas');
+                expect(jobs.desktop_native_parts?.strategy?.matrix.tests).toEqual(['1-2/5', '3-4/5', '5/5']);
                 expect(jobs.desktop_native_parts?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
-                expect(gate.steps.some(({ name }) => name === 'Verify macOS and Windows desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
                 expect(jobs.desktop_engine_tests?.needs).toEqual(['changed_areas', 'desktop_native_linux_build', 'build_native_linux']);
                 expect(jobs.desktop_engine_tests?.if).toContain(
                     "contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native')",
                 );
                 expect(jobs.desktop_engine_tests?.if).not.toContain("&& needs.changed_areas.outputs.complete_set == 'true'");
-                expect(jobs.desktop_engine_tests_windows?.needs).toEqual([
-                    'changed_areas',
-                    'desktop_native',
-                    'windows_atomic_pdf_replacement',
-                ]);
+                expect(jobs.desktop_engine_tests_windows?.needs).toBe('changed_areas');
                 expect(jobs.desktop_engine_tests_windows?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
                 expect(jobs.desktop_engine_tests_windows?.steps.some(({ uses }) => uses === './.github/actions/setup-windows-runner')).toBe(
                     true,
