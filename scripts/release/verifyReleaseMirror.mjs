@@ -442,7 +442,7 @@ async function verify(
         tag,
         channel,
         requireAndroid,
-        ...(common ? { common, sums } : {}),
+        ...(common && sums ? { common, sums } : {}),
         ...(drillRunId ? { drillRunId } : {}),
         fetchFn,
         delayFn,
@@ -480,7 +480,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
             throw new Error(usage);
         }
         const sums = checksumsPath ? parseChecksumManifest(await readFile(checksumsPath, 'utf8')) : undefined;
-        const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}), ...(common ? { common, sums } : {}) });
+        const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}), ...(common && sums ? { common, sums } : {}) });
         process.stdout.write(
             result.publicRoute
                 ? `Public GitHub and updater mirror both serve ${tag}.\n`
