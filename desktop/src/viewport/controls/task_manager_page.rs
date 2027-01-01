@@ -309,7 +309,8 @@ fn collect_sampling_inputs(
     if let Some(supervisor) = jobs::existing_app() {
         for job in supervisor.active_jobs() {
             let (kind, title_key, cancellable) = classify_job(&job.kind);
-            let doc_name = job.display_name.clone().or_else(|| {
+            let open = docs_by_key.get(&job.owner).map(|agg| agg.doc.name.clone());
+            let doc_name = open.or_else(|| job.display_name.clone()).or_else(|| {
                 job.input
                     .as_ref()
                     .and_then(|p| p.file_name())
@@ -1653,7 +1654,15 @@ mod tests {
         );
         assert_eq!(state(&mut cx), (1, true));
         assert!(cx.debug_bounds("tm-table").is_some());
-        cx.executor().advance_clock(SAMPLE_INTERVAL);
+        let drawn = viewer.read_with(&cx, |v, _| v.render_count());
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
+        assert_eq!(state(&mut cx), (1, true));
+        assert_eq!(
+            viewer.read_with(&cx, |v, _| v.render_count()),
+            drawn,
+            "drawn again without a new number"
+        );
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
         assert_eq!(state(&mut cx), (2, true));
 
         cx.update(|_, cx| viewer.update(cx, |v, _| v.set_pane_visible(false)));

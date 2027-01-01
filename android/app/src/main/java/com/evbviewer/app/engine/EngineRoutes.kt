@@ -3,9 +3,8 @@ package com.evbviewer.app.engine
 import android.content.Context
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import com.evbviewer.app.documents.LimitedStream
-import com.evbviewer.app.documents.parseRange
-import java.io.ByteArrayInputStream
+import com.evbviewer.app.documents.LocalBinarySource
+import com.evbviewer.app.documents.interceptLocalBinary
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -62,44 +61,16 @@ internal object EngineRoutes {
     private val model = Regex("/_evb/models/([a-z][a-z0-9_]{0,31})\\.traineddata")
     private val output = Regex("/_evb/engine/out/([a-f0-9-]{36})/output")
 
+    internal fun resolveSource(path: String, jobRoot: File, models: () -> ModelStore): LocalBinarySource? {
+        val file = output.matchEntire(path)?.let { EngineJobs.output(jobRoot, it.groupValues[1]) }
+            ?: model.matchEntire(path)?.let { models().verified(it.groupValues[1]) }
+            ?: return null
+        return LocalBinarySource(file.length(), advertiseFullRange = true, openFull = file::inputStream, openSeekable = file::inputStream)
+    }
+
     fun intercept(context: Context, request: WebResourceRequest): WebResourceResponse? {
-        val url = request.url
-        val path = url.encodedPath ?: return null
+        val path = request.url.encodedPath ?: return null
         if (!path.startsWith("/_evb/engine/") && !path.startsWith("/_evb/models/")) return null
-        val headers = mutableMapOf("Cache-Control" to "no-store", "Cross-Origin-Resource-Policy" to "same-origin")
-        fun error(status: Int) =
-            WebResourceResponse("text/plain", "utf-8", status, "Unavailable", headers, ByteArrayInputStream(byteArrayOf()))
-        if (url.scheme != "https" || url.encodedAuthority != "localhost" || url.query != null ||
-            request.isForMainFrame || request.method != "GET"
-        ) return error(403)
-        return try {
-            val file = output.matchEntire(path)?.let { EngineJobs.output(context.jobRoot, it.groupValues[1]) }
-                ?: model.matchEntire(path)?.let { context.models().verified(it.groupValues[1]) }
-                ?: return error(404)
-            val size = file.length()
-            val requested = request.requestHeaders.entries.firstOrNull { it.key.equals("Range", true) }?.value
-            val range = requested?.let { parseRange(it, size) }
-            if (requested != null && range == null) {
-                headers["Content-Range"] = "bytes */$size"
-                return error(416)
-            }
-            headers["Accept-Ranges"] = "bytes"
-            val length = if (range != null) range.last - range.first + 1 else size
-            headers["Content-Length"] = length.toString()
-            val stream = file.inputStream()
-            try {
-                if (range == null) WebResourceResponse("application/octet-stream", null, 200, "OK", headers, stream)
-                else {
-                    stream.channel.position(range.first)
-                    headers["Content-Range"] = "bytes ${range.first}-${range.last}/$size"
-                    WebResourceResponse("application/octet-stream", null, 206, "Partial Content", headers, LimitedStream(stream, length, range.first))
-                }
-            } catch (error: Exception) {
-                stream.close()
-                throw error
-            }
-        } catch (_: Exception) {
-            error(404)
-        }
+        return interceptLocalBinary(request, errorStatus = 404) { resolveSource(it, context.jobRoot, context::models) }
     }
 }

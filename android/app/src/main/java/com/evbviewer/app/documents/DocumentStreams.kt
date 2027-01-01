@@ -1,5 +1,9 @@
 package com.evbviewer.app.documents
 
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import java.io.ByteArrayInputStream
+import java.io.FileInputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -73,6 +77,57 @@ internal class LimitedStream(
     // prefix until it has performed its initial seek.
     override fun available(): Int = minOf(Int.MAX_VALUE.toLong(), positionedAt + minOf(left, super.available().toLong())).toInt()
 }
+
+internal data class LocalBinaryResponse(val mime: String, val encoding: String?, val status: Int, val reason: String, val headers: Map<String, String>, val data: InputStream)
+internal class LocalBinarySource(val size: Long, val allowRange: Boolean = true, val advertiseFullRange: Boolean = false, val openFull: () -> InputStream?, val openSeekable: () -> FileInputStream?)
+
+internal fun serveLocalBinary(
+    scheme: String?, authority: String?, query: String?, method: String?, isForMainFrame: Boolean,
+    requestHeaders: Map<String, String>?, errorStatus: Int, resolve: () -> LocalBinarySource?,
+): LocalBinaryResponse {
+    val headers = mutableMapOf(
+        "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff",
+        "Cross-Origin-Resource-Policy" to "same-origin", "Content-Security-Policy" to "default-src 'none'; sandbox",
+    )
+    fun error(status: Int) = LocalBinaryResponse("text/plain", "utf-8", status, "Unavailable", headers, ByteArrayInputStream(byteArrayOf()))
+    if (scheme != "https" || authority != "localhost" || query != null || isForMainFrame || method != "GET") return error(403)
+    return try {
+        val source = resolve() ?: return error(404)
+        val requested = requestHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
+        if (requested != null && !source.allowRange) return error(416)
+        val range = requested?.let { parseRange(it, source.size) }
+        if (requested != null && range == null) {
+            headers["Content-Range"] = "bytes */${source.size}"
+            return error(416)
+        }
+        if (range == null) {
+            val stream = source.openFull() ?: return error(404)
+            if (source.advertiseFullRange) { headers["Accept-Ranges"] = "bytes"; headers["Content-Length"] = source.size.toString() }
+            LocalBinaryResponse("application/octet-stream", null, 200, "OK", headers, stream)
+        } else {
+            val input = source.openSeekable() ?: return error(404)
+            try {
+                // No skip-and-discard on a pipe. A failed probe requires sequential import.
+                input.channel.position(range.first)
+                val length = range.last - range.first + 1
+                headers["Content-Length"] = length.toString()
+                headers["Accept-Ranges"] = "bytes"
+                headers["Content-Range"] = "bytes ${range.first}-${range.last}/${source.size}"
+                LocalBinaryResponse("application/octet-stream", null, 206, "Partial Content", headers, LimitedStream(input, length, range.first))
+            } catch (error: Exception) {
+                input.close()
+                throw error
+            }
+        }
+    } catch (_: Exception) {
+        error(errorStatus)
+    }
+}
+
+internal fun interceptLocalBinary(request: WebResourceRequest, errorStatus: Int, resolve: (String) -> LocalBinarySource?): WebResourceResponse =
+    serveLocalBinary(request.url.scheme, request.url.encodedAuthority, request.url.query, request.method, request.isForMainFrame, request.requestHeaders, errorStatus) {
+        resolve(requireNotNull(request.url.encodedPath))
+    }.let { WebResourceResponse(it.mime, it.encoding, it.status, it.reason, it.headers, it.data) }
 
 internal class DocumentWriter(private val output: OutputStream, private val size: Long) {
     private val digest = MessageDigest.getInstance("SHA-256")

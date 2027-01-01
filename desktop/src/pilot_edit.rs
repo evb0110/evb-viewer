@@ -69,7 +69,7 @@ pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
-pub use step::{Place, Step, StepDone, StepTicket};
+pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -523,11 +523,7 @@ impl Slot {
         digest: Option<&str>,
         stored: Option<&str>,
     ) -> std::io::Result<Evidence> {
-        if digest.is_none()
-            && self.recovery_file != RecoveryFile::Changed
-            && self.fact.is_some()
-            && witness::approval_of_file(file).is_ok_and(|now| self.trusted(&now))
-        {
+        if digest.is_none() && witness::approval_of_file(file).is_ok_and(|now| self.proves(&now)) {
             return Ok(Evidence::Same);
         }
         if let Some(known) = stored.or_else(|| self.content.get().map(String::as_str)) {
@@ -549,6 +545,11 @@ impl Slot {
             );
         }
         Ok(Evidence::Unknown)
+    }
+
+    /// Whether a file approved as `now` is, without reading it, the one the edits opened on.
+    fn proves(&self, now: &str) -> bool {
+        self.recovery_file != RecoveryFile::Changed && self.fact.is_some() && self.trusted(now)
     }
 
     fn trusted(&self, now: &str) -> bool {
@@ -2032,6 +2033,11 @@ impl PilotEdit {
         {
             let _ = cell.set(read);
         }
+    }
+
+    /// Whether the file approved as `version` is untouched since these edits opened on it.
+    pub(crate) fn opened_as(&self, version: &str) -> bool {
+        self.document.proves(version)
     }
 
     /// Handle to check a file against what was read at open, if that was `version`.

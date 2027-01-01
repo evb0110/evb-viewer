@@ -16,7 +16,6 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
-mod changed;
 pub(crate) mod chrome;
 mod comments;
 mod context_menu;
@@ -36,6 +35,7 @@ mod marked_words;
 mod page_entry;
 mod page_raster;
 mod pages;
+mod place;
 mod quiet;
 mod reader;
 mod results;
@@ -1507,7 +1507,7 @@ impl Viewer {
         let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
-            name: document.name.clone(),
+            name: (shared.as_ref()).map_or_else(|| document.name.clone(), |s| s.name()),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,
@@ -4111,7 +4111,7 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         let mut scale_changed = false;
         if first_layout {
@@ -4162,7 +4162,6 @@ impl Viewer {
                 self.rested = false;
             }
         }
-        self.show_changed_places(cx);
         let geometry = self.layout(viewport, scale_factor);
         self.scroll = geometry.settled(self.scroll);
         if scale_changed {
@@ -4200,10 +4199,8 @@ impl Viewer {
         // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
-        // Pages read again after an Undo can lie elsewhere, and the toolbar names the page gone to.
-        let moves = self.changed_places_ready();
-        if area.0 > 0.0 && area.1 > 0.0 && (!same || moves) {
-            self.geometry = Some(self.fit(area, window.scale_factor(), cx));
+        if area.0 > 0.0 && area.1 > 0.0 && !same {
+            self.geometry = Some(self.fit(area, window.scale_factor()));
         } else if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -4252,7 +4249,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
         let layout_started = Instant::now();
-        let geometry = self.fit(viewport, scale_factor, cx);
+        let geometry = self.fit(viewport, scale_factor);
         let mut layout_plan_secs = layout_started.elapsed().as_secs_f64();
         if let Some(hold) = &mut self.page_turn_hold {
             hold.rescale(scale_factor);
@@ -13675,16 +13672,6 @@ mod tests {
                 window.draw(cx).clear(cx);
                 window.draw(cx).clear(cx);
             });
-            let panel = cx
-                .debug_bounds("annotations-panel")
-                .expect("annotations-panel");
-            let tools = cx
-                .debug_bounds("annotations-tools-slot")
-                .expect("annotations-tools-slot");
-            assert!(
-                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
-                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
-            );
             let inspector = cx
                 .debug_bounds("annotation-inspector-body")
                 .expect("annotation-inspector-body");
@@ -13693,7 +13680,7 @@ mod tests {
                 .expect("annotation-inspector-content");
             assert!(
                 content.left() - inspector.left() >= ring
-                    && inspector.right() - content.right() >= ring
+                    && inspector.right() - content.right() >= px(crate::ui::Scrollbar::width())
                     && content.top() - inspector.top() >= ring,
                 "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
             );

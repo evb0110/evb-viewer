@@ -58,8 +58,7 @@ pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
 
 pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
     match state {
-        SaveDotState::Idle => theme.muted.opacity(tokens::OPACITY_DISABLED),
-        SaveDotState::Saving | SaveDotState::Clean => theme.muted,
+        SaveDotState::Idle | SaveDotState::Saving | SaveDotState::Clean => theme.muted,
         SaveDotState::Failed => theme.error,
         SaveDotState::Dirty | SaveDotState::Unsaved => theme.primary,
     }
@@ -405,7 +404,11 @@ impl Viewer {
                     viewer.dispatch(save.action, Origin::StatusBar, document, window, cx);
                 }));
         } else {
-            save_btn = save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+            // "Saved" tells a state. Anything else names a command that waits.
+            let waits = !matches!(save.dot, SaveDotState::Clean | SaveDotState::Saving);
+            save_btn = crate::ui::press::refuse(
+                save_btn.when(waits, |button| button.opacity(tokens::OPACITY_DISABLED)),
+            );
         }
         metrics = metrics.child(save_btn.when(!tooltip.is_empty(), |button| {
             button.app_tooltip_with(tooltip, "", "", STATUSBAR_TOOLTIP_DELAY)
@@ -707,10 +710,6 @@ mod tests {
         assert_eq!(STATUSBAR_TOOLTIP_DELAY, Duration::from_millis(800));
         for dark in [false, true] {
             let theme = Theme::new(dark);
-            assert_eq!(
-                save_dot_tint(SaveDotState::Idle, theme),
-                theme.muted.opacity(tokens::OPACITY_DISABLED)
-            );
             assert_eq!(save_dot_tint(SaveDotState::Clean, theme), theme.muted);
             assert_eq!(save_dot_tint(SaveDotState::Saving, theme), theme.muted);
             assert_eq!(save_dot_tint(SaveDotState::Dirty, theme), theme.primary);

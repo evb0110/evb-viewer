@@ -11,6 +11,11 @@ import java.io.File
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
+internal fun isSignedUpdateBuild(
+    debug: Boolean = BuildConfig.DEBUG, versionCode: Int = BuildConfig.VERSION_CODE,
+    trustedKeys: String = BuildConfig.TRUSTED_OTA_KEYS, signingCertSha256: String = BuildConfig.SIGNING_CERT_SHA256,
+) = !debug && versionCode > 1 && trustedKeys.isNotBlank() && signingCertSha256.matches(digestPattern)
+
 internal fun SlotStore.select(
     embedded: Runtime, shellCode: Int, abi: Int, webView: Int, apkSigner: String = "",
 ): Pair<File?, Runtime> {
@@ -114,9 +119,8 @@ object Ota {
         if (state.pending != null && state.pending != state.active) return
         val applied = state.pending != null
         store.persist(state.healthy(runtime))
-        if (applied) context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
-            .putString("resultVersion", runtime.version).putString("result", APPLIED)
-            .putLong("resultSelectionEpoch", state.selection.epoch).apply()
+        if (applied) context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+            .recordUpdateResult(APPLIED, state.selection.epoch, runtime.version)
     }
 
     @Synchronized fun failed(context: Context): Boolean {
@@ -152,8 +156,7 @@ object Ota {
             button.isEnabled = false
             val selected = ready
             if (selected == null) {
-                if (BuildConfig.DEBUG || BuildConfig.VERSION_CODE <= 1 || BuildConfig.TRUSTED_OTA_KEYS.isBlank() ||
-                    !UpdateDownloads.enqueueRecovery(activity)) {
+                if (!isSignedUpdateBuild() || !UpdateDownloads.enqueueRecovery(activity)) {
                     button.isEnabled = true
                     dialog.setMessage(activity.getString(R.string.recovery_failed))
                 }
@@ -161,19 +164,13 @@ object Ota {
             }
             worker.execute {
                 try {
-                    check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
-                    val selection = selection(activity)
-                    require(selection.track.accepts(selected.runtime.track))
+                    check(isSignedUpdateBuild())
+                    val store = store(activity)
+                    val selection = store.state().selection
                     val feed = channelFeed(selection.track) { ReleaseFeed(activity, verifier, track = it) }
-                    val version = requireNotNull(feed.latest(allowMirror = false))
-                    val bundle = feed.manifest(version)
-                    val state = store(activity).state()
-                    require(state.selection == selection)
-                    require(eligibleRelease(bundle.runtime.releaseVersion, BuildConfig.VERSION_CODE, state.floor, UpdateTrack.installed))
-                    require(bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads })
-                    require(selected.apk == bundle.apk && selected.raw.contentEquals(bundle.raw))
+                    val bundle = requireNotNull(verifyInstallBundle(store, feed, selection, selected, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView, apk = true, recovery = true))
                     // There is no renderer in recovery and thus no dirty workspace to flush.
-                    if (updater.permission()) updater.install(bundle.apk) { selection(activity) == selection }
+                    if (updater.permission()) updater.install(bundle.apk) { store.state().selection == selection }
                 } catch (_: InstallDeferred) {
                     // Keep the verified selection for a fresh tap on return.
                 } catch (_: Exception) {

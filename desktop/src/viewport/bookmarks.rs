@@ -262,6 +262,11 @@ fn path_set(active: Option<Path>) -> BTreeSet<Path> {
     set
 }
 
+fn shown_title<'a>(items: &'a [Value], path: &[usize]) -> Option<&'a str> {
+    let title = entry_at(items, path)?["title"].as_str()?.trim();
+    (!title.is_empty()).then_some(title)
+}
+
 /// Cached flattened rows and tree fingerprint for one `(document_id, revision)` snapshot.
 struct OutlineCache {
     source_key: (u64, u64),
@@ -1437,8 +1442,9 @@ fn follow_active(old: &[Value], new: &[Value], path: &[usize]) -> Option<Path> {
 /// Shared by the panel and the scroll badge, including before a sidebar exists.
 #[derive(Default)]
 pub(super) struct ReadingPlace {
+    /// The bookmarks as they are now, and the last ones that were read into an index.
     source: Option<BookmarkTree>,
-    index: Option<Arc<PageIndex>>,
+    index: Option<(BookmarkTree, Arc<PageIndex>)>,
     // Replacing this task cancels delivery of an obsolete index.
     building: Option<Task<()>>,
     // A closed panel still has paths from its previous snapshot.
@@ -1475,7 +1481,8 @@ impl Viewer {
         {
             return;
         }
-        let previous = place.source.replace(tree.clone()).zip(place.index.take());
+        place.source = Some(tree.clone());
+        let previous = place.index.clone();
         let active = self.tab.sidebar.as_ref().and_then(|s| {
             Some((
                 s.outline.cache.as_ref()?.tree.clone(),
@@ -1487,7 +1494,7 @@ impl Viewer {
                 .filter(|(old, _)| **old == *tree)
                 .map_or_else(|| Arc::new(PageIndex::build(&tree)), |(_, index)| index);
             let relocated = active.and_then(|(old, path)| follow_active(&old, &tree, &path));
-            (index, relocated)
+            ((tree, index), relocated)
         });
         place.building = Some(cx.spawn(async move |this, cx| {
             let (index, relocated) = work.await;
@@ -1503,8 +1510,8 @@ impl Viewer {
     fn reading_place(&mut self) -> Option<&ReadingPlace> {
         let tree = self.bookmark_tree()?;
         let place = &mut self.reading;
-        let index = place.index.as_ref()?;
-        if !std::ptr::eq(&**place.source.as_ref()?, &*tree) {
+        let (source, index) = place.index.as_ref()?;
+        if !std::ptr::eq(&**source, &*tree) {
             return None;
         }
         let sticky = self.tab.sidebar.as_ref().and_then(|s| {
@@ -1522,13 +1529,16 @@ impl Viewer {
             place.title = place
                 .paths
                 .last()
-                .and_then(|path| entry_at(&tree, path))
-                .and_then(|item| item["title"].as_str())
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
+                .and_then(|path| shown_title(&tree, path))
                 .map(|text| text.replace(['\n', '\r'], " ").into());
         }
         Some(place)
+    }
+
+    /// The chapter `page` is in. After a change of the bookmarks the last names stay until the new ones are read.
+    pub(super) fn chapter_title(&self, page: usize) -> Option<&str> {
+        let (tree, index) = self.reading.index.as_ref()?;
+        shown_title(tree, &index.resolve_active(page, None)?)
     }
 
     pub(super) fn reading_title(&mut self) -> Option<SharedString> {
@@ -2062,7 +2072,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editable() || self.editor.busy() {
+        if !self.takes_title() {
             return;
         }
         self.commit_inline_editors(window, cx);
@@ -2102,16 +2112,7 @@ impl Viewer {
         else {
             return;
         };
-        let label = text(cx, "bookmarks.rename");
-        let field = cx.new(|cx| {
-            Field::inline_search(&fallback_title, label, cx).with_max_bytes(MAX_TITLE_BYTES)
-        });
-        field.update(cx, |field, cx| field.select_all_text(window, cx));
-        let focus = field.focus_handle(cx);
-        let blur = std::rc::Rc::new(cx.on_blur(&focus, window, |viewer, window, cx| {
-            viewer.commit_rename_on_leave(window, cx);
-        }));
-        window.focus(&focus, cx);
+        let (field, blur) = Self::open_title_field(&fallback_title, window, cx);
         if let Some(outline) = self.outline() {
             outline.end_drag();
             outline.marked = None;
@@ -2160,7 +2161,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editable() || self.editor.busy() {
+        if !self.takes_title() {
             return;
         }
         self.commit_inline_editors(window, cx);
@@ -2217,7 +2218,7 @@ impl Viewer {
 
     pub(super) fn bookmark_menu_state(&mut self, path: &[usize]) -> Option<BookmarkMenuState> {
         let (_, _, is_djvu) = self.sync_outline()?;
-        let editable = !is_djvu && self.editable();
+        let editable = !is_djvu && self.takes_title();
         let targets = self.style_targets(path);
         let removed = self.removal_targets(path).len();
         let tree = &self.tab.sidebar.as_ref()?.outline.cache.as_ref()?.tree;
@@ -2836,7 +2837,7 @@ impl Viewer {
     ) {
         // A slow double-click or a linked edit can put a different title under the pointer.
         // Only the first click selects a bookmark.
-        if self.selected_bookmark().as_ref() != Some(&clicked.path) || !self.takes_rename() {
+        if self.selected_bookmark().as_ref() != Some(&clicked.path) || !self.takes_title() {
             return;
         }
         let Some(file) = self.shared().map(|shared| shared.read(cx).destination()) else {
@@ -2859,7 +2860,7 @@ impl Viewer {
                     .sidebar
                     .as_ref()
                     .is_some_and(|sidebar| sidebar.focuses.outline.is_focused(window));
-                if !focused || !viewer.takes_rename() {
+                if !focused || !viewer.takes_title() {
                     return;
                 }
                 let place = viewer.bookmark_target_path(&target, cx);
@@ -2871,8 +2872,8 @@ impl Viewer {
         .detach();
     }
 
-    /// Whether a new title would be taken now: the edits are read and no job runs.
-    fn takes_rename(&self) -> bool {
+    /// Whether a new or changed bookmark would be taken now: the edits are read and no job runs.
+    fn takes_title(&self) -> bool {
         self.editable() && !self.editor.busy()
     }
 
@@ -3050,8 +3051,24 @@ impl Viewer {
         });
     }
 
+    /// The field in the place of a title. Leaving it keeps what it says.
+    fn open_title_field(
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Entity<Field>, std::rc::Rc<gpui::Subscription>) {
+        let label = text(cx, "bookmarks.rename");
+        let field =
+            cx.new(|cx| Field::inline_search(title, label, cx).with_max_bytes(MAX_TITLE_BYTES));
+        field.update(cx, |field, cx| field.select_all_text(window, cx));
+        let focus = field.focus_handle(cx);
+        let blur = cx.on_blur(&focus, window, Self::commit_rename_on_leave);
+        window.focus(&focus, cx);
+        (field, std::rc::Rc::new(blur))
+    }
+
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable() {
+        if !self.takes_title() {
             return;
         }
         self.commit_rename_on_leave(window, cx);
@@ -3076,15 +3093,7 @@ impl Viewer {
         else {
             return;
         };
-        let label = text(cx, "bookmarks.rename");
-        let field =
-            cx.new(|cx| Field::inline_search(&title, label, cx).with_max_bytes(MAX_TITLE_BYTES));
-        field.update(cx, |field, cx| field.select_all_text(window, cx));
-        let focus = field.focus_handle(cx);
-        let blur = std::rc::Rc::new(cx.on_blur(&focus, window, |viewer, window, cx| {
-            viewer.commit_rename_on_leave(window, cx);
-        }));
-        window.focus(&focus, cx);
+        let (field, blur) = Self::open_title_field(&title, window, cx);
         if let Some(outline) = self.outline() {
             outline.end_drag();
             outline.rename = Some(RenameState {
@@ -3957,6 +3966,7 @@ impl Viewer {
                                 identity: None,
                                 preview: pending_new,
                             };
+                            let indent = px((15. + (16. * row.depth as f32).min(80.)) * scale);
                             if choosing_target {
                                 let button = div()
                                     .id(("bookmark-parent", index))
@@ -3966,7 +3976,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .h(row_height)
-                                    .pl(px((15. + 16. * row.depth as f32) * scale))
+                                    .pl(indent)
                                     .child(label);
                                 if choosing_parent && !edit::can_add_child(&row.path) {
                                     return Some(button.opacity(0.45).into_any_element());
@@ -4085,6 +4095,11 @@ impl Viewer {
                             } else {
                                 div().w(px(25.6 * scale)).flex_none().into_any_element()
                             };
+                            let mark = crate::ui::RowMark {
+                                here: is_current,
+                                chosen: multi_selected,
+                                keys: ringed,
+                            };
                             let mut entry = div()
                                 .id(("bookmark", index))
                                 .debug_selector(move || format!("bookmark-row-{index}"))
@@ -4094,7 +4109,6 @@ impl Viewer {
                                 .aria_selected(on)
                                 .when(row.children, |d| d.aria_expanded(!is_collapsed))
                                 .when(at_cursor, |d| d.aria_active_descendant())
-                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
@@ -4105,21 +4119,16 @@ impl Viewer {
                                 // Stable's 1 px border, 2 px at the start, then 4 px.
                                 .pl(px(5. * scale))
                                 .pr(px(4. * scale))
-                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(gpui::transparent_black())
                                 .text_size(row_font)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                .control_states(theme.bar, is_current || multi_selected)
-                                .when(multi_selected, |d| d.border_color(theme.strong_border))
+                                .map(|d| mark.show(d, &theme))
                                 .when(is_dragging, |d| d.opacity(drag::CARRIED))
                                 .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
                                     d.bg(theme.bar.on).border_color(theme.primary)
                                 })
-                                .when(ringed, |d| d.border_color(theme.primary))
                                 .when(row_drop == Some(DropPosition::Before), |d| {
                                     d.child(
                                         drag::line(&theme)
@@ -4364,13 +4373,12 @@ impl Viewer {
                                     );
                                 entry = entry.child(actions_btn);
                             }
-                            let indent = (16. * row.depth as f32).min(80.);
                             Some(
                                 div()
                                     .w_full()
                                     .h(row_height)
                                     .flex()
-                                    .pl(px((15. + indent) * scale))
+                                    .pl(indent)
                                     .pr(px(15. * scale))
                                     .child(entry)
                                     .when_some(
@@ -5649,7 +5657,8 @@ mod tests {
                 })
             })
         };
-        click_with(gpui::Modifiers::control(), cx);
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        click_with(toggle, cx);
         assert_eq!(cx.opened_url(), None);
         click_with(Default::default(), cx);
         assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/"));
@@ -5957,6 +5966,13 @@ mod tests {
         };
         busy(true, cx);
         look("running job", false, cx);
+        // Nor do F2 and the menu then.
+        cx.simulate_keystrokes("f2");
+        view.update(cx, |viewer, _| {
+            let outline = viewer.outline().expect("outline");
+            assert!(outline.rename.is_none(), "F2 while a job runs");
+            assert!(!viewer.bookmark_menu_state(&[0]).unwrap().editable);
+        });
         busy(false, cx);
 
         paging(true, cx);
@@ -6094,7 +6110,7 @@ mod tests {
     fn modified_clicks_choose_rows_without_turning_the_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-multi-click", five(), cx);
         let shift = gpui::Modifiers::shift();
-        let toggle = gpui::Modifiers::control();
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
         let page = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).page);
 
         click(&view, "A", Default::default(), cx);
@@ -6161,8 +6177,9 @@ mod tests {
     fn removing_chosen_bookmarks_is_one_undo_step(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-multi-remove", five(), cx);
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.set_expanded(&vec![0], true, cx)));
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
         for title in ["A", "A1", "C"] {
-            click(&view, title, gpui::Modifiers::control(), cx);
+            click(&view, title, toggle, cx);
         }
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
@@ -7130,13 +7147,13 @@ mod tests {
                     v.jump(1);
                     v.explicit_jump(4, cx);
                     v.rotate(turns);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     v.navigate(Step::Back, cx);
-                    let g = v.fit(v.viewport, 1., cx);
+                    let g = v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 1, "{mode:?}, {turns} turns");
                     assert!(g.visible_area(&g.page_rects[0], v.scroll, 0.) > 0.);
                     v.navigate(Step::Forward, cx);
-                    v.fit(v.viewport, 1., cx);
+                    v.fit(v.viewport, 1.);
                     assert_eq!(v.page, 4);
                 });
             }

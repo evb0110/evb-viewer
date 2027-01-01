@@ -1,5 +1,6 @@
 package com.evbviewer.app.ota
 
+import android.content.SharedPreferences
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -334,5 +335,135 @@ class UpdateTrackTest {
                 error("4xx must not consult mirror")
             }
         }
+    }
+
+    @Test fun signedUpdateBuildRequiresReleaseCodeKeysAndSigningCertDigest() {
+        val validCert = "a".repeat(64)
+        assertTrue(isSignedUpdateBuild(debug = false, versionCode = 106070, trustedKeys = "k1:abc", signingCertSha256 = validCert))
+        assertFalse(isSignedUpdateBuild(debug = true, versionCode = 106070, trustedKeys = "k1:abc", signingCertSha256 = validCert))
+        assertFalse(isSignedUpdateBuild(debug = false, versionCode = 1, trustedKeys = "k1:abc", signingCertSha256 = validCert))
+        assertFalse(isSignedUpdateBuild(debug = false, versionCode = 106070, trustedKeys = "  ", signingCertSha256 = validCert))
+        assertFalse(isSignedUpdateBuild(debug = false, versionCode = 106070, trustedKeys = "k1:abc", signingCertSha256 = ""))
+        assertFalse(isSignedUpdateBuild(debug = false, versionCode = 106070, trustedKeys = "k1:abc", signingCertSha256 = "A".repeat(64)))
+        assertFalse(isSignedUpdateBuild(debug = false, versionCode = 106070, trustedKeys = "k1:abc", signingCertSha256 = "a".repeat(63)))
+    }
+
+    @Test fun verifyInstallBundleEnforcesCompatibilityEligibilityWebDeltaAndAuthoritativeMatch() {
+        val store = store()
+        val candidate = offer("0.1.607")
+        val selection = store.state().selection
+        val stagedState = BootState(pending = "A", candidate = candidate.runtime.version, floor = 106060, embedded = 106060, writes = setOf(2))
+        store.persist(stagedState)
+        val feed = FakeFeed(candidate)
+
+        // Valid web delta passes and checks authoritative rollout (allowMirror = false) after callback.
+        var beforeCalled = 0
+        val verifiedWeb = verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = false, installed = stable) {
+            assertEquals(0, feed.requests)
+            beforeCalled++
+        }
+        assertEquals(candidate, verifiedWeb)
+        assertEquals(1, beforeCalled)
+        assertFalse(feed.allowMirror)
+
+        // Incompatible WebView, unreadable schema writes, quarantine, and active probation are rejected.
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 123, apk = false, installed = stable)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 123, apk = true, installed = stable)
+        }
+        store.persist(stagedState.copy(writes = setOf(3)))
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = true, recovery = true, installed = stable)
+        }
+        for (blocked in listOf(
+            stagedState.copy(quarantined = setOf(candidate.runtime.version)),
+            stagedState.copy(active = "A", pending = "A", bootAttempts = 1),
+        )) {
+            store.persist(blocked)
+            assertThrows(IllegalArgumentException::class.java) {
+                verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = true, recovery = false, installed = stable)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = false, recovery = true, installed = stable)
+            }
+            assertEquals(candidate, verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = true, recovery = true, installed = stable))
+        }
+
+        // Web delta rejects abi/minShell mismatch, missing pending pointer, and same-floor; explicit APK allows same-floor upgrade.
+        store.persist(stagedState)
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyInstallBundle(store, feed, selection, candidate, 106060, 2, 124, apk = false, installed = stable)
+        }
+        store.persist(stagedState.copy(floor = candidate.runtime.code, pending = null, candidate = null))
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = false, installed = stable)
+        }
+        assertEquals(candidate, verifyInstallBundle(store, feed, selection, candidate, 106060, 1, 124, apk = true, installed = stable))
+
+        // Withdrawn latest, swapped manifest bytes, or mismatched manifest version cancels staged pointer and returns null.
+        val mismatchedVersionFeed = object : UpdateChannel by FakeFeed(candidate) {
+            override fun latest(allowMirror: Boolean) = candidate.runtime.version
+            override fun manifest(version: String) = offer("0.1.608")
+        }
+        val mutatedRawFeed = object : UpdateChannel by FakeFeed(candidate) {
+            override fun latest(allowMirror: Boolean) = candidate.runtime.version
+            override fun manifest(version: String) = candidate.copy(raw = "tampered".toByteArray())
+        }
+        for (changed in listOf(FakeFeed(null), mismatchedVersionFeed, mutatedRawFeed)) {
+            store.persist(stagedState)
+            assertNull(verifyInstallBundle(store, changed, selection, candidate, 106060, 1, 124, apk = false, installed = stable))
+            assertNull(store.state().pending)
+            assertNull(store.state().candidate)
+        }
+    }
+
+    @Test fun finishTrackedInstallReadsEpochBeforeClearingAndDropsStaleResultVersion() {
+        val values = linkedMapOf<String, Any?>()
+        // Eager editor mutates immediately so removing before reading fails as a regression.
+        val prefs = object : SharedPreferences {
+            override fun getAll(): MutableMap<String, *> = values
+            override fun getString(key: String?, defValue: String?): String? = values[key] as? String ?: defValue
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+            override fun getInt(key: String?, defValue: Int): Int = values[key] as? Int ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = values[key] as? Long ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = values[key] as? Float ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean = values[key] as? Boolean ?: defValue
+            override fun contains(key: String?): Boolean = values.containsKey(key)
+            override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+                override fun putString(key: String?, value: String?) = apply { values[key!!] = value }
+                override fun putStringSet(key: String?, values: MutableSet<String>?) = this
+                override fun putInt(key: String?, value: Int) = apply { values[key!!] = value }
+                override fun putLong(key: String?, value: Long) = apply { values[key!!] = value }
+                override fun putFloat(key: String?, value: Float) = apply { values[key!!] = value }
+                override fun putBoolean(key: String?, value: Boolean) = apply { values[key!!] = value }
+                override fun remove(key: String?) = apply { values.remove(key) }
+                override fun clear() = apply { values.clear() }
+                override fun commit() = true
+                override fun apply() = Unit
+            }
+        }
+        prefs.edit().putInt("installing", 106070).putInt("sessionId", 42).putLong("installSelectionEpoch", 7L)
+            .putString("resultVersion", "0.1.606").apply()
+
+        prefs.finishTrackedInstall("install-failed")
+        assertEquals("install-failed", prefs.getString("result", null))
+        assertEquals(7L, prefs.getLong("resultSelectionEpoch", -1L))
+        assertNull(prefs.getString("resultVersion", null))
+        assertFalse(prefs.contains("installing") || prefs.contains("sessionId") || prefs.contains("installSelectionEpoch"))
+
+        prefs.edit().putInt("installing", 106080).putInt("sessionId", 43).putLong("installSelectionEpoch", 9L).apply()
+        prefs.finishTrackedInstall(APPLIED, "0.1.608")
+        assertEquals(APPLIED, prefs.getString("result", null))
+        assertEquals("0.1.608", prefs.getString("resultVersion", null))
+        assertEquals(9L, prefs.getLong("resultSelectionEpoch", -1L))
+        assertFalse(prefs.contains("installing") || prefs.contains("sessionId") || prefs.contains("installSelectionEpoch"))
+
+        prefs.recordUpdateResult(APPLIED, 11L, "0.1.609")
+        assertEquals("0.1.609", prefs.getString("resultVersion", null))
+        assertEquals(11L, prefs.getLong("resultSelectionEpoch", -1L))
     }
 }

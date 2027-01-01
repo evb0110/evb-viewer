@@ -43,6 +43,10 @@ Never put private data in it.
 **Show in Explorer.** `src/platform.rs` opens the folder when Explorer answers "file not found" for
 a file that exists. GPUI compared that answer with the wrong number.
 
+**Coasting touchpad.** `src/direct_manipulation.rs` reports a scroll in Direct Manipulation's inertia as
+`ScrollSource::Touch`, as the vendored macOS backend does for momentum. GPUI sent it as if the fingers
+were still down.
+
 **Smallest window.** `handle_get_min_max_info_msg` in `src/events.rs` limits the smallest size to the
 work area of the window's monitor. On a small screen with a high scale it was larger than the screen, so
 the lower part of the window was out of reach.

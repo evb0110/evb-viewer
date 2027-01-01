@@ -35,10 +35,6 @@ pub(in crate::viewport) struct ScanRailItem {
     pub(in crate::viewport) key: Option<TileKey>,
 }
 
-pub(super) fn scan_rail_outline_color(theme: &Theme, is_leader: bool) -> Option<gpui::Hsla> {
-    is_leader.then_some(theme.primary)
-}
-
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
 pub(in crate::viewport) struct ScanRail {
@@ -576,7 +572,12 @@ impl Viewer {
                                 .flex_col()
                                 .items_center()
                                 .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                                .text_color(if is_leader { theme.strong } else { theme.text })
+                                .text_color(if is_leader {
+                                    theme.bar.on_ink
+                                } else {
+                                    theme.text
+                                })
+                                .when(is_leader, |label| label.font_weight(gpui::FontWeight::BOLD))
                                 .child(number),
                         )
                         .into_any_element()
@@ -679,8 +680,6 @@ impl Viewer {
                                     if !item.visible {
                                         continue;
                                     }
-                                    let is_leader = item.page == viewer.scan.page;
-                                    let is_selected = viewer.scan.selected.contains(&item.page);
                                     let card = Bounds::new(
                                         item.bounds.origin - point(px(6.0), px(6.0)),
                                         size(
@@ -689,15 +688,12 @@ impl Viewer {
                                                 + px(viewer.scan.rail.label_height + 8.0),
                                         ),
                                     );
-                                    {
-                                        theme_copy.bar.paint(
-                                            card,
-                                            gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            is_selected.into(),
-                                            false,
-                                            window,
-                                        );
-                                    }
+                                    let mark = ui::RowMark {
+                                        here: item.page == viewer.scan.page,
+                                        chosen: viewer.scan.selected.contains(&item.page),
+                                        keys: false,
+                                    };
+                                    mark.paint(card, &theme_copy, false, window);
                                     #[expect(
                                         clippy::disallowed_methods,
                                         reason = "to move: paint"
@@ -726,22 +722,6 @@ impl Viewer {
                                         .is_ok()
                                     {
                                         painted.push(painted_key.clone());
-                                    }
-                                    if let Some(outline) =
-                                        scan_rail_outline_color(&theme_copy, is_leader)
-                                    {
-                                        #[expect(
-                                            clippy::disallowed_methods,
-                                            reason = "to move: paint"
-                                        )]
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
-                                            background: gpui::transparent_black().into(),
-                                            border_widths: gpui::Edges::all(px(2.0)),
-                                            border_color: outline,
-                                            border_style: Default::default(),
-                                        });
                                     }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
