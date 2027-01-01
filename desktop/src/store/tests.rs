@@ -451,10 +451,7 @@ fn save_as_leaves_another_whiteboard_intact() {
     let fixture = Fixture::new("save-as-board");
     if std::env::var_os("EVB_BOARD_SAVE_CHILD").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "store::tests::save_as_leaves_another_whiteboard_intact",
-            ])
+            .args(["--exact", std::thread::current().name().unwrap()])
             .env("XDG_CONFIG_HOME", &fixture.base)
             .env("EVB_BOARD_SAVE_CHILD", "1")
             .status()
@@ -477,7 +474,7 @@ fn save_as_leaves_another_whiteboard_intact() {
         ..SaveOptions::default()
     });
     assert_eq!(fs::read(&target).unwrap(), EXTERNAL, "{result:?}");
-    assert!(result.is_err() && doc.state().dirty);
+    assert!(matches!(result, Err(StoreError::ReservedTarget(_))) && doc.state().dirty);
 }
 
 #[cfg(unix)]
