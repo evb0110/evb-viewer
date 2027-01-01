@@ -1507,8 +1507,8 @@ impl Viewer {
                     ReleaseScope::KeepNear
                 };
                 let (_, mut retired) = viewer.release_for_memory(scope);
-                if hidden && let Some(doc) = &mut viewer.document {
-                    retired.extend(doc.tiles.release_textures(&mut viewer.ledger));
+                if let Some(doc) = &mut viewer.document {
+                    retired.extend(doc.tiles.release_textures(hidden, &mut viewer.ledger));
                 }
                 if retired.is_empty() {
                     // The memory of tiles that went while pages moved still waits for reuse.

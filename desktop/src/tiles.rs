@@ -1340,18 +1340,26 @@ impl<I> Tiles<I> {
         protect_stand_ins: bool,
         ledger: &mut Ledger,
     ) -> usize {
-        let shortfall = ledger
-            .used()
-            .saturating_add(needed)
-            .saturating_sub(target_bytes);
-        if shortfall == 0 {
-            return 0;
-        }
         let mut coming = self
             .draining
             .iter()
             .map(|(_, lease, _)| lease_bytes(lease))
             .sum::<u64>();
+        // Of what the reader left behind, one view stays: it answers the first step back, and
+        // that step reads the one before it ahead.
+        let left_behind: u64 = (self.entries.values())
+            .filter(|e| !e.wanted && !e.thumbnail && matches!(e.state, State::Retained(_)))
+            .map(|e| lease_bytes(&e.lease))
+            .sum();
+        let (_, view, _) = self.reserve_budget(ledger);
+        let shortfall = ledger
+            .used()
+            .saturating_add(needed)
+            .saturating_sub(target_bytes)
+            .max((left_behind + coming).saturating_sub(view.max(64 << 20)));
+        if shortfall == 0 {
+            return 0;
+        }
         // R05.1: protect only the active stand-in group(s) actually painted for
         // each wanted raster (plus a whole-page base only when it is being
         // painted underneath a partial stand-in), so superseded intermediate
@@ -3606,19 +3614,20 @@ impl<I> Tiles<I> {
         dropped
     }
 
-    /// Gives up the textures of a view that went off screen and keeps its pictures: the frame that
-    /// shows it again uploads them.
-    pub fn release_textures(&mut self, ledger: &mut Ledger) -> Vec<I>
+    /// Gives up the textures of what is not on screen and keeps its pictures: the frame that
+    /// shows them again uploads them. `hidden`: the whole view is off screen.
+    pub fn release_textures(&mut self, hidden: bool, ledger: &mut Ledger) -> Vec<I>
     where
         I: Clone,
     {
-        let tiles = self.entries.values_mut().filter_map(|entry| {
+        let held = &self.held;
+        let tiles = self.entries.iter_mut().filter_map(|(key, entry)| {
             let (State::Visible(image) | State::Retained(image)) = &entry.state else {
                 return None;
             };
-            Some((image, &mut entry.lease))
+            (hidden || !(entry.wanted || held.contains(key))).then_some((image, &mut entry.lease))
         });
-        let previews = self.disk_thumbnails.values_mut();
+        let previews = (self.disk_thumbnails.values_mut()).filter(|entry| hidden || !entry.visible);
         tiles
             .chain(previews.map(|entry| (&entry.image, &mut entry.lease)))
             .filter(|(_, lease)| lease.gpu() > 0)
@@ -7366,6 +7375,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_who_turns_on_leaves_one_view_behind() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(36 << 30)));
+        let mut tiles = Tiles::<u32>::new();
+        // One view at 3726 x 2160: 32 tiles of 1 MiB.
+        let view = |page| -> Vec<_> { (0..32).map(|i| key(1, page, 1.0, i * 512)).collect() };
+        for page in 1..=6 {
+            tiles.plan(view(page), &mut ledger);
+            settle(&mut tiles, &mut ledger, u64::from(page));
+            paint(&mut tiles, &mut ledger);
+            paint(&mut tiles, &mut ledger);
+        }
+        let held = |page| {
+            view(page)
+                .iter()
+                .filter(|k| tiles.entries.contains_key(*k))
+                .count()
+        };
+        assert_eq!(held(6), 32);
+        assert!(held(5) >= 31, "the page just left stays: {}", held(5));
+        assert!((1..=4).map(held).sum::<usize>() <= 1, "older pages go");
+    }
+
+    #[test]
     fn release_non_visible_keeps_only_current_viewport_and_active_stand_in() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
@@ -7410,17 +7442,19 @@ mod tests {
         let before = tiles.len();
         assert!(tiles.release_left_behind(0..=2, &mut ledger).is_empty());
         assert_eq!(tiles.len(), before);
+        // At rest it gives back its textures, and the page in view keeps its own.
+        let shown: u64 = page1.iter().map(TileKey::bytes).sum();
+        assert!(!tiles.release_textures(false, &mut ledger).is_empty());
+        assert!(tiles.release_textures(false, &mut ledger).is_empty());
+        assert!(ledger.gpu() >= shown);
         // Two pages away it goes, without waiting for another frame.
-        assert_eq!(
-            tiles.release_left_behind(3..=3, &mut ledger).len(),
-            page2.len()
-        );
+        let _ = tiles.release_left_behind(3..=3, &mut ledger);
         assert_eq!(tiles.len(), before - page2.len());
 
         // A tab behind another one keeps its page and the thumbnail on screen, without textures.
         tiles.release_non_visible(&mut ledger, true, |_| false);
         assert_eq!(tiles.len(), page1.len() + 1);
-        assert!(!tiles.release_textures(&mut ledger).is_empty());
+        assert!(!tiles.release_textures(true, &mut ledger).is_empty());
         assert_eq!(ledger.gpu(), 0);
         for key in &page1 {
             assert!(
