@@ -405,6 +405,7 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
                             pages: (job.options.pages ?? []).map((pageNumber) => ({
                                 pageNumber,
                                 evbOcrLayer: true,
+                                uncropped: pageNumber !== 4,
                                 paintedText: false,
                                 // Page 5 carries a mixed non-EVB hidden text stream and MUST NOT bypass positioned extraction.
                                 hiddenText: pageNumber === 5,
@@ -425,34 +426,6 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
                                 ],
                             })),
                         },
-                    },
-                };
-            }
-            if (job.kind === 'pdf-operation' && job.options?.operation === 'readPageSizesSidecar') {
-                const sidecar = [
-                    JSON.stringify({ format: 'evb-pdf-page-sizes', version: 1 }),
-                    JSON.stringify({
-                        pages: [1, 2, 3, 4, 5].map((pageNumber) => ({
-                            pageNumber,
-                            mediaXPoints: 0,
-                            mediaYPoints: 0,
-                            mediaWidthPoints: 612,
-                            mediaHeightPoints: 792,
-                            cropXPoints: pageNumber === 4 ? 20 : 0,
-                            cropYPoints: pageNumber === 4 ? 20 : 0,
-                            cropWidthPoints: pageNumber === 4 ? 500 : 612,
-                            cropHeightPoints: pageNumber === 4 ? 700 : 792,
-                        })),
-                    }),
-                ].join('\n');
-                const sidecarBytes = new TextEncoder().encode(`${sidecar}\n`);
-                return {
-                    output: new Blob([sidecarBytes]),
-                    report: {
-                        pageCount: 5,
-                        bytes: sidecarBytes.byteLength,
-                        appended: false,
-                        data: null,
                     },
                 };
             }
@@ -501,13 +474,8 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             { pageNumber: 2, text: 'שלום 2', words: undefined },
             { pageNumber: 3, text: 'שלום 3', words: undefined },
         ]);
-        // (b) Crop geometry was queried once for the document via sidecar, never once per page.
-        expect(
-            engineRun.mock.calls.filter(([job]) => job.kind === 'pdf-operation' && job.options?.operation === 'readPageSizesSidecar'),
-        ).toHaveLength(1);
-        expect(
-            engineRun.mock.calls.filter(([job]) => job.kind === 'pdf-operation' && job.options?.operation === 'getPageGeometry'),
-        ).toHaveLength(0);
+        // (b) The visibility answer already says which page is cropped: one engine call serves the whole document.
+        expect(engineRun).toHaveBeenCalledTimes(1);
         // (c) Page 4 (cropped pure-EVB) and page 5 (uncropped mixed hiddenText: true) both ran positioned extraction
         //     without attaching word boxes during background text-only streaming.
         expect(extracted[3]).toEqual({ pageNumber: 4, text: 'CLIPPED VISIBLE', words: undefined });
