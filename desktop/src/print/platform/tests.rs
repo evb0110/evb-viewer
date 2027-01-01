@@ -371,32 +371,6 @@ fn prepared_layout_and_scale_pass_cups_options() {
 }
 
 #[test]
-fn scale_by_system_reflects_portal_availability() {
-    let offline = async { Err(zbus::Error::Failure("offline".into())) };
-    assert!(!future::block_on(scale_by_system_through(offline)));
-
-    let bus = Bus::start();
-    let (calls, _seen) = channel();
-    let _service = future::block_on(async {
-        bus.connection()
-            .serve_at(
-                "/org/freedesktop/portal/desktop",
-                Portal {
-                    silent: Silent::Never,
-                    calls,
-                },
-            )
-            .name(PORTAL)
-            .build()
-            .await
-            .unwrap()
-    });
-    assert!(future::block_on(scale_by_system_through(
-        bus.connection().build()
-    )));
-}
-
-#[test]
 fn an_lp_that_hangs_ends_with_stop_or_its_limit() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("book.pdf");

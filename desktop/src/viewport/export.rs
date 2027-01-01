@@ -1608,12 +1608,14 @@ impl Viewer {
         print: output::Print,
         pages: Vec<u32>,
         generation: u64,
+        decided_queues: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.prepare_print(
             pages,
             generation,
+            decided_queues,
             window,
             cx,
             move |source, pages, stop, progress| print.prepare(source, pages, stop, progress),
@@ -1624,6 +1626,7 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         generation: u64,
+        decided_queues: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
         prepare: impl FnOnce(
@@ -1665,9 +1668,13 @@ impl Viewer {
                 let prepared = preparing
                     .await
                     .ok_or_else(|| Error::new("cancelled", "Print cancelled"))??;
-                crate::print::queues(&cancel, &executor)
-                    .await
-                    .map(|queues| (prepared, queues))
+                match decided_queues {
+                    Some(_) if cancel.stopped() => Err(Error::new("cancelled", "Print cancelled")),
+                    Some(queues) => Ok((prepared, queues)),
+                    None => crate::print::queues(&cancel, &executor)
+                        .await
+                        .map(|queues| (prepared, queues)),
+                }
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
@@ -2589,6 +2596,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
+                    None,
                     window,
                     cx,
                     move |source, _, stop, _| {
@@ -2638,6 +2646,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
+                    None,
                     window,
                     cx,
                     |_, _, _, _| Err(Error::new("print", "source became available")),
@@ -2723,7 +2732,14 @@ mod tests {
                     let generation = viewer.shown_generation();
                     // An empty selection is refused before any engine work, so
                     // only a print that was not called off reports the failure.
-                    viewer.start_print(output::Print::default(), vec![], generation, window, cx);
+                    viewer.start_print(
+                        output::Print::default(),
+                        vec![],
+                        generation,
+                        None,
+                        window,
+                        cx,
+                    );
                     assert!(viewer.export.running.is_some());
                     if moves_away {
                         let elsewhere = cx.focus_handle();

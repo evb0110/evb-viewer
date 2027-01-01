@@ -3103,7 +3103,14 @@ impl Viewer {
             | ConvertDjvu => self.open_output_on(action, targets, named, window, cx),
             Reader(PrintCurrentPage) => {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
-                self.start_print(Default::default(), pages, targets.generation, window, cx);
+                self.start_print(
+                    Default::default(),
+                    pages,
+                    targets.generation,
+                    None,
+                    window,
+                    cx,
+                );
             }
             CombineFiles => cx.emit(super::TabEvent::Workspace(Action::CombineFiles)),
             TaskManager => {

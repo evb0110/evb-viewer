@@ -222,15 +222,6 @@ pub(crate) async fn queues(
     Ok(Vec::new())
 }
 
-/// Whether the platform's own print dialog decides page scaling, leaving our
-/// Fit / Actual Size row grey in place.
-pub(crate) async fn scale_by_system() -> bool {
-    #[cfg(target_os = "linux")]
-    return platform::scale_by_system().await;
-    #[cfg(not(target_os = "linux"))]
-    false
-}
-
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Request;
@@ -373,16 +364,6 @@ mod platform {
             request.layout,
         ))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
-    }
-
-    pub(super) async fn scale_by_system() -> bool {
-        scale_by_system_through(Connection::session()).await
-    }
-
-    async fn scale_by_system_through(
-        session: impl Future<Output = zbus::Result<Connection>>,
-    ) -> bool {
-        matches!(available_portal(session).await, Ok(Some(_)))
     }
 
     pub(super) async fn queues(

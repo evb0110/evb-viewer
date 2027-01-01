@@ -319,9 +319,20 @@ pub(super) struct OutputDialog {
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
-    /// True when the system print dialog (e.g. Linux desktop portal) decides scaling.
-    scale_by_system: bool,
-    _scale_probe: Option<gpui::Task<()>>,
+    /// Single availability decision from `print::queues`: `None` while probing
+    /// or when unavailable, `Some([])` when the system print dialog decides
+    /// scaling, and `Some(queues)` when Linux CUPS queues own delivery.
+    print_queues: Option<Vec<String>>,
+    print_probe_stop: Option<Stop>,
+    _print_probe: Option<gpui::Task<()>>,
+}
+
+impl Drop for OutputDialog {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.print_probe_stop {
+            stop.stop();
+        }
+    }
 }
 
 /// Parses a typed comma list of [`page_range::span`]s:
@@ -585,8 +596,15 @@ impl OutputDialog {
         })
     }
 
+    fn scale_by_system(&self) -> bool {
+        match &self.print_queues {
+            Some(queues) => queues.is_empty(),
+            None => cfg!(all(target_os = "linux", not(test))),
+        }
+    }
+
     fn offers_scale(&self, print: Print) -> bool {
-        !self.scale_by_system && print.offers_actual_size()
+        !self.scale_by_system() && print.offers_actual_size()
     }
 
     fn print_options(
@@ -956,13 +974,18 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
-        let scale_by_system = print && cfg!(all(target_os = "linux", not(test)));
-        let scale_probe = scale_by_system.then(|| {
+        let probe_stop = (print && cfg!(all(target_os = "linux", not(test)))).then(Stop::default);
+        let print_probe = probe_stop.as_ref().map(|stop| {
+            let stop = stop.clone();
             cx.spawn(async move |viewer, cx| {
-                let by_system = cx
-                    .background_executor()
-                    .spawn(crate::print::scale_by_system())
+                let executor = cx.background_executor().clone();
+                let result = executor
+                    .clone()
+                    .spawn(async move { crate::print::queues(&stop, &executor).await })
                     .await;
+                let Ok(queues) = result else {
+                    return;
+                };
                 let _ = viewer.update(cx, |viewer, cx| {
                     if let Some(Dialog {
                         panel: Panel::Output(dialog),
@@ -970,10 +993,9 @@ impl Viewer {
                         ..
                     }) = &mut viewer.controls.dialog
                         && matches!(dialog.target, Target::Print(_))
-                        && dialog.scale_by_system != by_system
                     {
                         let current = dialog.rows().get(*selected).copied();
-                        dialog.scale_by_system = by_system;
+                        dialog.print_queues = Some(queues);
                         if let Some(row) = current
                             && let Some(index) = dialog.rows().iter().position(|r| *r == row)
                         {
@@ -1038,8 +1060,9 @@ impl Viewer {
             _range_focus: range_focus,
             _range_blur: range_blur,
             range_touched: false,
-            scale_by_system,
-            _scale_probe: scale_probe,
+            print_queues: None,
+            print_probe_stop: probe_stop,
+            _print_probe: print_probe,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -1534,7 +1557,7 @@ impl Viewer {
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else if row == Row::Scale {
-                        if !d.scale_by_system && options.offers_actual_size() {
+                        if !d.scale_by_system() && options.offers_actual_size() {
                             options.actual_size ^= true;
                         }
                     } else {
@@ -1612,7 +1635,10 @@ impl Viewer {
                     }
                     let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
-                    let scale_by_system = d.scale_by_system;
+                    let scale_by_system = d.scale_by_system();
+                    let decided_queues = matches!(target, Target::Print(_))
+                        .then(|| d.print_queues.take())
+                        .flatten();
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
@@ -1629,6 +1655,7 @@ impl Viewer {
                             self.prepare_print(
                                 std::mem::take(&mut request.pages),
                                 generation,
+                                None,
                                 window,
                                 cx,
                                 move |source, pages, stop, progress| {
@@ -1681,7 +1708,7 @@ impl Viewer {
                             if scale_by_system {
                                 print.actual_size = false;
                             }
-                            self.start_print(print, pages, generation, window, cx)
+                            self.start_print(print, pages, generation, decided_queues, window, cx)
                         }
                         Target::Split => {
                             let pages = pages.into_iter().map(|page| page - 1).collect();
@@ -2096,7 +2123,7 @@ impl Viewer {
             body = body
                 .child(OutputDialog::print_options(
                     options,
-                    d.scale_by_system,
+                    d.scale_by_system(),
                     active_row,
                     window,
                     cx,
@@ -3522,12 +3549,13 @@ mod tests {
             ));
         });
 
-        // System dialog decides (Linux portal): Scale stays rendered in place, grey and disabled.
+        // System dialog decides (Linux portal, empty queue list): Scale stays
+        // rendered in place, grey and disabled.
         view.update(cx, |viewer, cx| {
             let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel else {
                 panic!("print")
             };
-            output.scale_by_system = true;
+            output.print_queues = Some(Vec::new());
             cx.notify();
         });
         cx.run_until_parked();
@@ -3547,6 +3575,59 @@ mod tests {
                     actual_size: true,
                     ..
                 })
+            ));
+        });
+
+        // CUPS queues decided: Scale is active again and Fit can be selected.
+        view.update(cx, |viewer, cx| {
+            let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel else {
+                panic!("print")
+            };
+            output.print_queues = Some(vec!["office".into()]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_click(fit_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!("print")
+            };
+            assert!(output.rows().contains(&Row::Scale));
+            assert!(matches!(
+                output.target,
+                Target::Print(Print {
+                    actual_size: false,
+                    ..
+                })
+            ));
+        });
+
+        // Passing those decided queues into prepare_print reaches queue
+        // confirmation directly without re-probing portal availability.
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.prepare_print(
+                    vec![1],
+                    generation,
+                    Some(vec!["office".into()]),
+                    window,
+                    cx,
+                    |_, _, _, _| Ok(crate::output::Prepared::for_test(0, vec![])),
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.exporting());
+            assert!(matches!(
+                viewer.controls.dialog.as_ref().map(|dialog| &dialog.panel),
+                Some(Panel::PrintConfirm { queues, .. }) if queues == &["office"]
             ));
         });
         let _ = std::fs::remove_dir_all(dir);
