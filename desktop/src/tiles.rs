@@ -1761,6 +1761,16 @@ impl<I> Tiles<I> {
             })
     }
 
+    /// Whether the view of the next turn needs no further request.
+    pub fn next_landing_read(&self) -> bool {
+        let primary = self.paged_ahead.flatten().map_or(0, |[_, end]| end);
+        self.ahead.iter().take(primary).all(|key| {
+            self.entries
+                .get(key)
+                .is_none_or(|entry| !matches!(entry.state, State::Reserved))
+        })
+    }
+
     pub fn base_missing(&self, ledger: &Ledger) -> bool {
         let visible_gpu: u64 = self.plan[..self.viewport_plan_len]
             .iter()

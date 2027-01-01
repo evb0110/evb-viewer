@@ -5309,8 +5309,9 @@ impl Viewer {
                 started_text = true;
             }
         }
-        // After a turn, read the coming sharp view before drawing the
-        // optional underlay. During scrolling the underlay still comes first.
+        // After a turn, read the next view before drawing the optional underlay,
+        // and the view after it behind the underlay: the reader still holds this
+        // page decoded then. During scrolling the underlay comes first.
         if failed.is_none()
             && asks.speculative
             && !started_text
@@ -5321,7 +5322,9 @@ impl Viewer {
                 || (document.tiles.wanted_in_flight() == 0 && document.tiles.visible_work_done()))
             && (turning || !document.tiles.base_pending())
         {
-            while document.tiles.in_flight_len() < max_in_flight {
+            while document.tiles.in_flight_len() < max_in_flight
+                && !(document.tiles.base_pending() && document.tiles.next_landing_read())
+            {
                 let next_id = self.tile_request_id.wrapping_add(1);
                 let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
                     break;
