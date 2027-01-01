@@ -105,6 +105,18 @@ enum Running {
 }
 
 impl Running {
+    fn label(&self) -> &'static str {
+        match self {
+            Running::Docx(_) => "toolbar.exportDocx",
+            Running::Annotations(_) => "sidebar.annotations",
+            Running::Attachments(_) => "sidebar.savingAttachments",
+            Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => format.status(),
+            Running::Choosing(_, None, _) => "pageOps.operationInProgress",
+            Running::PreparingPrint(..) => "print.preparing",
+            Running::SystemPrint(_) => "print.waitingForSystem",
+        }
+    }
+
     /// The pages of the present step, and its name when the export has several.
     fn counts(&self, done: u32, total: u32) -> (u32, u32, Option<&'static str>) {
         if !matches!(self, Self::Engine(_, output::Format::MultipageTiff)) {
@@ -205,6 +217,10 @@ async fn report_progress(
 impl Viewer {
     pub(super) fn exporting(&self) -> bool {
         self.export.running.is_some()
+    }
+
+    pub(super) fn export_label(&self) -> Option<&'static str> {
+        Some(self.export.running.as_ref()?.0.label())
     }
 
     /// The export or print that ends with this view. A print the system has taken over does not.
@@ -671,17 +687,7 @@ impl Viewer {
         }
         if let Some((active, done, total)) = &self.export.running {
             let (done, total, phase) = active.counts(*done, *total);
-            let label = strings.text(phase.unwrap_or(match active {
-                Running::Docx(_) => "toolbar.exportDocx",
-                Running::Annotations(_) => "sidebar.annotations",
-                Running::Attachments(_) => "sidebar.savingAttachments",
-                Running::Choosing(_, Some(format), _) | Running::Engine(_, format) => {
-                    format.status()
-                }
-                Running::Choosing(_, None, _) => "pageOps.operationInProgress",
-                Running::PreparingPrint(..) => "print.preparing",
-                Running::SystemPrint(_) => "print.waitingForSystem",
-            }));
+            let label = strings.text(phase.unwrap_or_else(|| active.label()));
             let stopping = active.handle().is_some_and(Stop::stopped);
             let left = self.export.estimate.as_ref().and_then(eta::Countdown::left);
             let line = if stopping {
