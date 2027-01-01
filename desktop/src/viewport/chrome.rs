@@ -380,7 +380,7 @@ impl Viewer {
         }
     }
 
-    fn capture_status_bar_key(&self, viewer_id: EntityId, cx: &App) -> Option<StatusBarKey> {
+    fn capture_status_bar_key(&self, save: SaveStatus, cx: &App) -> Option<StatusBarKey> {
         if self.review_open() {
             return None;
         }
@@ -395,7 +395,6 @@ impl Viewer {
             return None;
         }
         let page = self.page;
-        let focus = self.visual_chrome_focus(page, cx);
         let file_path = (!is_start_tool)
             .then(|| self.saved_path(cx))
             .flatten()
@@ -412,7 +411,7 @@ impl Viewer {
             title,
             revision_bytes,
             zoom_percent: self.pending_zoom_percent(page),
-            save: self.status_save(viewer_id, focus, visual_pending, cx),
+            save,
         })
     }
 }
@@ -579,10 +578,8 @@ impl Render for SharedStatusBar {
             self.last_key = None;
             return empty_status_bar(cx);
         };
-        let element = viewer.update(cx, |viewer, cx| viewer.status_bar(window, cx));
-        self.last_key = viewer
-            .read(cx)
-            .capture_status_bar_key(viewer.entity_id(), cx);
+        let (element, save) = viewer.update(cx, |viewer, cx| viewer.status_bar(window, cx));
+        self.last_key = viewer.read(cx).capture_status_bar_key(save, cx);
         element
     }
 }

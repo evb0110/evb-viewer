@@ -3522,30 +3522,11 @@ pub(super) mod tests {
                 field.replace_text_in_range(Some(2..6), "correction", window, cx);
             });
         });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let strings = &cx.global::<Settings>().active.strings;
-            let nodes = crate::ui::a11y_nodes(window);
-            let button = nodes
-                .values()
-                .find(|node| {
-                    node["aria"]["role"] == "Button"
-                        && [
-                            "status.saveChanges",
-                            "tabs.unsavedChanges",
-                            "status.allSaved",
-                        ]
-                        .iter()
-                        .any(|key| node["aria"]["label"] == strings.text(key))
-                })
-                .expect("save status");
-            use crate::shell::{catalog::Command, commands::Action};
-            let focus = view.read(cx).focus_state(window, cx);
-            assert!(!Action::Reader(Command::Save).state(focus).enabled);
-            assert_eq!(button["aria"]["label"], strings.text("tabs.unsavedChanges"));
-        });
+        Viewer::assert_save_label(cx, "tabs.unsavedChanges");
         view.update_in(cx, |viewer, window, cx| {
+            use crate::shell::{catalog::Command, commands::Action};
+            let focus = viewer.focus_state(window, cx);
+            assert!(!Action::Reader(Command::Save).state(focus).enabled);
             let answers = Confirmations::default();
             assert_eq!(
                 viewer.may_close(Scope::Tab, true, &answers, window, cx),

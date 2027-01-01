@@ -53,7 +53,7 @@ impl Render for Bars {
                 .flex_col()
                 .font_family(crate::ui::FONT)
                 .child(viewer.header(width, window, cx))
-                .child(viewer.status_bar(window, cx))
+                .child(viewer.status_bar(window, cx).0)
                 .when(scan_sample(f32::from(width) as i32), |root| {
                     root.child(viewer.scan_toolbar_element(width, window, cx))
                 })

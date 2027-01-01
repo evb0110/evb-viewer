@@ -9679,6 +9679,47 @@ fn seed_dirty_for_restart(
     (shared, seed)
 }
 
+fn save_after_print(resize: bool, cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let (shared, seed) = seed_dirty_for_restart(root.path(), "note.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let (handle, mut view) = first_window(cx);
+    first_viewer(handle, &mut view).update(&mut view, Viewer::commit_open_for_test);
+    view.simulate_accessibility_activation();
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    Viewer::assert_save_label(&mut view, "status.saveChanges");
+    act(handle, crate::shell::commands::Print, &mut view);
+    assert_eq!(front_dialog(handle, &mut view), Some("output"));
+    if resize {
+        settle_and_draw(&mut view);
+        view.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(760.)));
+    }
+    Viewer::assert_save_label(&mut view, "status.saveChanges");
+    view.simulate_keystrokes("escape");
+    Viewer::assert_save_label(&mut view, "status.saveChanges");
+    assert_eq!(front_dialog(handle, &mut view), None);
+    let button = view.debug_bounds("status-save-state").unwrap();
+    view.simulate_click(button.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    assert!(!view.read(|cx| shared.read(cx).dirty()));
+}
+
+#[gpui::test]
+fn status_save_after_print(cx: &mut gpui::TestAppContext) {
+    save_after_print(false, cx);
+}
+
+#[gpui::test]
+fn status_save_after_print_with_resize(cx: &mut gpui::TestAppContext) {
+    save_after_print(true, cx);
+}
+
 #[gpui::test]
 fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
