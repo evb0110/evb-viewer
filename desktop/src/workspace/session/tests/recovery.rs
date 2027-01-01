@@ -216,6 +216,7 @@ fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
         result.now_or_never().unwrap().unwrap()
     };
     assert!(!drain(cx), "restart would restore a closed window");
+    assert_eq!(cx.read(restart_hold_key), "errors.workspace.openTabsTitle");
     drill::clear();
     assert!(drain(cx));
     assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
