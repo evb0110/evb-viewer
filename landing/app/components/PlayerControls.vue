@@ -19,7 +19,7 @@
       :aria-valuetext="formatLessonTime(time)"
       min="0"
       :max="duration"
-      step="0.1"
+      step="any"
       :value="time"
       @input="scrub"
     />

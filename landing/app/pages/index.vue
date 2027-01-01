@@ -170,6 +170,7 @@
                 :meta="installerMeta(installer)"
                 icon="i-ph-download"
                 v-bind="downloadLink(installer, 'github')"
+                @click="countStableDownload(installer, 'github')"
               >
                 <template
                   v-if="hasMirrorForSelectedPlatform"
@@ -179,6 +180,7 @@
                     v-if="installer.mirrorDownloadUrl"
                     class="installer-mirror-cell installer-mirror-link"
                     v-bind="downloadLink(installer, 'mirror')"
+                    @click="countStableDownload(installer, 'mirror')"
                   >
                     {{ t('home.installers.mirror') }}
                   </a>
@@ -266,14 +268,14 @@
                     :key="installer.id"
                   >
                     <a
-                      v-bind="downloadLink(installer, 'github', nightly.release.tag)"
+                      v-bind="downloadLink(installer, 'github')"
                       :aria-label="`Nightly: ${downloadAriaLabel(installer)}`"
                     >
                       {{ downloadAriaLabel(installer) }} · {{ formatFileSize(installer.size) }}
                     </a>
                     <a
                       v-if="installer.mirrorDownloadUrl"
-                      v-bind="downloadLink(installer, 'mirror', nightly.release.tag)"
+                      v-bind="downloadLink(installer, 'mirror')"
                       :aria-label="`Nightly: ${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}`"
                       >{{ t('home.installers.mirror') }}</a
                     >
@@ -791,23 +793,28 @@ async function detectClientProfile(): Promise<IUserAgentProfile> {
 }
 
 // Every installer link, Stable or Nightly, from GitHub or the mirror, follows this rule.
-function downloadLink(installer: IReleaseInstaller, source: 'github' | 'mirror', releaseTag = releaseData.value?.release.tag) {
-  return {
-    href: source === 'mirror' ? installer.mirrorDownloadUrl : toLandingReleaseDownloadHref(installer.downloadUrl, GITHUB_REPOSITORY_URL),
-    download: source === 'mirror' ? undefined : installer.name,
-    'aria-label': source === 'mirror' ? `${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}` : downloadAriaLabel(installer),
-    onClick: () =>
-      sendLandingUsage({
-        path: window.location.pathname,
-        name: 'download',
-        data: {
-          platform: installer.platform,
-          arch: installer.arch,
-          version: installer.releaseTag ?? releaseTag ?? 'unknown',
-          source,
-        },
-      }),
-  };
+function downloadLink(installer: IReleaseInstaller, source: 'github' | 'mirror') {
+  return source === 'mirror'
+    ? { href: installer.mirrorDownloadUrl, 'aria-label': `${t('home.installers.mirror')}: ${downloadAriaLabel(installer)}` }
+    : {
+        href: toLandingReleaseDownloadHref(installer.downloadUrl, GITHUB_REPOSITORY_URL),
+        download: installer.name,
+        'aria-label': downloadAriaLabel(installer),
+      };
+}
+
+// Only the Stable installer links are counted.
+function countStableDownload(installer: IReleaseInstaller, source: 'github' | 'mirror') {
+  sendLandingUsage({
+    path: window.location.pathname,
+    name: 'download',
+    data: {
+      platform: installer.platform,
+      arch: installer.arch,
+      version: installer.releaseTag ?? releaseData.value?.release.tag ?? 'unknown',
+      source,
+    },
+  });
 }
 
 function isRecommendedInstaller(installer: IReleaseInstaller) {
