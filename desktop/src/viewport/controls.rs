@@ -1134,12 +1134,9 @@ impl Viewer {
             moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
-            sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
-            annotations_open: self
-                .tab
-                .sidebar
-                .as_ref()
-                .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
+            sidebar: self.sidebar_shown(cx),
+            annotations_open: self.sidebar_shown(cx)
+                && self.sidebar_panel() == super::tab::Panel::Annotations,
             saving: self.raw_saving(cx),
             working: self.working(cx).filter(|_| !kept),
             save_failed: self
@@ -2990,10 +2987,8 @@ impl Viewer {
                 });
             }
             Edit => {
-                if !focus.sidebar {
-                    self.toggle_sidebar(window, cx);
-                }
-                self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
+                self.open_panel(super::tab::Panel::Annotations, window, cx);
+                self.focus_panel(window, cx);
             }
             Copy => {
                 self.copy_selection(CopyForm::Lines, cx);

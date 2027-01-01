@@ -1062,6 +1062,9 @@ impl Viewer {
                 if pane > 0.0 { pane } else { 1400.0 * scale }
             }
         };
+        let sidebar = self.split_sidebar_button(window, cx);
+        let button = (tokens::TOOLBAR_CONTROL_SIZE + tokens::SPACE_7XL) * scale;
+        let avail_w = avail_w - sidebar.as_ref().map_or(0.0, |_| button);
         let display_font = ui::display_font(cx);
         let body_sm = s(tokens::TEXT_SIZE_BODY_SM);
         let title_sz = s(tokens::TEXT_SIZE_TITLE_LG);
@@ -1343,6 +1346,7 @@ impl Viewer {
             .flex_none()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
+            .children(sidebar)
             .child(back_btn)
             .when(show_title, |el| {
                 el.child(

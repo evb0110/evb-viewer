@@ -1656,7 +1656,7 @@ impl Viewer {
     ) {
         self.tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(false, String::new(), cx))
+            .get_or_insert_with(|| super::tab::Sidebar::new(String::new(), cx))
             .search_scope = SearchScope::All;
         self.focus_search(window, cx);
         self.search_visibility_changed(cx);
@@ -1928,14 +1928,14 @@ impl Viewer {
         let sidebar = self
             .tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(true, String::new(), cx));
-        sidebar.open = true;
+            .get_or_insert_with(|| super::tab::Sidebar::new(String::new(), cx));
         sidebar.panel = Panel::Search;
         sidebar.search_scope = SearchScope::All;
         sidebar.text = query;
         if let Some(field) = &sidebar.query {
             field.update(cx, |f, cx| f.sync_text(&sidebar.text, false, None, cx));
         }
+        self.turn_sidebar(true, cx);
         self.search_visibility_changed(cx);
         self.ensure_all_search_observed(cx);
         self.tab.anchor = None;
@@ -4910,7 +4910,7 @@ mod tests {
                 .sidebar
                 .as_ref()
                 .expect("sidebar reopened");
-            assert!(sidebar_a.open && sidebar_a.panel == crate::viewport::tab::Panel::Search);
+            assert!(view_a.read(cx).search_visible());
             assert_eq!(
                 sidebar_a.text, "old",
                 "Escape in All open must keep sidebar.text for Cmd/Ctrl+F recall"

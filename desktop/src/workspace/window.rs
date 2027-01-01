@@ -57,8 +57,8 @@ use crate::{
         tokens,
     },
     viewport::{
-        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, Silent, TabEvent,
-        TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, SidebarSide, Silent,
+        TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
         losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
 };
@@ -601,6 +601,8 @@ pub struct WorkspaceWindow {
     next_notice_id: u64,
     /// Window-owned shared toolbar and status bar entities (R17.1).
     chrome: SharedChrome,
+    /// Whether the one sidebar is open, shared with every tab.
+    side: SidebarSide,
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
@@ -892,12 +894,14 @@ pub fn open_restored(
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
+    let sidebar_open = workspace.sidebar_open();
     let task = open_window(
         workspace.native_placement.clone(),
         cx,
-        |initial, window, cx| {
+        move |initial, window, cx| {
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
+            workspace.side.start(sidebar_open);
             workspace.not_reopened(notices, cx);
             workspace.write_checkpoint_now(cx);
             workspace
@@ -1014,6 +1018,7 @@ impl WorkspaceWindow {
             notices: Vec::new(),
             next_notice_id: 1,
             chrome,
+            side: SidebarSide::default(),
             toasts,
             checked_kept_notices: HashMap::new(),
             noticed_missing_pages: BTreeSet::new(),
@@ -1244,6 +1249,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> String {
         let id = tab.tab_id.get_or_insert_with(|| new_id("tab")).clone();
+        tab.side = self.side.clone();
         let options = self.options.clone();
         let viewer = cx.new(|cx| Viewer::tab(options, tab, window, cx));
         let events = cx.subscribe_in(&viewer, window, {
@@ -3520,6 +3526,13 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
+            TabEvent::SidebarTurned => {
+                // A half beside this one that shows Search goes on or waits with it.
+                for viewer in self.tabs.values() {
+                    viewer.update(cx, |viewer, cx| viewer.search_visibility_changed(cx));
+                }
+                self.schedule_checkpoint(cx);
+            }
             TabEvent::ToggleSplitMenu => {
                 if self.split_menu.read(cx).is_open() {
                     self.split_menu
@@ -5331,6 +5344,9 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        if created_for_transfer {
+            self.side.start(seed.tab.side.is_open());
+        }
         seed.tab.holders += 1;
         if let Some(carryover) = seed.toasts.take() {
             self.toasts.update(cx, |host, _| {
@@ -5695,6 +5711,7 @@ impl WorkspaceWindow {
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
+                sidebar_open: Some(self.side.is_open()),
                 panes: model
                     .panes
                     .iter()
@@ -5766,23 +5783,25 @@ impl WorkspaceWindow {
         }
     }
 
+    /// The leftmost strip starts at the window's edge: it also covers the `sidebar` below it.
     fn top_strips_element(
         &self,
         node: &Node,
         width: Pixels,
+        sidebar: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_strip(&pane.clone(), width, window, cx),
+                Some(pane) => self.pane_strip(&pane.clone(), width + sidebar, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
                 orientation: Orientation::Vertical,
                 first,
                 ..
-            } => self.top_strips_element(first, width, window, cx),
+            } => self.top_strips_element(first, width, sidebar, window, cx),
             Node::Split {
                 orientation: Orientation::Horizontal,
                 ratio,
@@ -5799,11 +5818,9 @@ impl WorkspaceWindow {
                     .w_full()
                     .min_w_0()
                     .child(
-                        div()
-                            .flex_none()
-                            .w(first_width)
-                            .min_w_0()
-                            .child(self.top_strips_element(first, first_width, window, cx)),
+                        div().flex_none().w(first_width + sidebar).min_w_0().child(
+                            self.top_strips_element(first, first_width, sidebar, window, cx),
+                        ),
                     )
                     .child(
                         div()
@@ -5814,6 +5831,7 @@ impl WorkspaceWindow {
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
+                        px(0.),
                         window,
                         cx,
                     )))
@@ -6889,7 +6907,12 @@ impl Render for WorkspaceWindow {
             let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
                 break;
             };
-            let pane = source.read(cx).pane();
+            let source = source.read(cx);
+            let mut pane = source.pane();
+            if self.side.is_open() && !source.sidebar_shown(cx) {
+                // The page in front takes the whole window; the document will stand beside the sidebar.
+                pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
+            }
             if opening.hold.is_some()
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
@@ -7004,6 +7027,10 @@ impl Render for WorkspaceWindow {
                 body.height -= window.pixel_snap(px(bar.round()));
             }
         }
+        let sidebar = self
+            .chrome
+            .place_sidebar(body, layout.columns(), window, cx);
+        body.width -= sidebar;
         let top_strip = (!zen).then(|| {
             let drawn = self.frame.drawn(window);
             let row = (chrome::ROW * scale).max(if drawn { chrome::ROW } else { 0. });
@@ -7032,13 +7059,14 @@ impl Render for WorkspaceWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(self.top_strips_element(&layout, body.width, window, cx)),
+                        .child(self.top_strips_element(&layout, body.width, sidebar, window, cx)),
                 )
                 .children(assistant_stub)
         });
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
         let panes = self.node_element(&layout, body, px(0.), window, cx);
+        let panes = self.chrome.with_sidebar(panes, window, cx);
         // The bars name the active document and show the zoom, which follows pane size.
         cache_chrome &= shown_pane(cx) == old_pane;
         let shared_toolbar = if zen {

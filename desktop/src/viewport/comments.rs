@@ -1665,7 +1665,8 @@ impl Viewer {
     /// Pages, Annotations, Bookmarks, and Search (C6, Handoff 12).
     pub(super) fn sidebar_tabs(
         &self,
-        panel: Panel,
+        // `None`: a page without a document is in use, and no tab can open.
+        panel: Option<Panel>,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1673,12 +1674,11 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let tab = |id: &'static str, which: Panel, key: &'static str, icon: &'static str| {
-            let on = panel == which;
+            let on = panel == Some(which);
             let label = strings.text(key).to_owned();
             div()
                 .id(id)
                 .role(Role::Tab)
-                .keyboard_control(theme)
                 .aria_label(label.clone())
                 .aria_selected(on)
                 .relative()
@@ -1695,7 +1695,6 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted)
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .control_states(theme.bar.lifting(theme.text), on)
                 .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
                     theme.primary
                 } else {
@@ -1703,9 +1702,18 @@ impl Viewer {
                 }))
                 .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.show_sidebar_panel(which, window, cx)
-                }))
+                .map(|tab| {
+                    if panel.is_none() {
+                        return tab
+                            .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                    }
+                    tab.keyboard_control(theme)
+                        .control_states(theme.bar.lifting(theme.text), on)
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.show_sidebar_panel(which, window, cx)
+                        }))
+                })
         };
         let entity = cx.entity();
         div()
@@ -1867,6 +1875,25 @@ impl Viewer {
                     .truncate()
                     .child(strings.text(title_key).to_owned()),
             )
+            // Two halves share the sidebar: it says which document this is.
+            .when(self.tab.context.is_split, |d| {
+                let name = self.shown_title(cx);
+                d.child(
+                    div()
+                        .id("sidebar-header-document")
+                        .role(Role::Label)
+                        .aria_label(name.clone())
+                        .app_tooltip(name.clone(), "")
+                        .flex_1()
+                        // Up to the dots of the "…" button, over its empty edge.
+                        .when(panel == Panel::Annotations, |d| d.mr(px(-14.0 * scale)))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
+                        .text_color(theme.muted)
+                        .child(name),
+                )
+            })
             .when_some(annotations_more, |d, button| d.child(button))
             .when_some(summary.filter(|s| !s.is_empty()), |d, summary| {
                 d.child(
@@ -1888,44 +1915,10 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.commit_inline_editors(window, cx);
-        let Some(sidebar) = self.tab.sidebar.as_mut() else {
-            return;
-        };
-        sidebar.panel = panel;
         self.note_bounds.clear();
         self.rested = false;
-        let focus = match panel {
-            Panel::Pages => {
-                window.focus(&sidebar.focuses.rail, cx);
-                None
-            }
-            Panel::Annotations | Panel::Attachments => {
-                window.focus(&self.focus, cx);
-                None
-            }
-            Panel::Bookmarks => {
-                window.focus(&sidebar.focuses.outline, cx);
-                None
-            }
-            Panel::Search => {
-                let text = sidebar.text.clone();
-                let label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("sidebar.search")
-                    .to_owned();
-                Some(
-                    sidebar
-                        .query
-                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
-                        .clone(),
-                )
-            }
-        };
-        if let Some(field) = focus {
-            window.focus(&field.focus_handle(cx), cx);
-        }
+        self.sidebar_mut(cx).panel = panel;
+        self.focus_panel(window, cx);
         self.record(json!({"event":"sidebar-panel","panel":format!("{panel:?}")}));
         self.search_visibility_changed(cx);
         cx.notify();
@@ -3316,7 +3309,10 @@ mod tests {
         });
         cx.run_until_parked();
         let (_, lines) = crate::ui::bidi_text::capture_painted_lines(|| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
         });
         // Comment preview (clamped to 3 rows) + reply (unclamped).
         let split = lines

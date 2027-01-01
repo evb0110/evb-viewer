@@ -1,6 +1,6 @@
-//! One shared toolbar and one shared status bar for a window (R17.1).
+//! One shared toolbar, one status bar and one sidebar for a window (R17.1).
 //!
-//! Both entities observe only the active `Viewer` and rebind that single
+//! All three entities observe only the active `Viewer` and rebind that single
 //! subscription on pane or tab switch, so scrolling or changing a tool in one
 //! pane never notifies `WorkspaceWindow` or re-renders inactive panes. Controls
 //! bind directly to the active `Entity<Viewer>` through its own
@@ -16,27 +16,30 @@ use crate::{
     workspace::navigation::Step,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render,
-    Size, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EntityId, IntoElement, ParentElement,
+    Render, Size, Styled, Subscription, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 #[cfg(test)]
 use std::{cell::Cell, rc::Rc};
 
-/// Window-owned handle to the shared toolbar and shared status bar entities.
+/// Window-owned handle to the shared toolbar, status bar and sidebar entities.
 #[derive(Clone)]
 pub(crate) struct SharedChrome {
     toolbar: Entity<SharedToolbar>,
     status_bar: Entity<SharedStatusBar>,
+    sidebar: Entity<SharedSidebar>,
 }
 
 impl SharedChrome {
     pub(crate) fn new(cx: &mut App) -> Self {
         let toolbar = cx.new(SharedToolbar::new);
         let status_bar = cx.new(SharedStatusBar::new);
+        let sidebar = cx.new(|_| SharedSidebar::default());
         Self {
             toolbar,
             status_bar,
+            sidebar,
         }
     }
 
@@ -61,7 +64,7 @@ impl SharedChrome {
         }
     }
 
-    /// Rebinds both chrome bars to `next`. Switching away from a previous
+    /// Rebinds the bars and the sidebar to `next`. Switching away from a previous
     /// viewer commits its active inline editors on that viewer (never on `next`)
     /// and closes any open anchored menu.
     pub(crate) fn bind(&self, next: Option<Entity<Viewer>>, window: &mut Window, cx: &mut App) {
@@ -77,12 +80,93 @@ impl SharedChrome {
         if let Some(prev) = prev {
             prev.update(cx, |viewer, cx| {
                 viewer.leave_toolbar_transients(window, cx);
+                viewer.leave_sidebar();
             });
         }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_viewer(next.clone(), cx));
         self.toolbar
             .update(cx, |bar, cx| bar.set_viewer(next.clone(), cx));
         self.status_bar
             .update(cx, |bar, cx| bar.set_viewer(next, cx));
+    }
+
+    /// Places the sidebar in a window body of this size with `columns` of halves side by side, and
+    /// returns the width it takes from them.
+    pub(crate) fn place_sidebar(
+        &self,
+        body: Size<gpui::Pixels>,
+        columns: usize,
+        window: &Window,
+        cx: &mut App,
+    ) -> gpui::Pixels {
+        self.sidebar.update(cx, |sidebar, cx| {
+            // A tab on its way to another window leaves the sidebar as it is.
+            if let Some(viewer) = &sidebar.viewer {
+                let view = viewer.read(cx);
+                let (shown, live) = (view.sidebar_shown(cx), !view.without_sidebar(cx));
+                let place = view.sidebar_place(body, columns, window, cx);
+                // Over a half without a document it would only be in the way.
+                sidebar.place = Some(place).filter(|place| shown && (live || !place.overlay));
+                if sidebar.place.is_none() || !live {
+                    viewer.update(cx, |viewer, _| viewer.leave_sidebar());
+                }
+            }
+            sidebar.place.map_or(px(0.0), |place| place.taken(window))
+        })
+    }
+
+    /// The window body: the sidebar in its place and the halves beside or under it.
+    pub(crate) fn with_sidebar(&self, halves: AnyElement, window: &Window, cx: &mut App) -> Div {
+        let row = div().relative().flex().flex_row().size_full();
+        let halves = div().flex_1().min_w_0().h_full().child(halves);
+        let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
+        let (place, viewer) = (*place, viewer.clone());
+        let Some(place) = place else {
+            return row.child(halves);
+        };
+        // GPUI rebuilds accessibility nodes during prepaint only.
+        let sidebar = if window.is_a11y_active() {
+            self.sidebar.clone().into_any_element()
+        } else {
+            let size = gpui::StyleRefinement::default().size_full();
+            self.sidebar.clone().cached(size).into_any_element()
+        };
+        let column = div().flex_none().h_full().w(place.width).child(sidebar);
+        if !place.overlay {
+            let edge = crate::ui::Sash::placeholder(gpui::Axis::Horizontal)
+                .w(window.pixel_snap(px(crate::ui::Sash::GAP)));
+            let grip =
+                viewer.map(|viewer| viewer.update(cx, |viewer, cx| viewer.sidebar_grip(place, cx)));
+            return row.child(column).child(edge).child(halves).children(grip);
+        }
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        row.child(halves).child(
+            div()
+                .id("sidebar-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_row()
+                .occlude()
+                .child(column.shadow_lg())
+                .child(
+                    div()
+                        .id("sidebar-scrim")
+                        .flex_1()
+                        .h_full()
+                        .bg(theme.scrim)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            if let Some(viewer) = &viewer {
+                                viewer.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+                            }
+                        }),
+                ),
+        )
     }
 
     #[cfg(test)]
@@ -125,7 +209,6 @@ impl From<Zoom> for ZoomKey {
 struct ToolbarKey {
     pane: Size<gpui::Pixels>,
     viewport: (u64, u64),
-    docked_widths: (u32, u32),
     page: usize,
     total_pages: usize,
     widest_label: usize,
@@ -148,7 +231,6 @@ struct ToolbarKey {
 struct StatusBarKey {
     pane: Size<gpui::Pixels>,
     viewport: (u64, u64),
-    docked_widths: (u32, u32),
     is_start_tool: bool,
     has_document: bool,
     visual_pending: bool,
@@ -183,11 +265,6 @@ impl Viewer {
             return shown;
         }
         (self.scale_for_target(page, self.viewport) * 100.0).round() as i64
-    }
-
-    fn docked_widths_bits(&self, cx: &App) -> (u32, u32) {
-        let [left, right] = self.docked_widths(cx);
-        (left.to_bits(), right.to_bits())
     }
 
     pub(super) fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
@@ -239,12 +316,9 @@ impl Viewer {
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             back: self.can_navigate(Step::Back, cx),
             forward: self.can_navigate(Step::Forward, cx),
-            sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
-            annotations_open: self
-                .tab
-                .sidebar
-                .as_ref()
-                .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
+            sidebar: self.sidebar_shown(cx),
+            annotations_open: self.sidebar_shown(cx)
+                && self.sidebar_panel() == super::tab::Panel::Annotations,
             saving: visual_busy && self.raw_saving(cx),
             working: self.working(cx).filter(|_| !kept),
             save_failed: self
@@ -277,7 +351,6 @@ impl Viewer {
         }
         let page = self.pending_toolbar_page();
         let viewport = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
-        let docked_widths = self.docked_widths_bits(cx);
         let widest_label = self
             .document
             .as_ref()
@@ -285,7 +358,6 @@ impl Viewer {
         let start_tool = self.is_tool_page();
         if key.pane != self.pane
             || key.viewport != viewport
-            || key.docked_widths != docked_widths
             || key.page != page
             || key.total_pages != self.pages().len()
             || key.widest_label != widest_label
@@ -333,7 +405,6 @@ impl Viewer {
         Some(ToolbarKey {
             pane: self.pane,
             viewport: (self.viewport.0.to_bits(), self.viewport.1.to_bits()),
-            docked_widths: self.docked_widths_bits(cx),
             page,
             total_pages: self.pages().len(),
             widest_label,
@@ -366,11 +437,9 @@ impl Viewer {
         }
         let page = self.pending_toolbar_page();
         let viewport = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
-        let docked_widths = self.docked_widths_bits(cx);
         let zoom_percent = self.pending_zoom_percent(page);
         if key.pane != self.pane
             || key.viewport != viewport
-            || key.docked_widths != docked_widths
             || key.is_start_tool != is_start_tool
             || key.has_document != has_document
             || key.visual_pending != visual_pending
@@ -414,7 +483,6 @@ impl Viewer {
         Some(StatusBarKey {
             pane: self.pane,
             viewport: (self.viewport.0.to_bits(), self.viewport.1.to_bits()),
-            docked_widths: self.docked_widths_bits(cx),
             is_start_tool,
             has_document,
             visual_pending,
@@ -595,6 +663,34 @@ impl Render for SharedStatusBar {
     }
 }
 
+/// The window's one sidebar, showing the half in use.
+#[derive(Default)]
+pub(crate) struct SharedSidebar {
+    viewer: Option<Entity<Viewer>>,
+    _viewer_sub: Option<Subscription>,
+    /// `None` while it is closed or the page in use takes the whole window.
+    place: Option<super::tab::SidebarPlace>,
+}
+
+impl SharedSidebar {
+    fn set_viewer(&mut self, next: Option<Entity<Viewer>>, cx: &mut Context<Self>) {
+        self._viewer_sub = next
+            .as_ref()
+            .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
+        self.viewer = next;
+        cx.notify();
+    }
+}
+
+impl Render for SharedSidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (Some(viewer), Some(place)) = (&self.viewer, self.place) else {
+            return gpui::Empty.into_any_element();
+        };
+        viewer.update(cx, |viewer, cx| viewer.sidebar_element(place, window, cx))
+    }
+}
+
 fn empty_toolbar(cx: &App) -> AnyElement {
     let active = &cx.global::<Settings>().active;
     let theme = Theme::new(active.dark);
@@ -678,7 +774,11 @@ impl Render for ChromeViewerHost {
             let row = |height: f32| px((height * active.scale()).round());
             pane.height -= row(tokens::TOOLBAR_ROW_HEIGHT) + row(tokens::STATUSBAR_HEIGHT);
         }
+        let body = pane;
+        pane.width -= self.chrome.place_sidebar(body, 1, window, cx);
         self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
+        let halves = self.viewer.clone().into_any_element();
+        let body = self.chrome.with_sidebar(halves, window, cx);
         div()
             .size_full()
             .flex()
@@ -688,7 +788,7 @@ impl Render for ChromeViewerHost {
             .capture_key_up(cx.listener(|host, event, _, cx| host.chrome.scan_key_up(event, cx)))
             .on_key_down(crate::workspace::window::navigate_tab)
             .child(self.chrome.toolbar().clone())
-            .child(div().flex_1().min_h_0().child(self.viewer.clone()))
+            .child(div().flex_1().min_h_0().child(body))
             .children((!zen).then(|| self.chrome.status_bar().clone()))
     }
 }

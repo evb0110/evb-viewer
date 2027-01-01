@@ -2315,6 +2315,7 @@ fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppCo
             layout: Some(
                 serde_json::from_value(json!({"type": "leaf", "paneId": "pane"})).unwrap(),
             ),
+            sidebar_open: None,
             panes: vec![checkpoint::PaneState {
                 pane_id: "pane".into(),
                 tab_ids: vec!["tab".into()],
@@ -3463,6 +3464,7 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
                     active_pane_id: None,
                     active_tab_id: None,
                     layout: None,
+                    sidebar_open: None,
                     panes: vec![],
                     tabs: vec![serde_json::from_value(tab).unwrap()],
                     not_reopened: None,
@@ -3527,6 +3529,7 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
                 active_pane_id: Some("pane".into()),
                 active_tab_id: Some("blank".into()),
                 layout: None,
+                sidebar_open: None,
                 panes: vec![checkpoint::PaneState {
                     pane_id: "pane".into(),
                     tab_ids: vec!["blank".into(), "hidden".into()],
@@ -12049,15 +12052,13 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
         })
         .unwrap();
 
-    // Open Pages sidebar in BOTH Pane A (active) and Pane B (inactive).
+    // The window has one sidebar. It shows Pane A, which is in use.
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| v.toggle_sidebar(window, cx));
-        viewer_b.update(cx, |v, cx| v.toggle_sidebar(window, cx));
     });
     for _ in 0..3 {
         view.update(|window, cx| window.draw(cx).clear(cx));
     }
-    let _ = tab_a;
 
     // Helper: collect all AccessKit ListItem nodes marked selected (1-based page numbers).
     let selected_pages = |view: &mut gpui::VisualTestContext| -> Vec<usize> {
@@ -12078,41 +12079,11 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
 
     assert_eq!(
         selected_pages(&mut view),
-        vec![1, 1],
-        "both panes start highlighting page 1"
+        vec![1],
+        "one page list, for the pane in use"
     );
 
-    // 1a. Single scroll in inactive Pane B WITHOUT clicking/activating Pane B and WITHOUT
-    //     forcing an artificial extra draw beyond app-scheduled frames (`run_until_parked`):
-    //     the Pages sidebar highlight and auto-follow must update on the very frame of the scroll.
-    view.update(|_, cx| {
-        viewer_b.update(cx, |v, cx| v.scroll_for_test(4500.0, cx));
-    });
-    view.run_until_parked();
-
-    let page_b_step = view.read(|cx| viewer_b.read(cx).page_for_test());
-    let followed_b_step = view.read(|cx| viewer_b.read(cx).rail_followed_for_test());
-    let rail_scroll_b_step = view.read(|cx| viewer_b.read(cx).rail_scroll_for_test());
-    assert!(
-        page_b_step >= 4,
-        "Pane B single scroll must advance well past page 1, got page {page_b_step}"
-    );
-    assert_eq!(
-        followed_b_step, page_b_step,
-        "inactive Pane B pages sidebar must auto-follow to page {page_b_step} on single scroll (followed={followed_b_step}, rail_scroll={rail_scroll_b_step})"
-    );
-    assert!(
-        rail_scroll_b_step > 0.0,
-        "inactive Pane B pages sidebar must scroll to reveal page {page_b_step}, got rail_scroll={rail_scroll_b_step}"
-    );
-    assert_eq!(
-        selected_pages(&mut view),
-        vec![1, page_b_step],
-        "AccessKit selected ListItems must reflect Pane A page 1 and inactive Pane B page {page_b_step}"
-    );
-
-    // 1b. Fast wheel fling in inactive Pane B across more pages, then let quiet window settle
-    //     via app-scheduled timers only (no manual extra draw).
+    // 1. The wheel over inactive Pane B moves its pages and leaves the list of Pane A alone.
     let content_b = view
         .debug_bounds(Box::leak(format!("content-{pane_b_id}").into_boxed_str()))
         .expect("Pane B content bounds");
@@ -12131,25 +12102,28 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
     view.run_until_parked();
 
     let page_b = view.read(|cx| viewer_b.read(cx).page_for_test());
-    let followed_b = view.read(|cx| viewer_b.read(cx).rail_followed_for_test());
-    let rail_scroll_b = view.read(|cx| viewer_b.read(cx).rail_scroll_for_test());
-    assert!(
-        page_b > page_b_step,
-        "Pane B wheel fling must advance further past page {page_b_step}, got page {page_b}"
-    );
-    assert_eq!(
-        followed_b, page_b,
-        "inactive Pane B pages sidebar must auto-follow to page {page_b} after fast wheel scroll (followed={followed_b}, rail_scroll={rail_scroll_b})"
-    );
-    assert!(
-        rail_scroll_b > rail_scroll_b_step,
-        "inactive Pane B pages sidebar must scroll further to reveal page {page_b}"
-    );
-    assert_eq!(
-        selected_pages(&mut view),
-        vec![1, page_b],
-        "AccessKit selected ListItems must reflect Pane A page 1 and inactive Pane B page {page_b}"
-    );
+    assert!(page_b > 1, "the wheel turns Pane B, got page {page_b}");
+    assert_eq!(selected_pages(&mut view), vec![1]);
+
+    // With Pane B in use, its page is marked and in view on the very first frame.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(selected_pages(&mut view), vec![page_b]);
+    view.read(|cx| {
+        let viewer = viewer_b.read(cx);
+        assert_eq!(viewer.rail_followed_for_test(), page_b);
+        assert!(viewer.current_card_visible_for_test());
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
 
     // 2. Fullscreen: enter fullscreen on Pane A, scroll Pane A down several pages with NO
     //    artificial extra draw, and verify its Pages sidebar highlight & auto-follow stay in sync
@@ -18325,8 +18299,41 @@ fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::Test
     );
     assert!(
         new_sidebar,
-        "new split side keeps the open sidebar of its source pane"
+        "the window's one sidebar stays open beside both sides"
     );
+
+    // The halves share what it leaves, and nothing but its button moves them.
+    let widths = |view: &mut gpui::VisualTestContext| {
+        view.read(|cx| [&first_viewer, &new_viewer].map(|v| f32::from(v.read(cx).pane().width)))
+    };
+    let saved = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| w.capture(cx).workspace.sidebar_open)
+            .unwrap()
+    };
+    let beside = widths(&mut view);
+    assert!((beside[0] - beside[1]).abs() <= 1.0, "{beside:?}");
+    assert!(beside[0] + beside[1] < 1440. - 250., "{beside:?}");
+    assert_eq!(saved(&mut view), Some(true));
+    view.update(|window, cx| {
+        new_viewer.update(cx, |viewer, cx| viewer.open_settings_page(window, cx));
+    });
+    settle_and_draw(&mut view);
+    assert_eq!(
+        widths(&mut view),
+        beside,
+        "Settings in one half moves no page"
+    );
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    settle_and_draw(&mut view);
+    let alone = widths(&mut view);
+    assert!(
+        alone[0] + alone[1] > 1430.,
+        "one press closes it: {alone:?}"
+    );
+    assert_eq!(saved(&mut view), Some(false));
     std::fs::remove_dir_all(root).unwrap();
 }
 

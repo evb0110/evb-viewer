@@ -758,6 +758,17 @@ impl Viewer {
         self.icon_control(action, None, false, focus, window, cx)
     }
 
+    /// The sidebar stands beside both halves of a split, so its button stays on every toolbar.
+    pub(in crate::viewport) fn split_sidebar_button(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let focus = self.visual_focus_state(window, cx);
+        let split = self.tab.context.is_split;
+        split.then(|| self.control(Action::Reader(Command::ToggleSidebar), focus, window, cx))
+    }
+
     fn save_split_control(
         &self,
         focus: Focus,
@@ -2058,39 +2069,40 @@ impl Viewer {
             // Stable (`PdfToolbar.vue` when `hasPdf == false`): serif `EVB Viewer`
             // title on the left, Settings + overflow menu (and Assistant if enabled)
             // on the right, with no Open Folder button.
-            bar.child(
-                div()
-                    .id("title")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .pl(px(tokens::SPACE_SM * scale))
-                    .font_family(crate::ui::display_font(cx))
-                    .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
-                    .text_color(theme.text)
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .child(text(cx, "app.title")),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                    .child(self.split_view_control("split-view", window, cx))
-                    .when(focus.assistant_enabled, |row| {
-                        row.child(self.control(ToggleAssistant, focus, window, cx))
-                    })
-                    .child(self.control(Reader(Settings), focus, window, cx))
-                    .child(self.icon_control(
-                        Menu,
-                        Some("ph:dots-three"),
-                        false,
-                        focus,
-                        window,
-                        cx,
-                    )),
-            )
+            bar.children(self.split_sidebar_button(window, cx))
+                .child(
+                    div()
+                        .id("title")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .pl(px(tokens::SPACE_SM * scale))
+                        .font_family(crate::ui::display_font(cx))
+                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                        .text_color(theme.text)
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .child(text(cx, "app.title")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.split_view_control("split-view", window, cx))
+                        .when(focus.assistant_enabled, |row| {
+                            row.child(self.control(ToggleAssistant, focus, window, cx))
+                        })
+                        .child(self.control(Reader(Settings), focus, window, cx))
+                        .child(self.icon_control(
+                            Menu,
+                            Some("ph:dots-three"),
+                            false,
+                            focus,
+                            window,
+                            cx,
+                        )),
+                )
         } else {
             let mut left = div()
                 .flex_none()

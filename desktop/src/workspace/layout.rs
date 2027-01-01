@@ -68,6 +68,20 @@ impl Node {
         }
     }
 
+    /// How many panes stand side by side at most.
+    pub fn columns(&self) -> usize {
+        match self {
+            Self::Leaf { .. } => 1,
+            Self::Split {
+                orientation: Orientation::Horizontal,
+                first,
+                second,
+                ..
+            } => first.columns() + second.columns(),
+            Self::Split { first, second, .. } => first.columns().max(second.columns()),
+        }
+    }
+
     /// Pane ids in reading order (`collectLayoutPaneOrder`).
     pub fn panes(&self) -> Vec<String> {
         match self {

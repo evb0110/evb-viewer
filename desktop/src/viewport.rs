@@ -55,7 +55,7 @@ pub use tab::{
     LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
     WorkspaceContext, resolve_tab_lifecycle,
 };
-pub(crate) use tab::{Panels, RestoreGroup, opening_state};
+pub(crate) use tab::{Panels, RestoreGroup, SidebarSide, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
@@ -1081,6 +1081,8 @@ pub struct Viewer {
     inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    /// The one sidebar of the window this view is in.
+    pub(crate) side: tab::SidebarSide,
     pub(crate) panel_widths: tab::PanelWidths,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
@@ -1352,6 +1354,7 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
+            side: Default::default(),
             panel_widths: Default::default(),
             pane_visible: true,
             ahead: Vec::new(),
@@ -4255,9 +4258,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
         }
-        if self.page != page_before
-            && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
-        {
+        if self.page != page_before && (self.side.is_open() || self.review_open()) {
             cx.notify();
         }
         let now = cx.background_executor().now();
@@ -6579,13 +6580,11 @@ impl Render for Viewer {
         });
         let opening = self.opening_indicator(cx);
         let showing_opening = opening.is_some();
-        // Note windows and style groups contribute only the current frame's controls.
+        // Note windows contribute only the current frame's controls.
         self.edit_buttons.clear();
-        self.style_buttons.clear();
-        // Keep `self.page` (and geometry on resize/Undo) current before sidebar/review elements
+        // Keep `self.page` (and geometry on resize/Undo) current before review elements
         // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
         self.fit_before_toolbar(window, cx);
-        let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
@@ -7021,8 +7020,7 @@ impl Render for Viewer {
             .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
-        div()
-            .id("viewer")
+        Self::reader_input(div().id("viewer"), cx)
             .when(!reading && conversion.is_none(), |view| {
                 view.role(Role::Group)
                     .aria_label(if scan.is_some() {
@@ -7040,6 +7038,50 @@ impl Render for Viewer {
                     })
                     .track_focus(&self.focus)
             })
+            .size_full()
+            .flex()
+            .flex_col()
+            .relative()
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .child(match scan {
+                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
+                None => div().relative().flex().flex_row().flex_1().min_h_0().child(
+                    div()
+                        .id("reading-area")
+                        .ml(self.sidebar_to_come(window, cx))
+                        .relative()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .when(review_stacked, |el| el.flex_col())
+                        .when(!review_stacked, |el| el.flex_row())
+                        .child(area)
+                        .children(review),
+                ),
+            })
+            .children(saved)
+            .children(hint)
+            .children(page_surface)
+            .children(opening_on_modal)
+            .child(crate::ui::stop_place::watch())
+            .children(modal)
+            .children(self.crop_hint(theme, cx))
+            .children(conversion)
+            .children(self.review_menu_layer(cx))
+    }
+}
+
+impl Viewer {
+    /// The keys, side buttons, drops and field actions of a reader, for its pages and for the
+    /// sidebar that stands outside them.
+    fn reader_input(
+        element: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        element
             .on_key_down(cx.listener(Self::on_key))
             // The mouse's side buttons step through the reading history of the view under them.
             .on_mouse_down(
@@ -7092,51 +7134,8 @@ impl Render for Viewer {
                     viewer.escape_note(window, cx);
                 }
             }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .relative()
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .child(match scan {
-                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
-                None => div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .children(sidebar_docked)
-                    .child(
-                        div()
-                            .id("reading-area")
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .when(review_stacked, |el| el.flex_col())
-                            .when(!review_stacked, |el| el.flex_row())
-                            .child(area)
-                            .children(review),
-                    )
-                    .children(self.sidebar_grip(cx))
-                    .children(sidebar_overlay),
-            })
-            .children(saved)
-            .children(hint)
-            .children(page_surface)
-            .children(opening_on_modal)
-            .child(crate::ui::stop_place::watch())
-            .children(modal)
-            .children(self.crop_hint(theme, cx))
-            .children(conversion)
-            .children(self.review_menu_layer(cx))
     }
-}
 
-impl Viewer {
     /// Renders the window's shared toolbar bar, zoom popover, and anchored menu
     /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
     pub(super) fn render_shared_toolbar(
@@ -7344,7 +7343,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn view_zoom_and_sidebar_for_test(&self) -> (Zoom, bool) {
-        (self.zoom, self.tab.sidebar.as_ref().is_some_and(|s| s.open))
+        (self.zoom, self.side.is_open())
     }
 
     #[cfg(test)]
@@ -13618,7 +13617,7 @@ mod tests {
                     settings.active.set_scale_override_for_test(Some(scale));
                 });
                 view.update(cx, |viewer, cx| {
-                    if viewer.tab.sidebar.as_ref().is_none_or(|s| !s.open) {
+                    if !viewer.side.is_open() {
                         viewer.toggle_sidebar(window, cx);
                     }
                     viewer.show_sidebar_panel(tab::Panel::Annotations, window, cx);

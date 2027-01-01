@@ -725,14 +725,14 @@ impl Viewer {
     }
 
     fn agent_sidebar_open(&self) -> bool {
-        self.tab.sidebar.as_ref().is_some_and(|s| s.open)
+        self.side.is_open()
     }
 
     fn agent_sidebar_name(&self) -> &'static str {
-        match self.tab.sidebar.as_ref().map(|s| s.panel) {
-            Some(super::tab::Panel::Annotations) => "annotations",
-            Some(super::tab::Panel::Bookmarks) => "bookmarks",
-            Some(super::tab::Panel::Search) => "search",
+        match self.sidebar_panel() {
+            super::tab::Panel::Annotations => "annotations",
+            super::tab::Panel::Bookmarks => "bookmarks",
+            super::tab::Panel::Search => "search",
             _ => "thumbnails",
         }
     }

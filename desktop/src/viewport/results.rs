@@ -1169,7 +1169,10 @@ mod tests {
         });
         cx.run_until_parked();
         // Lay out the measured excerpts before comparing selection geometry.
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        });
     }
 
     #[gpui::test]
@@ -1240,7 +1243,10 @@ mod tests {
         panel(&view, cx);
         let draw = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
         };
         view.update(cx, |viewer, cx| {
             let found = viewer.found_mut().unwrap();
@@ -1299,7 +1305,10 @@ mod tests {
         panel(&view, cx);
         let draw = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
         };
         view.update(cx, |viewer, cx| {
             for hit in &mut viewer.found_mut().unwrap().results {

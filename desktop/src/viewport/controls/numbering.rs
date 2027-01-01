@@ -418,17 +418,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
-            self.toggle_sidebar(window, cx);
-        }
-        if self
-            .tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.panel != crate::viewport::tab::Panel::Pages)
-        {
-            self.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
-        }
+        self.open_panel(crate::viewport::tab::Panel::Pages, window, cx);
         if let Some(sidebar) = self.tab.sidebar.as_mut() {
             sidebar.numbering_open = true;
         }
@@ -1273,13 +1263,8 @@ mod tests {
                     viewer.controls.dialog_kind().is_none(),
                     "Number Pages must open inline in the Pages sidebar, not as a modal"
                 );
-                let sidebar = viewer
-                    .tab
-                    .sidebar
-                    .as_ref()
-                    .expect("Pages sidebar should open");
-                assert!(sidebar.open);
-                assert_eq!(sidebar.panel, crate::viewport::tab::Panel::Pages);
+                assert!(viewer.panel_open(crate::viewport::tab::Panel::Pages));
+                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
                 assert!(
                     sidebar.numbering_open,
                     "Number Pages collapsible footer should expand inline"
