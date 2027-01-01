@@ -1366,6 +1366,22 @@ impl MatchedCanvas {
         let size = match paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i]) {
             Some((_, size)) => size,
             None if keep_frame => (w, h),
+            // The common crop cannot hold this uncut sheet at its own scale.
+            None if content_box_for_half(
+                p,
+                CanvasHalf::Full,
+                Some(&record["pagePlanEvidence"]),
+            )
+            .is_some_and(|(_, (x, y))| {
+                material_axes(
+                    (x * w, y * h),
+                    (self.canvas.width_points, self.canvas.height_points),
+                )
+                .is_some()
+            }) =>
+            {
+                paper_extent(p, record, (w, h))
+            }
             None => return,
         };
         let dpi = bounded(size, p.options.dpi, p.options.max_pixels);
@@ -1492,6 +1508,31 @@ impl CanvasAccumulator {
     fn review(&mut self) -> Option<ReviewTracker> {
         if self.cropped_cohorts.is_empty() {
             return None;
+        }
+        // A foldout must not set the paper for the other sheets. Count
+        // original pages, including blank backs, even when scanning jitter
+        // scattered a single format across several neighbouring cells.
+        let mut foldouts = std::collections::BTreeSet::new();
+        for (&key, crop) in &self.cropped_cohorts {
+            let Some((key, &(w, h))) = key.and_then(|k| self.extents.get_key_value(&k)) else {
+                continue;
+            };
+            let size = (crop.width_points.min(w), crop.height_points.min(h));
+            let smaller: usize = self
+                .votes
+                .cohorts
+                .values()
+                .filter(|(_, paper)| material_axes(size, *paper).is_some())
+                .map(|(n, _)| n)
+                .sum();
+            if smaller * 4 >= self.votes.total * 3 {
+                foldouts.insert(*key);
+            }
+        }
+        if !foldouts.is_empty() && foldouts.len() < self.cropped_cohorts.len() {
+            self.cropped_cohorts
+                .retain(|k, _| !k.is_some_and(|k| foldouts.contains(&k)));
+            self.outputs.retain(|(k, _)| !foldouts.contains(k));
         }
         let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
         let is_dominant =
@@ -2308,6 +2349,35 @@ mod tests {
         for size in [(599.98, 800.), (600., 799.98)] {
             plan.papers[0].as_mut().unwrap().1 = size;
             assert!(!plan.fits(&p, &r, &settings));
+        }
+    }
+
+    #[test]
+    fn foldouts_keep_their_scale_without_widening_the_book() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for (i, width) in [460., 470., 480., 490., 470., 450., 1500., 460.]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut p, mut r) = leaf(i, width, 0);
+            if i == 7 {
+                p.geometry.height_points = 2100.;
+            }
+            r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = V::Null;
+            acc.add(&p, &r, &settings);
+            pages.push((p, r));
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        for (mut p, r) in pages {
+            plan.place(&mut p, &r, &settings);
+            let paper = p.options.original_paper.unwrap_or(plan.canvas);
+            if p.index < 6 {
+                assert!(paper.width_points < 400. && paper.height_points < 500.);
+            } else {
+                assert_eq!((paper.width_points, paper.height_points), sheet_size(&p));
+            }
         }
     }
 
