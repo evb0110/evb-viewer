@@ -7377,7 +7377,7 @@ mod tests {
     #[test]
     fn a_reader_who_turns_on_leaves_one_view_behind() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(36 << 30)));
-        let mut tiles = Tiles::<u32>::new();
+        let mut tiles = Tiles::<u32>::default();
         // One view at 3726 x 2160: 32 tiles of 1 MiB.
         let view = |page| -> Vec<_> { (0..32).map(|i| key(1, page, 1.0, i * 512)).collect() };
         for page in 1..=6 {
