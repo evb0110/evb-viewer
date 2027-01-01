@@ -1,9 +1,13 @@
 //! A multiline text field on GPUI's input handler (section 8.2). Layout and
 //! caret geometry come from `text_layout`; GPUI shapes each directional run.
 mod accessibility;
-use crate::shell::{settings::Settings, theme::Theme};
-use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
-use crate::ui::tokens;
+use evb_ui::{
+    Look, Theme, input_sealed,
+    secret::{MAX_PASSWORD_BYTES, Secret, wipe_string},
+    tabular_digits,
+    text_layout::{self, Affinity, BaseDirection, Layout, Shaped},
+    tokens,
+};
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, ClipboardItem, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
@@ -366,8 +370,8 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY * scale;
         field.line_height = 20.0 * scale;
         field.align = align;
-        field.font_family = Some(crate::ui::FONT);
-        field.font_features = crate::ui::tabular_digits();
+        field.font_family = Some(tokens::FONT_UI[0]);
+        field.font_features = tabular_digits();
         field
     }
 
@@ -383,8 +387,8 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = 20.0 * scale;
         field.align = TextAlign::Center;
-        field.font_family = Some(crate::ui::FONT);
-        field.font_features = crate::ui::tabular_digits();
+        field.font_family = Some(tokens::FONT_UI[0]);
+        field.font_features = tabular_digits();
         field
     }
 
@@ -454,14 +458,15 @@ impl Field {
         }
     }
 
-    pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
+    pub fn composer(width: f32, label: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width);
+        field.label = Some(label);
         field.bare = true;
         field.set_composer_layout(width, cx);
         field.visible_lines = 1;
         field.min_visible_lines = 1;
         field.max_visible_lines = Some(8);
-        field.font_family = Some(crate::ui::FONT);
+        field.font_family = Some(tokens::FONT_UI[0]);
         field
     }
 
@@ -476,7 +481,7 @@ impl Field {
     }
 
     pub(crate) fn set_composer_layout(&mut self, width: f32, cx: &App) {
-        let size = f32::from(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY));
+        let size = f32::from(Look::of(cx).font_px(tokens::TEXT_SIZE_BODY));
         self.set_paragraph_layout(width, size, (size * tokens::LINE_HEIGHT_BODY).round());
     }
 
@@ -569,18 +574,18 @@ impl Field {
     }
 
     fn wipe_secret(&mut self) {
-        crate::pilot_edit::wipe_string(&mut self.text);
-        crate::pilot_edit::wipe_string(&mut self.laid_out);
+        wipe_string(&mut self.text);
+        wipe_string(&mut self.laid_out);
         for snap in &mut self.undo {
-            crate::pilot_edit::wipe_string(&mut snap.text);
+            wipe_string(&mut snap.text);
         }
         self.undo.clear();
         for snap in &mut self.redo {
-            crate::pilot_edit::wipe_string(&mut snap.text);
+            wipe_string(&mut snap.text);
         }
         self.redo.clear();
         if let Some(mut composition) = self.composition.take() {
-            crate::pilot_edit::wipe_string(&mut composition.before.text);
+            wipe_string(&mut composition.before.text);
         }
     }
 
@@ -601,13 +606,9 @@ impl Field {
     }
 
     /// Moves the password out into a zeroizing `Secret`, wiping all buffers left in this field.
-    pub(crate) fn take_secret(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> crate::pilot_edit::Secret {
+    pub(crate) fn take_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Secret {
         let owned = std::mem::take(&mut self.text);
-        let secret = crate::pilot_edit::Secret::from_owned(owned);
+        let secret = Secret::from_owned(owned);
         self.clear_secret(window, cx);
         secret
     }
@@ -631,14 +632,15 @@ impl Field {
         field
     }
 
-    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`], in the text size of
+    /// A compact single-line `#rrggbb` field for color pickers, in the text size of
     /// the picker's label and buttons beside it.
     pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
+        let look = Look::of(cx);
         let mut field = Self::search(initial, cx);
         field.label = Some(label);
-        field.width = f32::from(crate::ui::font_px(cx, 112.));
-        field.font_size = f32::from(crate::ui::font_px(cx, tokens::FONT_SIZE_SM));
-        field.line_height = f32::from(crate::ui::font_px(cx, tokens::CONTROL_LINE_HEIGHT_SM));
+        field.width = f32::from(look.font_px(112.));
+        field.font_size = f32::from(look.font_px(tokens::FONT_SIZE_SM));
+        field.line_height = f32::from(look.font_px(tokens::CONTROL_LINE_HEIGHT_SM));
         field
     }
 
@@ -830,7 +832,7 @@ impl Field {
 
     /// Shapes the text in the monospace face, for paths, names and flags.
     pub(crate) fn monospace(mut self, cx: &App) -> Self {
-        self.font_family = Some(crate::ui::mono_font(cx));
+        self.font_family = Some(Look::of(cx).mono);
         self
     }
 
@@ -1173,8 +1175,7 @@ impl Field {
             }
             Mode::Password => {
                 let too_long = self.pdf_password
-                    && self.text.len() - range.len() + value.len()
-                        > crate::pilot_edit::MAX_PASSWORD_BYTES;
+                    && self.text.len() - range.len() + value.len() > MAX_PASSWORD_BYTES;
                 if self.password_too_long != too_long {
                     self.password_too_long = too_long;
                     cx.notify();
@@ -2086,7 +2087,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.takes_input() && !crate::application::update::sealed(cx)
+        self.takes_input() && !input_sealed(cx)
     }
 
     fn text_for_range(
@@ -2139,7 +2140,7 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Pending || self.read_only || crate::application::update::sealed(cx) {
+        if self.mode == Mode::Pending || self.read_only || input_sealed(cx) {
             return;
         }
         if self.mode == Mode::Probe {
@@ -2167,11 +2168,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled
-            || self.read_only
-            || self.mode == Mode::Pending
-            || crate::application::update::sealed(cx)
-        {
+        if self.disabled || self.read_only || self.mode == Mode::Pending || input_sealed(cx) {
             return;
         }
         let range = range_utf16
@@ -2199,11 +2196,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled
-            || self.read_only
-            || self.mode == Mode::Pending
-            || crate::application::update::sealed(cx)
-        {
+        if self.disabled || self.read_only || self.mode == Mode::Pending || input_sealed(cx) {
             return;
         }
         let range = range_utf16
@@ -2352,43 +2345,25 @@ impl Focusable for Field {
 
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (id, label, context) = match self.mode {
+        let (id, fallback_label, context) = match self.mode {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
-            Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
-            Mode::Zoom => ("zoom-custom-field", "zoom.custom", "TextField ZoomLevel"),
-            Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
-            Mode::Password => (
-                "password-field",
-                "errors.file.passwordPromptLabel",
-                "TextField PasswordField",
-            ),
-            Mode::Prefix => (
-                "label-prefix",
-                "pageNumbering.prefix",
-                "TextField SearchQuery",
-            ),
+            Mode::Page => ("page-field", "Page", "TextField PageNumber"),
+            Mode::Zoom => ("zoom-custom-field", "Zoom", "TextField ZoomLevel"),
+            Mode::Search => ("search-field", "Search", "TextField SearchQuery"),
+            Mode::Password => ("password-field", "Password", "TextField PasswordField"),
+            Mode::Prefix => ("label-prefix", "Prefix", "TextField SearchQuery"),
             Mode::Draft => ("note-field", "", "TextField Note"),
             Mode::Pending => ("note-field", "", "PendingNote"),
             Mode::Paragraph => ("paragraph-field", "", CONTEXT),
-            Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
+            Mode::Composer => ("assistant-input", "Message", CONTEXT),
         };
-        let label = if let Some(own) = &self.label {
-            own.clone()
-        } else if matches!(
-            self.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Composer
-        ) {
-            cx.global::<Settings>()
-                .active
-                .strings
-                .text(label)
-                .to_owned()
-        } else {
-            label.to_owned()
-        };
+        let label = self
+            .label
+            .clone()
+            .unwrap_or_else(|| fallback_label.to_owned());
         let access = (window.is_a11y_active() && self.mode != Mode::Password)
             .then(|| Rc::new(accessibility::Text::default()));
-        let colors = colors(active_theme(cx));
+        let colors = colors(Look::of(cx).theme());
         if !self.inline_label() {
             self.ink = colors.text;
         }
@@ -2556,14 +2531,6 @@ fn colors(theme: Theme) -> Colors {
         text: theme.strong,
         caret: theme.strong,
     }
-}
-
-/// The toolkit probe runs without the reader's settings; it stays light.
-fn active_theme(cx: &App) -> Theme {
-    Theme::new(
-        cx.try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark),
-    )
 }
 
 /// Text runs for a range of `text`: a face per grapheme, and the marked range
@@ -2974,7 +2941,7 @@ impl Element for FieldElement {
         let caret_color = if field.inline_label() {
             field.ink
         } else {
-            colors(active_theme(cx)).caret
+            colors(Look::of(cx).theme()).caret
         };
         let scroll_x = field.horizontal_scroll(layout, bounds);
         let caret = layout.caret(field.head, field.affinity);
@@ -3122,9 +3089,10 @@ mod tests {
     fn the_field_takes_the_active_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             install(cx);
-            let mut settings = Settings::load(None);
-            settings.active.dark = true;
-            cx.set_global(settings);
+            cx.set_global(Look {
+                dark: true,
+                ..Look::default()
+            });
         });
         let (field, cx) = cx.add_window_view(|_, cx| Field::search("", cx));
         cx.run_until_parked();
@@ -3157,9 +3125,8 @@ mod tests {
         }
         cx.update(|cx| {
             install(cx);
-            cx.set_global(Settings::load(None));
         });
-        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280., cx));
+        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280., "Message".into(), cx));
         cx.simulate_accessibility_activation();
         assert!(takes_text(cx));
 
@@ -3206,7 +3173,6 @@ mod tests {
     fn an_assistive_tool_is_told_what_a_field_refuses(cx: &mut TestAppContext) {
         cx.update(|cx| {
             install(cx);
-            cx.set_global(Settings::load(None));
         });
         let (field, cx) = cx.add_window_view(|_, cx| Field::note("a note", "Text".into(), cx));
         cx.simulate_accessibility_activation();
@@ -3255,7 +3221,6 @@ mod tests {
     fn text_set_for_a_one_line_field_stays_on_one_line(cx: &mut TestAppContext) {
         cx.update(|cx| {
             install(cx);
-            cx.set_global(Settings::load(None));
         });
         let (field, cx) = cx.add_window_view(|_, cx| Field::search("old", cx));
         cx.update(|window, cx| {
@@ -3270,9 +3235,8 @@ mod tests {
     fn composer_grows_from_one_line_to_eight(cx: &mut TestAppContext) {
         cx.update(|cx| {
             install(cx);
-            cx.set_global(Settings::load(None));
         });
-        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280.0, cx));
+        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280.0, "Message".into(), cx));
         for (input, height) in [
             ("", 20.0),
             ("one\ntwo\nthree", 60.0),
@@ -3642,7 +3606,6 @@ mod tests {
     #[gpui::test]
     fn password_field_shapes_only_bullets_and_maps_multibyte_clusters(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
             install(cx);
         });
         let (field, cx) = cx.add_window_view(|_, cx| Field::password("Password".to_owned(), cx));
@@ -3843,7 +3806,7 @@ mod tests {
 
     #[gpui::test]
     fn only_a_pdf_password_has_the_formats_length_limit(cx: &mut TestAppContext) {
-        let long = "x".repeat(crate::pilot_edit::MAX_PASSWORD_BYTES + 1);
+        let long = "x".repeat(MAX_PASSWORD_BYTES + 1);
         for (pdf, kept) in [(true, 0), (false, long.len())] {
             let (field, cx) = cx.add_window_view(|_, cx| {
                 if pdf {
