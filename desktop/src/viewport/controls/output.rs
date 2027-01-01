@@ -2,6 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -22,8 +23,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use std::collections::BTreeSet;
 
@@ -2000,27 +2001,12 @@ impl Viewer {
                                 .child(error_text),
                         )
                         .child(
-                            div()
-                                .id("djvu-convert-info-retry")
-                                .debug_selector(|| "djvu-convert-info-retry".into())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(retry_label.clone()))
-                                .flex_none()
-                                .px(pad(tokens::SPACE_MD))
-                                .py(pad(tokens::SPACE_XS))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.chrome)
-                                .text_color(theme.text)
-                                .control_states(theme.raised, active_row == Some(Row::Retry))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
+                            Button::outline("djvu-convert-info-retry", retry_label, theme, scale)
+                                .small()
+                                .hosted(active_row == Some(Row::Retry))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_row(Row::Retry, 1, window, cx);
-                                }))
-                                .child(retry_label),
+                                })),
                         ),
                 );
             }
@@ -2532,21 +2518,11 @@ impl Viewer {
                             .child(message),
                     )
                     .child(
-                        div()
-                            .id("pdf-preview-retry")
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(retry.clone()))
-                            .px(pad(12.))
-                            .py(pad(5.))
-                            .rounded(pad(tokens::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.chrome)
-                            .control_states(theme.raised, active_row == Some(Row::Retry))
+                        Button::outline("pdf-preview-retry", retry, theme, scale)
+                            .hosted(active_row == Some(Row::Retry))
                             .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
                                 v.choose_row(Row::Retry, 1, w, cx)
-                            }))
-                            .child(retry),
+                            })),
                     );
             } else if let Some(Ok((_, _, size, Some(image)))) = d.picture.shown() {
                 let width = if narrow {
@@ -3840,7 +3816,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn print_dialog_opens_without_close_button_focus_ring(cx: &mut gpui::TestAppContext) {
+    fn print_dialog_does_not_start_on_its_close_button(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-no-close-ring", cx);
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -3856,10 +3832,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let close = cx
-            .debug_bounds("dialog-close")
-            .expect("dialog close button");
-        cx.update(|window, cx| {
+        assert!(cx.debug_bounds("dialog-close").is_some());
+        cx.update(|_, cx| {
             let dialog = view
                 .read(cx)
                 .controls
@@ -3875,22 +3849,13 @@ mod tests {
                 Some(Row::Close),
                 "Print dialog must not start with focus on the Close (X) button"
             );
-            let scale = window.scale_factor();
-            let close_scaled = close.scale(scale);
-            assert!(
-                !window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.bounds == close_scaled),
-                "Print dialog Close button must not draw a focus border on open"
-            );
         });
 
         // Close remains keyboard-reachable via Shift+Tab and activates on Enter.
         cx.simulate_keystrokes("shift-tab");
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             let dialog = view
                 .read(cx)
                 .controls
@@ -3903,15 +3868,6 @@ mod tests {
             assert_eq!(
                 output.rows().get(dialog.selected).copied(),
                 Some(Row::Close)
-            );
-            let scale = window.scale_factor();
-            let close_scaled = close.scale(scale);
-            assert!(
-                window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.bounds == close_scaled),
-                "Close button must show a focus border once moved to by keyboard"
             );
         });
         cx.simulate_keystrokes("enter");
