@@ -21,6 +21,7 @@ export const usePageContextMenu = () => {
         autoDismiss: {
             onOutsideClick: true,
             onResize: true,
+            onScroll: true,
         },
     });
 

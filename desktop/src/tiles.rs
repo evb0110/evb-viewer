@@ -49,7 +49,7 @@ pub struct TileKey {
     pub rotation: u16,
     /// Device pixels per point, as `f64` bits.
     pub scale: u64,
-    /// Keep PDF glyphs and reduced scans at their exact display positions.
+    /// Keep PDF glyphs at their exact display positions, as scans always are.
     pub exact_placement: bool,
     /// Exact post-rotation device grid used to resample a DjVu page.
     pub raster: (u32, u32),

@@ -273,6 +273,31 @@ fn invert_rows(data: &mut [u8], width: u32, stride: usize) {
 mod tests {
     use super::*;
 
+    /// The renderer in evb-pdf-rs calls this method by its name alone, and
+    /// decodes every row without it.
+    #[test]
+    fn our_jpeg_2000_decoder_gives_only_the_rows_that_are_wanted() {
+        let fixtures: [&[u8]; 2] = [
+            include_bytes!("../../evb-engine/tests/fixtures/codecs/one.jp2"),
+            include_bytes!("../../evb-engine/tests/fixtures/codecs/tiles.j2k"),
+        ];
+        for data in fixtures {
+            let decode = |image: &Image<'_>| {
+                let mut context = hayro_jpeg2000::DecoderContext::default();
+                let pixels = image.decode(&mut context).unwrap().data_u8();
+                pixels.unwrap()
+            };
+            let mut image = Image::new(data, &DecodeSettings::default()).unwrap();
+            let whole = decode(&image);
+            let row = whole.len() / image.height() as usize;
+            for rows in [0..40, 37..91, 70..128] {
+                assert_eq!(image.want_rows(rows.clone()), rows);
+                let same = &whole[rows.start as usize * row..rows.end as usize * row];
+                assert!(decode(&image) == same, "{rows:?}");
+            }
+        }
+    }
+
     #[test]
     fn inverts_pixel_bits_and_keeps_row_padding_clear() {
         // Two rows of 10 pixels: 2 bytes each, 6 padding bits per row.

@@ -15,7 +15,11 @@ use crate::ui::ControlStates as _;
 use crate::ui::{Button, Press};
 use crate::{
     application::update,
-    shell::{commands::Action, settings::Settings, theme::Theme},
+    shell::{
+        commands::Action,
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     tiles::{self, TileKey},
     ui::{
         self, TooltipExt as _,
@@ -52,8 +56,6 @@ pub(super) const ROW_GAP: f32 = 8.0;
 const ROW_MIN_HEIGHT: f32 = 84.0;
 /// Width/height of the tick-box click target overlaid on the picture corner.
 const CHECKBOX_TARGET_SIZE: f32 = 32.0;
-/// Width/height of the visible tick-box square.
-const CHECKBOX_BOX_SIZE: f32 = 16.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
 const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
@@ -1404,9 +1406,7 @@ impl Viewer {
         let action_btn =
             |id: &'static str, label: String, icon: &'static str, danger: bool, action: Action| {
                 let state = action.state(focus);
-                let fg = if !state.enabled {
-                    theme.muted.opacity(crate::ui::tokens::OPACITY_DISABLED)
-                } else if danger {
+                let fg = if danger && state.enabled {
                     theme.error
                 } else {
                     theme.text
@@ -1662,7 +1662,6 @@ impl Viewer {
                         || (is_current && rail_focused)
                         || (viewer.rail.hovered == Some(page) && drag.is_none());
                     let check_target = CHECKBOX_TARGET_SIZE * ui_scale;
-                    let check_box = CHECKBOX_BOX_SIZE * ui_scale;
                     div()
                         .id(("thumbnail", page))
                         .role(Role::ListItem)
@@ -1811,34 +1810,16 @@ impl Viewer {
                                             },
                                         ))
                                         .child(
-                                            div()
-                                                .debug_selector(move || {
-                                                    format!("thumb-check-box-{page}")
-                                                })
-                                                .size(px(check_box))
-                                                .rounded(px(tokens::RADIUS_XS))
-                                                .border_1()
-                                                .border_color(if is_selected {
-                                                    theme.primary
-                                                } else {
-                                                    theme.muted
-                                                })
-                                                .bg(if is_selected {
-                                                    theme.primary
-                                                } else {
-                                                    theme.elevated
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .when(is_selected, |el| {
-                                                    el.child(
-                                                        svg()
-                                                            .path("ph:check")
-                                                            .size(px(12.0 * ui_scale))
-                                                            .text_color(primary_fg),
-                                                    )
-                                                }),
+                                            crate::ui::tick(
+                                                is_selected.into(),
+                                                crate::ui::CheckboxSize::Md,
+                                                false,
+                                                dark,
+                                                ui_scale,
+                                            )
+                                            .debug_selector(move || {
+                                                format!("thumb-check-box-{page}")
+                                            }),
                                         ),
                                 )
                                 // SB-T4: surface retry control inside the picture's offset after 3 consecutive failures.
@@ -1870,6 +1851,8 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
+                                            .keyboard_control(theme)
+                                            .keeps_press_keys()
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -2956,7 +2939,7 @@ mod tests {
             );
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
-            viewer.wheel.fence();
+            viewer.wheel.fence(&mut viewer.scroll);
             assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
@@ -3851,6 +3834,25 @@ mod tests {
             retry_4.bottom(),
             label_4.origin.y
         );
+        // Tab reaches it from the list, and Space tries again without ticking the page too.
+        let failed = |cx: &gpui::VisualTestContext| {
+            let key = view.read_with(cx, |viewer, _| viewer.rail.items[3].key.clone().unwrap());
+            view.read_with(cx, |v, _| {
+                v.document.as_ref().unwrap().tiles.thumbnail_failed(&key)
+            })
+        };
+        assert!(failed(cx));
+        cx.update(|window, cx| {
+            let list = &view.read(cx).tab.sidebar.as_ref().unwrap().focuses.rail;
+            window.focus(&list.clone(), cx);
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(!failed(cx));
+        assert!(view.read_with(cx, |viewer, _| viewer.rail.selection.is_empty()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4333,16 +4335,16 @@ mod tests {
             let other = cx.debug_bounds("thumb-check-box-2").unwrap();
             let theme = Theme::new(dark);
             cx.update(|window, cx| {
-                assert!(painted(window, tick, theme.elevated));
-                assert!(!painted(window, other, theme.elevated));
+                assert!(painted(window, tick, theme.chrome));
+                assert!(!painted(window, other, theme.chrome));
                 window.focus(&view.read(cx).focus.clone(), cx);
             });
             cx.simulate_mouse_move(other.center(), None, gpui::Modifiers::none());
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                assert!(!painted(window, tick, theme.elevated));
-                assert!(painted(window, other, theme.elevated));
+                assert!(!painted(window, tick, theme.chrome));
+                assert!(painted(window, other, theme.chrome));
             });
             cx.simulate_click(other.center(), gpui::Modifiers::none());
             cx.simulate_mouse_move(point(px(1100.), px(700.)), None, gpui::Modifiers::none());
@@ -4362,7 +4364,7 @@ mod tests {
                         .rail
                         .is_focused(window)
                 );
-                assert!(painted(window, tick, theme.elevated));
+                assert!(painted(window, tick, theme.chrome));
                 assert!(painted(window, other, theme.primary));
                 assert!(painted(
                     window,

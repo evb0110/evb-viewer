@@ -553,20 +553,24 @@ impl Opening {
         cx: &mut Context<WorkspaceWindow>,
     ) -> Self {
         let tab = id.clone();
-        let hold = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
-                .await;
-            let _ = this.update(cx, |workspace, cx| {
-                if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
-                    opening.hold = None;
-                    cx.notify();
-                }
-            });
+        // A new file gets its tab after a while. A tab that is in the strip already leaves the last
+        // picture, with the opening mark over it, until it has one of its own.
+        let hold = source.is_some().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
+                    .await;
+                let _ = this.update(cx, |workspace, cx| {
+                    if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
+                        opening.hold = None;
+                        cx.notify();
+                    }
+                });
+            })
         });
         Self {
             id,
-            hold: Some(hold),
+            hold,
             background: false,
             source,
             command: None,
@@ -6872,7 +6876,7 @@ impl Render for WorkspaceWindow {
                 // The page in front takes the whole window; the document will stand beside the sidebar.
                 pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
             }
-            if opening.hold.is_some()
+            if (opening.hold.is_some() || opening.source.is_none())
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
             {
@@ -7082,6 +7086,16 @@ impl Render for WorkspaceWindow {
             }
         });
         let overlays = self.caption_overlays(theme, window, cx);
+        let workspace_body = ui::dialog::modal_host(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().size_full().child(panes))
+                .children(assistant),
+            window,
+            cx,
+        );
         let root = div()
             .id("workspace")
             .relative()
@@ -7361,14 +7375,7 @@ impl Render for WorkspaceWindow {
         .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(div().flex_1().min_w_0().size_full().child(panes))
-                .children(assistant),
-        )
+        .child(workspace_body)
         .children(shared_status_bar)
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, window, cx))

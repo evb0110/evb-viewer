@@ -29,4 +29,17 @@ fn freed_rasters_leave_no_resident_memory() {
         kept < 10,
         "{kept} MiB stay resident after 40 rasters are freed"
     );
+
+    // Blocks below M_MMAP_THRESHOLD (128 KiB) stay in glibc arenas until
+    // `trim_allocator()` runs.
+    let before_small = resident_mib();
+    let small: Vec<_> = (0..1024).map(|_| vec![1u8; 64 << 10]).collect();
+    assert!(resident_mib().saturating_sub(before_small) >= 48);
+    drop(std::hint::black_box(small));
+    evb_native_support::allocator::trim_allocator();
+    let kept_small = resident_mib().saturating_sub(before_small);
+    assert!(
+        kept_small < 10,
+        "{kept_small} MiB stay resident after trimming 64 MiB of sub-threshold blocks"
+    );
 }

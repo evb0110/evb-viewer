@@ -35,7 +35,6 @@
             <AppIcon
                 name="i-ph-export"
                 class="pdf-context-menu__icon"
-                style="transform: scaleX(-1)"
             />
             {{ t('pageOps.extractPages') }}
         </button>
@@ -48,7 +47,7 @@
             @click="onExportPages"
         >
             <AppIcon
-                name="i-ph-export"
+                name="i-ph-images"
                 class="pdf-context-menu__icon"
             />
             {{ t('pageOps.exportPages') }}

@@ -83,7 +83,8 @@ fn check_color(fill: Hsla) -> Hsla {
     }
 }
 
-fn slash(color: Hsla, stroke: Pixels) -> AnyElement {
+/// "No colour", for a control that is not a swatch itself.
+pub fn slash(color: Hsla, stroke: Pixels) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

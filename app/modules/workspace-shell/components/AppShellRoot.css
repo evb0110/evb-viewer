@@ -232,8 +232,8 @@ html[data-shell-layout='compact'] {
     }
 
     .compact-shell-button:focus-visible {
-        outline: var(--app-hairline-height) solid var(--app-primary);
-        outline-offset: calc(-1 * var(--app-hairline-height));
+        outline: 2px solid var(--app-toolbar-focus-ring);
+        outline-offset: -2px;
     }
 
     #editor-global-search-host[data-open='true'] {

@@ -63,6 +63,15 @@ export function hasRunningDocumentActivity(activity: readonly IDocumentActivity[
     return activity.some((item) => !item.settled);
 }
 
+/** Whether a tab should show as busy, including view-level mount holds (e.g. pending opens or transfers). */
+export function isTabSessionBusy(
+    session: Partial<Pick<IWorkspaceDocumentController, 'getView'>>,
+    tabId: string,
+    activity: readonly IDocumentActivity[] | null | undefined,
+) {
+    return hasRunningDocumentActivity(activity ?? []) || session.getView?.(tabId)?.isMountHeld.value === true;
+}
+
 const CLOSE_BLOCKING_EXPORT_KINDS: ReadonlySet<TDocumentActivityKind> = new Set<TDocumentActivityKind>(['raster-export', 'docx-export']);
 
 /**

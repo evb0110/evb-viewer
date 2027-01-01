@@ -331,6 +331,14 @@ pub enum Source {
     },
 }
 
+impl Source {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Pdf { grant, .. } | Self::Djvu { grant, .. } => &grant.path,
+        }
+    }
+}
+
 /// One index for the current working revision. Only its worker touches the
 /// index files. Each view receives and cancels only its own requests.
 #[derive(Default)]

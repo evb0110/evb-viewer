@@ -556,7 +556,7 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     let input = first.join("\n") + "\n";
     let (idle_bytes_tx, idle_bytes_rx) = std::sync::mpsc::channel();
     let armed = AtomicBool::new(false);
-    evb_engine::view::serve_with_idle_hook(
+    evb_engine::view::serve_with_idle_timeouts(
         std::io::BufReader::new(SilentUntilIdleInput {
             bytes: input.as_bytes(),
             picture_bytes: picture,
@@ -567,11 +567,14 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
             expected: first.len(),
             armed: &armed,
         },
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_secs(5),
         || {
             if armed.load(Ordering::Acquire) {
                 let _ = idle_bytes_tx.send(bytes());
             }
         },
+        || {},
     )
     .unwrap();
     assert!(
@@ -1408,7 +1411,7 @@ fn a_highlight_over_a_64mp_scan_renders_and_prints() {
 }
 
 #[test]
-fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_renders() {
+fn a_large_flate_form_photo_prints_and_a_64mp_scan_renders_under_any_mark() {
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write as _;
 
@@ -1464,7 +1467,7 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         &[255, 255, 255, 255]
     );
 
-    // 2. Hostile highlight (dash array + clip) over the 64.8 MP scan is refused.
+    // 2. Under a highlight that cannot be drawn with the rows, the scan is decoded whole.
     let hostile_path = scratch.0.join("hostile-mark.pdf");
     let hostile_objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1487,12 +1490,16 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
     ]);
     assert_eq!(
-        hostile_replies[1].header["type"], "error",
+        hostile_replies[1].header["type"], "tile",
         "{}",
         hostile_replies[1].header
     );
+    assert_eq!(
+        &hostile_replies[1].payload[(50 * 100 + 50) * 4..(50 * 100 + 51) * 4],
+        &[255, 255, 0, 255]
+    );
 
-    // 3. Large Flate picture inside a Form XObject is refused in a job (0.2.0 behavior).
+    // 3. A large Flate picture inside a Form XObject prints.
     let form_photo_path = scratch.0.join("form-photo.pdf");
     let photo_data = flate(&vec![0u8; 6000 * 3], 4000);
     let form_photo_objects = [
@@ -1525,11 +1532,11 @@ fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_rende
         &|_, _| {},
     ))
     .unwrap();
-    assert_eq!(event["type"], "error", "{event}");
+    assert_eq!(event["type"], "result", "{event}");
 }
 
 #[test]
-fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_fail() {
+fn markups_at_all_rotations_and_foreign_forms_over_64mp_scan_render_and_print() {
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write as _;
 
@@ -1629,7 +1636,7 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
         assert_has_markups(&rgb, 3, &format!("rot {rotation} print"));
     }
 
-    // 2. Foreign Form under huge caller matrix or huge line width is refused (as in 0.2.0).
+    // 2. Foreign Form under huge caller matrix or huge line width.
     for (label, page_ops) in [
         (
             "huge-matrix",
@@ -1661,8 +1668,8 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
             render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
         ]);
         assert_eq!(
-            replies[1].header["type"], "error",
-            "{label} display should fail: {}",
+            replies[1].header["type"], "tile",
+            "{label} display: {}",
             replies[1].header
         );
         let print_scratch = scratch.0.join(format!("print-foreign-{label}"));
@@ -1680,10 +1687,10 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
             &|_, _| {},
         ))
         .unwrap();
-        assert_eq!(event["type"], "error", "{label} print should fail: {event}");
+        assert_eq!(event["type"], "result", "{label} print: {event}");
     }
 
-    // 3. Annotation with extreme placement scale (tiny BBox stretched to huge scale) is refused.
+    // 3. Annotation with extreme placement scale (tiny BBox stretched to huge scale).
     let stretched_path = scratch.0.join("stretched-placement.pdf");
     let stretched_objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1706,8 +1713,8 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
         render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
     ]);
     assert_eq!(
-        stretched_replies[1].header["type"], "error",
-        "extreme placement scale should fail: {}",
+        stretched_replies[1].header["type"], "tile",
+        "extreme placement scale: {}",
         stretched_replies[1].header
     );
 }
@@ -1762,4 +1769,97 @@ fn visible_page_find_and_copy_agree_without_changing_catalog_and_probe() {
     let copy = words(&replies[1].header["data"]);
     assert_eq!(search("visible-search"), copy);
     assert_eq!(copy, ["Printed"]);
+}
+
+#[test]
+fn an_idle_reader_releases_prepared_pages_while_keeping_interned_edits() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::time::Duration;
+
+    let scratch = Scratch::new("idle-release");
+    let pdf = scratch.0.join("page.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let (_, appearance) = run_job(
+        &scratch.0,
+        &[],
+        json!({"operation": "textBoxAppearance", "payload": {
+            "page": {"view": [0, 0, 128, 128], "rotation": 0, "userUnit": 1},
+            "textBoxes": [{"textBox": {
+                "pageIndex": 0, "stableKey": "box-0", "text": "Hello",
+                "rect": [8, 8, 120, 120], "rotation": 0, "fontSize": 12, "color": [200, 0, 0]
+            }}],
+        }}),
+    );
+    let document = base64(&appearance.unwrap());
+    let digest = hex(&Sha256::digest(document.as_bytes()));
+    let interned_slice = json!({"intent": "display", "edits": {
+        "documents": [format!("sha256:{digest}")],
+        "entries": [{"action": "append", "id": "idle", "appearanceDocument": 0, "appearanceIndex": 0}]
+    }})
+    .to_string();
+
+    let (input, mut requests) = std::io::pipe().unwrap();
+    let (replies_pipe, output) = std::io::pipe().unwrap();
+    let (idle_tx, idle_rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        evb_engine::view::serve_with_idle_timeouts(
+            BufReader::new(input),
+            output,
+            Duration::from_millis(25),
+            Duration::from_millis(80),
+            || {},
+            move || {
+                let _ = idle_tx.send(evb_pdf_page_ops::prepared_tile_page_bytes());
+            },
+        )
+        .unwrap();
+    });
+
+    let mut replies = BufReader::new(replies_pipe);
+    let mut send = |line: &str| -> Reply {
+        requests.write_all(line.as_bytes()).unwrap();
+        requests.write_all(b"\n").unwrap();
+        requests.flush().unwrap();
+        let mut header_line = String::new();
+        replies.read_line(&mut header_line).unwrap();
+        let header: Value = serde_json::from_str(&header_line).unwrap();
+        let bytes = header["bytes"].as_u64().unwrap() as usize;
+        let mut payload = vec![0; bytes];
+        replies.read_exact(&mut payload).unwrap();
+        Reply { header, payload }
+    };
+
+    assert_eq!(send(&open(&pdf, "r")).header["type"], "opened");
+    idle_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("idle release after open");
+    let intern = json!({"intern": {"digest": digest, "document": document}}).to_string();
+    assert_eq!(send(&intern).header["type"], "interned");
+    idle_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("idle release after intern");
+
+    let first = send(&render(1, 1, (128, 128), 1.0, &interned_slice));
+    assert_eq!(first.header["type"], "tile");
+    assert_eq!(first.header["reused"], false);
+
+    // Wait for the idle release to fire automatically without sending Release.
+    let cached_after_idle = idle_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("idle cache release did not fire while queue was empty");
+    assert_eq!(
+        cached_after_idle, 0,
+        "idle release must drop prepared tile pages"
+    );
+
+    // Rendering again after idle re-prepares cleanly, keeps the interned
+    // appearance intact, and produces identical pixels.
+    let second = send(&render(2, 1, (128, 128), 1.0, &interned_slice));
+    assert_eq!(second.header["type"], "tile", "{}", second.header);
+    assert_eq!(second.header["reused"], false);
+    assert_eq!(second.payload, first.payload);
+
+    assert_eq!(send(r#""close""#).header["type"], "closed");
+    drop(requests);
+    server.join().unwrap();
 }

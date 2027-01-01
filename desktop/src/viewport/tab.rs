@@ -2644,7 +2644,7 @@ impl Viewer {
             return;
         };
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
@@ -2782,7 +2782,7 @@ impl Viewer {
 
     pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab
@@ -3425,7 +3425,6 @@ impl Viewer {
                 )
             });
 
-        let modal = self.modal_open(cx);
         let shell =
             self.sidebar_shell(effective_width, cx)
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
@@ -3458,11 +3457,7 @@ impl Viewer {
                         .min_h_0()
                         .child(panel_body)
                         .map(ui::scroll_y),
-                )
-                // A dialog of the half in use holds its sidebar too.
-                .when(modal, |shell| {
-                    shell.child(div().absolute().inset_0().occlude())
-                });
+                );
         // The list's own keys come first, then the reader's.
         Self::reader_input(div().id("sidebar-host").size_full(), cx)
             .child(shell)

@@ -167,8 +167,8 @@ pub struct QueuedRun {
     pub edits: crate::pilot_edit::PilotEdit,
 }
 
-/// The input edition and choices are fixed for both the corrected scan
-/// and the subsequent book. Only the complete book can reach adoption.
+/// The input edition and choices are fixed for the book and for the page cleaned alone beside it.
+/// Only the complete book can reach adoption.
 pub(crate) struct Preparation {
     pub stop: Stop,
     pub generation: u64,
@@ -177,12 +177,18 @@ pub(crate) struct Preparation {
     pub options: Options,
     pub shown: Option<Proof>,
     pub book: Option<std::sync::mpsc::Receiver<super::job::Cleaned>>,
+    /// The page cleaned alone last, with its job while that runs. None until the book's job has
+    /// its share of the computer.
+    pub page: Option<(u32, Option<Stop>)>,
 }
 
 pub(crate) struct Proof {
+    /// `Stop::run` of the job that made it.
+    pub run: u64,
     pub opened: crate::viewport::Opened,
     pub pages: super::job::OutputPages,
-    pub corrected: Option<super::job::Cleaned>,
+    /// The one page this shows, None for the whole book.
+    pub alone: Option<super::job::Cleaned>,
     pub size_review: Option<MatchedSizeReview>,
 }
 
@@ -204,6 +210,9 @@ impl Preparation {
 impl Drop for Preparation {
     fn drop(&mut self) {
         self.stop.stop();
+        if let Some((_, Some(page))) = &self.page {
+            page.stop();
+        }
     }
 }
 
@@ -797,7 +806,6 @@ pub struct Review {
     serial: u64,
     pub run: Option<Running>,
     pub(crate) preparation: Option<Preparation>,
-    pub(crate) correction: Option<u32>,
     filled: Filled,
     /// Pages the detection had checked when the queued cleanup was asked for.
     checked_before: u32,
@@ -928,12 +936,8 @@ impl Review {
         pages.to_string()
     }
 
-    fn note_prefs_change(&mut self, before: &Options, delta: Option<&EditDelta>) {
+    fn note_prefs_change(&mut self, before: &Options) {
         self.preparation = None;
-        self.correction = delta.and_then(|edit| match edit.pages.as_slice() {
-            [(page, _, _)] if edit.document.is_none() => Some(*page),
-            _ => None,
-        });
         self.checkpoint.take();
         let patch = preferences::GeneralPatch::diff(before, &self.options);
         let own = preferences::document_choices_differ(before, &self.options);
@@ -964,7 +968,7 @@ impl Review {
         {
             self.acknowledged_size_keys.clear();
         }
-        self.note_prefs_change(&before, Some(&delta));
+        self.note_prefs_change(&before);
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -997,10 +1001,7 @@ impl Review {
                 break;
             }
         }
-        self.note_prefs_change(
-            &before,
-            EditDelta::from_pair(&before, &self.options).as_ref(),
-        );
+        self.note_prefs_change(&before);
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
@@ -1018,10 +1019,7 @@ impl Review {
             done |= delta.is_seen();
             self.undo.push(delta);
         }
-        self.note_prefs_change(
-            &before,
-            EditDelta::from_pair(&before, &self.options).as_ref(),
-        );
+        self.note_prefs_change(&before);
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true

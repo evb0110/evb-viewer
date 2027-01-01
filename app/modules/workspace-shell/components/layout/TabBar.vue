@@ -657,7 +657,7 @@ html.dark .tab-bar {
 }
 
 .tab:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--app-text);
+    box-shadow: inset 0 0 0 2px var(--app-toolbar-focus-ring);
 }
 
 .tab:only-child {
@@ -876,7 +876,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 }
 
 .tab-new:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--app-text);
+    box-shadow: inset 0 0 0 2px var(--app-toolbar-focus-ring);
 }
 
 .tab-bar:has(.is-dragging) .tab-list {

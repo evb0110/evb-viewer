@@ -1734,6 +1734,15 @@ impl<const N: usize> SimdBuffer<N> {
         self.original_len = original_len;
     }
 
+    /// Drops all samples but those in these rows.
+    pub(crate) fn keep(&mut self, rows: &core::ops::Range<u32>, width: usize) {
+        let end = (rows.end as usize).saturating_mul(width);
+        self.data.truncate(end.min(self.original_len));
+        self.data.drain(..rows.start as usize * width);
+        self.original_len = self.data.len();
+        self.data.resize(Self::padded_len(self.original_len), 0.0);
+    }
+
     pub(crate) fn swap_from_vec(&mut self, src: &mut Vec<f32>, original_len: usize) {
         let padded_len = Self::padded_len(original_len);
         if src.len() < padded_len {

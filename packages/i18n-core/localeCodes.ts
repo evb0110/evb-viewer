@@ -6,28 +6,21 @@ export const DEFAULT_LOCALE = 'en' satisfies TLocale;
 
 const LOCALE_CODES_BY_NORMALIZED_VALUE = new Map<string, TLocale>(LOCALE_CODES.map((locale) => [locale.toLowerCase(), locale]));
 
-export function isSupportedLocale(value: unknown): boolean {
+function findSupportedLocale(value: unknown): TLocale | undefined {
     if (typeof value !== 'string') {
-        return false;
+        return undefined;
     }
 
-    const normalizedValue = value.trim().toLowerCase();
+    const normalizedValue = value.trim().toLowerCase().replace(/_/g, '-');
     return (
-        LOCALE_CODES_BY_NORMALIZED_VALUE.has(normalizedValue) || LOCALE_CODES_BY_NORMALIZED_VALUE.has(normalizedValue.split('-')[0] ?? '')
+        LOCALE_CODES_BY_NORMALIZED_VALUE.get(normalizedValue) ?? LOCALE_CODES_BY_NORMALIZED_VALUE.get(normalizedValue.split('-')[0] ?? '')
     );
 }
 
+export function isSupportedLocale(value: unknown): boolean {
+    return findSupportedLocale(value) !== undefined;
+}
+
 export function resolveLocale(value: unknown): TLocale {
-    if (typeof value !== 'string') {
-        return DEFAULT_LOCALE;
-    }
-
-    const normalizedValue = value.trim().toLowerCase();
-    const exactLocale = LOCALE_CODES_BY_NORMALIZED_VALUE.get(normalizedValue);
-    if (exactLocale) {
-        return exactLocale;
-    }
-
-    const baseLocale = normalizedValue.split('-')[0] ?? '';
-    return LOCALE_CODES_BY_NORMALIZED_VALUE.get(baseLocale) ?? DEFAULT_LOCALE;
+    return findSupportedLocale(value) ?? DEFAULT_LOCALE;
 }

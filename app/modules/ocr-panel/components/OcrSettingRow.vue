@@ -129,7 +129,7 @@ const help = computed(() => items.find((item) => item.value === model.value)?.he
     overflow-wrap: anywhere;
 }
 
-@container ocr-dialog (width <= 25rem) {
+@container ocr-dialog (width <= 27rem) {
     .ocr-setting-row {
         font-size: var(--app-text-size-body-sm);
     }

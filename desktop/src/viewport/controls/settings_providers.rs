@@ -177,7 +177,7 @@ pub(super) struct AddForm {
     derived: String,
     pub(super) secret_args: bool,
     pub(super) attempted: bool,
-    pub(super) drivers: [FocusHandle; 3],
+    pub(super) drivers: Rc<[FocusHandle]>,
     _name: Subscription,
 }
 
@@ -1119,7 +1119,7 @@ impl AssistantSettingsState {
             derived: String::new(),
             secret_args: false,
             attempted: false,
-            drivers: std::array::from_fn(|_| cx.focus_handle()),
+            drivers: Driver::ALL.map(|_| cx.focus_handle()).into(),
             _name: name,
         };
         let focus = form.drivers[0].clone();
@@ -1150,17 +1150,10 @@ impl AssistantSettingsState {
         cx.notify();
     }
 
-    pub(super) fn set_driver(
-        &mut self,
-        driver: Driver,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_driver(&mut self, driver: Driver, cx: &mut Context<Self>) {
         let Some(form) = self.add_form() else {
             return;
         };
-        let index = Driver::ALL.iter().position(|d| *d == driver).unwrap_or(0);
-        window.focus(&form.drivers[index], cx);
         if form.driver != driver {
             form.driver = driver;
             form.attempted = false;

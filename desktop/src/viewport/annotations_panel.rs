@@ -26,86 +26,29 @@ use crate::{
 use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
-    prelude::*, px, svg,
+    MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, prelude::*, px,
+    svg,
 };
 use serde_json::json;
 
 /// Stable's 12 tools in exact `PdfAnnotationToolbar.vue` order: Select plus
 /// `ANNOTATION_MENU_TOOLS` (`app/utils/annotationMenuTools.ts`).
-const PANEL_TOOLS: [(&str, Option<Tool>, &str, &str); 12] = [
-    (
-        "annotation-tool-select",
-        None,
-        "annotations.select",
-        "ph:cursor",
-    ),
-    (
-        "annotation-tool-draw",
-        Some(Tool::Draw),
-        "annotations.draw",
-        "ph:pen-nib",
-    ),
-    (
-        "annotation-tool-text",
-        Some(Tool::Text),
-        "annotations.text",
-        "ph:text-t",
-    ),
-    (
-        "annotation-tool-note",
-        Some(Tool::Note),
-        "annotations.createNotes",
-        "ph:chat-circle-dots",
-    ),
-    (
-        "annotation-tool-highlight",
-        Some(Tool::Highlight),
-        "annotations.highlight",
-        "ph:highlighter",
-    ),
-    (
-        "annotation-tool-underline",
-        Some(Tool::Underline),
-        "annotations.underline",
-        "ph:text-underline",
-    ),
-    (
-        "annotation-tool-strikethrough",
-        Some(Tool::StrikeOut),
-        "annotations.strikethrough",
-        "ph:text-strikethrough",
-    ),
-    (
-        "annotation-tool-squiggly",
-        Some(Tool::Squiggly),
-        "annotations.squiggly",
-        "ph:wave-sine",
-    ),
+const PANEL_TOOLS: [(&str, Option<Tool>); 12] = [
+    ("annotation-tool-select", None),
+    ("annotation-tool-draw", Some(Tool::Draw)),
+    ("annotation-tool-text", Some(Tool::Text)),
+    ("annotation-tool-note", Some(Tool::Note)),
+    ("annotation-tool-highlight", Some(Tool::Highlight)),
+    ("annotation-tool-underline", Some(Tool::Underline)),
+    ("annotation-tool-strikethrough", Some(Tool::StrikeOut)),
+    ("annotation-tool-squiggly", Some(Tool::Squiggly)),
     (
         "annotation-tool-rectangle",
         Some(Tool::Shape(Figure::Rectangle)),
-        "annotations.rectangle",
-        "ph:rectangle",
     ),
-    (
-        "annotation-tool-circle",
-        Some(Tool::Shape(Figure::Circle)),
-        "annotations.circle",
-        "ph:circle",
-    ),
-    (
-        "annotation-tool-line",
-        Some(Tool::Shape(Figure::Line)),
-        "annotations.line",
-        "ph:line-segment",
-    ),
-    (
-        "annotation-tool-arrow",
-        Some(Tool::Shape(Figure::Arrow)),
-        "annotations.arrow",
-        "ph:arrow-up-right",
-    ),
+    ("annotation-tool-circle", Some(Tool::Shape(Figure::Circle))),
+    ("annotation-tool-line", Some(Tool::Shape(Figure::Line))),
+    ("annotation-tool-arrow", Some(Tool::Shape(Figure::Arrow))),
 ];
 
 fn format_stepper_value(
@@ -124,53 +67,23 @@ fn format_stepper_value(
     }
 }
 
-/// Stable `PdfAnnotationFillControl.vue`: diagonal slash over muted background for
-/// empty/no-fill, and 135-degree diagonal split for mixed fill values.
-fn fill_well_state_canvas(
-    mixed: bool,
-    bg_muted: Hsla,
-    bg_accented: Hsla,
-    text_muted: Hsla,
-    scale: f32,
-) -> AnyElement {
+/// Stable `PdfAnnotationFillControl.vue`: 135-degree diagonal split for mixed fill values.
+fn mixed_fill(upper_color: Hsla, lower_color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
-                return;
-            }
-            if mixed {
-                let mut upper = PathBuilder::fill();
-                upper.move_to(point(bounds.left(), bounds.top()));
-                upper.line_to(point(bounds.right(), bounds.top()));
-                upper.line_to(point(bounds.left(), bounds.bottom()));
-                upper.close();
-                if let Ok(path) = upper.build() {
-                    window.paint_path(path, bg_accented);
-                }
-                let mut lower = PathBuilder::fill();
-                lower.move_to(point(bounds.right(), bounds.top()));
-                lower.line_to(point(bounds.right(), bounds.bottom()));
-                lower.line_to(point(bounds.left(), bounds.bottom()));
-                lower.close();
-                if let Ok(path) = lower.build() {
-                    window.paint_path(path, text_muted);
-                }
-            } else {
-                let mut bg = PathBuilder::fill();
-                bg.move_to(point(bounds.left(), bounds.top()));
-                bg.line_to(point(bounds.right(), bounds.top()));
-                bg.line_to(point(bounds.right(), bounds.bottom()));
-                bg.line_to(point(bounds.left(), bounds.bottom()));
-                bg.close();
-                if let Ok(path) = bg.build() {
-                    window.paint_path(path, bg_muted);
-                }
-                let mut slash = PathBuilder::stroke(px(1.5 * scale));
-                slash.move_to(point(bounds.left(), bounds.top()));
-                slash.line_to(point(bounds.right(), bounds.bottom()));
-                if let Ok(path) = slash.build() {
-                    window.paint_path(path, text_muted);
+            let corners = [bounds.top_right(), bounds.bottom_left()];
+            for (corner, color) in [
+                (bounds.origin, upper_color),
+                (bounds.bottom_right(), lower_color),
+            ] {
+                let mut half = PathBuilder::fill();
+                half.move_to(corner);
+                half.line_to(corners[0]);
+                half.line_to(corners[1]);
+                half.close();
+                if let Ok(path) = half.build() {
+                    window.paint_path(path, color);
                 }
             }
         },
@@ -284,7 +197,11 @@ impl Viewer {
         let mut rows = Vec::new();
         for chunk in PANEL_TOOLS.chunks(cols) {
             let mut row = div().flex().items_center().gap(px(grid_gap)).w_full();
-            for &(id, tool, label_key, icon) in chunk {
+            for &(id, tool) in chunk {
+                let (_, label_key, icon) = tool
+                    .map_or((id, "annotations.select", "ph:cursor"), |tool| {
+                        tool.action().descriptor()
+                    });
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
@@ -1075,8 +992,6 @@ impl Viewer {
             };
             let initial_fill = selected.unwrap_or("").to_owned();
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
-            let bg_muted: Hsla = theme.bg_muted;
-            let bg_accented: Hsla = theme.bg_accented;
             let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
             #[expect(clippy::disallowed_methods, reason = "to move: colour")]
             let fill_well = div()
@@ -1116,13 +1031,12 @@ impl Viewer {
                             .size_full()
                             .rounded(px(tokens::RADIUS_XS * scale))
                             .overflow_hidden()
-                            .child(fill_well_state_canvas(
-                                current.mixed,
-                                bg_muted,
-                                bg_accented,
-                                theme.muted,
-                                scale,
-                            )),
+                            .bg(theme.bg_muted)
+                            .child(if current.mixed {
+                                mixed_fill(theme.bg_accented, theme.muted)
+                            } else {
+                                ui::swatch::slash(theme.muted, px(1.5 * scale))
+                            }),
                     )
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

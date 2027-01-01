@@ -60,4 +60,41 @@ describe('useAnnotationKeyboardCommands', () => {
         expect(surface.undo).toHaveBeenCalledOnce();
         expect(surface.redo).toHaveBeenCalledOnce();
     });
+
+    it('lets unhandled Ctrl+Y pass through without preventing default, matching Ctrl/Cmd+Shift+Z', () => {
+        const surface = harness();
+        surface.redo.mockReturnValueOnce(false).mockReturnValueOnce(true);
+        const commands = useAnnotationKeyboardCommands({ surface });
+        const pressCtrlY = () => {
+            let prevented = false;
+            const stopPropagation = vi.fn();
+            const event = {
+                key: 'y',
+                altKey: false,
+                ctrlKey: true,
+                metaKey: false,
+                shiftKey: false,
+                target: null,
+                preventDefault: () => {
+                    prevented = true;
+                },
+                stopPropagation,
+                get defaultPrevented() {
+                    return prevented;
+                },
+            };
+            const handled = commands.handleKeydown(event);
+            return { handled, event, stopPropagation };
+        };
+
+        const unhandled = pressCtrlY();
+        expect(unhandled.handled).toBe(false);
+        expect(unhandled.event.defaultPrevented).toBe(false);
+        expect(unhandled.stopPropagation).not.toHaveBeenCalled();
+
+        const handled = pressCtrlY();
+        expect(handled.handled).toBe(true);
+        expect(handled.event.defaultPrevented).toBe(true);
+        expect(handled.stopPropagation).toHaveBeenCalledOnce();
+    });
 });

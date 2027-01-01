@@ -13,6 +13,7 @@ use super::{
     tab::Panel,
 };
 use crate::{
+    jobs::files,
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
     shell::{
@@ -21,10 +22,12 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    store::reach::{self, BRIEF, SILENCE},
+    ui::{SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
+use futures::FutureExt as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EntityId, Focusable, FontWeight, Global,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, Styled, WeakEntity, Window, div,
@@ -32,6 +35,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::collections::HashMap;
+use std::{path::PathBuf, time::Duration};
 
 /// Row heights in unscaled pixels for the virtualized all-documents list.
 const ERROR_ROW: f32 = 54.;
@@ -111,12 +115,25 @@ pub(super) struct DocEntry {
     pub from_cold: bool,
     pub protected: bool,
     pub invalidated: bool,
+    /// How long the drive has not answered. None until it once takes `BRIEF`.
+    waited: Option<Duration>,
     worker: Option<(Search, gpui::Task<()>)>,
 }
 
 impl DocEntry {
     fn show_status(&self) -> bool {
-        matches!(self.state, DocState::Opening | DocState::Failed(_)) && self.results.is_empty()
+        self.is_silent()
+            || matches!(self.state, DocState::Opening | DocState::Failed(_))
+                && self.results.is_empty()
+    }
+
+    /// Its search goes on, but keeps no other document waiting.
+    fn is_slow(&self) -> bool {
+        self.waited >= Some(BRIEF)
+    }
+
+    fn is_silent(&self) -> bool {
+        self.waited >= Some(SILENCE) && matches!(self.state, DocState::Queued | DocState::Searching)
     }
 
     fn is_alive(&self) -> bool {
@@ -776,6 +793,7 @@ impl AllSearch {
                         folded: false,
                         protected: c.protected,
                         invalidated: false,
+                        waited: None,
                         worker: None,
                     })
                     .collect();
@@ -816,25 +834,36 @@ impl AllSearch {
             return;
         }
         self.prune_closed();
-        let limit = max_concurrent_searches();
-        let mut running = self
-            .entries
-            .iter()
-            .filter(|entry| matches!(entry.state, DocState::Searching))
-            .count();
+        let (mut running, mut slow) = (0, Vec::new());
+        for entry in &self.entries {
+            match &entry.source {
+                _ if entry.state != DocState::Searching => {}
+                Some(source) if entry.is_slow() => {
+                    slow.push((source.path().to_owned(), entry.waited));
+                }
+                _ => running += 1,
+            }
+        }
         let generation = self.generation;
         let query = self.query.clone();
 
         for idx in 0..self.entries.len() {
-            if running >= limit {
-                break;
-            }
             if !matches!(self.entries[idx].state, DocState::Queued) {
                 continue;
             }
             let Some(source) = self.entries[idx].source.clone() else {
                 continue;
             };
+            let path = source.path().to_owned();
+            // One document asks for all of its drive.
+            if let Some((_, waited)) = slow.iter().find(|slow| reach::same_drive(&slow.0, &path)) {
+                self.entries[idx].waited = *waited;
+                continue;
+            }
+            self.entries[idx].waited = self.entries[idx].waited.map(|_| Duration::ZERO);
+            if running >= max_concurrent_searches() {
+                continue;
+            }
             match Self::connect(&self.entries[idx], source, generation, cx) {
                 Ok((worker, task)) => {
                     worker.query(Request {
@@ -843,6 +872,8 @@ impl AllSearch {
                         offset: Offset::At(0),
                     });
                     self.entries[idx].state = DocState::Searching;
+                    let asks = Self::ask_drive(self.entries[idx].key, path, cx);
+                    let task = cx.spawn(async move |_, _| _ = futures::join!(task, asks));
                     self.entries[idx].worker = Some((worker, task));
                     running += 1;
                 }
@@ -851,6 +882,51 @@ impl AllSearch {
                 }
             }
         }
+    }
+
+    /// Asks the drive of a running search again and again, and says when it is late and when it then answers.
+    fn ask_drive(key: DocKey, path: PathBuf, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            let searching = |all: &Self| {
+                let mut entries = all.entries.iter();
+                entries.any(|entry| entry.key == key && entry.state == DocState::Searching)
+            };
+            let mut turn = 0;
+            while this.read_with(cx, |all, _| searching(all)).unwrap_or(false) {
+                let asked = path.clone();
+                let ask = move || reach::ask(&asked, turn);
+                let mut answer = files::run(path.clone(), cx.background_executor(), ask).fuse();
+                let mut waited = Duration::ZERO;
+                for next in [BRIEF, SILENCE] {
+                    let late = cx.background_executor().timer(next - waited);
+                    futures::select_biased! {
+                        () = answer => break,
+                        () = late.fuse() => waited = next,
+                    }
+                    let _ = this.update(cx, |all, cx| all.drive_waited(key, waited, cx));
+                }
+                if waited == SILENCE {
+                    answer.await;
+                }
+                if !waited.is_zero() {
+                    let _ = this.update(cx, |all, cx| all.drive_waited(key, Duration::ZERO, cx));
+                }
+                turn += 1;
+                cx.background_executor().timer(BRIEF).await;
+            }
+        })
+    }
+
+    fn drive_waited(&mut self, key: DocKey, waited: Duration, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
+            entry.waited = Some(waited);
+            // What comes so late does not turn the page.
+            if entry.is_silent() && self.origin == Some(key) {
+                self.origin_viewer = None;
+            }
+        }
+        self.pump_queue(cx);
+        cx.notify();
     }
 
     pub(super) fn on_event(
@@ -934,6 +1010,10 @@ impl AllSearch {
                 provisional,
                 ..
             } if event_gen == generation => {
+                // The first matches come above the documents of a silent drive.
+                if self.total_hits() == 0 {
+                    self.drawn = Drawn::default();
+                }
                 let entry = &mut self.entries[idx];
                 entry.truncated = window.truncated;
                 entry.coverage = window.coverage;
@@ -1049,6 +1129,28 @@ impl AllSearch {
         });
     }
 
+    /// Takes a closed document off the list and gives its place in the queue to the next one.
+    fn remove(&mut self, key: DocKey, cx: &mut Context<Self>) {
+        let Some(pos) = self.entries.iter().position(|e| e.key == key) else {
+            return;
+        };
+        self.entries[pos].cancel_worker();
+        self.entries.remove(pos);
+        self.membership_changed = true;
+        self.drawn = Drawn::default();
+        if self.current.is_some_and(|(current, _)| current == key) {
+            self.current = None;
+        }
+        if self.header == Some(key) {
+            self.header = None;
+        }
+        if self.origin == Some(key) {
+            self.origin = None;
+        }
+        self.pump_queue(cx);
+        cx.notify();
+    }
+
     /// Synchronously cancels and purges a closed document from `AllSearch` when its
     /// last view closes (freeing the concurrency slot immediately and dropping any
     /// protected excerpts), or rebinds the viewer weak handle when another split stays open.
@@ -1067,23 +1169,7 @@ impl AllSearch {
                 if let DocKey::Shared(id) = closed_key {
                     state.drop_retained_cold_pool(id);
                 }
-                if let Some(pos) = state.entries.iter().position(|e| e.key == closed_key) {
-                    state.entries[pos].cancel_worker();
-                    state.entries.remove(pos);
-                    state.membership_changed = true;
-                    state.drawn = Drawn::default();
-                    if state.current.is_some_and(|(key, _)| key == closed_key) {
-                        state.current = None;
-                    }
-                    if state.header == Some(closed_key) {
-                        state.header = None;
-                    }
-                    if state.origin == Some(closed_key) {
-                        state.origin = None;
-                    }
-                    state.pump_queue(cx);
-                    cx.notify();
-                }
+                state.remove(closed_key, cx);
             });
             return;
         }
@@ -1284,20 +1370,7 @@ impl AllSearch {
             return;
         }
         // Document was closed: prune stale entry cleanly.
-        all_entity.update(cx, |all, cx| {
-            if let Some(pos) = all.entries.iter().position(|e| e.key == doc_key) {
-                all.entries[pos].cancel_worker();
-                all.entries.remove(pos);
-                all.drawn = Drawn::default();
-            }
-            if all.current.is_some_and(|(key, _)| key == doc_key) {
-                all.current = None;
-            }
-            if all.header == Some(doc_key) {
-                all.header = None;
-            }
-            cx.notify();
-        });
+        all_entity.update(cx, |all, cx| all.remove(doc_key, cx));
     }
 }
 
@@ -1803,6 +1876,7 @@ impl Viewer {
         let resolved = resolve(query, options.use_regex);
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = false;
+            sidebar.focuses.scroll.set_offset(Default::default());
         }
         all.update(cx, |state, cx| {
             state.start_search(
@@ -2270,9 +2344,7 @@ impl Viewer {
                 "{} {} {}",
                 strings.count("searchResults.resultCount", total_hits),
                 strings.count("searchResults.inDocuments", matching_docs),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &query_text)
+                results::for_query(&strings, &query_text)
             )
         };
         let progress = (searching && total_docs > 0).then_some((done_docs, total_docs));
@@ -2326,15 +2398,14 @@ impl Viewer {
         });
         let incomplete_notice = (!searching && any_incomplete)
             .then(|| strings.text("searchResults.incompleteText").to_owned());
-        let show_progress = searching && self.search_loading.is_shown();
-        let fraction = if show_progress {
-            progress.map_or(0., |(done, total)| {
-                (done as f32 / total.max(1) as f32).min(1.)
-            })
-        } else {
-            0.
-        };
-        let has_rows = total_hits > 0 || any_errors;
+        let progress = results::progress_line(
+            &strings,
+            progress.map(|(done, total)| done as f32 / total as f32),
+            searching && self.search_loading.is_shown(),
+            scale,
+        );
+        let any_silent = (all_entity.read(cx).entries.iter()).any(DocEntry::is_silent);
+        let has_rows = total_hits > 0 || any_errors || any_silent;
         Some(
             div()
                 .flex()
@@ -2369,18 +2440,7 @@ impl Viewer {
                             .child(text),
                     )
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(3. * scale))
-                        .when(show_progress, |bar| bar.bg(theme.border))
-                        .child(ui::motion::glide(
-                            div().h_full().bg(theme.primary),
-                            "search-fill",
-                            fraction,
-                            |fill, fraction| fill.w(gpui::relative(fraction)),
-                        )),
-                )
+                .child(progress)
                 .when(has_rows, |panel| {
                     panel.child(self.all_result_rows(&all_entity, ring, &strings, theme, scale, cx))
                 })
@@ -2547,6 +2607,16 @@ impl Viewer {
         let entry = &state.entries[doc_idx];
         let doc_key = entry.key;
         let doc_title = &entry.title;
+        // This view is being drawn, so it cannot be read through its handle.
+        let labels = if entry.viewer.entity_id() == cx.entity_id() {
+            self.page_labels()
+        } else {
+            entry
+                .viewer
+                .upgrade()
+                .map(|viewer| viewer.read(cx).page_labels())
+                .unwrap_or_default()
+        };
         let hit = &entry.results[hit_idx];
         let current = state.current == Some((doc_key, hit_idx));
         let cursor = current && state.header.is_none();
@@ -2558,7 +2628,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let page = strings
             .text("searchResults.page")
-            .replace("{page}", &hit.page_number.to_string());
+            .replace("{page}", &results::printed_page(&labels, hit.page_number));
         let match_label = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
@@ -2599,22 +2669,23 @@ impl Viewer {
     ) -> AnyElement {
         let state = all_entity.read(cx);
         let entry = &state.entries[doc_idx];
+        let title = entry.title.clone();
+        let strings = &cx.global::<Settings>().active.strings;
+        let is_silent = entry.is_silent();
         let error = match &entry.state {
+            _ if is_silent => strings
+                .text("errors.workspace.driveSilentFileDescription")
+                .replace("{fileName}", &format!("\u{2068}{title}\u{2069}")),
             DocState::Failed(msg) => msg.clone(),
-            DocState::Opening => cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("emptyState.openingDocument")
-                .to_owned(),
+            DocState::Opening => strings.text("emptyState.openingDocument").to_owned(),
             _ => String::new(),
         };
-        let title = entry.title.clone();
         div()
             .id(("search-all-doc-error", doc_idx))
             .debug_selector(move || format!("search-all-doc-error-{doc_idx}"))
             .role(Role::ListItem)
             .aria_label(format!("{title}: {error}"))
+            .when(is_silent, |row| row.app_tooltip(error.clone(), ""))
             .size_full()
             .flex()
             .items_start()
@@ -2623,7 +2694,7 @@ impl Viewer {
             .py(px(tokens::SPACE_2XL * scale))
             .child(
                 svg()
-                    .path(if entry.state == DocState::Opening {
+                    .path(if is_silent || entry.state == DocState::Opening {
                         "ph:magnifying-glass"
                     } else {
                         "ph:warning"
@@ -2639,17 +2710,20 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .gap(px(tokens::SPACE_2XS * scale))
+                    .when(!is_silent, |lines| {
+                        lines.child(
+                            div()
+                                .truncate()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                    })
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .truncate()
+                            .text_ellipsis()
+                            .line_clamp(if is_silent { 2 } else { 1 })
                             .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
                             .text_color(theme.muted)
                             .child(error),
@@ -3014,6 +3088,7 @@ mod tests {
                 from_cold: false,
                 protected: false,
                 invalidated: false,
+                waited: None,
                 worker: None,
             };
         let entries = vec![
@@ -3602,6 +3677,35 @@ mod tests {
         );
         assert_eq!(cx.read(|cx| view_b.read(cx).page), 3);
 
+        // Both books print "iv" on their first page: the one drawing the list, and the other.
+        for view in [&view_a, &view_b] {
+            cx.update(|cx| {
+                view.update(cx, |viewer, cx| {
+                    let first = crate::history::metadata::LabelRange {
+                        start_page: 1,
+                        style: Some("r".into()),
+                        prefix: String::new(),
+                        start_number: 4,
+                    };
+                    viewer.set_page_labels_for_test(crate::page_labels::PageLabels::from_ranges(
+                        &[first],
+                        3,
+                    ));
+                    cx.notify();
+                })
+            });
+        }
+        let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+        ui.simulate_accessibility_activation();
+        ui.run_until_parked();
+        ui.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for row in ["first.pdf, Page iv (1), ", "second.pdf, Page v (2), "] {
+                assert!(tree.contains(row), "missing {row} in {tree}");
+            }
+        });
+
         // A pending jump to the selected hit can still land after a wake.
         let pending = cx.read(|cx| PendingAllJump {
             doc_key: key_b,
@@ -3654,6 +3758,7 @@ mod tests {
                     from_cold: false,
                     protected: false,
                     invalidated: false,
+                    waited: None,
                     worker: None,
                 });
             });
@@ -3694,6 +3799,126 @@ mod tests {
                 .text
                 .is_empty()
         }));
+    }
+
+    #[gpui::test]
+    fn a_silent_drive_does_not_hold_the_search_of_other_drives(cx: &mut gpui::TestAppContext) {
+        use crate::jobs::files::testing::Guard;
+        use std::time::{Duration, Instant};
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir.path().join("share");
+        std::fs::create_dir(&share).unwrap();
+        let (docs, requests) = cx.update(|cx| {
+            let options = test_session(cx);
+            let (mut docs, mut seeds, mut requests) = (Vec::new(), Vec::new(), Vec::new());
+            for (folder, name) in [
+                (share.as_path(), "a.pdf"),
+                (share.as_path(), "b.pdf"),
+                (dir.path(), "c.pdf"),
+            ] {
+                let (doc, seed, request) = make_pdf_seed(folder, name, 3, cx);
+                docs.push(doc);
+                seeds.push(seed);
+                requests.push(request);
+            }
+            window::open(options, seeds, None, cx);
+            (docs, requests)
+        });
+        cx.run_until_parked();
+        let mut lanes = Guard::new(2, Duration::from_secs(60));
+        lanes.hold(share.join("held.pdf"));
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let (tab, view) = cx.read(|cx| {
+            let tab = win.read(cx).unwrap().agent_tabs().1.remove(0);
+            (tab.0.clone(), tab.3.clone())
+        });
+        win.update(cx, |ws, window, cx| {
+            ws.activate_tab(&tab, window, cx);
+            view.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.run_search("target", cx);
+            })
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut ticks = 0;
+        while requests[2]().is_none() {
+            assert!(Instant::now() < deadline, "the local book still waits");
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            ticks += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ticks <= 5, "the local book waited {ticks} half seconds");
+        let [first, local] = [0, 2].map(|at| DocKey::Shared(docs[at].entity_id()));
+        let hits = |count| (0..count).map(|at| hit(2, at, at, "target")).collect();
+        let waits = |cx: &mut gpui::TestAppContext| -> Vec<bool> {
+            let all = cx.read(|cx| AllSearch::try_entity(cx).unwrap());
+            cx.read(|cx| {
+                all.read(cx)
+                    .entries
+                    .iter()
+                    .map(DocEntry::is_silent)
+                    .collect()
+            })
+        };
+        assert_eq!(waits(cx), [false; 3]);
+        cx.executor().advance_clock(SILENCE);
+        cx.run_until_parked();
+        assert_eq!(
+            waits(cx),
+            [true, true, false],
+            "both silent books are named"
+        );
+        let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+        assert!(ui.debug_bounds("search-all-doc-error-0").is_some());
+        deliver_results(local, hits(20), true, cx);
+
+        // Its results stand above the book that is read, and neither the list nor the page moves.
+        lanes.release();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while waits(cx) != [false; 3] {
+            assert!(
+                Instant::now() < deadline,
+                "the answer of the drive is not seen"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let scroll = cx.read(|cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            sidebar.focuses.scroll.clone()
+        });
+        assert_eq!(f32::from(scroll.offset().y), 0.);
+        let read = |cx: &mut gpui::TestAppContext| {
+            let mut ui = gpui::VisualTestContext::from_window(win.window(), cx);
+            ui.debug_bounds("search-all-doc-2").map(|row| row.origin)
+        };
+        let before = read(cx);
+        assert!(before.is_some());
+        deliver_results(first, hits(20), true, cx);
+        assert!(scroll.offset().y < px(0.));
+        assert_eq!(read(cx), before);
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+
+        // Stop ends the one that still runs at once.
+        let stop = std::iter::from_fn(&requests[1]).last().expect("b.pdf runs");
+        win.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| assert!(v.cancel_search_run(cx)));
+        })
+        .unwrap();
+        assert!(stop.load(Ordering::Relaxed));
+
+        // The next search starts at the top of its list.
+        win.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.run_search("other", cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        deliver_results(local, hits(20), true, cx);
+        assert_eq!(f32::from(scroll.offset().y), 0.);
     }
 
     #[gpui::test]
