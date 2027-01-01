@@ -5,13 +5,13 @@
 //! subscribes to [`SelectChanged<T>`]. Pure GPUI + `ui::tokens` (no
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
-use super::Access;
 use super::tokens::{
     CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
     FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
     SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
     TEXT_SIZE_BODY_SM,
 };
+use super::{Access, press::refuse};
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::{ControlStates as _, Held};
 use gpui::{
@@ -425,10 +425,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         .when(!disabled, |el| el.control_states(theme.raised, held))
                 },
             )
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             // Stable's select opens on the press, before the release.
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if disabled {

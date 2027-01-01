@@ -9,6 +9,7 @@
 use super::{
     Press,
     choice::Badge,
+    press::refuse,
     tokens::{
         CONTROL_HEIGHT_XS, DROP_INDICATOR_HEIGHT, ICON_SIZE_XS, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
         RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
@@ -196,10 +197,7 @@ impl RenderOnce for Disclosure {
                     .font_weight(FontWeight::NORMAL)
             })
             .text_color(if disabled { theme.muted } else { theme.text })
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .when(!disabled, |el| el.hover(move |st| st.text_color(hover_fg)))
             .when(focused && !disabled, |el| {
                 el.shadow(vec![

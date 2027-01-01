@@ -5,7 +5,7 @@
 //!   radio cards with title, description, optional [`Badge`], trailing size/metadata text in
 //!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
-use super::{Press, tokens};
+use super::{Press, press::refuse, tokens};
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use accesskit::Toggled;
@@ -602,9 +602,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
                 .when(active_descendant, |el| el.aria_active_descendant())
-                .when(item_disabled, |el| {
-                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .when(item_disabled, refuse)
                 .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
@@ -861,9 +859,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
-            .when(group_refused, |el| {
-                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(group_refused, refuse)
             .flex()
             .flex_col()
             .w_full()
@@ -931,8 +927,7 @@ impl ChoiceRow {
             .min_w_0()
             .map(|row| {
                 if self.press.refused() {
-                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .opacity(tokens::OPACITY_DISABLED)
+                    refuse(row).opacity(tokens::OPACITY_DISABLED)
                 } else {
                     row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |event, window, cx| self.press.go(event, window, cx))

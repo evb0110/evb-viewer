@@ -14,6 +14,7 @@
 
 use super::{
     Access,
+    press::refuse,
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
         FONT_SIZE_XS, ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM,
@@ -956,10 +957,7 @@ impl RenderOnce for NumberFieldElement {
                     inset: false,
                 }])
             })
-            .when(self.disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(self.disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .on_click(move |_, window, cx| {
                 if !disabled {
                     window.focus(&click_focus, cx);
