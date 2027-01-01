@@ -19,6 +19,8 @@ use std::{
     time::SystemTime,
 };
 
+/// Ceiling for one retained page; a larger target is rendered per rectangle.
+const MAX_RETAINED_PAGE_BYTES: usize = 128 << 20;
 /// The tile limits of the PDF executor.
 const MAX_TILE_SIDE: u32 = 32_768;
 const MAX_TILE_PIXELS: u64 = 16_777_216;
@@ -360,7 +362,7 @@ impl Session {
             current,
             inputs,
             source,
-            tiles: TileCache::new(tile_budget),
+            tiles: TileCache::new(tile_budget).with_page_limit(MAX_RETAINED_PAGE_BYTES),
             epoch,
         };
         Ok((session, opened))

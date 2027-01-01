@@ -40,6 +40,7 @@ struct Covering {
 
 pub struct TileCache {
     budget: usize,
+    page_limit: usize,
     /// Least recently used first. `None` records a page without the layer.
     entries: Vec<(TileKey, Option<Arc<Raster>>)>,
     decodes: u64,
@@ -52,11 +53,19 @@ impl TileCache {
     pub fn new(budget: usize) -> Self {
         Self {
             budget,
+            page_limit: budget,
             entries: Vec::new(),
             decodes: 0,
             #[cfg(test)]
             peak_reserved: 0,
         }
+    }
+
+    /// Retains one active page up to `bytes` even when it exceeds `budget`,
+    /// evicting earlier pages to make room.
+    pub fn with_page_limit(mut self, bytes: usize) -> Self {
+        self.page_limit = bytes.max(self.budget);
+        self
     }
 
     #[cfg(test)]
@@ -246,7 +255,7 @@ impl TileCache {
             && key.height >= h
             && current_num_threads() >= 4
             && has_windows(page, key.mode);
-        let retain = bytes <= self.budget && !enlarged;
+        let retain = bytes <= self.page_limit && !enlarged;
         let options = RenderOptions {
             mode: key.mode,
             pixel_format: if retain || !as_shown {
@@ -261,9 +270,10 @@ impl TileCache {
         if retain {
             // Make room before allocating the new conversion whenever old
             // pictures and the new one would exceed the budget together, so
-            // peak reserved memory never doubles past `self.budget`. If both
-            // fit, existing pictures stay cached through a cancellation.
-            let limit = self.budget - bytes;
+            // peak reserved memory never doubles past `self.budget` (or one
+            // active page up to `self.page_limit`). If both fit, existing
+            // pictures stay cached through a cancellation.
+            let limit = self.budget.saturating_sub(bytes);
             while self.retained_bytes() > limit && !self.entries.is_empty() {
                 self.entries.remove(0);
             }
@@ -461,6 +471,42 @@ mod tests {
         assert_eq!(cache.decodes(), 4);
         cache.release();
         assert_eq!(cache.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn one_page_above_budget_is_retained_until_another_page_arrives() {
+        let mut document = Document::open(&fixture("layered.djvu")).unwrap();
+        let page = document.page(1, |_| unreachable!()).unwrap();
+        let key = |width| TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width,
+            height: 10,
+        };
+        let rect = |x| Rectangle {
+            x,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        let budget = 10 * 10 * 3;
+        let page_limit = 20 * 10 * 3;
+        let mut cache = TileCache::new(budget).with_page_limit(page_limit);
+        // Fits within page_limit (> budget): decoded once and reused across tiles.
+        cache.tile(key(20), 0, rect(0), || Ok(page)).unwrap();
+        cache.tile(key(20), 0, rect(4), || Ok(page)).unwrap();
+        assert_eq!(cache.decodes(), 1);
+        assert_eq!(cache.retained_bytes(), page_limit);
+        // Another page evicts the oversized page before decoding.
+        cache.tile(key(10), 0, rect(0), || Ok(page)).unwrap();
+        assert_eq!(cache.decodes(), 2);
+        assert_eq!(cache.retained_bytes(), budget);
+        assert_eq!(cache.peak_reserved_bytes(), page_limit);
+        // A page larger than page_limit still renders per rectangle without eviction.
+        cache.tile(key(24), 0, rect(0), || Ok(page)).unwrap();
+        cache.tile(key(24), 0, rect(4), || Ok(page)).unwrap();
+        assert_eq!(cache.decodes(), 4);
+        assert_eq!(cache.retained_bytes(), budget);
     }
 
     fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
