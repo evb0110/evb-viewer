@@ -38,6 +38,14 @@ internal const val EVB_DOWNLOADS_SUBDIR = "EVB Viewer"
 private val MEDIA_DOWNLOADS_PATH = Regex("^/(?:external|external_primary)/downloads/[0-9]+$")
 private val WITNESS_V2_PATTERN = Regex("^content-v2:(?:0:|(?:[1-9]\\d*):[0-9a-f]{64})$")
 
+internal fun evbDownloadsRelativePath(downloadsDir: String = Environment.DIRECTORY_DOWNLOADS) = "$downloadsDir/$EVB_DOWNLOADS_SUBDIR"
+internal fun isOwnedEvbDownload(packageName: String, ownerPackage: String?, relativePath: String?, downloadsDir: String = Environment.DIRECTORY_DOWNLOADS) =
+    ownerPackage == packageName && relativePath?.trimEnd('/').equals(evbDownloadsRelativePath(downloadsDir), ignoreCase = true)
+internal fun evbDownloadsFileNameFromExternalDocId(docId: String, downloadsDir: String = Environment.DIRECTORY_DOWNLOADS): String? {
+    val prefix = "primary:${evbDownloadsRelativePath(downloadsDir)}/"
+    return if (!docId.startsWith(prefix, ignoreCase = true)) null else docId.substring(prefix.length).takeIf { it.isNotEmpty() && !it.contains('/') }
+}
+
 internal fun isOwnedMediaStoreDownloadsUri(uri: Uri): Boolean =
     uri.scheme == ContentResolver.SCHEME_CONTENT &&
         uri.authority == MediaStore.AUTHORITY &&
@@ -250,7 +258,7 @@ internal class DocumentOutputs(
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, evbDownloadsRelativePath())
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val created = requireNotNull(resolver.insert(collection, values))
@@ -338,7 +346,6 @@ internal class DocumentOutputs(
     private fun cleanupOrphanedPendingDownloads() {
         runCatching {
             val base = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val expectedPath = "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR"
             val projection = arrayOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
@@ -361,11 +368,8 @@ internal class DocumentOutputs(
             }
             cursor?.use { rows ->
                 while (rows.moveToNext()) {
-                    val id = rows.getLong(0)
-                    val owner = rows.getString(1)
-                    val relative = rows.getString(2)?.trimEnd('/')
-                    if (owner == activity.packageName && relative.equals(expectedPath, ignoreCase = true)) {
-                        runCatching { activity.contentResolver.delete(ContentUris.withAppendedId(base, id), null, null) }
+                    if (isOwnedEvbDownload(activity.packageName, rows.getString(1), rows.getString(2))) {
+                        runCatching { activity.contentResolver.delete(ContentUris.withAppendedId(base, rows.getLong(0)), null, null) }
                     }
                 }
             }
@@ -539,7 +543,7 @@ internal class DocumentOutputs(
                 // Never accept a path, scratch location or extra request field from JS.
                 val job = JSONObject().put("kind", call.data.getString("kind"))
                     .put("options", call.data.get("options")).put("count", ids.length())
-                dir.resolve("job.json").publish { it.write(job.toString().toByteArray()) }
+                dir.resolve("job.json").publish(job.toString().toByteArray())
                 activity.runOnUiThread { ready(id, dir) }
             } catch (_: Exception) {
                 dir.deleteRecursively()
