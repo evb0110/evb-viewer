@@ -96,7 +96,9 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         return;
     }
     let width = cx.global::<Settings>().active.assistant_width as f32;
-    let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
+    let composer_label = text(cx, "assistant.documentPlaceholder");
+    let field =
+        cx.new(|cx| Field::composer(composer::composer_field_width(width), composer_label, cx));
     let watch_owner = owner.clone();
     let field_watch = cx.observe(&field, move |_, cx| {
         let changed = cx
@@ -114,7 +116,8 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
             cx.refresh_windows();
         }
     });
-    let picker_search = cx.new(|cx| Field::search("", cx).with_inline_style());
+    let picker_label = text(cx, "sidebar.search");
+    let picker_search = cx.new(|cx| Field::inline_search("", picker_label, cx));
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {

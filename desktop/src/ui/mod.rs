@@ -192,10 +192,7 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
 
-/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
-pub fn tabular_digits() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-}
+pub use evb_ui::tabular_digits;
 
 const MONO_LINUX_FALLBACKS: &[&str] = &[
     "DejaVu Sans Mono",
@@ -483,6 +480,7 @@ pub fn install(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kept);
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
+    evb_ui::set_input_gate(crate::application::update::sealed, cx);
     sync(cx);
     cx.observe_global::<Settings>(|cx| {
         contrast::follow_system(cx);
