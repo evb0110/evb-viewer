@@ -1401,6 +1401,8 @@ impl MacWindow {
             if focus && show {
                 let _: () =
                     msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+            } else if show && restore_in_background() {
+                let _: () = msg_send![native_window, orderBack: ptr::null_mut::<AnyObject>()];
             } else if show {
                 let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
             }
@@ -2708,6 +2710,17 @@ impl accesskit::ActionHandler for A11yActionHandler {
     fn do_action(&mut self, request: accesskit::ActionRequest) {
         (self.0)(request);
     }
+}
+
+/// EVB Viewer patch: the launcher handed this session back without asking for focus.
+pub fn restore_in_background() -> bool {
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSApp: *mut AnyObject;
+    }
+    std::env::var("EVB_RESTORE_BACKGROUND").as_deref() == Ok("1")
+        // SAFETY: `NSApp` is null until `MacPlatform::run`, then the live `NSApplication`.
+        && unsafe { NSApp.is_null() || !Bool::as_bool(msg_send![NSApp, isActive]) }
 }
 
 /// EVB Viewer patch: whether `window` is visibly key in the frontmost, unhidden
