@@ -341,7 +341,10 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
             assert!(notice(cx).is_none());
             assert_eq!(quiet(3., cx), [Command::Install], "{origin:?}");
-            assert_eq!(cx.read(test_support::background), Some(background));
+            assert_eq!(cx.update(test_support::background), Some(background));
+            view.update(|window, _| window.activate_window());
+            let back = cx.update(test_support::background);
+            assert_eq!(back, Some(false), "the reader came back before the handoff");
         }
     }
     view.update(|window, _| window.activate_window());

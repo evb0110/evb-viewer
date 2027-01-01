@@ -23,6 +23,10 @@ pub struct Placement {
     display: Option<String>,
     mode: Mode,
     bounds: Bounds<Pixels>,
+    /// In the checkpoint of an update restart on macOS: the system's number of the window of
+    /// another app directly above this one, 0 without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<u32>,
 }
 
 fn display_key(display: &dyn PlatformDisplay) -> Option<String> {
@@ -64,6 +68,7 @@ impl Placement {
                 WindowBounds::Windowed(_) => Mode::Normal,
             },
             bounds: bounds.get_bounds(),
+            below: None,
         }
     }
 
@@ -93,6 +98,7 @@ impl Placement {
             display: display_key(display.as_ref()),
             mode,
             bounds,
+            below: None,
         }
         .checked()
     }
