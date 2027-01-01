@@ -12,6 +12,7 @@ use super::{
     stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     application::update,
@@ -1557,21 +1558,13 @@ impl Viewer {
                                 .child(selected_label),
                         )
                         .child(
-                            div()
-                                .id("page-selection-deselect")
-                                .role(Role::Button)
-                                .aria_label(deselect_label.clone())
-                                .flex()
-                                .items_center()
-                                .min_h(px(32.0 * scale))
-                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
-                                .text_color(theme.primary)
+                            Button::quiet("page-selection-deselect", deselect_label, theme, scale)
+                                .small()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                                     viewer.rail.selection.clear();
                                     viewer.rested = false;
                                     cx.notify();
-                                }))
-                                .child(deselect_label),
+                                })),
                         ),
                 )
                 .child(

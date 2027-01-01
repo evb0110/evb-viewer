@@ -38,6 +38,19 @@ pub trait KeyboardControl: StatefulInteractiveElement {
             .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
     }
 
+    /// Enter and Space belong to this control and not to the form or list around it. GPUI turns
+    /// them into one click, on release, so a control needs no other listener for them.
+    fn keeps_press_keys(self) -> Self {
+        self.on_key_down(|event, _, cx| {
+            let keystroke = &event.keystroke;
+            if matches!(keystroke.key.as_str(), "enter" | "space")
+                && !keystroke.modifiers.modified()
+            {
+                cx.stop_propagation();
+            }
+        })
+    }
+
     fn keyboard_control(self, theme: Theme) -> Self {
         self.focusable()
             .tab_stop(true)

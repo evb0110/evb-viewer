@@ -3,7 +3,7 @@
 //!
 //! The dialog's footer buttons are the model, since readers meet them most.
 use super::{ControlStates as _, Held, TooltipExt as _, motion, state::focus_ring, tokens};
-use crate::shell::theme::Theme;
+use crate::shell::theme::{KeyboardControl as _, Theme};
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
@@ -324,7 +324,8 @@ impl RenderOnce for Button {
                 .when_some(self.focus, |el, focus| el.track_focus(&focus))
                 .focusable()
                 .tab_stop(!self.disabled)
-                .focus_visible(move |style| style.shadow(ring)),
+                .focus_visible(move |style| style.shadow(ring))
+                .keeps_press_keys(),
         };
         if self.disabled {
             return el
@@ -337,5 +338,79 @@ impl RenderOnce for Button {
         }
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .when_some(self.on_click, |el, on_click| el.on_click(on_click))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::settings::Settings;
+    use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke, Render, TestAppContext};
+
+    struct Host {
+        focus: FocusHandle,
+        disabled: bool,
+        pressed: usize,
+        reached_the_form: usize,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .on_key_down(cx.listener(|host, _, _, _| host.reached_the_form += 1))
+                .child(
+                    Button::primary("go", "Go", Theme::new(false), 1.)
+                        .focus_handle(&self.focus)
+                        .disabled(self.disabled)
+                        .on_click(cx.listener(|host, _, _, _| host.pressed += 1)),
+                )
+        }
+    }
+
+    /// Holding Enter presses once, the form around the button never sees the key, a grey button
+    /// does nothing, and the ring moves nothing.
+    #[gpui::test]
+    fn the_keyboard_presses_once_and_its_ring_moves_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            focus: cx.focus_handle(),
+            disabled: false,
+            pressed: 0,
+            reached_the_form: 0,
+        });
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("go").unwrap()
+        };
+        let before = bounds(cx);
+        cx.update(|window, cx| {
+            let focus = host.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        for (disabled, pressed) in [(false, 2), (true, 2)] {
+            host.update(cx, |host, cx| {
+                host.disabled = disabled;
+                cx.notify();
+            });
+            for key in ["enter", "space"] {
+                assert_eq!(bounds(cx), before);
+                let keystroke = Keystroke::parse(key).unwrap();
+                for is_held in [false, true, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                }
+                cx.simulate_event(KeyUpEvent { keystroke });
+            }
+            host.read_with(cx, |host, _| {
+                assert_eq!((host.pressed, host.reached_the_form), (pressed, 0));
+            });
+        }
     }
 }
