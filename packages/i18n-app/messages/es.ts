@@ -476,7 +476,7 @@ export default {
                 other: 'Conviene mirar {count} páginas',
             }),
         },
-        estimateExact: '{input} escaneos pasan a {output} páginas',
+        estimateExact: 'Escaneos: {input} → páginas: {output}',
         detectAll: {
             action: 'Comprobar todas las páginas',
             cancelDetection: 'Detener la comprobación de páginas: las páginas ya comprobadas conservan su resultado',
@@ -1199,7 +1199,6 @@ export default {
         moreOptions: 'Más opciones',
         turnOffMode: 'Desactivar {mode}',
         filteredCount: '{shown} de {total}',
-        removed: 'Anotación eliminada',
         addWhiteboardPage: 'Añadir página',
         penTabletMode: 'Modo tableta digitalizadora',
         penTabletModeDescription:
@@ -2136,7 +2135,6 @@ export default {
         deleteNote: 'Eliminar nota',
         placeholder: 'Escribe una nota…',
         emptyHint: 'Al cerrar una nota vacía, se descarta.',
-        deleted: 'Nota eliminada',
         minimizeNote: 'Minimizar nota',
     },
     mobile: {
@@ -2849,11 +2847,11 @@ export default {
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
         restartHeldDescription: 'Había otras tareas en curso. Cuando terminen, reinicia la aplicación.',
-        draftPending: 'Quedó un mensaje sin enviar en EVB Assistant. Envíalo o bórralo, reinicia la aplicación.',
+        draftPending: 'Quedó un mensaje sin enviar en EVB Assistant. Envíalo o bórralo y luego reinicia la aplicación.',
         draftOff:
-            'EVB Assistant está desactivado, pero quedó un mensaje sin enviar. Actívalo para enviar o borrar el mensaje, reinicia la aplicación.',
-        combinePending: 'Quedaban archivos en la lista para combinar. Combínalos o vacía la lista, reinicia la aplicación.',
-        draftNotKept: 'No se pudieron guardar algunos cambios. Guarda el documento, reinicia la aplicación.',
+            'EVB Assistant está desactivado, pero quedó un mensaje sin enviar. Actívalo para enviar o borrar el mensaje y luego reinicia la aplicación.',
+        combinePending: 'Quedaban archivos en la lista para combinar. Combínalos o vacía la lista y luego reinicia la aplicación.',
+        draftNotKept: 'No se pudieron guardar algunos cambios. Guarda el documento y luego reinicia la aplicación.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },

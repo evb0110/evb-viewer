@@ -547,7 +547,6 @@ export default {
         moreOptions: 'More options',
         turnOffMode: 'Turn off {mode}',
         filteredCount: '{shown} of {total}',
-        removed: 'Annotation removed',
         addWhiteboardPage: 'Add page',
         penTabletMode: 'Pen tablet mode',
         penTabletModeDescription:
@@ -1391,7 +1390,7 @@ export default {
                 other: '{count} pages need a look',
             }),
         },
-        estimateExact: '{input} scans become {output} pages',
+        estimateExact: 'Scans: {input} → pages: {output}',
         detectAll: {
             action: 'Check all pages',
             cancelDetection: 'Stop checking pages — pages already checked keep their results',
@@ -2115,7 +2114,6 @@ export default {
         deleteNote: 'Delete note',
         placeholder: 'Write a note…',
         emptyHint: 'An empty note is not kept when you close it.',
-        deleted: 'Note deleted',
         minimizeNote: 'Minimize note',
     },
     mobile: {

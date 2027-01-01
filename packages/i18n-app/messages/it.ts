@@ -477,7 +477,7 @@ export default {
                 other: '{count} pagine meritano un’occhiata',
             }),
         },
-        estimateExact: '{input} scansioni diventano {output} pagine',
+        estimateExact: 'Scansioni: {input} → pagine: {output}',
         detectAll: {
             action: 'Controlla tutte le pagine',
             cancelDetection: 'Interrompi il controllo delle pagine: le pagine già controllate mantengono il risultato',
@@ -1202,7 +1202,6 @@ export default {
         moreOptions: 'Altre opzioni',
         turnOffMode: 'Disattiva {mode}',
         filteredCount: '{shown} di {total}',
-        removed: 'Annotazione rimossa',
         addWhiteboardPage: 'Aggiungi pagina',
         penTabletMode: 'Modalità tavoletta grafica',
         penTabletModeDescription:
@@ -2144,7 +2143,6 @@ export default {
         deleteNote: 'Elimina nota',
         placeholder: 'Scrivi una nota…',
         emptyHint: 'Le note vuote vengono scartate alla chiusura.',
-        deleted: 'Nota eliminata',
         minimizeNote: 'Riduci nota',
     },
     mobile: {

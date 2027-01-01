@@ -477,7 +477,7 @@ export default {
                 other: '{count} pagina’s zijn het bekijken waard',
             }),
         },
-        estimateExact: '{input} scans worden {output} pagina’s',
+        estimateExact: 'Scans: {input} → pagina’s: {output}',
         detectAll: {
             action: 'Alle pagina’s controleren',
             cancelDetection: 'Stoppen met pagina’s controleren — al gecontroleerde pagina’s behouden hun resultaat',
@@ -1202,7 +1202,6 @@ export default {
         moreOptions: 'Meer opties',
         turnOffMode: '{mode} uitschakelen',
         filteredCount: '{shown} van {total}',
-        removed: 'Annotatie verwijderd',
         addWhiteboardPage: 'Pagina toevoegen',
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
@@ -2143,7 +2142,6 @@ export default {
         deleteNote: 'Notitie verwijderen',
         placeholder: 'Schrijf een notitie…',
         emptyHint: 'Een lege notitie vervalt bij het sluiten.',
-        deleted: 'Notitie verwijderd',
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {

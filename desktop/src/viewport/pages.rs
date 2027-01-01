@@ -495,7 +495,7 @@ impl Viewer {
                             .as_ref()
                             .is_some_and(|edits| edits.content() == change.after)
                     {
-                        viewer.record_undo_notice(change.after, key, Some(count));
+                        viewer.record_undo_notice(change.after, key, count);
                     }
                 } else if viewer.tab.blank_insert == blank {
                     viewer.tab.blank_insert = None;
@@ -2042,7 +2042,7 @@ mod tests {
             edits.record_rotation_for_test(viewer.pages(), Default::default());
             let content = edits.content();
             assert!(viewer.commit_edits(edits, cx));
-            viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
+            viewer.record_undo_notice(content, "pageOps.rotatedDone", 1);
         });
         cx.run_until_parked();
         let refused = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2120,7 +2120,7 @@ mod tests {
             edits.record_rotation_for_test(viewer.pages(), Default::default());
             let content = edits.content();
             assert!(viewer.commit_edits(edits, cx));
-            viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
+            viewer.record_undo_notice(content, "pageOps.rotatedDone", 1);
         });
         let action = |cx: &gpui::App| {
             view.read(cx)

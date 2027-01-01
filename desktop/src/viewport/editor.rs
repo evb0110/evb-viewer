@@ -2066,7 +2066,6 @@ impl Viewer {
                            cx: &mut Context<Self>| {
             match result {
                 Ok((edits, next_key)) => {
-                    let content = edits.content();
                     let committed_entity =
                         keep_open.then(|| edits.get(&note_id).cloned()).flatten();
                     if !viewer.commit_with_notes(edits, std::slice::from_ref(&note_id), cx) {
@@ -2097,9 +2096,6 @@ impl Viewer {
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
                     } else {
-                        if matches!(intent, FinishNote::DeleteComment) {
-                            viewer.record_undo_notice(content, "noteWindow.deleted", None);
-                        }
                         viewer.editor.active = Some(field_id);
                         viewer.cancel_note(window, cx);
                         if let Some(digest) = sticky {
