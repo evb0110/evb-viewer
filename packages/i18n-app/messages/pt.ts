@@ -2297,6 +2297,7 @@ export default {
         newBookmark: 'Novo marcador',
     },
     status: {
+        earlierVersion: 'Versão anterior',
         saved: 'Guardado',
         noFileOpen: 'Nenhum ficheiro aberto',
         unsavedChanges: 'Alterações por guardar: clique para guardar',

@@ -2297,6 +2297,7 @@ export default {
         newBookmark: 'Nieuwe bladwijzer',
     },
     status: {
+        earlierVersion: 'Eerdere versie',
         saved: 'Opgeslagen',
         noFileOpen: 'Geen bestand geopend',
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
