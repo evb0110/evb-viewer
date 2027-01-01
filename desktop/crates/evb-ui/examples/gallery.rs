@@ -110,7 +110,7 @@ impl Gallery {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "d" => {
                 let dark = !Look::of(cx).dark;
@@ -119,6 +119,7 @@ impl Gallery {
             "c" => {
                 contrast::set((!contrast::active()).then_some(contrast::AQUATIC));
             }
+            "tab" => window.focus_next(cx),
             _ => return,
         }
         cx.refresh_windows();
