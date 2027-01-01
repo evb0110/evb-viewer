@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
+    MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px,
 };
 
 enum Content {
@@ -459,21 +459,7 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon("ph:circle-notch") => {
-                motion::icon("ph:circle-notch", icon_size, ink).into_any_element()
-            }
-            Content::Icon(icon) => div()
-                .size(icon_size)
-                .flex_none()
-                .child(
-                    svg()
-                        .path(icon)
-                        .size_full()
-                        .when(selected && self.icon_color.is_some(), |el| {
-                            el.text_color(ink)
-                        }),
-                )
-                .into_any_element(),
+            Content::Icon(icon) => motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);

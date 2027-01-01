@@ -266,12 +266,13 @@ pub(crate) fn append_conversion_notes(
 impl ConversionReport {
     fn published(
         self,
-        result: Result<Vec<PathBuf>, publication::Failure>,
+        result: Result<(Vec<PathBuf>, bool), publication::Failure>,
         stop: &Stop,
         strings: &Strings,
     ) -> Outcome {
         match result {
-            Ok(paths) => Outcome::Saved {
+            Ok((paths, lost_rights)) => Outcome::Saved {
+                lost_rights,
                 losses: self.losses,
                 signature_warning: self.signature_warning,
                 paths,
@@ -296,6 +297,7 @@ impl ConversionReport {
 
 pub enum Outcome {
     Saved {
+        lost_rights: bool,
         losses: Vec<Lost>,
         signature_warning: bool,
         paths: Vec<PathBuf>,
@@ -763,6 +765,7 @@ mod failure_tests {
                     outline: Default::default(),
                 },
                 &strings,
+                false,
             );
             assert_eq!(title, strings.text(common), "OCR {code}");
             assert!(lines.is_empty());

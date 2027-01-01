@@ -357,12 +357,10 @@ again, in one line.
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
-  macOS, and Windows. Triggered daily on `main` (skipped only when `main` HEAD
-  already passed a full breakpoint), started in parallel with builds by
+  macOS, and Windows. Started in parallel with builds by
   `cut-next.mjs --native-nightly --build` (`-f platform=mac` for Mac-only Nightlies, without the
-  macOS dry-run and `desktop/tests/`; full for all-platform cuts), and via
-  `workflow_dispatch`. A red scheduled run syncs a public
-  `ci-breakpoint-failure` GitHub issue and auto-closes it on the next green run.
+  macOS dry-run and `desktop/tests/`; full for all-platform cuts) and on demand
+  via `workflow_dispatch` (daily macOS and Windows checks run in `ci.yml`).
 - **How to get a Windows x64 executable on a branch (D25):** dispatch
   `gh workflow run platform-breakpoint.yml --ref <branch>` to upload
   `evb-viewer-next-x86_64-pc-windows-msvc`, or run
@@ -371,9 +369,9 @@ again, in one line.
   Windows engine, browser, and Android lanes run in full daily on
   `main` (`ci.yml` `schedule`, syncing `ci-daily-failure`) and are enforced in
   full before any Stable or Android release
-  (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
-  `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
-  `-O3` (`CGU=1`) release builds.
+  (`requireFullCiForDesktopFocus`). `release.yml`, `store-appx.yml`, and
+  `offload.yml` stay on `windows-2022` with full thin-LTO `-O3` (`CGU=1`)
+  release builds.
 - **Partial checkouts and helper archives:** Any script executed from a sparse
   checkout or a `git archive` helper bundle must ship every
   relative module it imports in that same checkout or archive, or the job fails
