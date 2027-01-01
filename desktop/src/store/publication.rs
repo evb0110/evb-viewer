@@ -51,6 +51,7 @@ pub enum Outcome {
         lost_rights: bool,
     },
     Conflict {
+        missing: bool,
         kept_original: Option<KeptOriginal>,
     },
 }
@@ -1160,6 +1161,7 @@ pub fn publish(
         known.is_some() && witness::same_length(existing.as_deref(), expected.version());
     if !can_compare && !expected.matches(existing.as_deref()) {
         return Ok(Outcome::Conflict {
+            missing: existing.is_none(),
             kept_original: None,
         });
     }
@@ -1212,6 +1214,7 @@ pub fn publish(
         let replace::Replaced { lost_rights, stamp } = match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
+                    missing: false,
                     kept_original: None,
                 });
             }
@@ -1253,7 +1256,10 @@ pub fn publish(
                 lost_rights,
             }
         } else {
-            Outcome::Conflict { kept_original }
+            Outcome::Conflict {
+                missing: false,
+                kept_original,
+            }
         })
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
