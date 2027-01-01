@@ -532,7 +532,9 @@ fn resolve_widget_state(
             .and_then(|v| v.as_stream().ok())
             .is_some_and(|stream| is_valid_appearance_stream(document, stream))
     };
-    if normal.is_none() {
+    // A partial appearance map may lack the widget's own state. Without
+    // a field value, that state still determines the synthesized mark.
+    if normal.is_none() || field.v.is_none() {
         if let Ok(Object::Name(state)) = annotation.get_deref(b"AS", document) {
             return Ok((None, state != b"Off"));
         }
