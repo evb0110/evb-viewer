@@ -306,3 +306,126 @@ impl Viewer {
         self.record(serde_json::json!({"event": "attachments-saved", "outcome": event}));
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::output::{
+        attachments::Attachment,
+        tests::{local_source, pdf_with_attachments_and_metadata},
+    };
+    use std::fs;
+
+    // Return one complete attachment, even when the caller asked for two.
+    fn with_one_part() -> bool {
+        if std::env::var_os("EVB_ONE_PART").is_some() {
+            return true;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("viewer-test");
+        crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &runner);
+        crate::test_exec::write_script(
+            &dir.path().join(crate::engine::NO_TEST_ENGINE),
+            r#"#!/usr/bin/env python3
+import json, os, sys
+req = json.loads(sys.stdin.readline())
+assert req["job"]["options"]["operation"] == "attachedFiles"
+out = "job/output"
+os.makedirs(os.path.join(req["scratch"], "job"), exist_ok=True)
+with open(os.path.join(req["scratch"], out), "wb") as f:
+    f.write(b"payload")
+print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=[dict(offset=0, length=7)])))))
+"#,
+        );
+        let result = std::process::Command::new(runner)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("EVB_ONE_PART", "1")
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        false
+    }
+
+    #[test]
+    fn missing_attachment_parts_are_reported() {
+        if !with_one_part() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.pdf");
+        fs::write(&book, pdf_with_attachments_and_metadata()).unwrap();
+        let saved = local_source(dir.path(), book)
+            .save_attachments(
+                Place::Folder(dir.path().into()),
+                &[(1, "one".into()), (2, "two".into())],
+                &Stop::default(),
+                &Strings::default(),
+                &mut |_, _| {},
+            )
+            .unwrap_or_else(|e| panic!("{}", e.diagnostic_text()))
+            .unwrap();
+        assert_eq!(fs::read(dir.path().join("one")).unwrap(), b"payload");
+        assert_eq!(saved.failed, ["two"]);
+    }
+
+    #[gpui::test]
+    fn attachment_chooser_belongs_to_the_open_document(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::{document::SharedDocument, session::Session};
+        if !with_one_part() {
+            return;
+        }
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("attachment-switch", cx);
+        cx.executor().allow_parking();
+        let target = dir.join("one");
+        let other = dir.join("other.pdf");
+        fs::write(&other, b"%PDF-1.4\n").unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_ref().unwrap();
+                let key = (doc.id, doc.revision.clone());
+                let pages = doc.pages.clone();
+                viewer.sidebar_mut(cx).attachments.set_ready(
+                    key,
+                    Attachments {
+                        files: vec![Attachment {
+                            name: "one".into(),
+                            size: None,
+                        }],
+                        damaged: false,
+                    },
+                );
+                viewer.save_attachments(Some(0), cx);
+                let shared =
+                    cx.new(|cx| SharedDocument::new(other.clone(), "rev-2".into(), None, cx));
+                let opened = cx
+                    .global::<Session>()
+                    .readers
+                    .inert_pdf_pages(other.clone(), pages);
+                viewer.set_owner(shared);
+                viewer.accept(opened, cx);
+                viewer.commit_open_for_test(cx);
+            })
+        });
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.document.as_ref().unwrap().path, other);
+            assert!(!viewer.exporting());
+        });
+        assert!(
+            !target.exists(),
+            "stale attachment: {:?}",
+            fs::read(&target)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
