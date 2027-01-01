@@ -5235,6 +5235,7 @@ impl Viewer {
             .expire_timed_out_thumbnails(Instant::now(), &mut self.ledger);
         let mut failed = None;
         let mut retry_base = false;
+        let mut rail_falls_behind = false;
         let max_in_flight = asks.pages;
         let result = self.scan.result.as_ref();
         let media = self.scan.media;
@@ -5395,9 +5396,29 @@ impl Viewer {
             && let Some(document) = self.document.as_mut()
             && !document.tiles.base_in_flight()
         {
-            while document.tiles.rail_in_flight_len() < asks.thumbnails {
+            let drawn = document.tiles.rail_drawn();
+            let moving = drawn.and_then(|(_, took)| {
+                self.rail
+                    .in_time(took, |key| document.tiles.thumbnail_waits(key))
+            });
+            // Where rows leave undrawn, the reader rests as long as it drew.
+            let most = match moving {
+                Some((_, true)) => {
+                    rail_falls_behind = true;
+                    usize::from(drawn.is_some_and(|(came, took)| came.elapsed() >= took))
+                }
+                _ => asks.thumbnails,
+            };
+            while document.tiles.rail_in_flight_len() < asks.thumbnails.min(most) {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let next = if asks.rows_first || document.tiles.base_pending() {
+                let next = if let Some((in_time, _)) = &moving {
+                    if document.tiles.viewport_waits() {
+                        break;
+                    }
+                    document
+                        .tiles
+                        .next_priority_rail_request(next_id, in_time, &self.ledger)
+                } else if asks.rows_first || document.tiles.base_pending() {
                     let visible = self.rail.wanted();
                     document
                         .tiles
@@ -5414,6 +5435,9 @@ impl Viewer {
                     break;
                 }
             }
+        }
+        if rail_falls_behind {
+            self.schedule_rail_follow_settle(cx);
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
