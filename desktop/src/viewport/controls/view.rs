@@ -3836,7 +3836,7 @@ impl Viewer {
                                 .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
-                                    let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                                    reveal::reveal_in_folder(&reveal_path, cx);
                                 });
                         } else {
                             loc_btn = loc_btn
