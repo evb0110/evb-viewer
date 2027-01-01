@@ -4566,36 +4566,24 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
         "Escape must return focus to the previously focused control"
     );
 
-    // 2. Bare Alt toggles the application menu open and closed.
-    let alt = gpui::Keystroke::parse("alt").unwrap();
-    let handled = handle
-        .update(&mut view, |w, window, cx| {
-            w.handle_menu_key(&alt, window, cx)
-        })
-        .unwrap();
-    assert!(handled, "bare Alt must open the application menu");
-    view.run_until_parked();
-    assert!(
-        handle
+    // 2. A tap of Alt toggles the application menu; leaving with Alt+Tab and coming back does not.
+    view.update(|window, _| window.activate_window());
+    for (leaves, opened) in [(false, true), (false, false), (true, false)] {
+        view.simulate_modifiers_change(gpui::Modifiers::alt());
+        if leaves {
+            view.deactivate_window();
+        }
+        view.simulate_modifiers_change(gpui::Modifiers::none());
+        view.run_until_parked();
+        let open = handle
             .update(&mut view, |w, _, cx| {
                 w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
             })
-            .unwrap()
-    );
-    let handled = handle
-        .update(&mut view, |w, window, cx| {
-            w.handle_menu_key(&alt, window, cx)
-        })
-        .unwrap();
-    assert!(handled, "second bare Alt must close the application menu");
+            .unwrap();
+        assert_eq!(open, opened, "leaves: {leaves}");
+    }
+    view.update(|window, _| window.activate_window());
     view.run_until_parked();
-    assert!(
-        !handle
-            .update(&mut view, |w, _, cx| {
-                w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
-            })
-            .unwrap()
-    );
 
     // 3. Alt+F opens the File section directly; Escape closes and returns focus;
     //    Alt+Left (navigation) is NOT intercepted.
