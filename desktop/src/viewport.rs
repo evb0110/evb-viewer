@@ -9442,7 +9442,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
+    fn only_a_page_that_has_no_text_says_so_and_only_to_a_screen_reader(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::selection::{
@@ -9526,6 +9526,11 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(
+                tree.contains("No text found on page 1."),
+                label == "empty",
+                "{label}: {tree}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(dir);
