@@ -527,10 +527,11 @@ export default {
             menuScanOcr: 'Scansione e OCR',
             menuScanOcrActions: 'Pulisci scansione, Riconosci testo (OCR), Rivedi testo',
             menuWindow: 'Finestra',
-            menuWindowActions: 'Spostare una scheda in una finestra nuova o esistente oppure unire più finestre',
+            menuWindowActions:
+                'Spostare una scheda in una finestra nuova o esistente oppure unire più finestre, e aprire Gestione attività',
             menuHelp: 'Aiuto',
             menuHelpActions:
-                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (Gestione attività e log), Ringraziamenti e Controlla aggiornamenti / Informazioni su EVB Viewer (Windows/Linux)',
+                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (log), Ringraziamenti e Controlla aggiornamenti / Informazioni su EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Apri file',
             shortcutSave: 'Salva',
             shortcutSaveAs: 'Salva con nome',

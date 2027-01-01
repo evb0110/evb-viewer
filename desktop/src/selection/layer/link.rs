@@ -3,13 +3,14 @@
 use super::{PageData, bounds_of};
 use crate::{
     layout::{PageBox, page_transform},
-    output::attachments::{safe_char, save_label},
+    output::attachments::{Attachment, safe_char, save_label},
     page_labels::PageLabels,
     selection::Inventory,
     shell::catalog::Strings,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LinkTarget {
@@ -56,29 +57,45 @@ fn plain(text: &str) -> (String, Vec<usize>) {
     (plain, from)
 }
 
-/// An attached file's name in the form to compare, and what it opens.
-pub(super) type FileName = (String, LinkTarget);
-
-/// The attached files that a page can name, the longest name first. A word without an ending is no file name, and two files of one name cannot be told apart.
-pub(super) fn file_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<FileName> {
-    let mut files: Vec<_> = (names.enumerate())
-        .filter(|(_, name)| std::path::Path::new(name).extension().is_some())
-        .map(|(at, name)| (plain(name).0, LinkTarget::Attachment(at, name.to_owned())))
-        .collect();
-    files.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    let alone = files
-        .chunk_by(|a, b| a.0 == b.0)
-        .filter(|same| same.len() == 1);
-    alone.flatten().cloned().collect()
+/// What opens the attached files on a page.
+pub(super) struct Files {
+    /// The names a page can print, in the form to compare, the longest first.
+    names: Vec<(String, LinkTarget)>,
+    /// Paper clips and links, by the id of the annotation.
+    pub(super) links: HashMap<String, LinkTarget>,
 }
 
-/// Where `page` has the whole name of one of `files`, not a part of a longer name or an address.
-pub(super) fn named_files(page: &Inventory, files: &[FileName]) -> Vec<([f64; 4], LinkTarget)> {
+impl Files {
+    /// A word without an ending is no file name, and two files of one name cannot be told apart.
+    pub(super) fn new(files: &[Attachment]) -> Self {
+        let target = |at, file: &Attachment| LinkTarget::Attachment(at, file.name.clone());
+        let mut names: Vec<_> = (files.iter().enumerate())
+            .filter(|(_, file)| std::path::Path::new(&file.name).extension().is_some())
+            .map(|(at, file)| (plain(&file.name).0, target(at, file)))
+            .collect();
+        names.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        let alone = names
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|same| same.len() == 1);
+        let names = alone.flatten().cloned().collect();
+        let links = files.iter().enumerate().flat_map(|(at, file)| {
+            let ids = file.links.iter().cloned();
+            ids.map(move |id| (id, target(at, file)))
+        });
+        Self {
+            names,
+            links: links.collect(),
+        }
+    }
+}
+
+/// Where `page` has the whole name of a file, not a part of a longer name or an address.
+pub(super) fn named_files(page: &Inventory, files: &Files) -> Vec<([f64; 4], LinkTarget)> {
     let joins = |c: char| c.is_alphanumeric() || "_-+.~/\\@=&%#$".contains(c);
     let text = page.text();
     let (letters, from) = plain(text);
     let mut places = Vec::new();
-    for (wanted, file) in files {
+    for (wanted, file) in &files.names {
         for (at, _) in letters.match_indices(wanted) {
             let (start, last) = (from[at], from[at + wanted.len() - 1]);
             let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
