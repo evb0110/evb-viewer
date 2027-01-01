@@ -54,6 +54,20 @@ pub struct ExportOutcome {
     reveal: Option<PathBuf>,
 }
 
+impl ExportOutcome {
+    fn plain(line: String, warn: bool) -> Self {
+        Self {
+            seq: next_export_outcome_seq(),
+            line,
+            warn,
+            description: None,
+            detail: None,
+            retry: None,
+            reveal: None,
+        }
+    }
+}
+
 const DJVU_BANNER_MAX_WIDTH: f32 = 864.0;
 const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 
@@ -330,31 +344,40 @@ impl Viewer {
         count: u32,
         check: F,
         cx: &mut Context<Self>,
-    ) -> impl Future<Output = Result<Option<T>, String>> + use<T, F>
+    ) -> Task<Result<Option<T>, String>>
     where
         T: Send + 'static,
         F: FnOnce(PathBuf, SystemTime, &Strings) -> T + Send + 'static,
     {
         use crate::store::reach;
-        let stop = Stop::default();
-        let (abort, registration) = futures::future::AbortHandle::new_pair();
-        self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
-        self.export.estimate = None;
-        self.export.outcome = None;
-        self.export.last_result = None;
+        self.controls.set_picker(true);
         let strings = cx.global::<Settings>().active.strings.clone();
         let response = cx.prompt_for_new_path(folder, Some(name));
-        let executor = cx.background_executor().clone();
-        async move {
-            let path = match response.await {
-                Ok(Ok(Some(path))) if !stop.stopped() => path,
-                Ok(Ok(_)) => return Ok(None),
-                _ => return Err(strings.text("errors.export.writeFailed").to_owned()),
-            };
+        cx.spawn(async move |viewer, cx| {
+            let answer = response.await;
             let closed = SystemTime::now();
+            let picked = viewer.update(cx, |viewer, cx| {
+                viewer.controls.set_picker(false);
+                cx.notify();
+                let path = match answer {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return Ok(None),
+                    _ => return Err(strings.text("errors.export.writeFailed").to_owned()),
+                };
+                let (abort, registration) = futures::future::AbortHandle::new_pair();
+                let check = Running::Choosing(Stop::default(), format, abort);
+                viewer.export.running = Some((check, 0, count));
+                viewer.export.estimate = None;
+                viewer.export.outcome = None;
+                viewer.export.last_result = None;
+                Ok(Some((path, registration)))
+            });
+            let Some((path, registration)) = picked.unwrap_or(Ok(None))? else {
+                return Ok(None);
+            };
             let words = strings.clone();
             let drive = path.clone();
-            let work = files::run(path.clone(), &executor, move || {
+            let work = files::run(path.clone(), cx.background_executor(), move || {
                 reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
                     check(path, closed, &words)
                 })
@@ -370,7 +393,7 @@ impl Viewer {
                         .replace("{fileName}", &format!("\u{2068}{file}\u{2069}")))
                 }
             }
-        }
+        })
     }
 
     pub(super) fn finish_choice<T>(
@@ -380,25 +403,19 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Option<(Stop, T)> {
         cx.notify();
-        let (Running::Choosing(stop, ..), ..) = self.export.running.take()? else {
-            return None;
+        let stop = match self.export.running.take() {
+            Some((Running::Choosing(stop, ..), ..)) if !stop.stopped() => Some(stop),
+            None => None,
+            _ => return None,
         };
-        if stop.stopped() || self.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+        if self.shared().is_none_or(|doc| doc.read(cx).key != owner) {
             return None;
         }
         match choice {
-            Ok(answer) => answer.map(|value| (stop, value)),
+            Ok(answer) => stop.zip(answer),
             Err(line) => {
                 self.export.last_result = Some(Err(line.clone()));
-                self.export.outcome = Some(ExportOutcome {
-                    seq: next_export_outcome_seq(),
-                    line,
-                    description: None,
-                    detail: None,
-                    warn: true,
-                    retry: None,
-                    reveal: None,
-                });
+                self.export.outcome = Some(ExportOutcome::plain(line, true));
                 None
             }
         }
@@ -621,15 +638,7 @@ impl Viewer {
         line: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: line.into(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(line.into(), false));
         cx.notify();
     }
 
@@ -1765,20 +1774,13 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("print.cancelled")
-                .to_owned(),
-            warn: false,
-            retry: None,
-            reveal: None,
-        });
+        let line = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("print.cancelled")
+            .to_owned();
+        self.export.outcome = Some(ExportOutcome::plain(line, false));
         cx.notify();
     }
 
@@ -1799,15 +1801,7 @@ impl Viewer {
                 .text(crate::shell::catalog::file_error_key(&error).unwrap_or("print.failed"))
                 .to_owned(),
         };
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line: message,
-            warn: true,
-            retry: None,
-            reveal: None,
-        });
+        self.export.outcome = Some(ExportOutcome::plain(message, true));
         cx.notify();
     }
 }
