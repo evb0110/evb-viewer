@@ -18,7 +18,6 @@ import { isEditingText } from '@app/modules/workspace-shell/composables/usePageS
 import { getDocumentFilesCapability, getDocumentMenuCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
-import { getUpdatesCapability } from '@app/utils/platformUpdates';
 import { getDjvuCapability } from '@app/utils/getDjvuCapability';
 import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 import { guardAsync } from '@app/utils/asyncGuard';
@@ -93,7 +92,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         documentSessions,
         clearRecentFiles,
         loadRecentFiles,
-        checkForUpdates,
         openNewPane,
         toggleMaximizedPane,
         togglePenTabletMode,
@@ -559,7 +557,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 {
                     documentMenu: getDocumentMenuCapability(),
                     settings: getSettingsCapability(),
-                    updates: getUpdatesCapability(),
                     djvu: getDjvuCapability(),
                     windowTabs: windowTabsCapability,
                 },
@@ -574,7 +571,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     openPathsInAppropriateTab,
                     clearRecentFiles,
                     loadRecentFiles,
-                    checkForUpdates,
                     openNewPane,
                     toggleMaximizedPane,
                     togglePenTabletMode,

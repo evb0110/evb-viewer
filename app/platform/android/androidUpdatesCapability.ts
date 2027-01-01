@@ -89,10 +89,6 @@ export const androidUpdatesCapability: IUpdatesCapability = {
     defer: async () => {
         await evbShell.deferUpdate();
     },
-    skipVersion: async (version) => {
-        await evbShell.skipUpdateVersion({ version });
-    },
-    onMenuCheckForUpdates: () => () => {},
     onStatus(callback) {
         subscribers.add(callback);
         const listener = evbShell.addListener('updateStatus', callback);

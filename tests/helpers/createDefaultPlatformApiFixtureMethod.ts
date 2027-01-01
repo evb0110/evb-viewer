@@ -150,7 +150,7 @@ function createAsyncDefault(path: string) {
     if (path === 'updates.check' || path === 'updates.download' || path === 'updates.install') {
         return vi.fn(async () => ({ started: true }));
     }
-    if (path === 'updates.defer' || path === 'updates.skipVersion') {
+    if (path === 'updates.defer') {
         return vi.fn(async () => undefined);
     }
     if (path.endsWith('.get')) {

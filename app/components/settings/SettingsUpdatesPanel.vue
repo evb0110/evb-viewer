@@ -1,30 +1,12 @@
 <template>
-    <DefineChannel>
-        <SettingsFormField
-            v-if="channelState?.supported"
-            :label="t('updates.channel')"
-            :help="t(systemInstaller ? 'updates.androidChannelHelp' : 'updates.channelHelp')"
-        >
-            <AppSegmentedControl
-                :group-label="t('updates.channel')"
-                :model-value="channelState.channel"
-                :items="channelOptions"
-                :disabled="
-                    isChangingChannel || status.phase === 'checking' || status.phase === 'downloading' || status.phase === 'installing'
-                "
-                @update:model-value="selectChannel"
-            />
-        </SettingsFormField>
-    </DefineChannel>
     <fieldset
         ref="updates"
         class="settings-section"
-        :tabindex="systemInstaller ? -1 : undefined"
+        tabindex="-1"
     >
         <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
-        <ReuseChannel v-if="!systemInstaller" />
         <p
-            v-if="(systemInstaller && appVersion) || channelState?.buildChannel === 'nightly'"
+            v-if="appVersion || channelState?.buildChannel === 'nightly'"
             class="settings-field-hint"
         >
             {{ t('about.version', { version: appVersion }) }}
@@ -38,7 +20,6 @@
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
         <p
             class="settings-updates-status"
-            :class="{ 'is-system': systemInstaller }"
             role="status"
             >{{ statusText }}</p
         >
@@ -50,7 +31,7 @@
                     :aria-label="t('settings.updates')"
                 />
                 <AppButton
-                    v-if="systemInstaller && status.androidCanCancel"
+                    v-if="status.androidCanCancel"
                     :label="t('androidShell.cancel')"
                     color="neutral"
                     variant="outline"
@@ -65,14 +46,6 @@
                     :disabled="isChangingChannel"
                     @click="emit('install')"
                 />
-                <AppButton
-                    v-if="!systemInstaller"
-                    :label="t('updates.skipAction')"
-                    color="neutral"
-                    variant="outline"
-                    :disabled="isChangingChannel"
-                    @click="emit('skip')"
-                />
             </template>
             <template v-else-if="isDownloadable">
                 <AppButton
@@ -80,14 +53,6 @@
                     color="primary"
                     :disabled="isChangingChannel"
                     @click="emit('download')"
-                />
-                <AppButton
-                    v-if="!systemInstaller"
-                    :label="t('updates.skipAction')"
-                    color="neutral"
-                    variant="outline"
-                    :disabled="isChangingChannel"
-                    @click="emit('skip')"
                 />
             </template>
             <AppButton
@@ -101,13 +66,25 @@
             />
         </div>
         <!-- Check or review before changing channels on a phone. -->
-        <ReuseChannel v-if="systemInstaller" />
+        <SettingsFormField
+            v-if="channelState?.supported"
+            :label="t('updates.channel')"
+            :help="t('updates.androidChannelHelp')"
+        >
+            <AppSegmentedControl
+                :group-label="t('updates.channel')"
+                :model-value="channelState.channel"
+                :items="channelOptions"
+                :disabled="
+                    isChangingChannel || status.phase === 'checking' || status.phase === 'downloading' || status.phase === 'installing'
+                "
+                @update:model-value="selectChannel"
+            />
+        </SettingsFormField>
     </fieldset>
 </template>
 
 <script setup lang="ts">
-import { createReusableTemplate } from '@vueuse/core';
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { isReturningToStable, updateReadyDescription, updateFailureDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
 import type { IAppUpdateChannelState, IAppUpdateStatus, TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
@@ -137,19 +114,16 @@ const emit = defineEmits<{
     download: [];
     defer: [];
     install: [];
-    skip: [];
 }>();
 
 const { t } = useTypedI18n();
-const systemInstaller = usesSystemUpdateInstaller();
-const [DefineChannel, ReuseChannel] = createReusableTemplate();
 const updates = useTemplateRef<HTMLFieldSetElement>('updates');
 
 // Wait for Settings to leave its inert loading state. Focus the named group
 // itself, never a check, download or install action. Status changes must not
 // refocus it or interrupt someone reading the rest of the page.
 watch(
-    () => (systemInstaller && focusUpdates ? updates.value : null),
+    () => (focusUpdates ? updates.value : null),
     (section) => {
         if (section) {
             section.focus({ preventScroll: true });
@@ -183,14 +157,9 @@ const isDownloadable = computed(
 );
 // A signed web bundle can already be staged when the user explicitly checks
 // for a full app update. Keep that action reachable without discarding it.
-const canCheck = computed(
-    () =>
-        (status.phase !== 'downloading' || (systemInstaller && status.origin === 'auto')) &&
-        status.phase !== 'installing' &&
-        (systemInstaller || (status.phase !== 'downloaded' && !isDownloadable.value)),
-);
+const canCheck = computed(() => (status.phase !== 'downloading' || status.origin === 'auto') && status.phase !== 'installing');
 const statusText = computed(() => {
-    if (systemInstaller && (status.phase === 'error' || status.phase === 'unsupported')) {
+    if (status.phase === 'error' || status.phase === 'unsupported') {
         return updateFailureDescription(status, t);
     }
     if (isReturningToStable(channelState) && (status.phase === 'idle' || status.phase === 'no-update')) {
@@ -227,7 +196,7 @@ const statusText = computed(() => {
     font-size: var(--app-text-size-body-sm);
 }
 
-.settings-updates-status.is-system:empty {
+.settings-updates-status:empty {
     min-block-size: 0;
 }
 
