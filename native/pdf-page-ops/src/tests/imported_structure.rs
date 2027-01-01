@@ -1295,10 +1295,13 @@ fn a_paper_clip_and_a_link_to_an_embedded_file_open_the_listed_file() {
     let file = specification(&mut document, "clip.txt", "clip");
     let lost = dictionary! {"UF" => "lost.txt", "EF" => dictionary! {"F" => Object::Reference((900, 0))}};
     place(&mut document, vec![clip(lost.into()).into(), clip(file.into()).into()]);
-    let (list, _) = run_attached_files(&saved(document), &[]);
+    let bytes = saved(document);
+    let (list, _) = run_attached_files(&bytes, &[]);
     assert_eq!(list["damaged"], true);
     let names: Vec<_> = list["files"].as_array().unwrap().iter().map(|file| &file["name"]).collect();
     assert_eq!(names, ["a.txt", "clip.txt"]);
+    assert_eq!(run_attached_files(&bytes, &[1]).1, b"1");
+    assert_eq!(run_attached_files(&bytes, &[1, 2]).1, b"1clip");
 }
 
 #[test]

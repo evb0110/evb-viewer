@@ -49,7 +49,8 @@ pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
 
     /// Loads only what the files attached to the document need, without their streams.
     /// A damaged object stays absent, so that the other files can be read.
-    fn open_attachments(bytes: S, len: u64) -> Result<Self>;
+    /// With `pages`, also what their annotations name.
+    fn open_attachments(bytes: S, len: u64, pages: bool) -> Result<Self>;
 
     fn open_for_annotations_tolerant(
         bytes: S,
@@ -335,7 +336,7 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
-    fn open_attachments(bytes: S, len: u64) -> Result<Self> {
+    fn open_attachments(bytes: S, len: u64, pages: bool) -> Result<Self> {
         let parts = {
             let (reader, index) = open_report_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
@@ -353,8 +354,10 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 }
             }
             failed_annotation_objects(&mut target, pending)?;
-            // Damaged pages cost the document's own files nothing.
-            let _ = load_page_files(&mut target);
+            if pages {
+                // Damaged pages cost the document's own files nothing.
+                let _ = load_page_files(&mut target);
+            }
             target.into_parts()
         };
         Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))

@@ -167,8 +167,11 @@ pub(crate) struct AttachedFile {
 }
 
 /// The files attached to the document, then those only a page's paper clip holds, and whether some
-/// of the list is damaged.
-pub(crate) fn listed_attachments(source: &Document) -> Result<(Vec<AttachedFile>, bool)> {
+/// of the list is damaged. Without `pages`, the document's own files alone.
+pub(crate) fn listed_attachments(
+    source: &Document,
+    pages: bool,
+) -> Result<(Vec<AttachedFile>, bool)> {
     let (entries, associated, mut whole) = attached_files(source, &[], |_| {}, |_| true)?;
     let named = entries.into_iter().map(|(key, file)| (Some(key), file));
     let mut files: Vec<AttachedFile> = Vec::new();
@@ -186,6 +189,9 @@ pub(crate) fn listed_attachments(source: &Document) -> Result<(Vec<AttachedFile>
         if at == files.len() {
             files.push(file);
         }
+    }
+    if !pages {
+        return Ok((files, !whole));
     }
     let mut work = MAX_COLLECTION_ITEMS;
     // Pages can share one list of annotations.
