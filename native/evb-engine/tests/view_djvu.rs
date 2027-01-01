@@ -815,3 +815,61 @@ fn a_page_without_its_font_comes_at_once_and_is_complete_when_the_fonts_are_list
     assert_eq!(draw(&mut live, 2), (false, false));
     fs::remove_file(config).unwrap();
 }
+
+#[test]
+fn an_idle_djvu_reader_releases_its_converted_pages() {
+    use std::time::Duration;
+
+    let (input, mut requests) = io::pipe().unwrap();
+    let (replies_pipe, output) = io::pipe().unwrap();
+    let (idle_tx, idle_rx) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        evb_engine::view::serve_with_idle_timeouts(
+            BufReader::new(input),
+            output,
+            Duration::from_millis(25),
+            Duration::from_millis(80),
+            || {},
+            move || {
+                let _ = idle_tx.send(());
+            },
+        )
+        .unwrap();
+    });
+
+    let mut replies = BufReader::new(replies_pipe);
+    let mut send = |request: &Value| -> Reply {
+        serde_json::to_writer(&mut requests, request).unwrap();
+        requests.write_all(b"\n").unwrap();
+        requests.flush().unwrap();
+        let mut line = String::new();
+        replies.read_line(&mut line).unwrap();
+        let header: Value = serde_json::from_str(&line).unwrap();
+        let bytes = header["bytes"].as_u64().unwrap() as usize;
+        let mut payload = vec![0; bytes];
+        replies.read_exact(&mut payload).unwrap();
+        Reply { header, payload }
+    };
+
+    let book = source("color-text-stamps-maps.djvu");
+    assert_eq!(send(&open(&book, &[])).header["type"], "opened");
+    idle_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("idle release after open");
+
+    let first = send(&tile(1, 1, (60, 88), 0, [0, 0, 8, 8]));
+    assert_eq!(first.header["counters"]["decodes"], 1);
+    assert_eq!(first.header["counters"]["retainedBytes"], 60 * 88 * 3);
+
+    idle_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("idle cache release did not fire for DjVu reader");
+
+    let second = send(&tile(2, 1, (60, 88), 0, [0, 0, 8, 8]));
+    assert_eq!(second.header["counters"]["decodes"], 2);
+    assert_eq!(second.payload, first.payload);
+
+    assert_eq!(send(&json!("close")).header["type"], "closed");
+    drop(requests);
+    server.join().unwrap();
+}
