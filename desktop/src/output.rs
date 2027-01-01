@@ -763,6 +763,7 @@ mod failure_tests {
                     outline: Default::default(),
                 },
                 &strings,
+                false,
             );
             assert_eq!(title, strings.text(common), "OCR {code}");
             assert!(lines.is_empty());
