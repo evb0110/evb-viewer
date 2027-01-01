@@ -8197,8 +8197,7 @@ fn an_undone_page_change_gives_the_opened_file_its_text() {
     use crate::{history::pages::PageMap, ocr::run as ocr};
     let mut doc = check("ocr-undone", 6);
     let recognizer = Recognizer::new();
-    recognizer.mark("go");
-    let (_, finish) = recognizer.run(&doc, false);
+    let (_, finish) = recognizer.run(&doc, true);
     let ocr::Finish::Written(mut candidate, outline) = finish else {
         panic!("nothing was written");
     };
@@ -8209,19 +8208,23 @@ fn an_undone_page_change_gives_the_opened_file_its_text() {
         owner: 1,
     };
     let (jobs, stop) = (&recognizer.supervisor, Default::default());
-    // Neither half of a split page gets the text of the whole, and both are named.
-    let (pages, direction) = (vec![1], crate::output::Direction::Ltr);
+    // Neither half of a split page gets the text of the whole, and both are named. After the Stop
+    // at page 3 they are left to read, as both halves of page 5 are.
+    let (pages, direction) = (vec![1, 4], crate::output::Direction::Ltr);
     run(&mut doc, PageOp::Split { pages, direction }).unwrap();
-    let halves = PageMap::split(6, &[1]).unwrap();
+    let halves = PageMap::split(6, &[1, 4]).unwrap();
     let split = request(&doc);
     let now = ocr::follow(&mut candidate, &outline, &split, &halves, jobs, &stop);
-    assert_eq!(now.unwrap_or_else(|_| panic!("no text")).changed, [2, 3]);
-    let text = ["word1", "", "", "word3", "word4", "word5", "word6"];
+    let now = now.unwrap_or_else(|_| panic!("no text"));
+    assert_eq!(now.changed, [2, 3]);
+    let left: std::collections::BTreeSet<u32> = now.stopped.unwrap().left.into_iter().collect();
+    assert_eq!(left, [2, 3, 5, 6, 7, 8].into());
+    let text = ["word1", "", "", "word3", "", "", "", ""];
     assert_eq!(words(candidate.path()), text);
     undo(&mut doc);
     let (request, same) = (request(&doc), PageMap::identity(6));
     assert!(ocr::follow(&mut candidate, &outline, &request, &same, jobs, &stop).is_ok());
     adopt(&mut doc, &request.basis, &candidate);
-    let all = ["word1", "word2", "word3", "word4", "word5", "word6"];
-    assert_eq!(words(&current(&doc)), all);
+    let read = ["word1", "word2", "word3", "", "", ""];
+    assert_eq!(words(&current(&doc)), read);
 }
