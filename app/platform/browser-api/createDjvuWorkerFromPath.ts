@@ -540,7 +540,6 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         const reader = createDjvuComponentReader(layout);
         const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined, {
             priority: options.priority,
-            desktopLease: null,
             reopen: () => ({ initBytes: layout.documentBytes.slice().buffer, hasComponents: layout.hasComponents }),
         });
         components.attachToWorker(openedWorker);
