@@ -4538,7 +4538,7 @@ impl Viewer {
     }
 
     /// Whether the picture before a change stays until the new one is whole.
-    pub(super) fn holds_picture(&self) -> bool {
+    pub(super) fn holds_last_view(&self) -> bool {
         self.page_turn_hold.is_some()
     }
 

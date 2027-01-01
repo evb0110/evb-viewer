@@ -143,7 +143,7 @@ impl SharedChrome {
             let (viewer, sidebar) = (viewer.clone(), self.sidebar.clone());
             let leaving = gpui::canvas(
                 move |bounds, window, cx| {
-                    if !viewer.read(cx).holds_picture() {
+                    if !viewer.read(cx).holds_last_view() {
                         sidebar.update(cx, |sidebar, _| sidebar.place = None);
                         viewer.update(cx, |viewer, _| viewer.leave_sidebar());
                         return None;
