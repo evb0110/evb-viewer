@@ -205,6 +205,7 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
         LinkTarget::External(url) => strings
             .text("annotations.externalLink")
             .replace("{url}", &crate::selection::layer::link_address(url)),
+        LinkTarget::Attachment(_, name) => crate::output::attachments::save_label(name, strings),
         _ => strings.text("annotations.internalLink").to_owned(),
     }
 }

@@ -5286,6 +5286,7 @@ impl Viewer {
             self.retry_base_after_idle(cx);
         } else if asks.speculative && !started_text {
             self.measure_margins();
+            self.link_attachments(cx);
         }
     }
 
