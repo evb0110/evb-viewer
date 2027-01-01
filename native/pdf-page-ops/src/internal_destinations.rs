@@ -44,111 +44,168 @@ pub(crate) fn deref_local_with_id<'a>(
     None
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum ResolvedDestinationMode {
+/// What a destination shows of its page. An axis it leaves open is `None`, and
+/// `bounding` views fit the page's contents rather than the page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DestinationView {
     Xyz {
         left: Option<f64>,
         top: Option<f64>,
         zoom: Option<f64>,
     },
-    Fit,
-    FitH(Option<f64>),
-    FitV(Option<f64>),
-    FitR {
-        left: f64,
-        bottom: f64,
-        right: f64,
-        top: f64,
+    Fit {
+        bounding: bool,
     },
-    FitB,
-    FitBH(Option<f64>),
-    FitBV(Option<f64>),
+    FitH {
+        top: Option<f64>,
+        bounding: bool,
+    },
+    FitV {
+        left: Option<f64>,
+        bounding: bool,
+    },
+    FitR(PdfRect),
 }
 
-#[derive(Clone, Debug)]
+impl DestinationView {
+    /// Reads the view of an explicit destination. A link opens its page even when
+    /// its view is incomplete, so an operand that is missing or unreadable leaves
+    /// its axis open and a view that names nothing keeps the reader's own.
+    fn read(source: &Document, array: &[Object]) -> Self {
+        let number = |index: usize| {
+            object_to_f64(deref_local(source, array.get(index)?)?)
+                .ok()
+                .filter(|value| value.is_finite())
+        };
+        let corners = || {
+            Some(PdfRect {
+                x1: number(2)?,
+                y1: number(3)?,
+                x2: number(4)?,
+                y2: number(5)?,
+            })
+        };
+        let mode = array
+            .get(1)
+            .and_then(|mode| deref_local(source, mode)?.as_name().ok());
+        let open = Self::Xyz {
+            left: None,
+            top: None,
+            zoom: None,
+        };
+        match mode.unwrap_or_default() {
+            b"XYZ" => Self::Xyz {
+                left: number(2),
+                top: number(3),
+                zoom: number(4),
+            },
+            mode @ (b"Fit" | b"FitB") => Self::Fit {
+                bounding: mode == b"FitB",
+            },
+            mode @ (b"FitH" | b"FitBH") => Self::FitH {
+                top: number(2),
+                bounding: mode == b"FitBH",
+            },
+            mode @ (b"FitV" | b"FitBV") => Self::FitV {
+                left: number(2),
+                bounding: mode == b"FitBV",
+            },
+            b"FitR" => corners().map_or(open, Self::FitR),
+            _ => open,
+        }
+    }
+
+    /// The place the view points at: its corner, its line, or a rectangle's centre.
+    pub(crate) fn point(self) -> (Option<f64>, Option<f64>) {
+        match self {
+            Self::Xyz { left, top, .. } => (left, top),
+            Self::FitH { top, .. } => (None, top),
+            Self::FitV { left, .. } => (left, None),
+            Self::FitR(r) => (Some((r.x1 + r.x2) / 2.0), Some((r.y1 + r.y2) / 2.0)),
+            Self::Fit { .. } => (None, None),
+        }
+    }
+
+    /// The same view after its page's contents move by `matrix`, or `None` when
+    /// the matrix turns its line into one that no view can name.
+    fn moved(self, matrix: [f64; 6]) -> Option<Self> {
+        let (left, top) = moved_point(matrix, self.point());
+        Some(match self {
+            Self::Xyz { zoom, .. } => {
+                if left.is_none() && top.is_none() && self.point() != (None, None) {
+                    return None;
+                }
+                Self::Xyz { left, top, zoom }
+            }
+            Self::FitH { bounding, .. } if matrix[1] == 0.0 => Self::FitH { top, bounding },
+            Self::FitH { bounding, .. } if matrix[0] == 0.0 => Self::FitV { left, bounding },
+            Self::FitV { bounding, .. } if matrix[2] == 0.0 => Self::FitV { left, bounding },
+            Self::FitV { bounding, .. } if matrix[3] == 0.0 => Self::FitH { top, bounding },
+            Self::FitH { .. } | Self::FitV { .. } => return None,
+            Self::FitR(rect) => Self::FitR(PdfMatrix::from_values(matrix).bounds(rect)),
+            Self::Fit { .. } => self,
+        })
+    }
+}
+
+/// Moves a point with open axes. An axis stays open when it depends on an open one.
+fn moved_point(
+    [a, b, c, d, e, f]: [f64; 6],
+    (x, y): (Option<f64>, Option<f64>),
+) -> (Option<f64>, Option<f64>) {
+    let term = |factor: f64, coordinate: Option<f64>| {
+        if factor == 0.0 {
+            Some(0.0)
+        } else {
+            coordinate.map(|value| factor * value)
+        }
+    };
+    let sum = |x: Option<f64>, y: Option<f64>, offset: f64| {
+        Some(x? + y? + offset).filter(|value| value.is_finite())
+    };
+    (
+        sum(term(a, x), term(c, y), e),
+        sum(term(b, x), term(d, y), f),
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ResolvedLocalDestination {
     pub(crate) page_id: ObjectId,
-    pub(crate) mode: ResolvedDestinationMode,
+    pub(crate) view: DestinationView,
 }
 
 impl ResolvedLocalDestination {
-    /// Converts this validated local destination into an explicit PDF array
-    /// targeting `output_page_id` with identity geometry.
-    pub(crate) fn to_pdf_array(&self, output_page_id: ObjectId) -> Vec<Object> {
-        let nullable = |value: Option<f64>| match value {
-            Some(v) => number_object(v),
-            None => Object::Null,
+    /// The destination as an explicit PDF array that opens `page_id`.
+    pub(crate) fn to_pdf_array(self, page_id: ObjectId) -> Vec<Object> {
+        let number = |value: Option<f64>| value.map_or(Object::Null, number_object);
+        let name = |bounding: bool, plain: &str, bounded: &str| -> Object {
+            (if bounding { bounded } else { plain }).into()
         };
-        let mut out = vec![Object::Reference(output_page_id)];
-        match self.mode {
-            ResolvedDestinationMode::Xyz { left, top, zoom } => {
-                out.extend(["XYZ".into(), nullable(left), nullable(top), nullable(zoom)]);
+        let mut out = vec![Object::Reference(page_id)];
+        match self.view {
+            DestinationView::Xyz { left, top, zoom } => {
+                out.extend(["XYZ".into(), number(left), number(top), number(zoom)]);
             }
-            ResolvedDestinationMode::Fit => out.push("Fit".into()),
-            ResolvedDestinationMode::FitH(top) => out.extend(["FitH".into(), nullable(top)]),
-            ResolvedDestinationMode::FitV(left) => out.extend(["FitV".into(), nullable(left)]),
-            ResolvedDestinationMode::FitR {
-                left,
-                bottom,
-                right,
-                top,
-            } => out.extend([
-                "FitR".into(),
-                number_object(left),
-                number_object(bottom),
-                number_object(right),
-                number_object(top),
-            ]),
-            ResolvedDestinationMode::FitB => out.push("FitB".into()),
-            ResolvedDestinationMode::FitBH(top) => out.extend(["FitBH".into(), nullable(top)]),
-            ResolvedDestinationMode::FitBV(left) => out.extend(["FitBV".into(), nullable(left)]),
+            DestinationView::Fit { bounding } => out.push(name(bounding, "Fit", "FitB")),
+            DestinationView::FitH { top, bounding } => {
+                out.extend([name(bounding, "FitH", "FitBH"), number(top)]);
+            }
+            DestinationView::FitV { left, bounding } => {
+                out.extend([name(bounding, "FitV", "FitBV"), number(left)]);
+            }
+            DestinationView::FitR(r) => {
+                out.push("FitR".into());
+                out.extend([r.x1, r.y1, r.x2, r.y2].map(number_object));
+            }
         }
         out
     }
-}
 
-fn parse_nullable_coordinate(source: &Document, object: &Object) -> Option<Option<f64>> {
-    let resolved = deref_local(source, object)?;
-    if resolved.is_null() {
-        return Some(None);
-    }
-    let value = f64::from(resolved.as_float().ok()?);
-    value.is_finite().then_some(Some(value))
-}
-
-fn parse_required_coordinate(source: &Document, object: &Object) -> Option<f64> {
-    parse_nullable_coordinate(source, object)?
-}
-
-fn parse_destination_mode(source: &Document, array: &[Object]) -> Option<ResolvedDestinationMode> {
-    let mode = deref_local(source, array.get(1)?)?.as_name().ok()?;
-    match mode {
-        b"XYZ" if array.len() == 5 => Some(ResolvedDestinationMode::Xyz {
-            left: parse_nullable_coordinate(source, &array[2])?,
-            top: parse_nullable_coordinate(source, &array[3])?,
-            zoom: parse_nullable_coordinate(source, &array[4])?,
-        }),
-        b"Fit" if array.len() == 2 => Some(ResolvedDestinationMode::Fit),
-        b"FitB" if array.len() == 2 => Some(ResolvedDestinationMode::FitB),
-        b"FitH" if array.len() == 3 => Some(ResolvedDestinationMode::FitH(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitBH" if array.len() == 3 => Some(ResolvedDestinationMode::FitBH(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitV" if array.len() == 3 => Some(ResolvedDestinationMode::FitV(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitBV" if array.len() == 3 => Some(ResolvedDestinationMode::FitBV(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitR" if array.len() == 6 => Some(ResolvedDestinationMode::FitR {
-            left: parse_required_coordinate(source, &array[2])?,
-            bottom: parse_required_coordinate(source, &array[3])?,
-            right: parse_required_coordinate(source, &array[4])?,
-            top: parse_required_coordinate(source, &array[5])?,
-        }),
-        _ => None,
+    /// The destination after its page's contents move by `matrix`.
+    pub(crate) fn moved(self, matrix: [f64; 6]) -> Option<Self> {
+        let view = self.view.moved(matrix)?;
+        Some(Self { view, ..self })
     }
 }
 
@@ -158,20 +215,9 @@ pub(crate) fn split_destination_in_view(
     resolved: &ResolvedLocalDestination,
     page: &crate::overlay_sources::OverlayPage<'_>,
 ) -> bool {
-    let (x, y) = match resolved.mode {
-        ResolvedDestinationMode::Xyz { left, top, .. } => (left, top),
-        ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => (None, top),
-        ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => (left, None),
-        ResolvedDestinationMode::FitR {
-            left,
-            bottom,
-            right,
-            top,
-        } => (Some((left + right) / 2.0), Some((bottom + top) / 2.0)),
-        ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => (None, None),
-    };
+    let point = resolved.view.point();
     if page.2.unmapped_geometry {
-        return x.is_none() && y.is_none();
+        return point == (None, None);
     }
     let (matrix, view) = match page.2.source_region {
         Some(region) => match validate_crop_rect(region.rect) {
@@ -180,148 +226,20 @@ pub(crate) fn split_destination_in_view(
         },
         None => (page.2.matrix, page.3),
     };
-    let term = |factor: f64, coordinate: Option<f64>| {
-        if factor == 0.0 {
-            Some(0.0)
-        } else {
-            coordinate.map(|value| factor * value)
-        }
-    };
-    let tx = term(matrix[0], x)
-        .zip(term(matrix[2], y))
-        .map(|(a, b)| a + b + matrix[4]);
-    let ty = term(matrix[1], x)
-        .zip(term(matrix[3], y))
-        .map(|(a, b)| a + b + matrix[5]);
-    tx.is_none_or(|x| x >= view.x1 && x <= view.x2)
-        && ty.is_none_or(|y| y >= view.y1 && y <= view.y2)
+    let (x, y) = moved_point(matrix, point);
+    x.is_none_or(|x| x >= view.x1 && x <= view.x2) && y.is_none_or(|y| y >= view.y1 && y <= view.y2)
 }
 
-/// Transforms a validated local destination onto the selected split output page.
+/// Moves a local destination onto the selected split output page.
 pub(crate) fn remap_resolved_destination(
     resolved: &ResolvedLocalDestination,
     selected: &crate::overlay_sources::OverlayPage<'_>,
 ) -> Option<Object> {
-    let (point, has_coordinates) = match resolved.mode {
-        ResolvedDestinationMode::Xyz { left, top, .. } => {
-            ([left, top], left.is_some() || top.is_some())
-        }
-        ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => {
-            ([None, top], top.is_some())
-        }
-        ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => {
-            ([left, None], left.is_some())
-        }
-        ResolvedDestinationMode::FitR { .. } => ([None, None], true),
-        ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => ([None, None], false),
-    };
-    if selected.2.unmapped_geometry && has_coordinates {
+    if selected.2.unmapped_geometry && resolved.view.point() != (None, None) {
         return None;
     }
-    let matrix = selected.2.matrix;
-    let term = |factor: f64, value: Option<f64>| {
-        if factor == 0.0 {
-            Some(0.0)
-        } else {
-            value.map(|value| factor * value)
-        }
-    };
-    let x = term(matrix[0], point[0])
-        .zip(term(matrix[2], point[1]))
-        .map(|(a, b)| a + b + matrix[4]);
-    let y = term(matrix[1], point[0])
-        .zip(term(matrix[3], point[1]))
-        .map(|(a, b)| a + b + matrix[5]);
-    let nullable = |value: Option<f64>| -> Option<Object> {
-        match value {
-            Some(value) if value.is_finite() => Some(number_object(value)),
-            Some(_) => None,
-            None => Some(Object::Null),
-        }
-    };
-    let mut values = match resolved.mode {
-        ResolvedDestinationMode::Xyz { zoom, .. } => {
-            if point.iter().any(Option::is_some) && x.is_none() && y.is_none() {
-                return None;
-            }
-            vec!["XYZ".into(), nullable(x)?, nullable(y)?, nullable(zoom)?]
-        }
-        ResolvedDestinationMode::FitH(_) | ResolvedDestinationMode::FitBH(_) => {
-            let is_bounding = matches!(resolved.mode, ResolvedDestinationMode::FitBH(_));
-            if matrix[1] == 0.0 {
-                vec![
-                    Object::Name(if is_bounding {
-                        b"FitBH".to_vec()
-                    } else {
-                        b"FitH".to_vec()
-                    }),
-                    nullable(y)?,
-                ]
-            } else if matrix[0] == 0.0 {
-                vec![
-                    Object::Name(if is_bounding {
-                        b"FitBV".to_vec()
-                    } else {
-                        b"FitV".to_vec()
-                    }),
-                    nullable(x)?,
-                ]
-            } else {
-                return None;
-            }
-        }
-        ResolvedDestinationMode::FitV(_) | ResolvedDestinationMode::FitBV(_) => {
-            let is_bounding = matches!(resolved.mode, ResolvedDestinationMode::FitBV(_));
-            if matrix[2] == 0.0 {
-                vec![
-                    Object::Name(if is_bounding {
-                        b"FitBV".to_vec()
-                    } else {
-                        b"FitV".to_vec()
-                    }),
-                    nullable(x)?,
-                ]
-            } else if matrix[3] == 0.0 {
-                vec![
-                    Object::Name(if is_bounding {
-                        b"FitBH".to_vec()
-                    } else {
-                        b"FitH".to_vec()
-                    }),
-                    nullable(y)?,
-                ]
-            } else {
-                return None;
-            }
-        }
-        ResolvedDestinationMode::FitR {
-            left,
-            bottom,
-            right,
-            top,
-        } => {
-            let rect = PdfRect {
-                x1: left,
-                y1: bottom,
-                x2: right,
-                y2: top,
-            };
-            let bounds = PdfMatrix::from_values(matrix).bounds(rect);
-            vec![
-                "FitR".into(),
-                nullable(Some(bounds.x1))?,
-                nullable(Some(bounds.y1))?,
-                nullable(Some(bounds.x2))?,
-                nullable(Some(bounds.y2))?,
-            ]
-        }
-        ResolvedDestinationMode::Fit => vec!["Fit".into()],
-        ResolvedDestinationMode::FitB => vec!["FitB".into()],
-    };
-    let mut destination = Vec::with_capacity(1 + values.len());
-    destination.push(Object::Reference(selected.1));
-    destination.append(&mut values);
-    Some(Object::Array(destination))
+    let moved = resolved.moved(selected.2.matrix)?;
+    Some(Object::Array(moved.to_pdf_array(selected.1)))
 }
 
 /// The explicit destination array behind a navigation entry. A name or string
@@ -419,15 +337,18 @@ impl<'a> NamedDestinations<'a> {
         }
     }
 
-    /// Resolves and strictly validates a local destination (for split geometry
-    /// transforms and explicit local destination extraction).
+    /// Resolves a local destination to its page and what it shows of it.
     pub(crate) fn resolve_local(&self, destination: &Object) -> Option<ResolvedLocalDestination> {
         let array =
             resolve_destination_with(self.source, destination, |name| self.lookup_named(name))?;
-        let target = array.first()?;
-        let page_id = self.resolve_local_page_target(target)?;
-        let mode = parse_destination_mode(self.source, &array)?;
-        Some(ResolvedLocalDestination { page_id, mode })
+        self.resolve_explicit(&array)
+    }
+
+    pub(crate) fn resolve_explicit(&self, array: &[Object]) -> Option<ResolvedLocalDestination> {
+        Some(ResolvedLocalDestination {
+            page_id: self.resolve_local_page_target(array.first()?)?,
+            view: DestinationView::read(self.source, array),
+        })
     }
 
     /// Remaps a local destination for identity-geometry page-structure edits
@@ -1010,18 +931,11 @@ pub(crate) fn collect_remapped_outline(
                     dict.set("A", remapped);
                 }
             }
-            let closed = node
-                .get(b"Count")
-                .ok()
-                .and_then(|value| deref_local(source, value))
-                .and_then(|value| value.as_i64().ok())
-                .is_some_and(|count| count < 0);
-
             let node_idx = nodes.len();
             nodes.push(Node {
                 id: Some(id),
                 entry: dict,
-                open: !closed,
+                open: crate::outline::is_open(source, node),
                 children: Vec::new(),
             });
             match parent_idx {
