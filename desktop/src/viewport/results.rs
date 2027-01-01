@@ -7,6 +7,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
+    page_labels::PageLabels,
     search::{self, Hit},
     shell::{
         catalog::{Command, Strings},
@@ -622,6 +623,41 @@ pub(super) fn empty_state(
         .into_any_element()
 }
 
+/// The printed label of a page with its number, or the number alone where they are the same.
+pub(super) fn printed_page(labels: &PageLabels, page: u32) -> String {
+    let number = page.to_string();
+    match labels.label(page as usize) {
+        Some(label) if label != number => format!("{label} ({number})"),
+        _ => number,
+    }
+}
+
+/// The query at the end of a summary. Isolated, so that its direction leaves the count alone.
+pub(super) fn for_query(strings: &Strings, query: &str) -> String {
+    strings
+        .text("searchResults.forQuery")
+        .replace("{query}", &format!("\u{2068}{query}\u{2069}"))
+}
+
+/// How far a running search has come. Kept in place when idle, so finishing does not lift the list.
+pub(super) fn progress_line(
+    strings: &Strings,
+    fraction: Option<f32>,
+    shown: bool,
+    scale: f32,
+) -> Div {
+    div().flex_none().h(px(3. * scale)).when(shown, |slot| {
+        slot.child(
+            crate::ui::ProgressBar::new(
+                "search-progress",
+                strings.text("searchResults.searching").to_owned(),
+            )
+            .variant(crate::ui::ProgressBarVariant::Edge)
+            .value(fraction),
+        )
+    })
+}
+
 /// Where the current match stands in the whole document: its number, the
 /// matches known so far, and whether there can be more. None while searching.
 fn position(found: &Found) -> Option<(usize, usize, bool)> {
@@ -769,10 +805,7 @@ impl Viewer {
                     .replace("{total}", &total.to_string()),
                 None => strings.count("searchResults.resultCount", found.results.len()),
             };
-            let query = strings
-                .text("searchResults.forQuery")
-                .replace("{query}", &format!("\u{2068}{}\u{2069}", found.query.text));
-            (count, Some(query))
+            (count, Some(for_query(&strings, &found.query.text)))
         };
         let summary = match &query {
             Some(query) => format!("{count} {query}"),
@@ -917,14 +950,12 @@ impl Viewer {
                     ),
                 )
             });
-        let show_progress = found.searching && self.search_loading.is_shown();
-        let fraction = if show_progress {
-            progress.map_or(0., |(scanned, total)| {
-                (scanned as f32 / total.max(1) as f32).min(1.)
-            })
-        } else {
-            0.
-        };
+        let progress = progress_line(
+            &strings,
+            progress.map(|(scanned, total)| scanned as f32 / total.max(1) as f32),
+            found.searching && self.search_loading.is_shown(),
+            scale,
+        );
         Some(
             div()
                 .flex()
@@ -949,19 +980,7 @@ impl Viewer {
                             .child(caption(text, theme.muted)),
                     )
                 })
-                // Kept in place when idle, so finishing does not lift the list.
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(3. * scale))
-                        .when(show_progress, |bar| bar.bg(theme.border))
-                        .child(crate::ui::motion::glide(
-                            div().h_full().bg(theme.primary),
-                            "search-fill",
-                            fraction,
-                            |fill, fraction| fill.w(gpui::relative(fraction)),
-                        )),
-                )
+                .child(progress)
                 .when(!found.results.is_empty(), |panel| {
                     panel.child(self.result_rows(found, ring, &strings, theme, scale, cx))
                 })
@@ -1071,12 +1090,7 @@ impl Viewer {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let printed = self
-            .document
-            .as_ref()
-            .and_then(|d| d.labels.label(page as usize))
-            .filter(|label| *label != page.to_string())
-            .map_or_else(|| page.to_string(), |label| format!("{label} ({page})"));
+        let printed = printed_page(&self.page_labels(), page);
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
@@ -1626,6 +1640,14 @@ mod tests {
         show(cx, &coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
         assert!(status(cx).contains("search-status-running"));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("ProgressIndicator"), "{tree}");
+        });
         show(cx, &coverage, false);
         // The final count is a new message, so Linux speaks it too.
         let settled = status(cx);
