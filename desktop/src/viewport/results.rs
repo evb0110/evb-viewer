@@ -377,7 +377,7 @@ impl Match {
 
 /// Measure with the parent's font and width. The owner records clipping and, for
 /// variable-height rows, the number of visible lines. Redraw only on a change.
-fn cut_probe(
+pub(super) fn cut_probe(
     parts: Vec<(SharedString, Range<usize>)>,
     lines: usize,
     record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
