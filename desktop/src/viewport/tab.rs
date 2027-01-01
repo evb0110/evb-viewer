@@ -5414,7 +5414,7 @@ pub(super) mod tests {
             (linked.a.clone(), linked.b.clone(), linked.dir.clone())
         });
         cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
+            a.update(cx, |viewer, _| {
                 viewer.zoom = Zoom::Manual(1.45);
                 viewer.editor.tool = Some(super::super::editor::Tool::Draw);
                 let mut view = viewer.capture_view();
