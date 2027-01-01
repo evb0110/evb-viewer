@@ -3,6 +3,7 @@
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
 use crate::ui::{Button, Press};
+use evb_ui::Look;
 use gpui::{Role, SharedString, uniform_list};
 use std::sync::Arc;
 
@@ -66,11 +67,12 @@ impl Viewer {
 
     pub(in crate::viewport) fn attachments_element(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.read_attachments(cx);
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let strings = active.strings.clone();
         let sidebar = self.tab.sidebar.as_ref().unwrap();
         let Some(list) = sidebar.attachments.shown() else {
@@ -118,9 +120,9 @@ impl Viewer {
         let rows = uniform_list(
             "attachments-list",
             count,
-            cx.processor(move |viewer, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |viewer, range: std::ops::Range<usize>, window, cx| {
                 range
-                    .filter_map(|at| viewer.attachment_row(at, disabled, cx))
+                    .filter_map(|at| viewer.attachment_row(at, disabled, window, cx))
                     .collect()
             }),
         );
@@ -140,10 +142,11 @@ impl Viewer {
         &self,
         at: usize,
         disabled: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
-        let (theme, scale) = (Theme::new(active.dark), active.scale());
+        let (theme, scale) = (Theme::new(active.dark), Look::of(cx).scale(window));
         let list = self.tab.sidebar.as_ref()?.attachments.shown()?;
         let file = list.files.get(at)?;
         let name = file.name.clone();

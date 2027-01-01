@@ -14,6 +14,7 @@ use crate::{
     ui::{self, DialogButton, Kept, RadioCard, RadioCardGroup, RadioCardVariant, tokens},
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, Context, Hsla, KeyDownEvent, SharedString, Window, div, prelude::*, px,
     relative, rgba, svg,
@@ -312,12 +313,12 @@ impl Viewer {
         &self,
         dialog: &Dialog,
         state: &SaveLogDialog,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let s = |v: f32| px(v * scale);
         let strings = active.strings.clone();
         let overview = state.overview();

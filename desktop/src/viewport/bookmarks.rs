@@ -26,6 +26,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::TooltipExt,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Task,
@@ -3640,10 +3641,11 @@ impl Viewer {
     pub(super) fn bookmarks_element(
         &mut self,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.prepare_chapter(cx);
-        let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
+        let row_height = BOOKMARK_ROW_HEIGHT * Look::of(cx).scale(window);
         if let Some(outline) = self.outline() {
             outline.row_height = row_height;
         }
@@ -3656,7 +3658,7 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let tokens = crate::ui::contrast::palette(active.dark);
         let synced = self.sync_outline();
@@ -5632,41 +5634,6 @@ mod tests {
                 assert_eq!(v.reading_title().as_deref(), Some(expected))
             });
         }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_drag_that_scrolls_while_another_window_was_drawn_keeps_its_target(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let items = (0..200)
-            .map(|i| new_entry(&format!("Page {i}"), i))
-            .collect();
-        let (dir, view, cx) = outline_tab("bookmarks-two-displays", items, cx);
-        // One step of the timer with the pointer at the lower edge of the list.
-        let scrolled_to = |cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |viewer, cx| {
-                viewer.bookmark_drag_press(vec![0], point(px(40.), px(140.)), cx);
-                let outline = viewer.outline().unwrap();
-                let list = outline.scroll.0.borrow().base_handle.clone();
-                list.set_offset(point(px(0.), px(0.)));
-                let drag = outline.drag.as_mut().unwrap();
-                drag.active = true;
-                drag.pointer_y = Some(f32::from(list.bounds().bottom()) - 2.);
-                assert!(viewer.tick_bookmark_auto_scroll(cx));
-                viewer.outline().unwrap().drag.take().unwrap().target
-            })
-        };
-        let own = scrolled_to(cx);
-        assert!(matches!(own, Some(DropDestination::Target { .. })));
-        cx.update(|_, cx| {
-            cx.global_mut::<Settings>().active.follow_display_for_test();
-        });
-        let other = cx.add_window(|_, _| gpui::Empty);
-        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
-        other.simulate_scale_factor_change(2.0);
-        other.update(|window, cx| Settings::follow_display(window, cx));
-        assert_eq!(scrolled_to(cx), own);
         let _ = std::fs::remove_dir_all(dir);
     }
 

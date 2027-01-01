@@ -22,6 +22,7 @@ use crate::{
     ui::{self, Kept, ProgressBar, tokens},
     workspace::session,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
     ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
@@ -455,7 +456,7 @@ fn collect_sampling_inputs(
             .unwrap_or("unknown")
             .to_owned(),
         screen_scale: 0.0,
-        ui_scale: settings.scale(),
+        ui_scale: 0.0,
         gpu_device: None,
         gpu_driver: None,
         open_document_count: open_doc_count,
@@ -677,6 +678,7 @@ impl Viewer {
         };
         let mut ctx = page.report_context.clone();
         ctx.screen_scale = window.scale_factor();
+        ctx.ui_scale = Look::of(cx).scale(window);
         (ctx.gpu_device, ctx.gpu_driver) = task_manager::gpu_info(window);
         let report = task_manager::format_report(snapshot, &ctx, |b| strings.format_bytes(b));
         cx.write_to_clipboard(ClipboardItem::new_string(report));
