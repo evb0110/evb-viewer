@@ -469,6 +469,7 @@ fn estimate_presets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn policy_matches_stable_8b_pixel_cap_and_page_count_recommendations() {
@@ -599,7 +600,6 @@ mod tests {
     #[test]
     fn estimate_key_tracks_indirect_djvu_components() {
         use crate::engine::ComponentGrant;
-        use std::sync::Arc;
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
