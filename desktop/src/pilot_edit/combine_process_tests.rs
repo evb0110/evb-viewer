@@ -3,15 +3,12 @@
 //! folder and `EVB_NEXT_STORE_DIR` a fresh absolute store folder; `pdftotext` and `qpdf` read the
 //! results back independently.
 use super::{
-    PageOp, PilotEdit, combine,
+    PageOp, PilotEdit,
+    combine::{self, combine},
     optimize::{self, Optimized},
 };
-use crate::{
-    engine,
-    jobs::{self, Storage::Scratch},
-    layout::PageBox,
-    store::Store,
-};
+use crate::{engine, jobs, layout::PageBox, store::Store};
+use jobs::Storage::Scratch;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -183,19 +180,18 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     let mut seen = Vec::new();
     let name = combine::combined_name(&inputs);
     let id = "finished-combined";
-    let storage = jobs::Storage::Result(
-        docs.clone(),
-        serde_json::json!({"id":id,"kind":"combine","name":name}),
-    );
-    let output = combine::combine(&supervisor, 1, &inputs, true, storage, &stop, &mut |at| {
+    let action = serde_json::json!({"id":id,"kind":"combine","name":name});
+    let storage = jobs::Storage::Result(docs.clone(), action);
+    let output = combine(&supervisor, 1, &inputs, true, storage, &stop, &mut |at| {
         seen.push((at.fraction(), at.line(&strings)))
     })
     .unwrap();
     assert!(output.losses.is_empty());
     let output = output.output;
+    let expected = ["Alpha 1", "Alpha 2", "", "Bravo 1", ""];
     assert_eq!(
         texts(&output.path),
-        ["Alpha 1", "Alpha 2", "", "Bravo 1", ""],
+        expected,
         "the files in the order given"
     );
     assert_eq!(widths(&output.path), [300., 300., 595.276, 300., 595.276]);
@@ -212,7 +208,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         lines[lines.len() - 2..],
         ["Writing the PDF…", "Opening document…"]
     );
-    let plain = combine::combine(&supervisor, 1, &inputs, false, Scratch, &stop, &mut |_| {})
+    let plain = combine(&supervisor, 1, &inputs, false, Scratch, &stop, &mut |_| {})
         .unwrap()
         .output;
     assert_ne!(
@@ -250,10 +246,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     })
     .unwrap()
     .unwrap();
-    assert_eq!(
-        texts(&edits.working().unwrap().path),
-        ["Alpha 1", "Alpha 2", "", "Bravo 1", ""]
-    );
+    assert_eq!(texts(&edits.working().unwrap().path), expected);
     assert!(jobs::Output::recover(&docs, &store).is_empty());
     assert!(edits.dirty() && edits.needs_save_as() && !name.exists());
     assert_eq!(
@@ -273,7 +266,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     let stopped = jobs::Stop::default();
     stopped.stop();
     assert!(matches!(
-        combine::combine(
+        combine(
             &supervisor,
             1,
             &inputs,
@@ -287,7 +280,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     let text = docs.join("notes.txt");
     fs::write(&text, "x").unwrap();
     assert!(matches!(
-        combine::combine(
+        combine(
             &supervisor,
             1,
             &[a, text],
@@ -369,8 +362,7 @@ fn a_damaged_list_of_attached_files_is_named_when_combined_or_inserted() {
     let list = [png.clone(), png, source.clone(), damaged.clone()];
     let supervisor = jobs::app().unwrap();
     let stop = jobs::Stop::default();
-    let combined =
-        combine::combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {}).unwrap();
+    let combined = combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {}).unwrap();
     assert_eq!(combined.losses, expected);
 
     let revision = engine::file_revision(&source).unwrap();
@@ -475,7 +467,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             path
         })
         .collect();
-    let scan = combine::combine(&supervisor, 1, &pages, false, Scratch, &stop, &mut |_| {})
+    let scan = combine(&supervisor, 1, &pages, false, Scratch, &stop, &mut |_| {})
         .unwrap()
         .output;
     let source = docs.join("scan.pdf");
@@ -666,7 +658,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     pdf(&book, "Book", 2, "", &[]);
     let djvu = fixture("djvu/sources/indirect/index.djvu");
     let pages = |inputs: &[PathBuf]| {
-        let output = combine::combine(&supervisor, 1, inputs, false, Scratch, &stop, &mut |_| {})
+        let output = combine(&supervisor, 1, inputs, false, Scratch, &stop, &mut |_| {})
             .unwrap()
             .output;
         assert!(qpdf_check(&output.path), "{inputs:?}");
@@ -698,7 +690,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         .chain(singles.iter().map(|(input, _)| input.clone()))
         .chain(std::iter::once(djvu.clone()))
         .collect();
-    let output = combine::combine(&supervisor, 1, &mixed, true, Scratch, &stop, &mut |_| {})
+    let output = combine(&supervisor, 1, &mixed, true, Scratch, &stop, &mut |_| {})
         .unwrap()
         .output;
     let total = 2 + singles.iter().map(|(_, n)| n).sum::<usize>() + djvu_pages;
@@ -716,7 +708,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         w01("bmp-24-300dpi.bmp"),
     ];
     let before: Vec<Vec<u8>> = list.iter().map(|path| fs::read(path).unwrap()).collect();
-    let refused = combine::combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {});
+    let refused = combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {});
     let Err(Some(error)) = refused else {
         panic!("a corrupt file refuses the combine");
     };
@@ -748,8 +740,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         file: "damaged.djvu".into(),
         lost: combine::Lost::Text(vec![1]),
     }];
-    let combined =
-        combine::combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {}).unwrap();
+    let combined = combine(&supervisor, 1, &list, false, Scratch, &stop, &mut |_| {}).unwrap();
     assert_eq!(combined.losses, expected);
     assert_eq!(combine::one_pdf(&list).unwrap().2, expected);
 }
@@ -976,7 +967,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     let indirect = vec![docs.join("indirect/index.djvu")];
     // Left alone, the conversion ends on its own. Measure it once to judge both stops.
     let started = Instant::now();
-    let output = combine::combine(
+    let output = combine(
         &supervisor,
         1,
         &indirect,
@@ -1007,7 +998,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
                 asked
             }
         });
-        let ran = combine::combine(&supervisor, 1, &inputs, false, Scratch, &stop, &mut |_| {});
+        let ran = combine(&supervisor, 1, &inputs, false, Scratch, &stop, &mut |_| {});
         let returned = Instant::now();
         let waited = returned.saturating_duration_since(asked.join().unwrap());
         println!("{name}: stopped in {waited:?}, whole {whole:?}");
@@ -1077,7 +1068,7 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
         let convert =
             |stop: &jobs::Stop, seen: &mut dyn FnMut(super::combine_progress::Progress)| {
                 if way == "combine" {
-                    combine::combine(&supervisor, 1, inputs, false, Scratch, stop, seen).map(|_| ())
+                    combine(&supervisor, 1, inputs, false, Scratch, stop, seen).map(|_| ())
                 } else {
                     combine::one_pdf_reporting(inputs, stop, seen).map(|_| ())
                 }

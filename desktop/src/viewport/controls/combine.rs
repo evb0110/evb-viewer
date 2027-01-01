@@ -1024,27 +1024,23 @@ impl Viewer {
                 })
                 .and_then(|mut combined| {
                     let output = &mut combined.output;
-                    let edits = PilotEdit::adopt_result(&store, name.clone(), output, id).map_err(
-                        |error| {
-                            if stop.stopped()
-                                && let Some(dir) = output.result_dir()
-                            {
-                                let _ = jobs::checkpoint::waiting::retire(dir);
-                                return None;
-                            }
-                            if let Err(e) = output.validated(json!({"outputPages":combined.pages}))
-                            {
-                                crate::app_log::error(&format!("combine result receipt: {e}"));
-                            }
-                            output.release_waiting();
-                            Some(error)
-                        },
-                    )?;
-                    // A Cancel that came while the result was being kept still wins: nothing opens.
+                    let made = PilotEdit::adopt_result(&store, name.clone(), output, id);
+                    // A late Cancel still wins, even if the first copy failed.
                     if stop.stopped() {
-                        let _ = edits.retire(true);
+                        if let Ok(edits) = made {
+                            let _ = edits.retire(true);
+                        } else if let Some(dir) = output.result_dir() {
+                            let _ = jobs::checkpoint::waiting::retire(dir);
+                        }
                         return Err(None);
                     }
+                    let edits = made.map_err(|error| {
+                        if let Err(e) = output.validated(json!({"outputPages":combined.pages})) {
+                            crate::app_log::error(&format!("combine result receipt: {e}"));
+                        }
+                        output.release_waiting();
+                        Some(error)
+                    })?;
                     Ok(CombinedResult {
                         edits,
                         name,
