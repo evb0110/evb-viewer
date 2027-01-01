@@ -17,7 +17,7 @@
 
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
-    jobs::Stop,
+    jobs::{self, Ran, Stop},
     layout::PageBox,
     pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, PageProgress, Paged},
     shell::{
@@ -39,10 +39,7 @@ use gpui::{
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Grouping tolerance in standard PDF points (1/72 inch).
@@ -261,11 +258,7 @@ pub(crate) struct CategoryGroup {
 
 enum State {
     Choosing,
-    Running {
-        stop: Stop,
-        completed: u32,
-        total: u32,
-    },
+    Running(Stop, (u32, u32)),
 }
 
 pub(in crate::viewport) struct EqualizeDialog {
@@ -711,13 +704,13 @@ impl EqualizeDialog {
     }
 
     pub(super) fn stop(&self) {
-        if let State::Running { stop, .. } = &self.state {
+        if let State::Running(stop, _) = &self.state {
             stop.stop();
         }
     }
 
     pub(super) fn is_running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+        matches!(self.state, State::Running(..))
     }
 
     pub(crate) fn most_common_size(&self) -> (f64, f64) {
@@ -1019,8 +1012,10 @@ impl Viewer {
             instructions,
         };
         let stop = Stop::default();
-        let progress_shared = Arc::new(std::sync::Mutex::new((0u32, total)));
-        let progress_writer = progress_shared.clone();
+        let (reporter, mut reports) = jobs::reports::<_, ()>(Some((
+            cx.background_executor().clone(),
+            std::time::Duration::from_millis(40),
+        )));
         let started = shared.update(cx, |shared, cx| {
             shared.run_pages_cancellable(
                 op,
@@ -1028,10 +1023,8 @@ impl Viewer {
                 generation,
                 false,
                 (stop.clone(), move |at| {
-                    if let PageProgress::Steps(completed, tot) = at
-                        && let Ok(mut guard) = progress_writer.lock()
-                    {
-                        *guard = (completed, tot.max(1));
+                    if let PageProgress::Steps(completed, tot) = at {
+                        reporter.progress((completed, tot.max(1)));
                     }
                 }),
                 cx,
@@ -1046,11 +1039,7 @@ impl Viewer {
         };
         if let Some(dialog) = self.equalize_dialog() {
             dialog.error = None;
-            dialog.state = State::Running {
-                stop,
-                completed: 0,
-                total,
-            };
+            dialog.state = State::Running(stop.clone(), (0, total));
         }
         self.record(json!({
             "event": "page-operation",
@@ -1064,36 +1053,18 @@ impl Viewer {
         let window_handle = window.window_handle();
 
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(40))
-                    .await;
-                let (completed, tot) = progress_shared.lock().map(|g| *g).unwrap_or((0, total));
-                let keep_polling = this
-                    .update(cx, |viewer, cx| {
-                        let Some(dialog) = viewer.equalize_dialog() else {
-                            return false;
-                        };
-                        if let State::Running {
-                            completed: c,
-                            total: t,
-                            ..
-                        } = &mut dialog.state
-                        {
-                            if *c != completed || *t != tot {
-                                *c = completed;
-                                *t = tot;
-                                cx.notify();
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_polling {
-                    break;
-                }
+            use futures::StreamExt as _;
+            while let Some(Ran::Progress(counts)) = reports.next().await {
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(dialog) = viewer.equalize_dialog()
+                        && let State::Running(run, shown) = &mut dialog.state
+                        && run.same(&stop)
+                        && *shown != counts
+                    {
+                        *shown = counts;
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();
@@ -1104,15 +1075,15 @@ impl Viewer {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
+                if result.is_ok() {
+                    viewer.controls.dialog = None;
+                    if let Some(prev) = focus_after {
+                        let _ = window_handle.update(cx, |_, window, cx| window.focus(&prev, cx));
+                    }
+                    viewer.editor.feedback_key("");
+                }
                 match result {
                     Ok(Paged::Equalized { changed, outcome }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
                         viewer.record_equalize_outcome(outcome);
                         viewer.record(json!({
                             "event": if changed {
@@ -1126,39 +1097,16 @@ impl Viewer {
                             "skippedPattern": outcome.skipped_pattern,
                         }));
                     }
-                    Ok(Paged::Done { .. }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
+                    Ok(paged) => {
+                        let changed = matches!(paged, Paged::Done { .. });
+                        let resized = if changed { total } else { 0 };
                         viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: total,
-                            skipped: doc_page_count.saturating_sub(total),
+                            resized,
+                            skipped: doc_page_count.saturating_sub(resized),
                             skipped_pattern: 0,
                         });
                         viewer.record(json!({
-                            "event": "page-operation-done",
-                            "operation": "equalizeSizes",
-                        }));
-                    }
-                    Ok(Paged::Unchanged) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
-                        viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: 0,
-                            skipped: doc_page_count,
-                            skipped_pattern: 0,
-                        });
-                        viewer.record(json!({
-                            "event": "page-operation-unchanged",
+                            "event": if changed { "page-operation-done" } else { "page-operation-unchanged" },
                             "operation": "equalizeSizes",
                         }));
                     }
@@ -1206,15 +1154,8 @@ impl Viewer {
         let title = text(cx, "equalizeSizes.dialogTitle");
 
         // Running state: progress bar + Cancel button.
-        if let State::Running {
-            stop,
-            completed,
-            total,
-        } = &eq.state
-        {
+        if let State::Running(ref stop, (completed, total)) = eq.state {
             let stopping = stop.stopped();
-            let completed = *completed;
-            let total = (*total).max(1);
             let fraction = completed as f32 / total as f32;
             let progress_label = if stopping {
                 text(cx, "pageOps.canceling")

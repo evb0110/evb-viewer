@@ -180,6 +180,62 @@ impl Output {
     }
 }
 
+/// One worker's reports to its window. Only the latest value can be pending.
+pub enum Ran<P, T> {
+    Progress(P),
+    Done(T),
+}
+
+pub struct Reporter<P, T> {
+    latest: Arc<Mutex<Option<Ran<P, T>>>>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+}
+
+impl<P, T> Reporter<P, T> {
+    fn send(&self, event: Ran<P, T>) {
+        if self.latest.lock().unwrap().replace(event).is_none() {
+            let _ = self.wake.unbounded_send(());
+        }
+    }
+
+    pub fn progress(&self, at: P) {
+        self.send(Ran::Progress(at));
+    }
+
+    /// Closing the only sender also interrupts a display delay.
+    pub fn done(self, result: T) {
+        self.send(Ran::Done(result));
+    }
+}
+
+pub fn reports<P, T>(
+    pace: Option<(gpui::BackgroundExecutor, Duration)>,
+) -> (
+    Reporter<P, T>,
+    impl futures::Stream<Item = Ran<P, T>> + Unpin,
+) {
+    use futures::{StreamExt as _, future, stream};
+    let (wake, events) = futures::channel::mpsc::unbounded();
+    let latest = Arc::new(Mutex::new(None));
+    let reporter = Reporter {
+        latest: latest.clone(),
+        wake,
+    };
+    let events = stream::unfold(
+        (events, latest, pace),
+        |(mut events, latest, pace)| async move {
+            events.next().await?;
+            // While the slot is full the only other wake is the end of the run.
+            if let Some((executor, step)) = &pace {
+                let _ = future::select(events.next(), executor.timer(*step)).await;
+            }
+            let event = latest.lock().unwrap().take()?;
+            Some((event, (events, latest, pace)))
+        },
+    );
+    (reporter, Box::pin(events))
+}
+
 /// What the caller hears about a job, in order, for its current attempt.
 pub enum Report {
     Started {
