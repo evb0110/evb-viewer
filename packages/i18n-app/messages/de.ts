@@ -1614,6 +1614,7 @@ export default {
         split: 'Teilen',
         splitSummary: '{count} von {total} Seiten werden in zwei geteilt.',
         splitNone: 'Keine Doppelseiten gefunden. Um Seiten trotzdem zu teilen, wählen Sie sie oben aus.',
+        splitScan: 'Ungleichmäßig gescannte Seiten?',
         missingCombined: 'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Wählen Sie andere Seiten.',
         firstPageSingle: 'Erste Seite einzeln lassen',
         composedNote:

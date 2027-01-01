@@ -1587,6 +1587,7 @@ export default {
         split: 'Split',
         splitSummary: '{count} of {total} pages will be split in two.',
         splitNone: 'No double pages found. To split pages anyway, choose them above.',
+        splitScan: 'Uneven scanned pages?',
         missingCombined: 'Page {page} has a field or mark we can’t show. Choose different pages.',
         firstPageSingle: 'Keep first page single',
         composedNote:

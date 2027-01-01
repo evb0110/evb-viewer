@@ -1605,6 +1605,7 @@ export default {
         split: 'Splitsen',
         splitSummary: '{count} van {total} pagina’s worden in tweeën gesplitst.',
         splitNone: 'Geen dubbele pagina’s gevonden. Kies hierboven pagina’s om ze toch te splitsen.',
+        splitScan: 'Ongelijk gescande pagina’s?',
         missingCombined: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Kies andere pagina’s.',
         firstPageSingle: 'Eerste pagina los houden',
         composedNote:
