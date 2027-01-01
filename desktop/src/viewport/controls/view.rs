@@ -3978,6 +3978,11 @@ impl Viewer {
             window,
             cx,
         );
+        let count = session::last_session_count(cx);
+        let strings = &cx.global::<Settings>().active.strings;
+        let reopen = strings
+            .text("emptyState.reopenLastSession")
+            .replace("{count}", &strings.format_uint(count as u64));
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -4000,7 +4005,13 @@ impl Viewer {
                         viewer.dispatch(action, Origin::Toolbar, None, window, cx)
                     })),
             )
-            .child(self.start_hint(subtitle, window, cx));
+            .child(self.start_hint(subtitle, window, cx))
+            .child(
+                Button::quiet("reopen-last-session", reopen, theme, scale).press(Press::when(
+                    count > 0 && idle_empty,
+                    cx.listener(|_, _: &ClickEvent, _, cx| session::reopen_last_session(cx)),
+                )),
+            );
         let start_main = div()
             .relative()
             .when(idle_empty, |el| {

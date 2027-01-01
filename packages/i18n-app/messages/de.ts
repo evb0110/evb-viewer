@@ -2151,6 +2151,7 @@ export default {
         match: 'Treffer {index}',
     },
     emptyState: {
+        reopenLastSession: 'Letzte Sitzung öffnen ({count})',
         recentFiles: 'Zuletzt verwendete Dateien',
         removeFromRecent: 'Aus der Liste entfernen',
         removeUnavailable: 'Nicht verfügbare entfernen',

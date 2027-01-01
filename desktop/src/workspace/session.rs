@@ -11,10 +11,12 @@ mod history;
 pub(crate) mod memory;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(super) use history::remember_session;
 pub use history::{
-    RecentLoad, clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file,
-    reading_view, reading_views, recent_entries, recent_files, recent_load, remember_view,
-    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
+    RecentLoad, clear_recent, has_gone_recent, last_session_count, open_recent,
+    open_recent_in_new_tab, opened_file, reading_view, reading_views, recent_entries, recent_files,
+    recent_load, remember_view, remove_gone_recent, remove_recent, reopen_last_session,
+    restore_removed_recent, retry_recent,
 };
 pub(crate) use memory::{
     maybe_release_on_low_available, release_memory_manual, start_memory_pressure_watcher,
@@ -2894,6 +2896,7 @@ fn continue_quit(cx: &mut App) {
                         quitting.windowless = false;
                         quitting.ended = true;
                         cx.global_mut::<Session>().quitting = Some(quitting);
+                        remember_session(Vec::new(), cx);
                         close_about_window(cx);
                         crate::application::shutdown::quit(cx);
                         return;
@@ -2914,6 +2917,7 @@ fn continue_quit(cx: &mut App) {
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
         attention::cancel_reason(attention::Reason::Quit, cx);
+        remember_session(Vec::new(), cx);
         close_about_window(cx);
         crate::application::shutdown::quit(cx);
         return;
@@ -3141,7 +3145,18 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     cx.global_mut::<Session>().pending_scan_failures.clear();
     stop_extractions(cx);
     close_about_window(cx);
-    for handle in workspaces(cx) {
+    let mut windows = workspaces(cx);
+    if clean {
+        let front = front(cx);
+        windows.sort_by_key(|handle| Some(*handle) == front);
+        let files = windows
+            .iter()
+            .filter_map(|handle| handle.read(cx).ok())
+            .flat_map(|workspace| workspace.session_files(cx))
+            .collect();
+        remember_session(files, cx);
+    }
+    for handle in windows {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {
                 workspace.finish_close(cx);

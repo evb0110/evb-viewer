@@ -2135,6 +2135,7 @@ export default {
         match: 'Overeenkomst {index}',
     },
     emptyState: {
+        reopenLastSession: 'Vorige sessie heropenen ({count})',
         recentFiles: 'Recente bestanden',
         removeFromRecent: 'Uit de lijst verwijderen',
         removeUnavailable: 'Niet-beschikbare verwijderen',

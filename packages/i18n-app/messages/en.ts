@@ -2106,6 +2106,7 @@ export default {
         match: 'Match {index}',
     },
     emptyState: {
+        reopenLastSession: 'Reopen last session ({count})',
         recentFiles: 'Recent Files',
         removeFromRecent: 'Remove from Recent',
         removeUnavailable: 'Remove unavailable',
