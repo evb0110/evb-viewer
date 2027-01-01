@@ -1196,7 +1196,7 @@ pub fn trace(cx: &App) {
 }
 
 impl DocumentTab {
-    pub(super) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
+    pub(crate) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
         Self {
             tab,
             document: viewer.owner().map(|s| s.read(cx).key),
@@ -1273,6 +1273,12 @@ fn retire_documents(cx: &mut App) {
             cx.refresh_windows();
         }
     }
+}
+
+/// Whether any chat has messages. They end with the process.
+pub fn has_conversation(cx: &App) -> bool {
+    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
+    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
 }
 
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {

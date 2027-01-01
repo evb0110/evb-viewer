@@ -14,6 +14,7 @@ use crate::{
     shell::{commands::Focus, settings::Settings, theme::Theme},
     ui::tokens,
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EntityId, IntoElement, ParentElement,
     Render, Size, Styled, Subscription, Window, div, prelude::*, px,
@@ -116,7 +117,14 @@ impl SharedChrome {
     }
 
     /// The window body: the sidebar in its place and the halves beside or under it.
-    pub(crate) fn with_sidebar(&self, halves: AnyElement, window: &Window, cx: &mut App) -> Div {
+    /// `first` is the width of the half at the left, the only one it lies over if it fits.
+    pub(crate) fn with_sidebar(
+        &self,
+        halves: AnyElement,
+        first: gpui::Pixels,
+        window: &Window,
+        cx: &mut App,
+    ) -> Div {
         let row = div().relative().flex().flex_row().size_full();
         let halves = div().flex_1().min_w_0().h_full().child(halves);
         let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
@@ -135,8 +143,9 @@ impl SharedChrome {
         if !place.overlay {
             let edge = crate::ui::Sash::placeholder(gpui::Axis::Horizontal)
                 .w(window.pixel_snap(px(crate::ui::Sash::GAP)));
-            let grip =
-                viewer.map(|viewer| viewer.update(cx, |viewer, cx| viewer.sidebar_grip(place, cx)));
+            let grip = viewer.map(|viewer| {
+                viewer.update(cx, |viewer, cx| viewer.sidebar_grip(place, window, cx))
+            });
             return row.child(column).child(edge).child(halves).children(grip);
         }
         let theme = Theme::new(cx.global::<Settings>().active.dark);
@@ -145,6 +154,7 @@ impl SharedChrome {
                 .id("sidebar-overlay")
                 .absolute()
                 .inset_0()
+                .when(first > place.width, |over| over.right_auto().w(first))
                 .flex()
                 .flex_row()
                 .occlude()
@@ -493,7 +503,7 @@ impl Render for SharedToolbar {
         }
         let Some(viewer) = self.viewer.clone() else {
             self.last_key = None;
-            return empty_toolbar(cx);
+            return empty_toolbar(window, cx);
         };
         let (bar, zoom_popover, menu_layer) = viewer.update(cx, |viewer, cx| {
             viewer.render_shared_toolbar(crate::ui::content_size(window).width, window, cx)
@@ -598,7 +608,7 @@ impl Render for SharedStatusBar {
         }
         let Some(viewer) = self.viewer.clone() else {
             self.last_key = None;
-            return empty_status_bar(cx);
+            return empty_status_bar(window, cx);
         };
         let (element, save) = viewer.update(cx, |viewer, cx| viewer.status_bar(window, cx));
         self.last_key = viewer.read(cx).capture_status_bar_key(save, cx);
@@ -634,10 +644,10 @@ impl Render for SharedSidebar {
     }
 }
 
-fn empty_toolbar(cx: &App) -> AnyElement {
+fn empty_toolbar(window: &Window, cx: &App) -> AnyElement {
     let active = &cx.global::<Settings>().active;
     let theme = Theme::new(active.dark);
-    let scale = active.scale();
+    let scale = Look::of(cx).scale(window);
     div()
         .id("reader-toolbar")
         .w_full()
@@ -664,10 +674,10 @@ fn empty_toolbar(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn empty_status_bar(cx: &App) -> AnyElement {
+fn empty_status_bar(window: &Window, cx: &App) -> AnyElement {
     let active = &cx.global::<Settings>().active;
     let theme = Theme::new(active.dark);
-    let scale = active.scale();
+    let scale = Look::of(cx).scale(window);
     div()
         .id("status-bar")
         .w_full()
@@ -714,14 +724,14 @@ impl Render for ChromeViewerHost {
         let theme = Theme::new(active.dark);
         let mut pane = crate::ui::content_size(window);
         if !zen {
-            let row = |height: f32| px((height * active.scale()).round());
+            let row = |height: f32| px((height * Look::of(cx).scale(window)).round());
             pane.height -= row(tokens::TOOLBAR_ROW_HEIGHT) + row(tokens::STATUSBAR_HEIGHT);
         }
         let body = pane;
         pane.width -= self.chrome.place_sidebar(body, 1, window, cx);
         self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
         let halves = self.viewer.clone().into_any_element();
-        let body = self.chrome.with_sidebar(halves, window, cx);
+        let body = self.chrome.with_sidebar(halves, body.width, window, cx);
         div()
             .size_full()
             .flex()

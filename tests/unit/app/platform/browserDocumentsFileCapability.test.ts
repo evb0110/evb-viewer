@@ -10,14 +10,14 @@ import { tmpdir } from 'node:os';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import type { IDocumentsFileCapability } from '@contracts/electronApiDocuments';
+import type { createBrowserDocumentsFileCapability } from '@app/platform/browser-api/createBrowserDocumentsFileCapability';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import type { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
-import type { IDocxExportFileCapability } from '@contracts/docxExport';
+type TBrowserDocumentsFileCapability = ReturnType<typeof createBrowserDocumentsFileCapability>;
 
 // The download fallback refused files above this size before downloads were assembled from chunks.
 const FORMER_DOWNLOAD_FALLBACK_MAX_BYTES = 64 * 1024 * 1024;
@@ -253,7 +253,7 @@ interface ILoadedBrowserDocumentsFileCapability {
     BROWSER_DOCUMENT_CHUNK_SIZE: number;
     BROWSER_MAX_FULL_READ_BYTES: number;
     browserDocumentStore: BrowserDocumentStore;
-    capability: Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
+    capability: TBrowserDocumentsFileCapability;
 }
 
 async function loadBrowserDocumentsFileCapability(
@@ -767,7 +767,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         {
             name: 'structured save',
             invoke: (
-                capability: Omit<IDocumentsFileCapability, 'recentFiles'>,
+                capability: TBrowserDocumentsFileCapability,
                 workingRef: TDocumentRef,
                 revisionOptions: Awaited<ReturnType<typeof getRevisionOptions>>,
             ) => capability.saveFileStructured(workingRef, revisionOptions),
@@ -779,7 +779,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         {
             name: 'PDF data save',
             invoke: async (
-                capability: Omit<IDocumentsFileCapability, 'recentFiles'>,
+                capability: TBrowserDocumentsFileCapability,
                 workingRef: TDocumentRef,
                 revisionOptions: Awaited<ReturnType<typeof getRevisionOptions>>,
             ) => capability.savePdfData(workingRef, await createPdfBytes(), revisionOptions),
@@ -1487,8 +1487,12 @@ describe('createBrowserDocumentsFileCapability', () => {
         const operation =
             kind === 'pdf'
                 ? capability.savePdfAs(working, undefined, await getRevisionOptions(store, working))
-                : capability.saveDocxAs(working);
-        await expect(operation).rejects.toThrow(`Choose a file name ending in .${kind}`);
+                : (await import('@app/platform/browser-api/createBrowserDocumentsCapability'))
+                      .createBrowserDocumentsCapability({ clearSearchCaches: () => {} })
+                      .documentFiles.saveDocxAs(working);
+        await expect(operation).rejects.toThrow(
+            kind === 'pdf' ? 'Choose a file name ending in .pdf' : 'errors.browser.saveExtensionMismatch:{"extensions":".docx"}',
+        );
         expect(await (await handle.getFile()).text()).toBe('sentinel bytes');
         expect(writer).not.toHaveBeenCalled();
         expect(await store.getSourceRef(working)).toBe(sourceBefore);

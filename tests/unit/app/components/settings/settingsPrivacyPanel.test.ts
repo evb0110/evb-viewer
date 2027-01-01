@@ -422,4 +422,15 @@ describe('Settings save presentation lifetime', () => {
         expect(queue.stored().authorName).toBe('Latest choice');
         expect(settingsSaveFailure.value).toBeNull();
     });
+
+    it('reports Firefox NS_ERROR_DOM_QUOTA_REACHED as storage full', async () => {
+        const queue = installSettingsQueue();
+        const mounted = mountSettingsRoot();
+        synchronizedSettings.value.authorName = 'Quota test';
+        const saving = saveSettings();
+        queue.reject(new DOMException('Storage full', 'NS_ERROR_DOM_QUOTA_REACHED'));
+        await expect(saving).resolves.toBe(false);
+        await flushUi();
+        expect(mounted.host.textContent).toContain('Storage is full. Free some space and try again.');
+    });
 });

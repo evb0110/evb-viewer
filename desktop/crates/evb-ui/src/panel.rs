@@ -1,7 +1,10 @@
 //! Shared geometry for controls on either side of the document. Lists and
 //! scroll containers keep the full panel width.
-use super::tokens;
-use gpui::{AnyElement, Div, div, prelude::*, px};
+use super::{ControlStates as _, Theme, contrast, tokens};
+use gpui::{
+    AnyElement, BorderStyle, Bounds, Corners, Div, Pixels, Stateful, Window, div, prelude::*, px,
+    quad, transparent_black,
+};
 
 const COLUMN_WIDTH: f32 = 400.0;
 
@@ -26,6 +29,8 @@ impl Column {
         } else {
             tokens::SPACE_12XL
         } * scale;
+        // A scrolling column keeps its bar in this space.
+        let inset = inset.max(crate::Scrollbar::width());
         Self {
             inset,
             inner: (width - 2. * inset).max(0.),
@@ -163,23 +168,82 @@ pub fn list(
         .map(|d| super::scroll_area(d, scroll))
 }
 
-/// Keep the outline in the layout even when focus or selection changes.
-pub fn row(
-    id: impl Into<gpui::ElementId>,
-    theme: &crate::theme::Theme,
-    selected: bool,
-    focused: bool,
-) -> gpui::Stateful<Div> {
-    use super::ControlStates as _;
-    div()
-        .id(id)
-        .size_full()
-        .min_w_0()
-        .flex()
-        .overflow_hidden()
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .control_states(theme.bar, selected)
-        .when(focused, |row| row.border_color(theme.primary))
+/// What a row of any list is, all at once where it must be. The list makes the text of the row it
+/// is at bold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowMark {
+    /// The list is at this row: the soft blue fill.
+    pub here: bool,
+    /// The next command takes this row: a blue line around it.
+    pub chosen: bool,
+    /// The keys act on this row: a thin ring.
+    pub keys: bool,
+}
+
+/// How thick the line around a chosen row is.
+const CHOSEN: f32 = 2.;
+
+impl RowMark {
+    /// How far inside the row the line lies, and its look. In a contrast theme the fill has a thin
+    /// frame of its own: the line lies inside that one and is dashed, so a row can show both.
+    fn line() -> (f32, BorderStyle) {
+        if contrast::active() {
+            (2., BorderStyle::Dashed)
+        } else {
+            (0., BorderStyle::Solid)
+        }
+    }
+
+    /// The mark of a row that a canvas paints under its picture.
+    pub fn paint(self, row: Bounds<Pixels>, theme: &Theme, hovered: bool, window: &mut Window) {
+        let corners = |inset: f32| Corners::all(px(tokens::CONTROL_RADIUS - inset));
+        theme
+            .bar
+            .paint(row, corners(0.), self.here.into(), hovered, window);
+        if self.chosen {
+            let (inset, style) = Self::line();
+            window.paint_quad(quad(
+                row.inset(px(inset)),
+                corners(inset),
+                transparent_black(),
+                px(CHOSEN),
+                theme.primary,
+                style,
+            ));
+        }
+    }
+
+    /// The mark of a row that is an element. Its border keeps its place in every state.
+    pub fn show(self, row: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
+        let (inset, style) = Self::line();
+        row.relative()
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .border_1()
+            .border_color(transparent_black())
+            .control_states(theme.bar, self.here)
+            .when(self.keys, |row| row.border_color(theme.primary))
+            .when(self.chosen, |row| {
+                let line = div()
+                    .absolute()
+                    .inset(px(inset))
+                    .rounded(px(tokens::CONTROL_RADIUS - 1. - inset))
+                    .border(px(CHOSEN))
+                    .border_color(theme.primary);
+                row.child(match style {
+                    BorderStyle::Dashed => line.border_dashed(),
+                    BorderStyle::Solid => line,
+                })
+            })
+    }
+}
+
+/// A row that fills its place in a list where none is chosen.
+pub fn row(id: impl Into<gpui::ElementId>, theme: &Theme, here: bool, keys: bool) -> Stateful<Div> {
+    let mark = RowMark {
+        here,
+        keys,
+        chosen: false,
+    };
+    let row = div().id(id).size_full().min_w_0().flex().overflow_hidden();
+    mark.show(row, theme)
 }

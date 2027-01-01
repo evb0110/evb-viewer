@@ -5,16 +5,14 @@
 //! Stateless `RenderOnce` control: the caller owns the selected value `T`,
 //! passes localized labels and optional `ph:` icon names, and handles updates
 //! in [`SegmentedControl::on_change`].
-use super::{
-    Press,
+use crate::{
+    ControlStates as _, Look, Press, Theme, contrast,
+    press::refuse,
     tokens::{
         self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
         LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
     },
 };
-use crate::shell::theme::Theme;
-use crate::ui::ControlStates as _;
-use evb_ui::Look;
 use gpui::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -133,7 +131,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let look = Look::of(cx);
         let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let group_refused = self.press.refused();
         let refused: Rc<[bool]> = (self.options.iter())
@@ -174,10 +172,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .border_0()
                     .bg(gpui::transparent_black())
             })
-            .when(group_refused, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
+            .when(group_refused, |el| refuse(el.opacity(OPACITY_DISABLED)));
 
         let option_count = self.options.len();
         let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
@@ -212,9 +207,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 } else {
                     gpui::Toggled::False
                 })
-                .when(item_disabled, |el| {
-                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .when(item_disabled, refuse)
                 .track_focus(&handle)
                 .relative()
                 .flex()
@@ -344,7 +337,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
     use gpui::{
         Context, Edges, Render, Rgba, ScaledPixels, TestAppContext, VisualTestContext, size,
     };
@@ -384,10 +376,6 @@ mod tests {
 
     #[gpui::test]
     fn segmented_control_switches_selection_with_arrow_keys(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let handle = cx.open_window(size(px(400.), px(100.)), |_, _| SegmentedHarness {
             selected: Choice::Light,
         });
@@ -412,7 +400,10 @@ mod tests {
         // The left arrow moved keyboard focus and selection back to the first segment.
         for dark in [false, true] {
             cx.update(|window, cx| {
-                cx.global_mut::<Settings>().active.dark = dark;
+                cx.set_global(Look {
+                    dark,
+                    ..Look::default()
+                });
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
@@ -437,7 +428,7 @@ mod tests {
                     });
                 assert_eq!(fill, Theme::new(dark).raised.on);
                 assert_eq!(ring.border_color.a, 1.);
-                let ratio = crate::ui::contrast::ratio(
+                let ratio = contrast::ratio(
                     Rgba::from(ring.border_color).into(),
                     Rgba::from(fill).into(),
                 );
@@ -486,10 +477,6 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let changes = Rc::new(Cell::new(0));
         let changes_init = changes.clone();
         let handle = cx.open_window(size(px(500.), px(120.)), move |_, _| ScaleHarness {

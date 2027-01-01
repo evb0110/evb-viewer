@@ -5,21 +5,19 @@
 //! and updates state in [`Checkbox::on_change`].
 //! Clicking or pressing Space on `Indeterminate` emits `true`, matching Stable.
 
-use super::{
-    Press,
+use crate::{
+    KeyboardControl as _, Look, Press, Theme, contrast,
+    press::refuse,
     tokens::{
         CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, FOCUS_RING_WIDTH, FONT_SIZE_SM,
         FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_XS,
         SPACE_3XL, SPACE_3XS,
     },
 };
-use crate::shell::theme::{KeyboardControl as _, Theme};
-use accesskit::Toggled;
-use evb_ui::Look;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, relative, rgba, svg,
+    Toggled, Window, div, prelude::FluentBuilder, px, relative, rgba, svg,
 };
 /// Tri-state value for [`Checkbox`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,7 +156,7 @@ impl RenderOnce for Checkbox {
         let look = Look::of(cx);
         let (dark, scale) = (look.dark, look.scale(window));
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let handle: FocusHandle = self
@@ -235,10 +233,7 @@ impl RenderOnce for Checkbox {
             .flex()
             .items_start()
             .min_w_0()
-            .when(disabled, |el| {
-                el.opacity(OPACITY_DISABLED)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 if disabled {
@@ -285,7 +280,7 @@ impl RenderOnce for Checkbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
+    use crate::press::activate_key;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
     struct CheckboxHarness {
@@ -316,10 +311,6 @@ mod tests {
 
     #[gpui::test]
     fn checkbox_toggles_tri_state_by_click_and_space_without_shifting(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
         let handle = cx.open_window(size(px(360.), px(220.)), |_, _| CheckboxHarness {
             state: CheckboxState::Indeterminate,
         });
@@ -338,7 +329,7 @@ mod tests {
         assert_eq!(cx.debug_bounds("cb-tri").unwrap(), before);
 
         // Space toggles the focused checkbox to unchecked without shifting layout.
-        crate::ui::switch::tests::activate_key(&mut cx, "space");
+        activate_key(&mut cx, "space");
         cx.run_until_parked();
         assert_eq!(
             view.read_with(&cx, |h, _| h.state),

@@ -3,19 +3,19 @@ import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeat
 import {
     blobToUint8Array,
     getBrowserEngineErrorCode,
-    isBrowserQuotaExceededError,
     runBrowserPdfOperation,
     toPdfBlob,
 } from '@app/platform/browser-api/browserPdfOperation';
 import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
 import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { isAbortError } from '@contracts/isAbortError';
 import * as v from 'valibot';
 
 type TPrintLayoutReport = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA>;
 
 function toCapabilityError(operation: string, error: unknown): never {
-    if (isAbortError(error) || isBrowserQuotaExceededError(error) || error instanceof PdfPageOpsCapabilityError) {
+    if (isAbortError(error) || isStorageQuotaError(error) || error instanceof PdfPageOpsCapabilityError) {
         throw error;
     }
     const code = getBrowserEngineErrorCode(error);

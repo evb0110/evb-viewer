@@ -319,7 +319,7 @@ pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn guide_dialog(window: &Window, cx: &App) -> Option<AnyElement> {
-    guide::guide(window.window_handle().window_id().as_u64(), cx)
+    guide::guide(window.window_handle().window_id().as_u64(), window, cx)
 }
 
 /// The panel for the window being rendered. The window asks for it only while it is open.
