@@ -104,12 +104,16 @@ mod equalize_sizes_tests {
 
     fn render_with_poppler(pdf: &Path, scratch_dir: &Path) {
         fs::create_dir_all(scratch_dir).unwrap();
-        let out = std::process::Command::new("pdftoppm")
-            .args(["-r", "72"])
-            .arg(pdf)
-            .arg(scratch_dir.join("poppler"))
-            .output()
-            .unwrap();
+        let out = std::process::Command::new(markup_external_tool::tool_path(
+            "PDFTOPPM_PATH",
+            "poppler",
+            "pdftoppm",
+        ))
+        .args(["-r", "72"])
+        .arg(pdf)
+        .arg(scratch_dir.join("poppler"))
+        .output()
+        .unwrap();
         assert!(
             out.status.success(),
             "Poppler failed: {}",
@@ -1195,7 +1199,12 @@ mod equalize_sizes_tests {
         );
 
         // 1. Structural verification via qpdf --check.
-        let out = Command::new("qpdf").arg("--check").arg(&pdf).output().unwrap();
+        let qpdf = markup_external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+        let out = Command::new(qpdf)
+            .arg("--check")
+            .arg(&pdf)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "qpdf --check failed:\nstdout: {}\nstderr: {}",
@@ -1381,7 +1390,12 @@ mod equalize_sizes_tests {
         }
 
         // 2. Render all 3 pages in Poppler + qpdf --check.
-        let out = Command::new("qpdf").arg("--check").arg(&pdf).output().unwrap();
+        let qpdf = markup_external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+        let out = Command::new(qpdf)
+            .arg("--check")
+            .arg(&pdf)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "qpdf --check failed: {}",
@@ -1548,12 +1562,16 @@ mod equalize_sizes_tests {
         // Verify Poppler `pdftotext -bbox` extracts HELLO at the right box on ALL 3 pages (including underflow page 3).
         let pdf_ocr = temp_pdf_path("equalize-q-balance-ocr");
         fs::write(&pdf_ocr, &with_ocr).unwrap();
-        let out = Command::new("pdftotext")
-            .args(["-bbox"])
-            .arg(&pdf_ocr)
-            .arg("-")
-            .output()
-            .unwrap();
+        let out = Command::new(markup_external_tool::tool_path(
+            "PDFTOTEXT_PATH",
+            "poppler",
+            "pdftotext",
+        ))
+        .args(["-bbox"])
+        .arg(&pdf_ocr)
+        .arg("-")
+        .output()
+        .unwrap();
         assert!(out.status.success());
         let xhtml = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
