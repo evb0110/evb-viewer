@@ -1002,7 +1002,6 @@ fn divider_core(
         return None;
     }
     let owned = OwnedTrack {
-        is_bar: false,
         beyond_leaf: vec![],
         track,
         flare: vec![],
@@ -1598,16 +1597,20 @@ fn chain_collinear(
 
 struct OwnedTrack {
     track: Track,
-    /// A binding bar that runs off the sheet at both ends.
-    is_bar: bool,
-    /// The rows past the head and tail of the leaves, ends exclusive, where
-    /// the bar shows them.
+    /// The rows past the head and tail of the leaves, ends exclusive, when
+    /// the track is a bar the book lies on. Empty for any other track.
     beyond_leaf: Vec<(usize, usize)>,
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
     /// Bridged gaps connecting narrow collinear detached caps to the trunk.
     cap_gaps: Vec<(usize, usize)>,
     priority: f64,
+}
+
+impl OwnedTrack {
+    fn is_bar(&self) -> bool {
+        !self.beyond_leaf.is_empty()
+    }
 }
 
 fn flare_params(search: &TrackSearch<'_>, track: &Track, sheet_height: f64) -> (f64, f64, bool) {
@@ -1664,8 +1667,8 @@ fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
     (from..to).all(|x| !ink.get(x, y))
 }
 
-/// Every row of the binding bar `track` belongs to, when one dark bar runs
-/// off the sheet at the head and at the tail. Beyond the leaves it may step
+/// Every row of the dark bar `track` belongs to, when one bar runs off the
+/// sheet at the head and at the tail, else none. Beyond the leaves it may step
 /// aside or widen; lines that cross it, such as the edges of the leaves, are
 /// stepped over.
 fn bar_off_sheet(
@@ -1673,9 +1676,9 @@ fn bar_off_sheet(
     scale: &Scale,
     track: &Track,
     (sheet_top, sheet_bottom): (usize, usize),
-) -> Option<Vec<RowRun>> {
+) -> Vec<RowRun> {
     if track.kind != TrackKind::Binding || !search.seam_supported {
-        return None;
+        return vec![];
     }
     let (max_run, max_gap) = (scale.px(MAX_BINDING_RUN_MM), scale.px(MAX_GAP_MM));
     let contact = scale.px(CONTACT_MM);
@@ -1706,10 +1709,11 @@ fn bar_off_sheet(
     };
     let off_sheet = follow(&mut (sheet_top..start.y).rev(), sheet_top)
         && follow(&mut (start.y + 1..=sheet_bottom), sheet_bottom);
-    off_sheet.then(|| {
-        bar.sort_unstable_by_key(|run| run.y);
-        bar
-    })
+    if !off_sheet {
+        return vec![];
+    }
+    bar.sort_unstable_by_key(|run| run.y);
+    bar
 }
 
 /// The rows past the leaves' head and tail, through the corridor a zone keeps
@@ -1854,9 +1858,11 @@ fn qualify(
         return None;
     }
     let sheet = sheet_vertical_bounds(search.raw);
-    // A printed box, rule or plate never runs off the sheet at both ends.
+    // A printed box, rule or plate never runs off the sheet past a leaf.
     let bar = bar_off_sheet(search, scale, &track, sheet);
-    if bar.is_none()
+    let beyond_leaf = rows_beyond_leaf(search, scale, &bar, sheet);
+    let is_bar = !beyond_leaf.is_empty();
+    if !is_bar
         && (has_endpoint_branch(search, scale, &track)
             || has_junction_rule(search, scale, &track, false)
             || paired_border(search, components, &track, scale))
@@ -1867,8 +1873,8 @@ fn qualify(
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &fitted, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &fitted, false, sheet);
     let mut cap_gaps = Vec::new();
-    top_contact |= bar.is_some();
-    bottom_contact |= bar.is_some();
+    top_contact |= is_bar;
+    bottom_contact |= is_bar;
     if !top_contact {
         if let Some(cap) = detached_cap(search, scale, components, &fitted, true, sheet, x_height) {
             top_flare.extend(cap.rows);
@@ -1897,11 +1903,9 @@ fn qualify(
     flare.extend(widen_binding_zone_runs(
         search, scale, &fitted, false, sheet,
     ));
-    let is_bar = bar.is_some();
-    let beyond_leaf = bar
-        .as_deref()
-        .map_or_else(Vec::new, |bar| rows_beyond_leaf(search, scale, bar, sheet));
-    flare.extend(bar.into_iter().flatten());
+    if is_bar {
+        flare.extend(bar);
+    }
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -1911,7 +1915,6 @@ fn qualify(
         };
     Some(OwnedTrack {
         track,
-        is_bar,
         beyond_leaf,
         flare,
         cap_gaps,
@@ -3265,7 +3268,7 @@ fn protect_rows(
                 near_print[top.saturating_sub(halo_pad)..=(bottom + halo_pad).min(height - 1)]
                     .fill(true);
             };
-            if owned.is_bar && (component.bottom + 1 - component.top) as f64 >= dash {
+            if owned.is_bar() && (component.bottom + 1 - component.top) as f64 >= dash {
                 // The edge of a leaf spans the whole bar but meets it only at the ends.
                 for run in &runs {
                     let mut beside =
@@ -3304,7 +3307,7 @@ fn protect_rows(
     }
     // The bar itself is never print, even where a line or a glyph touches it.
     let bar_at = |y: usize| {
-        let (left, right) = envelope_at(y).filter(|_| owned.is_bar && !reserved[y])?;
+        let (left, right) = envelope_at(y).filter(|_| owned.is_bar() && !reserved[y])?;
         Some((left.ceil() as usize, right as usize + 1))
     };
     let unambiguous = support_rows
