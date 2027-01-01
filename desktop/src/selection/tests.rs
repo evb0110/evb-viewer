@@ -1511,9 +1511,6 @@ fn the_whole_name_of_an_attached_file_in_the_text_is_a_link() {
 #[gpui::test]
 #[ignore = "needs evb-engine beside the test binary"]
 fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
-    use crate::{engine::Reply, session::Session};
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let scan = dir.path().join("scan.pdf");
     let filled = dir.path().join("filled.pdf");
