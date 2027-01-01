@@ -194,7 +194,7 @@ impl RowMark {
 
     /// The mark of a row that a canvas paints under its picture.
     pub fn paint(self, row: Bounds<Pixels>, theme: &Theme, hovered: bool, window: &mut Window) {
-        let corners = |inset| Corners::all(px(tokens::CONTROL_RADIUS - inset));
+        let corners = |inset: f32| Corners::all(px(tokens::CONTROL_RADIUS - inset));
         theme
             .bar
             .paint(row, corners(0.), self.here.into(), hovered, window);
