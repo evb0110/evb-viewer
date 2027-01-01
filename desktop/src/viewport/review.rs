@@ -1176,7 +1176,7 @@ impl Viewer {
                 editable
                     && active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
             ));
-            tools.push((Tool::Copy, true));
+            tools.push((Tool::Copy, !self.review_controls_dimmed(cx)));
             if has_correction {
                 tools.push((Tool::Apply, editable && !locked));
             }
@@ -4902,6 +4902,8 @@ pub(super) mod tests {
                     .review_loading
                     .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
                 assert!(viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::Copy, window, cx);
+                assert!(viewer.review.copy_menu.is_none(), "a grey Copy opened");
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = false);
                 viewer.sync_loading_delays(cx);
