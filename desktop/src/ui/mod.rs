@@ -19,8 +19,8 @@ pub mod number_field;
 pub mod popover;
 #[cfg(test)]
 mod press_tests;
-pub mod progress_bar;
-pub mod sash;
+#[cfg(test)]
+mod sash_tests;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -52,6 +52,12 @@ pub use color_picker::{
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
 pub use disclosure::{CaretSide, Disclosure};
+#[cfg(test)]
+pub use evb_ui::sash;
+pub use evb_ui::{
+    progress_bar::{ProgressBar, ProgressBarVariant},
+    sash::{Sash, SashAdjacent, SashChange, SashPanel},
+};
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
 #[allow(unused_imports)]
@@ -70,9 +76,6 @@ pub use number_field::{
 };
 #[allow(unused_imports)]
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
-#[allow(unused_imports)]
-pub use progress_bar::{ProgressBar, ProgressBarVariant};
-pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
 pub use scrollbar::{Scrollbar, list_bar, scroll_area, scroll_x, scroll_y};
 #[allow(unused_imports)]
 pub use search_field::{

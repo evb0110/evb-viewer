@@ -1964,24 +1964,22 @@ fn save_note_pdf(path: &Path, rect: [i64; 4]) {
 
 #[test]
 fn split_pages_refuses_a_supported_note_wider_than_its_output_page() {
-    for incremental in [false, true] {
-        let [input, output, instructions] = split_paths("split-wide-note");
-        // The 11 pt note is supported on its 200 pt page; a 10 pt crop cannot keep it a note.
-        save_note_pdf(&input, [0, 45, 11, 55]);
-        write(
+    let [input, output, instructions] = split_paths("split-wide-note");
+    // The 11 pt note is supported on its 200 pt page; a 10 pt crop cannot keep it a note.
+    save_note_pdf(&input, [0, 45, 11, 55]);
+    write(
             &instructions,
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":10,"height":120}}]}]}"#,
         )
         .unwrap();
-        let result = run_split_pages_output(&input, &output, &instructions);
+    let result = run_split_pages_output(&input, &output, &instructions);
 
-        assert!(
-            !result.is_ok(),
-            "incremental {incremental}: a supported note was split onto a page it cannot fit"
-        );
-        for file in [input, output, instructions] {
-            let _ = remove_file(file);
-        }
+    assert!(
+        !result.is_ok(),
+        "a supported note was split onto a page it cannot fit"
+    );
+    for file in [input, output, instructions] {
+        let _ = remove_file(file);
     }
 }
 

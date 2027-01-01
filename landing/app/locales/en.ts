@@ -515,10 +515,10 @@ export default {
             menuScanOcr: 'Scan & OCR',
             menuScanOcrActions: 'Clean up scan, Recognize text (OCR), Review text',
             menuWindow: 'Window',
-            menuWindowActions: 'Move a tab to a new or existing window, or merge windows',
+            menuWindowActions: 'Move a tab to a new or existing window, or merge windows, and open Task Manager',
             menuHelp: 'Help',
             menuHelpActions:
-                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (Task Manager and logs), Acknowledgements, and Check for Updates / About EVB Viewer (Windows/Linux)',
+                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (logs), Acknowledgements, and Check for Updates / About EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Open file',
             shortcutSave: 'Save',
             shortcutSaveAs: 'Save As',

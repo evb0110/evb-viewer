@@ -643,14 +643,15 @@ fn read_common_shape_fields(
     })
 }
 
+/// A shape without a colour is black, as it is printed.
 fn read_shape_stroke_color(document: &impl PdfObjectSource, dict: &Dictionary) -> String {
     let Some(values) = resolved_array_for_key(document, dict, b"C") else {
-        return "#ff0000".to_string();
+        return "#000000".to_string();
     };
     if values.is_empty() {
         return TRANSPARENT_SHAPE_COLOR.to_string();
     }
-    pdf_color_to_hex(resolved_numbers(document, values).as_deref(), "#ff0000")
+    pdf_color_to_hex(resolved_numbers(document, values).as_deref(), "#000000")
 }
 
 fn read_shape_rect(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<PdfRect> {
@@ -1171,6 +1172,8 @@ mod tests {
         assert_eq!(collection.entries[4].fill_color.as_deref(), Some("#00ff00"));
         assert_eq!(collection.entries[5].strokes.as_ref().unwrap().len(), 2);
         assert_eq!(collection.entries[0].color, "#ff0000");
+        let bare = dictionary! {"Type" => "Annot", "Subtype" => "Square"};
+        assert_eq!(read_shape_stroke_color(&document, &bare), "#000000");
         assert_eq!(collection.entries[0].opacity, 0.5);
         assert_eq!(collection.entries[0].stroke_width, 2.0);
         assert_eq!(collection.entries[0].created_at, Some(1_704_164_645_000));

@@ -1,6 +1,4 @@
-import type { IPdfDocument } from '@app/types/pdfDocument';
 import { uniq } from 'es-toolkit/array';
-import { isAbortError } from '@contracts/isAbortError';
 import { createRequestId } from '@contracts/shared';
 import type { IOcrLanguage, TRequestId } from '@contracts/shared';
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -21,15 +19,11 @@ import {
     type IOcrSettings,
 } from '@app/utils/ocr/ocrTypes';
 import { parseOcrPageSelection, type TOcrPageSelectionScope } from '@app/utils/ocr/parsePageRange';
-import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
 import { countKeptExistingTextPages, formatOcrNoPagesToProcessDescription, localizeOcrDiagnostic } from '@app/utils/ocr/ocrDiagnostics';
-import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
 import { JobCanceledError, JobTimeoutError, runJob, type IJobRun } from '@app/utils/jobs/runJob';
 import { useOcrErrorLocalizer } from '@app/composables/useOcrErrorLocalizer';
 import { getOcrCapability } from '@app/utils/getOcrCapability';
 import { getErrorMessage } from '@app/utils/error';
-import { exportTextAsDocx } from '@app/utils/exportTextAsDocx';
-import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 
 class OcrJobStartError extends Error {
     readonly errorEnvelope: IOcrErrorEnvelope | undefined;
@@ -75,7 +69,6 @@ export const useOcr = () => {
     });
     const error = ref<string | null>(null);
     const lastRunReport = shallowRef<IOcrRunReport | null>(null);
-    const isExporting = ref(false);
 
     const activeRunSettings = shallowRef<IOcrSettings | null>(null);
     const lastCompletedRunSettings = shallowRef<IOcrSettings | null>(null);
@@ -84,11 +77,6 @@ export const useOcr = () => {
     let pendingRunToken: symbol | null = null;
     let cancelRequest: Promise<IOcrCancelResult> | null = null;
     let disposed = false;
-    let activeDocxAbortController: AbortController | null = null;
-
-    function cancelDocxExport() {
-        activeDocxAbortController?.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
-    }
 
     function resetRunProgress(status: 'idle' | 'cancelled' = 'idle') {
         progress.value.isRunning = false;
@@ -142,10 +130,6 @@ export const useOcr = () => {
             pageSegmentationMode: source.pageSegmentationMode,
             supersessionPolicy: source.supersessionPolicy,
         };
-    }
-
-    function getDocxExportLanguages() {
-        return resolveOcrExportLanguages(lastCompletedRunSettings.value, activeRunSettings.value, settings.value);
     }
 
     function getPageSelectionCount(selection: TOcrPageSelectionScope) {
@@ -582,7 +566,6 @@ export const useOcr = () => {
 
     onScopeDispose(() => {
         disposed = true;
-        cancelDocxExport();
         void cancelOcr();
     });
 
@@ -621,58 +604,6 @@ export const useOcr = () => {
         return Math.round((progress.value.processedCount / progress.value.totalPages) * 100);
     });
 
-    async function exportDocx(workingCopyPath: TDocumentRef | null, pdfDocument: IPdfDocument | null = null) {
-        if (isExporting.value) {
-            return false;
-        }
-
-        isExporting.value = true;
-        error.value = null;
-        const abortController = new AbortController();
-        activeDocxAbortController = abortController;
-
-        try {
-            const selectedLanguages = getDocxExportLanguages();
-            const documentRevisionToken = workingCopyPath
-                ? ((
-                      await getDocumentFilesCapability()
-                          .getDocumentRevision(workingCopyPath)
-                          .catch(() => null)
-                  )?.token ?? null)
-                : null;
-            abortController.signal.throwIfAborted();
-            return await exportTextAsDocx({
-                workingCopyPath,
-                documentRevisionToken,
-                pdfDocument,
-                signal: abortController.signal,
-                hasRtl: hasRtlOcrLanguage(selectedLanguages),
-                buildDocxChunks: async (...args) => {
-                    const { createDocxFromTextChunks } = await import('@app/utils/docxStreaming');
-                    return createDocxFromTextChunks(...args);
-                },
-                t,
-                toast,
-                setError: (message) => {
-                    if (!disposed) {
-                        error.value = message;
-                    }
-                },
-                localizeError: (e) => localizeOcrError(e, 'errors.ocr.exportDocx'),
-            });
-        } catch (e) {
-            if (abortController.signal.aborted || isAbortError(e)) {
-                return false;
-            }
-            throw e;
-        } finally {
-            if (activeDocxAbortController === abortController) {
-                activeDocxAbortController = null;
-                isExporting.value = false;
-            }
-        }
-    }
-
     return {
         availableLanguages,
         languageLoadState,
@@ -683,7 +614,6 @@ export const useOcr = () => {
         results,
         error,
         lastRunReport,
-        isExporting,
         hasResults,
         progressPercent,
         loadLanguages,
@@ -692,7 +622,5 @@ export const useOcr = () => {
         clearResults,
         clearLastRunReport,
         clearRunSettingsHistory,
-        exportDocx,
-        cancelDocxExport,
     };
 };

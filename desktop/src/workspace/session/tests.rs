@@ -17121,6 +17121,39 @@ fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn settings_take_the_empty_tab_behind_a_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("settings-empty-tab", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let tabs = |view: &gpui::VisualTestContext| -> Vec<String> {
+        view.read(|cx| {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter().map(|tab| tab.0.clone()).collect()
+        })
+    };
+    let before = tabs(&view);
+    assert_eq!(before.len(), 2);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate(&before[0], window, cx)
+        })
+        .unwrap();
+    view.dispatch_action(crate::shell::commands::Preferences);
+    view.run_until_parked();
+    assert_eq!(tabs(&view), before);
+    let shown = view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        workspace
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .is_settings_page()
+    });
+    assert!(shown);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The running job reports to the view that started it, so a move would end it unasked.
 #[gpui::test]
 fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {

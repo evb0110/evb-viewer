@@ -628,10 +628,7 @@ pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool>
             let Object::Dictionary(sig) = loader.ensure_resolved_object(value.clone())? else {
                 continue;
             };
-            let empty = matches!(sig.get(b"ByteRange"), Ok(Object::Array(r))
-                if r.len() == 4 && r.iter().all(|n| matches!(n, Object::Integer(0))))
-                && matches!(sig.get(b"Contents"), Ok(Object::String(c, _)) if c.iter().all(|b| *b == 0));
-            if !empty && dictionary_is_signature(&loader.document, &sig) {
+            if dictionary_is_signature(&loader.document, &sig) {
                 return Ok(true);
             }
         }
@@ -648,12 +645,13 @@ pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool>
 
 pub(crate) fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
     let is_signature_dictionary = |candidate: &Dictionary| {
-        candidate
-            .get(b"Type")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            .is_some_and(|value| value == b"Sig")
-            || (candidate.has(b"ByteRange") && candidate.has(b"Contents"))
+        // Zeros only keep the place for a signature that was never made.
+        let reserved = matches!(candidate.get(b"ByteRange"), Ok(Object::Array(r))
+            if r.len() == 4 && r.iter().all(|n| matches!(n, Object::Integer(0))))
+            && matches!(candidate.get(b"Contents"), Ok(Object::String(c, _)) if c.iter().all(|b| *b == 0));
+        !reserved
+            && (matches!(candidate.get(b"Type"), Ok(Object::Name(name)) if name == b"Sig")
+                || (candidate.has(b"ByteRange") && candidate.has(b"Contents")))
     };
     is_signature_dictionary(dictionary)
         || dictionary

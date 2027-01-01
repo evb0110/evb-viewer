@@ -625,7 +625,7 @@ export async function writeBytesToHandle(
     handle: FileSystemFileHandle,
     data: Uint8Array | Blob,
     signal?: AbortSignal,
-    options?: { onCommitStarted?: () => void },
+    options?: { onCommitStarted?: () => void; beforeCommit?: () => Promise<void> },
 ) {
     throwIfAborted(signal);
     await ensureFileHandleWritePermission(handle, signal);
@@ -636,7 +636,7 @@ async function writeBytesAfterPermission(
     handle: FileSystemFileHandle,
     data: Uint8Array | Blob,
     signal?: AbortSignal,
-    options?: { onCommitStarted?: () => void },
+    options?: { onCommitStarted?: () => void; beforeCommit?: () => Promise<void> },
 ) {
     throwIfAborted(signal);
     const writable = await handle.createWritable();
@@ -648,6 +648,7 @@ async function writeBytesAfterPermission(
         } else {
             await writeBrowserFileChunks(writable, data, signal);
         }
+        await options?.beforeCommit?.();
     } catch (error) {
         await abortAfterBrowserFileWriteError(writable, error);
     }

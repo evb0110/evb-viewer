@@ -73,7 +73,7 @@ fn in_two_preserves_whole_page_and_crossing_marks_in_both_writers() {
     doc.get_dictionary_mut(first).unwrap().set("TrimBox", vec![50.into(),10.into(),150.into(),90.into()]);
     let kept_note = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Text","Rect"=>vec![30.into(),30.into(),45.into(),45.into()],"P"=>second,"Contents"=>Object::string_literal("kept")});
     let kept_link=doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Link","P"=>second,"Rect"=>vec![10.into(),10.into(),40.into(),20.into()],
-        "Dest"=>vec![Object::Reference(first),"XYZ".into(),150.into(),50.into(),Object::Null]});
+        "Dest"=>vec![Object::Reference(first),"XYZ".into(),150.into(),50.into()]});
     let alias=doc.add_object(Object::Reference(kept_link));
     let annots = doc.add_object(vec![Object::Reference(kept_note),Object::Reference(alias)]);
     let kept = doc.get_dictionary_mut(second).unwrap();
