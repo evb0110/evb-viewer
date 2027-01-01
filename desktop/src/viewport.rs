@@ -3761,6 +3761,7 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
+        let continuing = self.wheel.motion(now).moving;
         if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
@@ -3771,12 +3772,13 @@ impl Viewer {
             json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
         );
         match intent {
-            wheel::Intent::Zoom { rate } => self.zoom_by(
-                (dy * rate).exp(),
-                event.position,
-                wheel_zoom_grace(event.delta),
-                cx,
-            ),
+            wheel::Intent::Zoom { rate } => {
+                let factor = (dy * rate).exp();
+                if self.zoom_refused(continuing, factor) {
+                    return;
+                }
+                self.zoom_by(factor, event.position, wheel_zoom_grace(event.delta), cx);
+            }
             wheel::Intent::Scroll => {
                 // Wheel deltas follow the content: positive moves it down.
                 let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
@@ -3825,11 +3827,7 @@ impl Viewer {
             let now = cx.background_executor().now();
             let continuing = self.wheel.motion(now).moving;
             self.wheel.zoom(now);
-            // Don't retry a refused spread on every packet. Reversing is immediate.
-            if continuing
-                && factor > 1.0
-                && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
-            {
+            if self.zoom_refused(continuing, factor) {
                 return;
             }
             self.dismiss_note_tooltip(cx);
@@ -3837,6 +3835,14 @@ impl Viewer {
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }
+    }
+
+    /// The rest of a gesture does not ask again for a zoom that had not enough memory.
+    /// Reversing is immediate.
+    fn zoom_refused(&self, continuing: bool, factor: f64) -> bool {
+        continuing
+            && factor > 1.0
+            && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
     }
 
     /// Keep the point under `position` in place as the zoom changes.
@@ -11395,15 +11401,37 @@ mod tests {
                 cx,
             );
         });
-        let output = shown.borrow();
-        let (label, notices) = output.as_ref().unwrap();
-        assert_eq!(label, &before);
-        assert!(
-            notices
-                .iter()
-                .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
-        );
+        {
+            let output = shown.borrow();
+            let (label, notices) = output.as_ref().unwrap();
+            assert_eq!(label, &before);
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
+            );
+        }
         other.release(lease);
+
+        // The rest of the gesture asks for no more, whether it comes as a pinch or as a wheel.
+        let mut wheel = |by: f32| {
+            view.update(cx, |v, cx| {
+                let event = ScrollEvent {
+                    position: v.page_hitbox.as_ref().unwrap().bounds.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                    modifiers: gpui::Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    touch_phase: gpui::TouchPhase::Moved,
+                };
+                let before = v.zoom;
+                v.hear(&event, cx);
+                v.zoom != before
+            })
+        };
+        assert!(!wheel(40.), "zooms in again during the refused gesture");
+        assert!(wheel(-40.), "the other direction works at once");
         let _ = std::fs::remove_dir_all(dir);
     }
 
