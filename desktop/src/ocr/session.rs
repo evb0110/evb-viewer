@@ -6,9 +6,7 @@ use super::{
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{
-    history::pages::PageMap, jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings,
-};
+use crate::{history::pages::PageMap, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -129,8 +127,6 @@ pub struct Session {
     /// The run an assistant request still waits for; its cancel means that one. Only the request
     /// holds it, so this ends with the request.
     pub awaited: Weak<Arc<Run>>,
-    /// How long the pages of the run still take.
-    pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
@@ -277,6 +273,10 @@ impl Session {
         fill(strings.text(key), &[("language", language)])
     }
 
+    pub fn time_left(&self) -> Option<u64> {
+        self.run.as_ref()?.handle.recognition.left()
+    }
+
     pub fn applying(&self) -> bool {
         self.status == Status::Applying
     }
@@ -337,7 +337,6 @@ impl Session {
         self.unseen = false;
         self.saved = false;
         self.status = Status::Running(Phase::Preparing);
-        self.estimate = Estimate::default();
     }
 
     pub fn owns(&self, run: &Arc<Run>) -> bool {

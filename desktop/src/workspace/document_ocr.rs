@@ -256,9 +256,6 @@ impl SharedDocument {
                                 {
                                     ocr_session::models_changed(cx);
                                 }
-                                if let run::Phase::Processing { done, total } = phase {
-                                    document.ocr.estimate.observe(done, total);
-                                }
                                 document.ocr.status = Status::Running(phase);
                                 cx.notify();
                             }

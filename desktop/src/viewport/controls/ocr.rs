@@ -1387,7 +1387,7 @@ impl Viewer {
                 );
                 let lasts = phase.as_ref().map(Status::phase) == Some(session.status.phase());
                 let left = match &phase {
-                    Some(Status::Running(Phase::Processing { .. })) => session.estimate.left(),
+                    Some(Status::Running(Phase::Processing { .. })) => session.time_left(),
                     _ => None,
                 };
                 // Beside the panel's label, which a screen reader hears.
@@ -2299,7 +2299,7 @@ impl Viewer {
         );
         match &session.status {
             Status::Running(_) | Status::Applying => {
-                let line = match &session.status {
+                let (line, left) = match &session.status {
                     Status::Running(Phase::Processing { done, total }) => {
                         let count = session::fill(
                             strings.text("ocr.pageCount"),
@@ -2308,9 +2308,10 @@ impl Viewer {
                                 ("total", strings.format_uint(u64::from(*total))),
                             ],
                         );
-                        session.estimate.after(count, strings)
+                        let left = session.time_left();
+                        (crate::jobs::eta::with_time(count, left, strings), left)
                     }
-                    status => session::progress(status, strings).0,
+                    status => (session::progress(status, strings).0, None),
                 };
                 let title = text(cx, "ocr.recognizing");
                 let mut toast = ToastItem::new(id, ToastTone::Info, title)
@@ -2327,9 +2328,7 @@ impl Viewer {
                             .replace("{name}", &format!("\u{2068}{name}\u{2069}")),
                     );
                 }
-                toast.countdown =
-                    matches!(session.status, Status::Running(Phase::Processing { .. }))
-                        && session.estimate.left().is_some();
+                toast.countdown = left.is_some();
                 toast.spinning = true;
                 toast.phase = Some((session.status.phase(), line.into()));
                 if session.stoppable() {
