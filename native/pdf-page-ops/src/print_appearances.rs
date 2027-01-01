@@ -499,33 +499,19 @@ fn value_as_state_name(value: &Object) -> Option<Vec<u8>> {
     }
 }
 
-fn sibling_has_usable_normal_state(
-    document: &Document,
-    sibling_id: ObjectId,
-    state: &[u8],
-) -> bool {
-    let Ok(dict) = document.get_dictionary(sibling_id) else {
-        return false;
-    };
-    let Some(ap) = dict
-        .get(b"AP")
+fn widget_normal_states<'a>(
+    document: &'a Document,
+    annotation: &'a Dictionary,
+) -> Option<&'a Dictionary> {
+    annotation
+        .get_deref(b"AP", document)
+        .ok()?
+        .as_dict()
+        .ok()?
+        .get_deref(b"N", document)
+        .ok()?
+        .as_dict()
         .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
-    else {
-        return false;
-    };
-    let Some(normal) = ap
-        .get(b"N")
-        .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
-    else {
-        return false;
-    };
-    normal
-        .get(state)
-        .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
-        .is_some_and(|stream| is_valid_appearance_stream(document, stream))
 }
 
 /// Pick a stored state if possible, otherwise carry the same selection to
@@ -538,15 +524,11 @@ fn resolve_widget_state(
     if field.ft.as_deref() != Some(b"Btn") || field.ff & FIELD_FLAG_PUSHBUTTON != 0 {
         return Ok((None, false));
     }
-    let normal = annotation
-        .get_deref(b"AP", document)
-        .and_then(Object::as_dict)
-        .and_then(|ap| ap.get_deref(b"N", document))
-        .and_then(Object::as_dict)
-        .ok();
-    let usable_state = |state: &[u8]| {
-        normal
-            .and_then(|dict| dict.get_deref(state, document).ok())
+    let normal = widget_normal_states(document, annotation);
+    let usable_state = |widget: &Dictionary, state: &[u8]| {
+        widget
+            .get_deref(state, document)
+            .ok()
             .and_then(|v| v.as_stream().ok())
             .is_some_and(|stream| is_valid_appearance_stream(document, stream))
     };
@@ -555,7 +537,8 @@ fn resolve_widget_state(
             return Ok((None, state != b"Off"));
         }
     }
-    let selected = resolve_button_checked_state(document, field, usable_state)?;
+    let selected = resolve_button_checked_state(document, field, normal, usable_state)?;
+    let usable_state = |state: &[u8]| normal.is_some_and(|n| usable_state(n, state));
     if selected == Some(true) {
         if let Some(name) = field
             .v
@@ -593,7 +576,8 @@ fn resolve_widget_state(
 fn resolve_button_checked_state(
     document: &Document,
     field: &InheritedWidgetField,
-    usable_state: impl Fn(&[u8]) -> bool,
+    normal: Option<&Dictionary>,
+    usable_state: impl Fn(&Dictionary, &[u8]) -> bool,
 ) -> std::result::Result<Option<bool>, PrintAnnotationOmissionReason> {
     let radio_group = field.ff & FIELD_FLAG_RADIO != 0 && field.sibling_ids.len() > 1;
     let in_unison = field.ff & FIELD_FLAG_RADIOS_IN_UNISON != 0;
@@ -613,15 +597,16 @@ fn resolve_button_checked_state(
         let direct = field
             .sibling_ids
             .iter()
-            .filter(|&&id| sibling_has_usable_normal_state(document, id, &value))
+            .filter_map(|&id| widget_normal_states(document, document.get_dictionary(id).ok()?))
+            .filter(|states| usable_state(states, &value))
             .count();
         if direct == 1 || (direct > 1 && in_unison) {
-            return Ok(Some(usable_state(&value)));
+            return Ok(Some(normal.is_some_and(|n| usable_state(n, &value))));
         }
         if direct > 1 && binding.is_none() {
             return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
         }
-    } else if usable_state(&value) {
+    } else if normal.is_some_and(|n| usable_state(n, &value)) {
         return Ok(Some(true));
     }
     let Some((opt, export)) = binding else {
@@ -1123,10 +1108,18 @@ pub(crate) fn materialize_print_appearances_for_layout(
                                 wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                                 annotation.remove(b"CA");
                                 annotation.remove(b"BM");
-                                annotation.set(
-                                    "AP",
-                                    Dictionary::from_iter([("N", Object::Reference(appearance))]),
-                                );
+                                // Keep the on states visible to later siblings. Replacing
+                                // the whole dictionary would make the last match unique.
+                                let normal = if selection.is_none() {
+                                    let mut states = widget_normal_states(document, &annotation)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    states.set("Off", appearance);
+                                    Object::Dictionary(states)
+                                } else {
+                                    Object::Reference(appearance)
+                                };
+                                annotation.set("AP", Dictionary::from_iter([("N", normal)]));
                                 modified = true;
                             }
                             Err(reason) => {
