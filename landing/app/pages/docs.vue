@@ -2,7 +2,7 @@
   <main aria-labelledby="docs-title">
     <section class="page-intro">
       <LandingBadge
-        :label="t('header.nav.docs')"
+        :label="t('footer.docs')"
         color="primary"
         variant="subtle"
       />
@@ -96,7 +96,7 @@
           id="chrome-extension"
           class="docs-section"
         >
-          <h2>{{ t('docs.chromeExtension.heading') }}</h2>
+          <h2>{{ t('home.hero.chromeExtension') }}</h2>
           <p>{{ t('docs.chromeExtension.intro') }}</p>
           <ul class="docs-list">
             <li>{{ t('docs.chromeExtension.li1') }}</li>
@@ -422,7 +422,7 @@ const bookmarks = computed(() => [
   },
   {
     id: 'chrome-extension',
-    title: t('docs.bookmarks.chromeExtension'),
+    title: t('home.hero.chromeExtension'),
   },
   {
     id: 'workspace-overview',
