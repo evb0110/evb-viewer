@@ -5437,7 +5437,7 @@ impl Viewer {
             }
         }
         if rail_falls_behind {
-            self.schedule_rail_follow_settle(cx);
+            self.catch_up_rail(cx);
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
