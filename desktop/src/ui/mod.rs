@@ -23,7 +23,6 @@ pub mod select;
 pub mod slider;
 #[cfg(test)]
 mod state_tests;
-pub mod switch;
 pub mod toast;
 pub mod tooltip;
 
@@ -56,6 +55,7 @@ pub use evb_ui::segmented::{SegmentOption, SegmentedControl};
 pub use evb_ui::{
     progress_bar::{ProgressBar, ProgressBarVariant},
     sash::{Sash, SashAdjacent, SashChange, SashPanel},
+    switch::{Switch, SwitchSize},
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
@@ -85,7 +85,6 @@ pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption,
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
 pub use state::{ControlStates, Held, StateColors};
-pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
     toast_layer,
@@ -618,8 +617,6 @@ fn sync(cx: &mut App) {
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;
-        theme.switch = hsla(palette.bg_accented);
-        theme.switch_thumb = colors.chrome;
         theme.list_hover = colors.raised.hover;
         theme.list_active = colors.raised.on;
         theme.title_bar = colors.tab_bar;

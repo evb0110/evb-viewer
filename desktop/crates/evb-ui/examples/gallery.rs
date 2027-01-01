@@ -12,6 +12,7 @@ use evb_ui::{
     scroll_x, scroll_y,
     segmented::{SegmentOption, SegmentedControl},
     swatch::swatch,
+    switch::Switch,
     tokens,
 };
 use gpui::{
@@ -225,6 +226,14 @@ impl Gallery {
             });
             Checkbox::new(("box", at), state).label("Box").press(press)
         });
+        let switches = (0..2_usize).map(|at| {
+            let choose = choose(true);
+            let press = Press::when(at < 1, move |&on: &bool, window, cx| {
+                choose.go(&usize::from(on), window, cx);
+            });
+            let switch = Switch::new(("switch", at), self.chosen == 1);
+            switch.label("Switch").press(press)
+        });
         let toggle = cx.listener(|this, &open: &bool, _, cx| {
             this.open = open;
             cx.notify();
@@ -238,6 +247,7 @@ impl Gallery {
             .child(div().w(px(240.)).child(segments.press(choose(true))))
             .child(div().w(px(200.)).child(cards.press(choose(true))))
             .children(boxes)
+            .children(switches)
             .child(div().w(px(120.)).child(more.child("Opened")))
     }
 
