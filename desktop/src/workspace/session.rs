@@ -1337,7 +1337,7 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
 /// what is under way, and, for a minute after it, what the reader is doing here that no
 /// start brings back. The reading position, Back and Forward, zoom, panels, tabs, page choices of a
 /// scan and finished chats come back. A typed search or the steps of Undo that merely stand there
-/// hold nothing. Full screen in front may be a presentation.
+/// hold nothing. A full-screen window in front may be a presentation.
 pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static str> {
     use crate::viewport::RestartState;
     const PAUSE: Duration = Duration::from_secs(60);
@@ -1352,8 +1352,9 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
                 || crate::ui::WindowOverlays::menu_open(window, cx);
-            full |= crate::shell::fullscreen(window);
-            place |= attention::is_front_window(window, cx)
+            let front = attention::is_front_window(window, cx);
+            full |= front && crate::shell::fullscreen(window);
+            place |= front
                 && (crate::field::typed_within(PAUSE, window, cx)
                     || idle < PAUSE
                         && (workspace.active_viewer())
@@ -1372,7 +1373,7 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
         Some("updates.waitsForDialog")
     } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {
         Some("updates.waitsForWork")
-    } else if full && !in_background(cx) {
+    } else if full {
         Some("updates.waitsForFullscreen")
     } else {
         place.then_some("updates.waitsForPause")

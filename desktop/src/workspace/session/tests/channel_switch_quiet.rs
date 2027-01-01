@@ -407,8 +407,29 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     working(false, cx);
     assert_eq!(quiet(3., cx), [Command::Install]);
 
-    // Full screen may be a presentation. Behind another app it is none.
+    // Full screen may be a presentation. Behind another app or another window it is none.
     view.update(|window, _| window.toggle_fullscreen());
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .unwrap();
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    ready("0.2.6", Origin::Auto, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    other
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    view.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForFullscreen", cx);
     assert!(quiet(900., cx).is_empty());
