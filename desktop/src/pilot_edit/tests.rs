@@ -6905,3 +6905,127 @@ fn comment_thread_keeps_its_binding_after_two_reads_without_an_undo_graph() {
         Some("7 0 R")
     );
 }
+
+#[test]
+fn recovery_opens_full_private_copy_while_online_only_original_is_offline_and_rejects_incomplete_copy()
+ {
+    let page = || PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    // 1. Committed full private copy opens without reading an offline online-only original.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        // Simulate an offline placeholder whose metadata exists while opening bytes fails.
+        std::fs::write(&source, b"offline placeholder").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let _online = crate::application::online::FakeOnline::mark(&source);
+        assert!(
+            crate::store::reach::silent_with_reads([source.clone()], [source.clone()]).is_empty()
+        );
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert!(!directory.state().damaged);
+        assert!(directory.state().current.is_some());
+        let (recovered, _, _) =
+            PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                assert_ne!(input, source);
+                assert!(input.starts_with(store.root()));
+                move |i| (i < 2).then(page)
+            })
+            .expect("full private copy must open while online-only original is offline");
+        assert!(recovered.dirty());
+        assert_eq!(recovered.live().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    // 2. Complete vs incomplete interrupted takeover copy while online-only original is offline.
+    for complete in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let bytes = std::fs::read(&source).unwrap();
+        let content = crate::store::witness::content_of_path(&source, bytes.len() as u64).unwrap();
+        let doc_dir = store.root().join("documents").join(&id);
+        let written = if complete {
+            &bytes[..]
+        } else {
+            &bytes[..bytes.len() - 1]
+        };
+        std::fs::write(doc_dir.join("r1.pdf"), written).unwrap();
+        let manifest_path = doc_dir.join("manifest.json");
+        let mut record: serde_json::Map<String, Value> =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        record.insert(
+            "evbTaking".into(),
+            json!({
+                "from": source.to_string_lossy(),
+                "content": content,
+                "opened": true,
+            }),
+        );
+        std::fs::write(&manifest_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&source);
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        if complete {
+            assert!(
+                directory.state().current.is_some(),
+                "verified full taken copy must promote when original is online-only"
+            );
+            let (recovered, _, _) =
+                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                    assert_ne!(input, source);
+                    assert!(input.starts_with(store.root()));
+                    move |i| (i < 2).then(page)
+                })
+                .expect("verified taken copy must open without touching offline original");
+            assert!(recovered.dirty());
+            assert_eq!(recovered.live().count(), 1);
+        } else {
+            assert!(
+                directory.state().current.is_none(),
+                "incomplete taken copy must never be promoted"
+            );
+            let result =
+                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |_| {
+                    move |i| (i < 2).then(page)
+                });
+            assert!(
+                result.is_err(),
+                "incomplete taken copy must never open while original is offline"
+            );
+        }
+    }
+
+    // 3. Truncated committed private copy is marked damaged and never opens.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let copy_path = store.root().join("documents").join(&id).join("r1.pdf");
+        let bytes = std::fs::read(&copy_path).unwrap();
+        std::fs::write(&copy_path, &bytes[..bytes.len() - 1]).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&source);
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert!(directory.state().damaged);
+        assert!(directory.state().current.is_none());
+    }
+}

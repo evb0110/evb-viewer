@@ -595,8 +595,9 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
-        // The copy of a takeover that was under way shows the document without its drive.
-        if doc.manifest.current.is_none() && doc.is_away() {
+        // The copy of a takeover that was under way shows the document without its drive
+        // or an online-only original.
+        if doc.manifest.current.is_none() && (doc.is_away() || doc.is_online_only_destination()) {
             doc.commit_finished_copy(false)?;
         }
         if signed::read(&doc.root, id)
@@ -632,6 +633,7 @@ impl DocumentDirectory {
         };
         if self.manifest.pending_publish.is_some()
             || self.is_away()
+            || self.is_online_only_destination()
             || fsio::assert_no_symlink(destination).is_ok()
         {
             return;
@@ -1454,7 +1456,8 @@ impl DocumentDirectory {
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok((publication::Destination::Missing, None, false));
         };
-        if self.is_away() {
+        if self.is_away() || (self.manifest.current.is_some() && self.is_online_only_destination())
+        {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let path = Path::new(path);
@@ -1472,6 +1475,12 @@ impl DocumentDirectory {
     pub fn is_away(&self) -> bool {
         let destination = self.manifest.destination.as_deref();
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
+    }
+
+    /// Whether the document's external file is marked online-only in the cloud.
+    pub fn is_online_only_destination(&self) -> bool {
+        let destination = self.manifest.destination.as_deref();
+        destination.is_some_and(|path| crate::application::online::is_online_only(Path::new(path)))
     }
 
     pub(crate) fn is_destination(&self, path: &Path) -> bool {

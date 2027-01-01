@@ -640,7 +640,9 @@ impl Slot {
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
         };
-        if directory.is_away() {
+        if directory.is_away()
+            || (!by_content && manifest.current.is_some() && directory.is_online_only_destination())
+        {
             self.replaced.store(true, Ordering::Relaxed);
             return Ok(None);
         }
@@ -2436,11 +2438,13 @@ impl PilotEdit {
         tab: &str,
         pages: impl FnOnce(&Path) -> P,
     ) -> Result<(Self, NoteDrafts, P), Unrecovered> {
-        let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
+        let skip_destination = directory.is_away()
+            || (directory.snapshot().current.is_some() && directory.is_online_only_destination());
+        let mut edits = if directory.snapshot().destination.is_some() && !skip_destination {
             Self::new(source, Some(store.clone()))
         } else {
-            // A generated document's proposed filename does not name its opened bytes, and a drive that
-            // does not answer has none.
+            // A generated document's proposed filename does not name its opened bytes; a drive that
+            // does not answer or an online-only file with a full private copy is not touched here.
             Self::on(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();

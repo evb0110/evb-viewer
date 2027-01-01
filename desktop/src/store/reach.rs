@@ -690,11 +690,13 @@ fn look_file(file: &Path, sample_bytes: bool, progress: &dyn Fn()) {
     if !is_file {
         return;
     }
-    let is_cloud = sample_bytes && crate::application::online::is_online_only_direct(file);
+    if crate::application::online::is_online_only_direct(file) {
+        return;
+    }
     let Ok(mut opened) = open(file) else {
         return;
     };
-    if !sample_bytes || is_cloud {
+    if !sample_bytes {
         return;
     }
     progress();
