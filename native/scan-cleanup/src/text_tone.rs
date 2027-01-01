@@ -752,17 +752,19 @@ mod tests {
     #[test]
     fn text_written_in_columns_is_darkened_like_text_in_rows() {
         let (image, mask, vicinity) = text_fixture(226, 128);
-        let (w, h) = (image.height(), image.width());
+        let (w, h) = (image.height(), image.width() + 12);
         let mut turned = (
             GrayImage::new(w, h, 226),
             BinaryImage::new(w, h),
             BinaryImage::new(w, h),
         );
-        for y in 0..h {
-            for x in 0..w {
-                turned.0.set(x, y, image.get(y, x));
-                turned.1.set(x, y, mask.get(y, x));
-                turned.2.set(x, y, vicinity.get(y, x));
+        // The signs of neighbouring columns do not stand on common rows.
+        for x in 0..w {
+            for y in 0..image.width() {
+                let down = y + (x + 6) / 25 % 4 * 3;
+                turned.0.set(x, down, image.get(y, x));
+                turned.1.set(x, down, mask.get(y, x));
+                turned.2.set(x, down, vicinity.get(y, x));
             }
         }
         let rows = derive_text_tone_diagnostics(

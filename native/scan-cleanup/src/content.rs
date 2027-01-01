@@ -4327,8 +4327,7 @@ mod tests {
                 for sign in 0..26 {
                     let (along, across) = (80 + sign * 18, 90 + line * 32);
                     for i in 0..14 {
-                        for j in (0..14).filter(|j| [0, 1, 6, 7, 12, 13].contains(j) || i / 2 == 3)
-                        {
+                        for j in (0..14).filter(|j| !(2..12).contains(j) || !(2..12).contains(&i)) {
                             let (x, y) = if columns {
                                 (across + i, along + j)
                             } else {
