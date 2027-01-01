@@ -6,6 +6,8 @@ pub mod look;
 pub mod motion;
 pub mod panel;
 pub mod press;
+pub mod progress_bar;
+pub mod sash;
 pub mod scrollbar;
 pub mod state;
 pub mod stop_place;
