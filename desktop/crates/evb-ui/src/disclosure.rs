@@ -38,6 +38,7 @@ pub enum CaretSide {
 pub struct Disclosure {
     id: ElementId,
     label: SharedString,
+    row: Option<AnyElement>,
     heading_font: Option<SharedString>,
     open: bool,
     caret_side: CaretSide,
@@ -68,6 +69,7 @@ impl Disclosure {
         Self {
             id: id.into(),
             label: label.into(),
+            row: None,
             heading_font: None,
             open,
             caret_side: CaretSide::Leading,
@@ -95,6 +97,12 @@ impl Disclosure {
 
     pub fn heading_font(mut self, font: impl Into<SharedString>) -> Self {
         self.heading_font = Some(font.into());
+        self
+    }
+
+    /// Drawn instead of the label, which is then only spoken. Quiet, and as wide as it needs.
+    pub fn row(mut self, row: impl IntoElement) -> Self {
+        self.row = Some(row.into_any_element());
         self
     }
 
@@ -137,10 +145,16 @@ impl RenderOnce for Disclosure {
         let disabled = self.press.refused();
         let press = self.press;
         let click_focus = handle.clone();
-        let hover_fg = theme.strong;
+        let (ink, hover_fg) = match self.row {
+            Some(_) => (theme.muted, theme.text),
+            None => (theme.text, theme.strong),
+        };
+        // A row of the caller's own keeps the caret beside it.
+        let apart = self.caret_side == CaretSide::Trailing && self.row.is_none();
 
         let caret = motion::caret(
             svg()
+                .debug_selector(|| format!("{}-caret", self.id))
                 .size(s(ICON_SIZE_XS))
                 .flex_none()
                 .text_color(theme.dimmed),
@@ -152,13 +166,13 @@ impl RenderOnce for Disclosure {
             .items_center()
             .min_w_0()
             .gap(s(SPACE_SM))
-            .when(self.caret_side == CaretSide::Trailing, |el| el.flex_1())
-            .child(
-                div()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(self.label.clone()),
-            );
+            .when(apart, |el| el.flex_1())
+            .child(match self.row {
+                Some(row) => row,
+                None => (div().min_w_0().whitespace_normal())
+                    .child(self.label.clone())
+                    .into_any_element(),
+            });
         if let Some(badge) = self.badge {
             label_row = label_row.child(badge);
         }
@@ -173,9 +187,7 @@ impl RenderOnce for Disclosure {
             .flex()
             .items_center()
             .when(self.full_width, |el| el.w_full())
-            .when(self.caret_side == CaretSide::Trailing, |el| {
-                el.justify_between()
-            })
+            .when(apart, |el| el.justify_between())
             .min_w_0()
             .min_h(s(CONTROL_HEIGHT_XS))
             .py(s(SPACE_XS))
@@ -190,7 +202,7 @@ impl RenderOnce for Disclosure {
                     .line_height(relative(crate::tokens::LINE_HEIGHT_SNUG))
                     .font_weight(FontWeight::NORMAL)
             })
-            .text_color(if disabled { theme.muted } else { theme.text })
+            .text_color(if disabled { theme.muted } else { ink })
             .when(disabled, |el| refuse(el.opacity(OPACITY_DISABLED)))
             .when(!disabled, |el| el.hover(move |st| st.text_color(hover_fg)))
             .when(focused && !disabled, |el| {

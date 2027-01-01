@@ -1798,6 +1798,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     exact_placement: false,
+                    exact_scans: false,
                     preview: false,
                     view: None,
                     opaque: true,

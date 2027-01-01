@@ -2283,8 +2283,8 @@ export default {
             other: 'Remover {count} marcadores selecionados',
         }),
         deleteSelectedBookmarks: plural({
-            one: 'Eliminar {count} marcador selecionado',
-            other: 'Eliminar {count} marcadores selecionados',
+            one: 'Remover {count} marcador selecionado',
+            other: 'Remover {count} marcadores selecionados',
         }),
         moved: 'Marcadores movidos',
         removed: 'Marcador removido',

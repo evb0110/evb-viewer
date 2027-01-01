@@ -849,13 +849,17 @@ pub fn convert(
         Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
         None => (None, input),
     };
-    let (output, report) = supervisor.run_with_progress(
+    // The reader looks at this one page and waits for it.
+    let short = pages.is_some() && matches!(storage, jobs::Storage::Browsing(..));
+    let (output, report) = supervisor.run_with_progress_named(
         Spec {
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
             storage,
         },
+        None,
+        short,
         stop,
         &mut |event, _| progress(event),
     )?;
@@ -879,7 +883,7 @@ pub fn convert(
             continue;
         };
         // A skipped scan has an empty entry. An absent entry means a
-        // different scan was converted (the one-page correction).
+        // different scan was converted (the page cleaned alone).
         let leaves = pages.entry(source as u32).or_default();
         if let (Some(ordinal), Some(half)) = (
             row["outputOrdinal"]

@@ -12,6 +12,7 @@ pub mod overlay;
 pub mod panel;
 pub mod press;
 pub mod progress_bar;
+pub mod radio;
 pub mod sash;
 pub mod scrollbar;
 pub mod segmented;
