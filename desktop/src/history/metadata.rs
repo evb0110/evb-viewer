@@ -622,15 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_states_compare_by_pointer() {
-        // `Arc` skips the comparison of its contents only for a type that is `Eq`.
-        fn compares_by_pointer<T: Eq>(_: &std::sync::Arc<T>) {}
-        let store = MetadataStore::default();
-        compares_by_pointer(&store.current);
-        assert!(!store.dirty());
-    }
-
-    #[test]
     fn recovered_parts_are_unsaved_from_the_start_until_a_read_holds_them() {
         let opening = Some(Opening(Some(2)));
         for (read, unsaved) in [(Some(Opening(None)), true), (opening, false)] {

@@ -40,7 +40,13 @@ use gpui::{
     div, font, img, prelude::*, px, relative, svg,
 };
 use serde_json::json;
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
 const INSPECTOR_LABEL_WIDTH: f32 = 196.0;
@@ -133,6 +139,7 @@ enum Stage {
 
 struct Run {
     stop: Stop,
+    asked: Instant,
     done: u32,
     total: u32,
 }
@@ -141,6 +148,7 @@ impl Run {
     fn new(stop: Stop) -> Self {
         Self {
             stop,
+            asked: Instant::now(),
             done: 0,
             total: 0,
         }
@@ -1175,9 +1183,16 @@ impl Viewer {
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
         };
+        let asked = match &dialog.state {
+            State::Running(run) => Some(run.asked),
+            _ => None,
+        };
         *selected = 0;
         if result.is_ok() && Some(revision) != current {
             dialog.state = OptimizeDialog::changed_notice(cx);
+            if let Some(asked) = asked {
+                crate::workspace::attention::job_ended(asked, cx);
+            }
             cx.notify();
             return;
         }
@@ -1208,6 +1223,7 @@ impl Viewer {
             Choice::Custom(_) => None,
         };
         let mut auto_preview: Option<Vec<u32>> = None;
+        let cancelled = matches!(result, Err(None));
         let (state, event) = match result {
             Ok(Optimized::Ready(candidate)) => {
                 if let Some(index) = preset {
@@ -1302,6 +1318,9 @@ impl Viewer {
             self.controls.parked.optimize = None;
         }
         self.record(event);
+        if !cancelled && let Some(asked) = asked {
+            crate::workspace::attention::job_ended(asked, cx);
+        }
         cx.notify();
     }
 
@@ -5035,4 +5054,33 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
             matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
         );
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_optimize_gives_one_sign_unless_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::{attention::Event, attention::testing as att, session};
+    let (root, h, mut view) = session::tests::window_of("opt-sign", &["book.pdf"], cx);
+    let v = h
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        att::record(cx);
+        att::set_long_job(std::time::Duration::ZERO, cx);
+    });
+    view.deactivate_window();
+    let sign = vec![Event::RequestAttention(Some(h.window_id()))];
+    for (res, want) in [
+        (Err(Some(Error::new("io", "err"))), sign),
+        (Err(None), vec![]),
+    ] {
+        v.update_in(&mut view, |v, w, cx| {
+            v.optimize_open(w, cx);
+            let rev = v.pdf_revision(cx).unwrap();
+            v.optimize_dialog().unwrap().1.state = State::Running(Run::new(Stop::default()));
+            v.optimize_ran(res, Choice::Preset(0), rev, cx);
+        });
+        assert_eq!(view.update(|_, cx| att::take_events(cx)), want);
+    }
+    let _ = std::fs::remove_dir_all(root);
 }
