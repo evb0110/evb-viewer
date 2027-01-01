@@ -1020,7 +1020,6 @@ fn assemble_region_result(
         mixed_layers,
         effectively_blank,
         metadata: CleanupMetadata {
-            version: crate::protocol::manifest_v3::VERSION,
             source_page_index,
             half,
             detected_skew_degrees: deskew.angle_degrees,
@@ -1046,39 +1045,11 @@ fn assemble_region_result(
                 [0.0; 4]
             }
             .into(),
-            soft_margins_pixels: [0; 4],
-            uniform_canvas: false,
-            canvas_policy: MatchedCanvasPolicy::Intrinsic,
-            canvas_overflow: false,
-            matched_canvas_target_width: None,
-            matched_canvas_target_height: None,
-            matched_canvas_target_width_points: None,
-            matched_canvas_target_height_points: None,
-            matched_canvas_content_width: None,
-            matched_canvas_content_height: None,
-            matched_canvas_optical_placement: false,
-            matched_canvas_optical_content_left: None,
-            matched_canvas_optical_content_right: None,
-            matched_canvas_intrinsic_overflow_left: 0,
-            matched_canvas_intrinsic_overflow_right: 0,
-            matched_canvas_intrinsic_overflow_top: 0,
-            fold_clip_left: 0,
-            fold_clip_right: 0,
-            ink_landmark_intrinsic_x: None,
-            pdf_image_placement: None,
-            source_pdf_placement: None,
             output_mode: emitted_output_mode,
-            bilevel_written: false,
-            layered_written: false,
-            layered_foreground_kind: None,
-            layered_background_dpi: None,
-            layered_foreground_dpi: None,
             trusted_mrc_background_preserved,
             trusted_selection_applied,
             illumination_normalized: options.normalize_illumination,
             text_tone_diagnostics,
-            faint_stroke_masks: Default::default(),
-            source_cleanup_geometry: None,
             binarization_mode,
             binarization_diagnostics,
             ink_consistency_diagnostics,
@@ -1093,24 +1064,15 @@ fn assemble_region_result(
                 .map(|result| result.confidence),
             input_width: source.width(),
             input_height: source.height(),
-            output_width,
-            output_height,
-            intrinsic_raster_width: Some(output_width),
-            intrinsic_raster_height: Some(output_height),
             render_region,
-            canvas_width: output_width,
-            canvas_height: output_height,
-            placement_offset_x: 0,
-            placement_offset_y: 0,
             rotation: options.rotation,
-            canvas_scope: crate::protocol::manifest_v3::CanvasScope::Page,
-            resample_passes: 1,
             source_dpi,
             render_dpi: options.dpi,
             requested_render_dpi,
             raster_scale_limited,
             warnings,
             warning_events,
+            ..CleanupMetadata::intrinsic_defaults(output_width, output_height)
         },
     })
 }
@@ -5939,14 +5901,9 @@ fn render_leaf_output(
                 && options.render_crop.is_none()
         })
         .and_then(|anchor| {
-            let (sheet_width, sheet_height) = match options.rotation {
-                OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
-                    (source.width(), source.height())
-                }
-                OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
-                    (source.height(), source.width())
-                }
-            };
+            let (sheet_width, sheet_height) = options
+                .rotation
+                .rotated_dimensions(source.width(), source.height());
             render_plan.source_to_output(Point::new(
                 anchor.source.x_normalized * sheet_width as f64,
                 anchor.source.y_normalized * sheet_height as f64,

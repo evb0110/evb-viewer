@@ -10521,4 +10521,75 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn scale_detail_metadata_resets_all_matched_canvas_and_pdf_placement_fields() {
+        let mut base = CleanupMetadata::intrinsic_defaults(100, 200);
+        base.uniform_canvas = true;
+        base.canvas_policy = MatchedCanvasPolicy::StrictMaximum;
+        base.canvas_overflow = true;
+        base.canvas_width = 300;
+        base.canvas_height = 400;
+        base.placement_offset_x = 12;
+        base.placement_offset_y = 18;
+        base.matched_canvas_target_width = Some(300);
+        base.matched_canvas_target_height = Some(400);
+        base.fold_clip_left = 5;
+        base.fold_clip_right = 6;
+        base.ink_landmark_intrinsic_x = Some(42.5);
+        base.pdf_image_placement = Some(PdfImagePlacement {
+            x_points: 10.0,
+            y_points: 20.0,
+            width_points: 100.0,
+            height_points: 200.0,
+        });
+        base.source_pdf_placement = Some(crate::engine::lossless_placement::LosslessPlacement {
+            crop_rect: crate::engine::lossless_placement::PdfRect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 200.0,
+            },
+            content_transform: None,
+            source_clip_rect: None,
+            content_scaled: false,
+            warning_events: Vec::new(),
+            preview: None,
+        });
+
+        let scaled = scale_detail_metadata(&base, 2.0);
+        assert_eq!((scaled.output_width, scaled.output_height), (200, 400));
+        assert_eq!((scaled.canvas_width, scaled.canvas_height), (200, 400));
+        assert_eq!((scaled.placement_offset_x, scaled.placement_offset_y), (0, 0));
+        assert!(!scaled.uniform_canvas);
+        assert_eq!(scaled.canvas_policy, MatchedCanvasPolicy::Intrinsic);
+        assert!(!scaled.canvas_overflow);
+        assert_eq!((scaled.fold_clip_left, scaled.fold_clip_right), (0, 0));
+        assert!(scaled.ink_landmark_intrinsic_x.is_none());
+        assert!(scaled.pdf_image_placement.is_none());
+        assert!(scaled.source_pdf_placement.is_none());
+    }
+
+    #[test]
+    fn excluded_rotated_page_analysis_swaps_dimensions_for_quarter_turns() {
+        let image = GrayImage::new(120, 80, 255);
+        for (rotation, expected) in [
+            (OrthogonalRotation::None, (120, 80)),
+            (OrthogonalRotation::Clockwise90, (80, 120)),
+            (OrthogonalRotation::Clockwise180, (120, 80)),
+            (OrthogonalRotation::Clockwise270, (80, 120)),
+        ] {
+            let options = CleanupOptions {
+                excluded: true,
+                rotation,
+                ..CleanupOptions::default()
+            };
+            let result = analyze_page(&image, &options).unwrap();
+            assert_eq!(
+                (result.rotated_width, result.rotated_height),
+                expected,
+                "rotation {rotation:?}"
+            );
+        }
+    }
 }
