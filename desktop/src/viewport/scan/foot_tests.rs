@@ -2691,7 +2691,8 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
             .controls_ui
             .as_ref()
             .unwrap()
-            .doc_margin_linked
+            .doc_margins
+            .linked
             .clone();
         margin.update(cx, |n, cx| {
             n.field()
