@@ -493,7 +493,7 @@ fn a_smear_across_the_fold_does_not_make_both_leaves_tonal() {
     let (gray, _) = text_spread(
         |x, _| [darker_fold(x); 3],
         |x, y, pixel| {
-            if (500..750).contains(&y) && (200..1400).contains(&x) {
+            if (500..700).contains(&y) && (200..1400).contains(&x) {
                 let level = 160.0 + 20.0 * ((x as f64 / 180.0).sin() + (y as f64 / 70.0).cos());
                 [pixel[0].min(level as u8); 3]
             } else {

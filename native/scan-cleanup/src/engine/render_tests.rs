@@ -4514,14 +4514,15 @@ mod tests {
         let mut color = RgbImage::new(720, 260, [245; 3]);
         let mut gray = GrayImage::new(720, 260, 245);
         // A striped table with little luminance contrast between green and
-        // neutral rows. The text on the facing leaf has no independent color.
+        // neutral rows, printed into the fold so that no picture owns it. The
+        // text on the facing leaf has no independent color.
         for y in 16..240 {
             let (rgb, luma) = if (y / 10) % 2 == 0 {
                 ([127, 192, 94], 161)
             } else {
                 ([153; 3], 153)
             };
-            for x in 16..330 {
+            for x in 16..360 {
                 color.set(x, y, rgb);
                 gray.set(x, y, luma);
             }

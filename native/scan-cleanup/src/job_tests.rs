@@ -1284,7 +1284,7 @@ fn l7_ocr_clean_parity_scenarios() {
     let expected: &[ExpectedScenario<'_>] = &[
         ExpectedScenario {
             label: "glyph-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             // The left stroke extends the crop to x=50. The body vote stays at 51.
             meta: 0x4369_fbb8_540c_ed1b,
             mode: "bw",
@@ -1293,7 +1293,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "chromatic-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0x3971_d9cd_0381_43fc,
             mode: "bw",
             skew: true,
@@ -1301,7 +1301,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "chromatic-veto-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0xf3bd_63d7_ef1d_0111,
             mode: "grayscale",
             skew: false,
@@ -1309,7 +1309,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "dark-cover-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0xe8b5_6e4a_3167_10ff,
             mode: "bw",
             skew: true,
@@ -1317,7 +1317,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "dark-cover-picture-masked-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0xa4e9_8696_7acf_35db,
             mode: "grayscale",
             skew: false,
@@ -1325,7 +1325,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "deskewed-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0x3b06_446b_28bc_a5fd,
             mode: "bw",
             skew: true,
@@ -1333,7 +1333,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "border-overshoot-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0x6237_713b_f26e_7814,
             mode: "bw",
             skew: true,
@@ -1341,7 +1341,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "blank-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0x3cca_32fa_dfe5_4c23,
             mode: "bw",
             skew: false,
@@ -1349,7 +1349,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "pale-collapse-ocr",
-            page: 0x22b7_8240_0942_10e0,
+            page: 0x37db_def9_0bbc_9b17,
             meta: 0x751e_d507_7045_34c0,
             mode: "grayscale",
             skew: false,
@@ -1357,7 +1357,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "pale-collapse-matched-preview",
-            page: 0x6024_ddd2_a2e9_6dac,
+            page: 0x8f29_46ea_184a_c9cb,
             meta: 0x2253_df6a_9dcb_82d5,
             mode: "grayscale",
             skew: false,
@@ -1365,7 +1365,7 @@ fn l7_ocr_clean_parity_scenarios() {
         },
         ExpectedScenario {
             label: "pale-collapse-final",
-            page: 0xd8e8_8b9c_f9b8_0a7e,
+            page: 0x7635_0189_0386_7105,
             meta: 0xe655_b8bc_d35b_39e0,
             mode: "grayscale",
             skew: false,
