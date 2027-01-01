@@ -526,7 +526,7 @@ fn conversion_reports_keep_sparse_source_numbers_and_limits_through_publication(
     let report = json!({"pageCount":2, "sourceTextNotPreserved":true, "sourceTextLostPages":[19],
         "dpiClamped":{"requestedDpi":600,"usedDpi":300,"pageCount":1}});
     let result = export.conversion_report(&report).unwrap().published(
-        Ok(vec!["converted.pdf".into()]),
+        Ok((vec!["converted.pdf".into()], false)),
         &Stop::default(),
         &Strings::default(),
     );

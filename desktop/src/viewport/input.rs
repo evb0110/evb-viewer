@@ -211,7 +211,7 @@ impl Viewer {
                     }
                 }
                 if viewer.deciding_close().is_none() {
-                    crate::workspace::session::call_off_close(window, cx);
+                    crate::workspace::session::call_off_close(Some(window), cx);
                 }
                 // This press can change the selection a typed value belongs to.
                 viewer.commit_inline_editors(window, cx);
