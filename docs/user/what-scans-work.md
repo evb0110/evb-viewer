@@ -15,10 +15,11 @@ illustrations embedded in otherwise textual pages are supported conditions.
 A scan whose PDF places one pixel per point on a page longer than half a
 metre declares no real resolution; it is measured as a 300 DPI scan (600 DPI
 when even that leaves the page longer than half a metre), and its cleaned
-pages keep the source's page size. Without reliable resolution information,
-an oversized 600 dpi scan can be mistaken for a 300 dpi scan, giving it
-half the requested margin. A genuine large 72 dpi poster can get margins
-that are too wide.
+pages keep the source's page size. When each page is cropped independently,
+margins are measured on the output PDF paper. Matching page sizes uses the
+inferred resolution for an oversized canvas. There, a 600 dpi scan mistaken
+for 300 dpi can get half the requested margin, and a genuine 72 dpi poster
+can get margins that are too wide.
 
 The feature may preserve original PDF content when the lossless path can prove
 that the requested crop, canvas, and placement are source-preserving. Other
