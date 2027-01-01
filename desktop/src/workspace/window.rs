@@ -5232,7 +5232,12 @@ impl WorkspaceWindow {
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
         let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut message = strings.text("tabs.transferErrors.rolledBack").to_owned();
+            if let Some((key, _)) = viewer.read(cx).view_jobs().next() {
+                message = format!("{} · {message}", strings.text(key));
+            }
+            self.add_notices(vec![message], cx);
             return;
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
