@@ -101,6 +101,31 @@ fn check(name: &str, count: usize) -> Check {
     check_pdf(name, |path| numbered(path, count))
 }
 
+fn blank_page(name: &str, geometry: &str) -> Check {
+    check_pdf(name, |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                format!("<< /Type /Page /Parent 2 0 R {geometry} /Resources << >> >>"),
+            ],
+        )
+    })
+}
+
+fn recover_pages(
+    source: &Path,
+    store: &Store,
+    directory: crate::store::directory::DocumentDirectory,
+    pages: &[PageBox],
+) -> (PilotEdit, super::NoteDrafts) {
+    PilotEdit::recover(source.to_owned(), store, directory, "tab", |i| {
+        pages.get(i as usize).copied()
+    })
+    .unwrap()
+}
+
 fn check_pdf(name: &str, write: impl FnOnce(&Path)) -> Check {
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join(format!("{name}.pdf"));
@@ -798,6 +823,28 @@ fn output_source(check: &Check) -> crate::output::Source {
     }
 }
 
+fn rotate(check: &mut Check, page: u32, angle: u16) {
+    run(
+        check,
+        PageOp::Rotate {
+            pages: vec![page],
+            angle,
+        },
+    )
+    .unwrap();
+}
+
+fn move_to_front(check: &mut Check, pages: Vec<u32>) {
+    run(
+        check,
+        PageOp::Move {
+            pages,
+            insert_at: 0,
+        },
+    )
+    .unwrap();
+}
+
 fn run(check: &mut Check, op: PageOp) -> Result<Paged, engine::Error> {
     let ticket = check.edits.begin_pages(op, &check.revision, boxes(check))?;
     let done = ticket.run();
@@ -1149,23 +1196,9 @@ fn page_undo_keeps_view_and_store_in_step_after_directory_sync_fails() {
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_one_is_index_zero_and_page_three_index_two() {
     let mut check = check("index", 3);
-    run(
-        &mut check,
-        PageOp::Rotate {
-            pages: vec![0],
-            angle: 90,
-        },
-    )
-    .unwrap();
+    rotate(&mut check, 0, 90);
     assert_eq!(rotations(&current(&check)), [90, 0, 0]);
-    run(
-        &mut check,
-        PageOp::Rotate {
-            pages: vec![2],
-            angle: 270,
-        },
-    )
-    .unwrap();
+    rotate(&mut check, 2, 270);
     let rotated = current(&check);
     assert_eq!(rotations(&rotated), [90, 0, 270]);
     assert_eq!(numbers(&rotated), ["1", "2", "3"]);
@@ -1374,14 +1407,7 @@ fn an_unsaved_annotation_moves_with_its_page_and_undo_restores_it() {
 fn move_insert_and_crop_reopen_as_predicted() {
     let mut check = check("structure", 4);
     // Pages 2 and 4 to the front.
-    run(
-        &mut check,
-        PageOp::Move {
-            pages: vec![1, 3],
-            insert_at: 0,
-        },
-    )
-    .unwrap();
+    move_to_front(&mut check, vec![1, 3]);
     assert_eq!(numbers(&current(&check)), ["2", "4", "1", "3"]);
     let root = check.source.parent().unwrap().to_owned();
     let other = root.join("structure-insert.pdf");
@@ -1443,14 +1469,7 @@ fn move_insert_and_crop_reopen_as_predicted() {
 fn an_ocr_result_read_before_a_page_operation_is_refused() {
     let mut check = check("ocr-conflict", 3);
     let basis = check.edits.ocr_basis().unwrap();
-    run(
-        &mut check,
-        PageOp::Rotate {
-            pages: vec![1],
-            angle: 90,
-        },
-    )
-    .unwrap();
+    rotate(&mut check, 1, 90);
     let paged = revision_id(&check);
     // Any validated candidate: here a copy of the bytes the run read.
     let candidate = check.source.with_file_name("ocr-conflict-candidate.pdf");
@@ -1568,14 +1587,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         .adopt_ocr(&basis, &check.revision, &candidate, &read, &|| false)
         .unwrap();
     touch(&check.source);
-    run(
-        &mut check,
-        PageOp::Rotate {
-            pages: vec![1],
-            angle: 90,
-        },
-    )
-    .unwrap();
+    rotate(&mut check, 1, 90);
     let pages = boxes(&check);
     check
         .edits
@@ -1621,14 +1633,7 @@ fn the_opening_destination_follows_its_page() {
     assert_eq!(opening(&check), Some(3));
     run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
     assert_eq!(opening(&check), Some(2));
-    run(
-        &mut check,
-        PageOp::Move {
-            pages: vec![1],
-            insert_at: 0,
-        },
-    )
-    .unwrap();
+    move_to_front(&mut check, vec![1]);
     assert_eq!(numbers(&current(&check)), ["3", "2", "4"]);
     assert_eq!(opening(&check), Some(1));
     assert!(check.edits.undo() && check.edits.undo());
@@ -2186,16 +2191,7 @@ fn label_write_fits_a_dragged_draft_and_undo_restores_its_original_box() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
-    let mut doc = check_pdf("long-label", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>".into(),
-            ],
-        )
-    });
+    let mut doc = blank_page("long-label", "/MediaBox [0 0 612 792]");
     let pages = boxes(&doc);
     doc.edits
         .free_text(0, pages[0], [60., 660., 330., 696.], 22., "First")
@@ -2294,17 +2290,7 @@ fn label_write_accepts_a_saved_box_that_was_read_back_from_the_file() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn one_point_move_on_a_14400_pt_page_is_dirty_saved_recovered_and_undone() {
-    let mut doc = check_pdf("wide-14400", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /Resources << >> >>"
-                    .into(),
-            ],
-        )
-    });
+    let mut doc = blank_page("wide-14400", "/MediaBox [0 0 14400 14400]");
     let pages = boxes(&doc);
     doc.edits
         .free_text(0, pages[0], [1000., 2000., 1400., 2120.], 24., "Wide")
@@ -2363,11 +2349,7 @@ fn one_point_move_on_a_14400_pt_page_is_dirty_saved_recovered_and_undone() {
         PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("wide-14400-reopened");
     let store = Store::open(&store_root).unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
-    let (mut recovered, _) =
-        PilotEdit::recover(reopened.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, _) = recover_pages(&reopened.source, &store, directory, &pages);
     recovered
         .import_with_pages(
             PilotEdit::read_annotations(&reopened.source).unwrap(),
@@ -2630,11 +2612,7 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
     let store = Store::open(&store_root).unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
     let mut raw_drafts = directory.drafts().unwrap().unwrap();
-    let (mut recovered, mut restored_notes) =
-        PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, mut restored_notes) = recover_pages(&doc.source, &store, directory, &pages);
     recovered
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
@@ -2673,11 +2651,7 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
         .unwrap();
     drop(directory);
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
-    let (mut recovered, mut restored_notes) =
-        PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, mut restored_notes) = recover_pages(&doc.source, &store, directory, &pages);
     recovered
         .import_with_pages(saved_on_disk, &rev, &pages)
         .unwrap();
@@ -2697,16 +2671,10 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_draft() {
-    let mut doc = check_pdf("uu256-changed-fields", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 256 /Resources << >> >>".into(),
-            ],
-        )
-    });
+    let mut doc = blank_page(
+        "uu256-changed-fields",
+        "/MediaBox [0 0 14400 14400] /UserUnit 256",
+    );
     let pages = boxes(&doc);
     assert_eq!(pages[0].user_unit, 256.0);
     doc.edits
@@ -2768,11 +2736,7 @@ fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_d
         PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("uu256-changed-entity");
     let store = Store::open(&store_root).unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
-    let (mut recovered, _) =
-        PilotEdit::recover(moved_doc.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, _) = recover_pages(&moved_doc.source, &store, directory, &pages);
     recovered
         .import_with_pages(
             PilotEdit::read_annotations(&moved_doc.source).unwrap(),
@@ -2824,10 +2788,7 @@ fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_d
     let store = Store::open(&store_root).unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
     let (mut recovered, mut restored_notes) =
-        PilotEdit::recover(draft_doc.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+        recover_pages(&draft_doc.source, &store, directory, &pages);
     recovered
         .import_with_pages(
             PilotEdit::read_annotations(&draft_doc.source).unwrap(),
@@ -2855,16 +2816,10 @@ fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_d
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn accept_note_refuses_exact_in_memory_7px_move_in_linked_view() {
-    let mut doc = check_pdf("uu256-linked-move", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 256 /Resources << >> >>".into(),
-            ],
-        )
-    });
+    let mut doc = blank_page(
+        "uu256-linked-move",
+        "/MediaBox [0 0 14400 14400] /UserUnit 256",
+    );
     let pages = boxes(&doc);
     doc.edits
         .free_text(0, pages[0], [100.0, 200.0, 400.0, 260.0], 24.0, "Linked")
@@ -2929,16 +2884,7 @@ fn sticky_note_keeps_its_size_and_centre_at_the_edge_of_a_scaled_page() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn case_a_14400_user_unit_2_small_drag_is_dirty_saved_recovered_and_undone() {
-    let mut doc = check_pdf("case-a-wide-uu2", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 2 /Resources << >> >>".into(),
-            ],
-        )
-    });
+    let mut doc = blank_page("case-a-wide-uu2", "/MediaBox [0 0 14400 14400] /UserUnit 2");
     let pages = boxes(&doc);
     assert_eq!(pages[0].user_unit, 2.0);
     doc.edits
@@ -2979,11 +2925,7 @@ fn case_a_14400_user_unit_2_small_drag_is_dirty_saved_recovered_and_undone() {
         PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("case-a-wide-uu2-reopened");
     let store = Store::open(&store_root).unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
-    let (mut recovered, _) =
-        PilotEdit::recover(reopened.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, _) = recover_pages(&reopened.source, &store, directory, &pages);
     recovered
         .import_with_pages(
             PilotEdit::read_annotations(&reopened.source).unwrap(),
@@ -3026,16 +2968,10 @@ fn case_a_14400_user_unit_2_small_drag_is_dirty_saved_recovered_and_undone() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn case_b_narrow_crop_large_origin_recovered_resize_saves_and_real_move_refuses() {
-    let mut doc = check_pdf("case-b-narrow-crop", |path| {
-        write_pdf(
-            path,
-            vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10000 0 10100 792] /Resources << >> >>".into(),
-            ],
-        )
-    });
+    let mut doc = blank_page(
+        "case-b-narrow-crop",
+        "/MediaBox [0 0 20000 20000] /CropBox [10000 0 10100 792]",
+    );
     let pages = boxes(&doc);
     // Case B: left edge authored at 10012.00045; file keeps 10012 (4.5e-6 of the 100 pt crop).
     doc.edits
@@ -3078,11 +3014,7 @@ fn case_b_narrow_crop_large_origin_recovered_resize_saves_and_real_move_refuses(
 
     // Crash recovery: file holds 10012, envelope holds 10012.00045 -> reconciled via PageBox;
     // accepting the recovered resize and saving must succeed.
-    let (mut recovered, mut restored_notes) =
-        PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (mut recovered, mut restored_notes) = recover_pages(&doc.source, &store, directory, &pages);
     recovered
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
@@ -3297,14 +3229,7 @@ fn image_placement_saves_the_free_turn_and_preserves_the_source_size() {
 fn image_placement_saves_upright_appearance_for_all_eight_exif_orientations_and_rotated_page() {
     let mut doc = check("exif-orientations", 9);
     // Rotate page 9 by 90° so orientation 6 is verified on a rotated page too.
-    run(
-        &mut doc,
-        PageOp::Rotate {
-            pages: vec![8],
-            angle: 90,
-        },
-    )
-    .unwrap();
+    rotate(&mut doc, 8, 90);
     let pages = boxes(&doc);
     assert_eq!(pages[8].rotation, 90);
 
@@ -4061,6 +3986,19 @@ fn save_batches_new_notes_and_text_boxes_across_limit() {
     }
 }
 
+fn bookmark(title: &str, page: usize, items: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "title": title,
+        "pageIndex": page,
+        "pageYRatio": null,
+        "namedDest": null,
+        "bold": false,
+        "italic": false,
+        "color": null,
+        "items": items,
+    })
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
 fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
@@ -4103,16 +4041,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             start_number: 10,
         },
     ]);
-    next_meta.bookmarks = Some(vec![serde_json::json!({
-        "title": "Section One",
-        "pageIndex": 1,
-        "pageYRatio": null,
-        "namedDest": null,
-        "bold": false,
-        "italic": false,
-        "color": null,
-        "items": [],
-    })]);
+    next_meta.bookmarks = Some(vec![bookmark("Section One", 1, vec![])]);
     next_meta.opening = Some(crate::history::metadata::Opening(Some(2)));
     assert!(doc.edits.set_metadata(next_meta).unwrap());
 
@@ -4271,16 +4200,7 @@ fn save_batches_forced_failure_in_second_batch_leaves_original_untouched_and_edi
     // so batch 1 succeeds privately and batch 2 is rejected by the real engine.
     doc.edits.remove("seed-note-0").unwrap();
     let mut next_meta = doc.edits.metadata().clone();
-    next_meta.bookmarks = Some(vec![serde_json::json!({
-        "title": "Batch1 Bookmark",
-        "pageIndex": 0,
-        "pageYRatio": null,
-        "namedDest": null,
-        "bold": false,
-        "italic": false,
-        "color": null,
-        "items": [],
-    })]);
+    next_meta.bookmarks = Some(vec![bookmark("Batch1 Bookmark", 0, vec![])]);
     assert!(doc.edits.set_metadata(next_meta).unwrap());
 
     let mut image_ids = Vec::with_capacity(17);
@@ -4369,50 +4289,12 @@ fn save_batches_bookmarks_and_page_labels_across_limit() {
     // 5,005 bookmarks (> 5,000 cap) with a 5,002-child subtree between two root siblings
     // force both shell-parent bookmarkPath continuation chunks and a trailing root chunk.
     let children: Vec<serde_json::Value> = (0..5_002usize)
-        .map(|i| {
-            serde_json::json!({
-                "title": format!("Child {i}"),
-                "pageIndex": i % PAGES,
-                "pageYRatio": null,
-                "namedDest": null,
-                "bold": false,
-                "italic": false,
-                "color": null,
-                "items": [],
-            })
-        })
+        .map(|i| bookmark(&format!("Child {i}"), i % PAGES, vec![]))
         .collect();
     next_meta.bookmarks = Some(vec![
-        serde_json::json!({
-            "title": "Before",
-            "pageIndex": 0,
-            "pageYRatio": null,
-            "namedDest": null,
-            "bold": false,
-            "italic": false,
-            "color": null,
-            "items": [],
-        }),
-        serde_json::json!({
-            "title": "Parent",
-            "pageIndex": 1,
-            "pageYRatio": null,
-            "namedDest": null,
-            "bold": false,
-            "italic": false,
-            "color": null,
-            "items": children,
-        }),
-        serde_json::json!({
-            "title": "After",
-            "pageIndex": 2,
-            "pageYRatio": null,
-            "namedDest": null,
-            "bold": false,
-            "italic": false,
-            "color": null,
-            "items": [],
-        }),
+        bookmark("Before", 0, vec![]),
+        bookmark("Parent", 1, children),
+        bookmark("After", 2, vec![]),
     ]);
     assert!(doc.edits.set_metadata(next_meta).unwrap());
 
@@ -4836,14 +4718,7 @@ fn edits_between_page_changes_return_on_their_own_pages_across_saves() {
     reread(&mut check);
     highlight(&mut check, 0);
     save(&mut check);
-    run(
-        &mut check,
-        PageOp::Move {
-            pages: vec![2],
-            insert_at: 0,
-        },
-    )
-    .unwrap();
+    move_to_front(&mut check, vec![2]);
     reread(&mut check);
     highlight(&mut check, 2);
     save(&mut check);
@@ -5019,10 +4894,7 @@ fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
         drop(check);
         assert_eq!(fs::read(&source).unwrap(), published, "{point}");
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-            pages.get(page as usize).copied()
-        })
-        .unwrap();
+        let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
         let revision = engine::file_revision(&source).unwrap();
         let bytes = edits
             .working()
@@ -5133,10 +5005,7 @@ fn recover_same_name_notes(case: &str, left: &str) {
     drop(check);
 
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-        pages.get(page as usize).copied()
-    })
-    .unwrap();
+    let (mut restored, _) = recover_pages(&source, &store, directory, &pages);
     let revision = engine::file_revision(&source).unwrap();
     let read = PilotEdit::read_annotations(&source).unwrap();
     assert_eq!(read.len(), 1);
@@ -5181,14 +5050,7 @@ fn a_crash_after_undo_across_a_save_keeps_what_the_undone_bytes_lack() {
             } else {
                 highlight(&mut check, 1);
             }
-            run(
-                &mut check,
-                PageOp::Rotate {
-                    pages: vec![2],
-                    angle: 90,
-                },
-            )
-            .unwrap();
+            rotate(&mut check, 2, 90);
             reread(&mut check);
             save(&mut check);
             assert!(check.edits.undo());
@@ -5219,11 +5081,7 @@ fn a_crash_after_undo_across_a_save_keeps_what_the_undone_bytes_lack() {
             let directory = DocumentDirectory::open(&store, &id).unwrap();
             let drafts = directory.drafts().unwrap();
             assert!(drafts.is_some(), "{case}: the disk names the pending edit");
-            let (mut edits, _) =
-                PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-                    pages.get(page as usize).copied()
-                })
-                .unwrap();
+            let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
             let revision = engine::file_revision(&source).unwrap();
             let bytes = edits.working().unwrap().path.clone();
             assert_eq!(rotations(&bytes), [0, 0, 0], "{case}");
@@ -5273,14 +5131,7 @@ fn untouched_bookmarks_labels_and_opening_page_survive_a_crash_and_the_save() {
             continue;
         }
         if case == "highlight-after-a-page-change" {
-            run(
-                &mut check,
-                PageOp::Rotate {
-                    pages: vec![1],
-                    angle: 90,
-                },
-            )
-            .unwrap();
+            rotate(&mut check, 1, 90);
             reread(&mut check);
         }
         highlight(&mut check, 0);
@@ -5297,10 +5148,7 @@ fn untouched_bookmarks_labels_and_opening_page_survive_a_crash_and_the_save() {
             serde_json::json!({}),
             "{case}"
         );
-        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-            pages.get(page as usize).copied()
-        })
-        .unwrap();
+        let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
         let revision = engine::file_revision(&source).unwrap();
         let bytes = edits
             .working()
@@ -5336,14 +5184,7 @@ fn a_value_set_back_after_a_page_move_survives_a_crash() {
             _ => changed.opening = Some(Opening(Some(0))),
         }
         assert!(check.edits.set_metadata(changed).unwrap());
-        run(
-            &mut check,
-            PageOp::Move {
-                pages: vec![1],
-                insert_at: 0,
-            },
-        )
-        .unwrap();
+        move_to_front(&mut check, vec![1]);
         reread(&mut check);
         assert!(check.edits.set_metadata(book.clone()).unwrap());
         assert!(!check.edits.history.dirty(), "{case}: as the saved file");
@@ -5354,10 +5195,7 @@ fn a_value_set_back_after_a_page_move_survives_a_crash() {
         let (source, pages) = (check.source.clone(), boxes(&check));
         drop(check);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-            pages.get(page as usize).copied()
-        })
-        .unwrap();
+        let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
         let revision = engine::file_revision(&source).unwrap();
         let bytes = edits.working().unwrap().path.clone();
         edits
@@ -5451,14 +5289,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
                 reread(&mut check);
                 let first = alter(check.edits.metadata(), part, 0);
                 assert!(check.edits.set_metadata(first).unwrap());
-                run(
-                    &mut check,
-                    PageOp::Rotate {
-                        pages: vec![1],
-                        angle: 90,
-                    },
-                )
-                .unwrap();
+                rotate(&mut check, 1, 90);
                 reread(&mut check);
                 let second = alter(check.edits.metadata(), part, 1);
                 assert!(check.edits.set_metadata(second).unwrap());
@@ -5500,11 +5331,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
                 drop(check);
                 let directory = DocumentDirectory::open(&store, &id).unwrap();
                 let drafts = directory.drafts().unwrap().is_some();
-                let (mut edits, _) =
-                    PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-                        pages.get(page as usize).copied()
-                    })
-                    .unwrap();
+                let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
                 let working = edits.working().map(|lease| lease.path.clone());
                 *opened.entry((working.is_some(), drafts)).or_default() += 1;
                 let bytes = working.unwrap_or_else(|| source.clone());
@@ -6167,10 +5994,7 @@ fn a_draft_of_the_predecessor_saves_only_the_parts_changed_there() {
         drop(directory);
 
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
-            pages.get(page as usize).copied()
-        })
-        .unwrap();
+        let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
         let revision = engine::file_revision(&source).unwrap();
         edits
             .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
@@ -6513,14 +6337,7 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
 fn mirrored_crop_writes_visual_gutters_and_undo_restores_the_sheets() {
     let mut check = check("crop-mixed-turns", 4);
     for i in 1..4 {
-        run(
-            &mut check,
-            PageOp::Rotate {
-                pages: vec![i],
-                angle: (i * 90) as u16,
-            },
-        )
-        .unwrap();
+        rotate(&mut check, i, (i * 90) as u16);
         reread(&mut check);
     }
     let before = boxes(&check);
@@ -6851,11 +6668,7 @@ fn reopen_note_drafts(check: &mut Check, pages: &[PageBox]) {
     let store = check.edits.document.store.clone().unwrap();
     let id = check.edits.directory_id().unwrap();
     let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
-    let (recovered, notes) =
-        PilotEdit::recover(check.source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+    let (recovered, notes) = recover_pages(&check.source, &store, directory, pages);
     assert!(notes.is_empty());
     check.edits = recovered;
     check.revision = engine::file_revision(&check.source).unwrap();
@@ -6949,10 +6762,7 @@ fn recovered_same_name_notes_and_original_label_paint_cross_a_failed_save() {
             landed,
             "{point}: wrong side of the manifest replacement"
         );
-        let (mut edits, open) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
-            pages.get(i as usize).copied()
-        })
-        .unwrap();
+        let (mut edits, open) = recover_pages(&source, &store, directory, &pages);
         assert!(open.is_empty());
         let path = edits
             .working()
@@ -7170,14 +6980,7 @@ fn recovered_same_name_notes_withhold_only_the_unproven_deletion() {
             numbered_with_notes(path, 2, None, &[1]);
         });
         if proven {
-            run(
-                &mut check,
-                PageOp::Move {
-                    pages: vec![1],
-                    insert_at: 0,
-                },
-            )
-            .unwrap();
+            move_to_front(&mut check, vec![1]);
             assert_eq!(check.edits.get("marker-1").unwrap().page_index, 0);
         } else {
             // What the draft knew before this object was reused on another page.
@@ -7505,10 +7308,7 @@ fn recover_with_metadata_only(exchanged: bool, delete: bool) {
     let (judged, _, metadata_only) = directory.judge_destination_to_show().unwrap();
     assert_eq!(judged, Destination::Same(fact));
     assert!(metadata_only);
-    let (mut recovered, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
-        pages.get(i as usize).copied()
-    })
-    .unwrap();
+    let (mut recovered, _) = recover_pages(&source, &store, directory, &pages);
     assert!(!recovered.changed_since_crash());
     let revision = engine::file_revision(&source).unwrap();
     let notice = recovered
