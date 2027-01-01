@@ -519,7 +519,14 @@ impl Checkpoints {
     }
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
-        fsio::write_private(&self.path(window)?, &stored.encode())
+        // Chats are for this user alone. Every other checkpoint keeps the rights it always had.
+        let chats = stored.workspace.tabs.iter().any(|tab| tab.chats.is_some());
+        let write = if chats {
+            fsio::write_private
+        } else {
+            fsio::write_atomic
+        };
+        write(&self.path(window)?, &stored.encode())
             .map_err(|error| fsio::name_full_disk(self.store.root(), error))
     }
 
