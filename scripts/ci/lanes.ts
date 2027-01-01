@@ -344,7 +344,7 @@ export const CI_LANES = [
         tier: { full: 'breakpoint', 'desktop-focus': 'breakpoint' },
         inputs: [],
         platform: 'linux-x64',
-        reason: 'Skips scheduled daily breakpoints when main HEAD already passed, and emits breakpoint lanes from scripts/ci/lanes.ts',
+        reason: 'Emits breakpoint lanes from scripts/ci/lanes.ts for workflow_dispatch runs',
     },
     {
         id: 'package_dry_run_linux',
@@ -381,7 +381,7 @@ export const CI_LANES = [
         tier: { full: 'breakpoint', 'desktop-focus': 'breakpoint' },
         inputs: [],
         platform: 'linux-x64',
-        reason: 'Aggregate verdict and public ci-breakpoint-failure issue sync for daily and pre-Nightly breakpoints',
+        reason: 'Aggregate verdict for pre-Nightly and manual platform breakpoints',
     },
 
     // --- Shared native engine & JS/TS push gates ---
@@ -568,14 +568,6 @@ export const CI_LANES = [
         reason: 'Heavy scan-cleanup multi-page tonal and OCR regression suite',
     },
     {
-        id: 'nightly_ocr_quality_subset',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_ocr_quality_subset' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Nightly OCR quality corpus trend tracking',
-    },
-    {
         id: 'nightly_rust_tests_arm64',
         workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_rust_tests_arm64' }],
         tier: { full: 'daily', 'desktop-focus': 'daily' },
@@ -590,14 +582,6 @@ export const CI_LANES = [
         inputs: [],
         platform: 'linux-x64',
         reason: 'Native parser fuzz canaries',
-    },
-    {
-        id: 'warm_windows_arm64_cache',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'warm_windows_arm64_cache' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'windows-arm64',
-        reason: 'Keeps Windows ARM64 release Rust caches warm',
     },
     {
         id: 'check_ubuntu_dependency_caches',
@@ -621,7 +605,7 @@ export const CI_LANES = [
         tier: { full: 'daily', 'desktop-focus': 'daily' },
         inputs: [],
         platform: 'linux-x64',
-        reason: 'Daily full thin-LTO release builds and D09/DLL checks across all desktop targets (including Linux ARM64 & Windows ARM64)',
+        reason: 'Daily desktop tests, thin-LTO release builds, and D09/DLL checks on Linux ARM64 and Windows ARM64',
     },
     {
         id: 'nightly_report',
