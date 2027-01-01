@@ -443,7 +443,7 @@ export default {
         stopPrintTitle: 'Stop printing {name}?',
         stopOptimizeTitle: 'Stop optimizing {name}?',
         stopCombineTitle: 'Stop combining files?',
-        jobPagesDone: 'Pages done: {done} of {total}.',
+        jobPagesDone: '{done} of {total} pages are done.',
         closeStopsOcr: 'Closing stops OCR.',
         closeStopsCleanup: 'Closing stops the cleanup.',
         closeStopsExport: 'Closing stops the export.',

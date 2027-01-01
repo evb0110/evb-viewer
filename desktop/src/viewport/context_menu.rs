@@ -334,9 +334,7 @@ impl Viewer {
             let several = count > 1;
             let current = shared_color(group.iter().copied());
             let colored = group.iter().all(|entity| annotation_supports_color(entity));
-            let read_only = group
-                .iter()
-                .any(|entity| entity.fields.get("readOnly") == Some(&Value::Bool(true)));
+            let read_only = super::styles::read_only_notice_key(group.iter().copied());
             push_separator(&mut entries);
             let label = if several {
                 strings.count("contextMenu.annotationsSelected", count)
@@ -389,7 +387,7 @@ impl Viewer {
                             Some(hex),
                         )
                         .selected(current.as_deref() == Some(hex))
-                        .disabled(!editable || read_only)
+                        .disabled(!editable || read_only.is_some())
                     })
                     .collect();
                 entries.push(ui::MenuEntry::ColorSwatches {
@@ -397,15 +395,7 @@ impl Viewer {
                     swatches,
                 });
             }
-            if read_only {
-                let key = if group
-                    .iter()
-                    .any(|entity| crate::pilot_edit::locked(entity) && entity.kind == Kind::Note)
-                {
-                    "errors.annotation.lockedNote"
-                } else {
-                    "annotations.readOnlyBorderStyle"
-                };
+            if let Some(key) = read_only {
                 entries.push(ui::MenuEntry::Label(strings.text(key).to_owned().into()));
             }
             entries.push(
@@ -418,7 +408,7 @@ impl Viewer {
                     },
                 )
                 .danger()
-                .disabled(!editable || read_only)
+                .disabled(!editable || read_only.is_some())
                 .into(),
             );
         }

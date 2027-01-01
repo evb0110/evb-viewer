@@ -409,7 +409,7 @@ mod tests {
         let mut answers = Confirmations::default();
         assert_eq!(close(&answers, cx), Decision::Prompted);
         let (one, changes) = body(cx);
-        assert_eq!(one, "Pages done: 120 of 500. Closing stops OCR.");
+        assert_eq!(one, "120 of 500 pages are done. Closing stops OCR.");
         answers.record(&changes);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -424,8 +424,8 @@ mod tests {
         let (both, changes) = body(cx);
         assert_eq!(
             both,
-            "Pages done: 120 of 500. Closing stops OCR. \
-             Pages done: 0 of 1. Closing stops the cleanup."
+            "120 of 500 pages are done. Closing stops OCR. \
+             0 of 1 pages are done. Closing stops the cleanup."
         );
         answers.record(&changes);
         cx.simulate_keystrokes("enter");
@@ -662,7 +662,7 @@ mod tests {
             };
             let (title, body) = viewer.confirm_stop_copy(changes, cx);
             assert!(title.starts_with("Stop reading text in "));
-            assert_eq!(body, "Pages done: 120 of 500. Closing stops OCR.");
+            assert_eq!(body, "120 of 500 pages are done. Closing stops OCR.");
         });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

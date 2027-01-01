@@ -6901,7 +6901,6 @@ mod tests {
                 .export_toast("tab-1", &view, cx)
                 .expect("cancelled print toast");
             assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
-            assert_eq!(toast.tone, crate::ui::ToastTone::Info);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

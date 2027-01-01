@@ -558,12 +558,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
     let is_no_text = |d: &&super::run::Diagnostic| d.code == "OCR_NO_TEXT_RECOGNIZED";
     let error_line = |error: &str| {
         let translated = strings.size_refusal(error, "");
-        if !translated.is_empty() {
-            translated
-        } else if error.contains("exceeds the ") && error.contains(" px") {
-            strings.text("errors.file.pageTooLarge").to_owned()
-        } else {
+        if translated.is_empty() {
             error.to_owned()
+        } else {
+            translated
         }
     };
     match outcome {
@@ -969,10 +967,7 @@ mod tests {
             let loc = Strings::new(crate::shell::catalog::language(code));
             let (_, warn, lines) = outcome(&failed, &loc);
             assert!(warn);
-            assert_eq!(
-                lines,
-                vec![loc.size_refusal(raw, "errors.file.pageTooLarge")]
-            );
+            assert_eq!(lines, vec![loc.size_refusal(raw, "")]);
             assert!(!lines[0].contains("Embedded image resource"));
         }
     }

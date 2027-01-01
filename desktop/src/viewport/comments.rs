@@ -4485,7 +4485,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.activate_note_row(id.clone(), true, window, cx);
                 let controls = viewer.style_controls(cx).expect("read-only popup opens");
-                assert!(controls.read_only);
+                assert_eq!(controls.read_only, Some("errors.annotation.lockedNote"));
                 assert!(!controls.has_color);
             });
         });

@@ -1507,7 +1507,7 @@ mod tests {
                     .insert("readOnly".into(), serde_json::Value::Bool(true));
                 viewer.open_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
                 let controls = viewer.style_controls(cx).unwrap();
-                assert!(controls.read_only);
+                assert_eq!(controls.read_only, Some("errors.annotation.lockedNote"));
                 assert!(!controls.has_color);
                 viewer.pick_color("#16a34a", cx);
                 assert_eq!(viewer.current_color(cx), Some("#2563eb"));
