@@ -1189,11 +1189,9 @@ impl Viewer {
                                     iy + (zy + zh) as f32 * ih,
                                 ),
                             ];
-                            if let Some((corner, _, _)) =
-                                corners.into_iter().find(|&(_, hx, hy)| {
-                                    (f32::from(p.x) - hx).abs() <= GRIP
-                                        && (f32::from(p.y) - hy).abs() <= GRIP
-                                })
+                            if let Some((corner, _, _)) = corners
+                                .into_iter()
+                                .find(|&(_, hx, hy)| ui::handle::hits(point(px(hx), px(hy)), p))
                             {
                                 self.scan.zone_drag = Some(ZoneDrag {
                                     kind: sel_kind,

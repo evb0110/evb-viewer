@@ -72,7 +72,11 @@ export interface IBrowserDocumentCapabilities {
     pageOps: IPageOpsCapability;
 }
 
-type TLoadedDocumentsFileCapability = Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
+type TLoadedDocumentsFileCapability = Omit<
+    IDocumentsFileCapability,
+    'recentFiles' | 'openDocumentDialog' | 'openCombineDialog' | 'openImageDialog' | 'savePdfDialog' | 'saveDocxAs'
+> &
+    Omit<IDocxExportFileCapability, 'saveDocxAs'>;
 type TPickedSaveTarget = Awaited<ReturnType<typeof pickSaveTarget>>;
 
 interface IPendingPreLoadPageOperation {
@@ -249,6 +253,16 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         }
     }
 
+    async function openPinnedDocumentPaths(refs: string[]) {
+        prewarmFileCapability();
+        const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
+        return browserDocumentStore.withPendingOpen(
+            refs,
+            () => openDocumentPaths(refs),
+            (result) => result?.kind === 'pdf-needs-password' || result?.kind === 'djvu',
+        );
+    }
+
     async function openPickedDocument(picked: IPickedBrowserFile) {
         assertSupportedPickedFiles([picked]);
         notifyDocumentPickerSelection({ fileName: picked.file.name, fileCount: 1 });
@@ -258,9 +272,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             saveHandle: picked.handle ?? null,
         });
         try {
-            const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
-            prewarmFileCapability();
-            return await openDocumentPaths([registered.ref]);
+            return await openPinnedDocumentPaths([registered.ref]);
         } catch (error) {
             if (registered.created) {
                 await cleanupTransientOpenRefs([registered.ref]);
@@ -286,9 +298,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 });
                 refs.push(ref);
             }
-            prewarmFileCapability();
-            const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
-            return await openDocumentPaths(refs);
+            return await openPinnedDocumentPaths(refs);
         } catch (error) {
             await cleanupTransientOpenRefs(refs);
             throw error;
@@ -328,9 +338,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                     fileCount: refs.length,
                 });
                 try {
-                    prewarmFileCapability();
-                    const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
-                    return await openDocumentPaths(refs);
+                    return await openPinnedDocumentPaths(refs);
                 } catch (error) {
                     await cleanupTransientOpenRefs(refs);
                     throw error;
@@ -349,9 +357,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
                 if (indirectDjvu) {
                     notifyDocumentPickerSelection({ fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length });
-                    prewarmFileCapability();
-                    const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
-                    return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
+                    return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openPinnedDocumentPaths);
                 }
                 return openPickedBatch(pickedFiles);
             }

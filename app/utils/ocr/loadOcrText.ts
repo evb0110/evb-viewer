@@ -1,4 +1,4 @@
-import { createAllPageSelection, iteratePageSelectionRanges, type TPageSelection } from '@pdf-core/pdfPageSelection';
+import { createAllPageSelection, isPageSelected, iteratePageSelectionRanges, type TPageSelection } from '@pdf-core/pdfPageSelection';
 import type { TDocxTextPage } from '@app/utils/docxStreaming';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
@@ -166,20 +166,74 @@ const DOCUMENT_TEXT_CATALOG_PAGE_WINDOW = 64;
 export interface ITextExportOptions {
     selection?: TPageSelection;
     reviewPage?: (page: IDocumentTextCatalogPage) => Exclude<TDocxTextPage, string>;
+    onLanguages?: (languages: readonly string[]) => void;
 }
 
-/** Stream only selected runs. Prime through the first readable page before creating a file. */
+function projectCatalogPage(
+    page: IDocumentTextCatalogPage,
+    onTextUnavailable: ((pageNumber: number) => void) | undefined,
+    options: ITextExportOptions,
+): Exclude<TDocxTextPage, string> | null {
+    if (page.textUnavailable || page.incompleteText) {
+        onTextUnavailable?.(page.pageNumber);
+    }
+    if (page.languages?.length) {
+        options.onLanguages?.(page.languages);
+    }
+    const output = options.reviewPage?.(page) ?? page;
+    const text = output.text.trim();
+    if (!text) {
+        return null;
+    }
+    return {
+        text,
+        pageNumber: page.pageNumber,
+        ...(output.layout ? { layout: output.layout } : {}),
+        ...('directions' in output ? { directions: output.directions } : {}),
+    };
+}
+
+/** Stream only selected runs (or the whole catalog when pageCount is unknown). Prime through the first readable page before creating a file. */
 export async function prepareDocumentTextCatalogTextPages(
     workingCopyPath: TDocumentRef,
     documentRevisionToken: string,
-    pageCount: number,
+    pageCount: number | undefined,
     signal?: AbortSignal,
     onTextUnavailable?: (pageNumber: number) => void,
     options: ITextExportOptions = {},
 ): Promise<AsyncIterable<Exclude<TDocxTextPage, string>> | null> {
     throwIfAborted(signal);
     const revision = parseDocumentRevisionToken(documentRevisionToken);
-    if (revision === null || !Number.isSafeInteger(pageCount) || pageCount < 1) {
+    if (revision === null) {
+        return null;
+    }
+    if (pageCount === undefined) {
+        const catalogPages = await loadDocumentTextCatalogPages(workingCopyPath, documentRevisionToken, undefined, signal);
+        if (!catalogPages) {
+            return null;
+        }
+        const projected: Array<Exclude<TDocxTextPage, string>> = [];
+        for (const page of catalogPages) {
+            throwIfAborted(signal);
+            if (options.selection && !isPageSelected(options.selection, page.pageNumber)) {
+                continue;
+            }
+            const item = projectCatalogPage(page, onTextUnavailable, options);
+            if (item) {
+                projected.push(item);
+            }
+        }
+        if (projected.length === 0) {
+            return null;
+        }
+        return (async function* () {
+            for (const page of projected) {
+                throwIfAborted(signal);
+                yield page;
+            }
+        })();
+    }
+    if (!Number.isSafeInteger(pageCount) || pageCount < 1) {
         return null;
     }
     const selection = options.selection ?? createAllPageSelection(pageCount);
@@ -192,18 +246,9 @@ export async function prepareDocumentTextCatalogTextPages(
                 const window = await loadDocumentTextCatalogWindow(capability, workingCopyPath, token, first, last, pageCount, signal);
                 for (const page of window.pages) {
                     throwIfAborted(signal);
-                    if (page.textUnavailable || page.incompleteText) {
-                        onTextUnavailable?.(page.pageNumber);
-                    }
-                    const output = options.reviewPage?.(page) ?? page;
-                    const text = output.text.trim();
-                    if (text) {
-                        yield {
-                            text,
-                            pageNumber: page.pageNumber,
-                            ...(output.layout ? { layout: output.layout } : {}),
-                            ...('directions' in output ? { directions: output.directions } : {}),
-                        };
+                    const item = projectCatalogPage(page, onTextUnavailable, options);
+                    if (item) {
+                        yield item;
                     }
                 }
             }

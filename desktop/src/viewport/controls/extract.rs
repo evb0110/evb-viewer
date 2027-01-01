@@ -330,7 +330,7 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.rail.selection.select_all(1);
+                crate::viewport::pages::select(&mut viewer.rail.selection, 1..=1);
                 set_catalog_extras(viewer, true, true);
                 viewer.run_action(Action::ExtractPages, Origin::Menu, window, cx);
             });
