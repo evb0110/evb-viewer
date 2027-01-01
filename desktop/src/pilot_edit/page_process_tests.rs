@@ -1681,17 +1681,22 @@ fn catalog(pdf: &Path) -> serde_json::Value {
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
 fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
-    let mut doc = check_pdf("damaged-index", |path| {
-        fs::copy(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../native/pdf-page-ops/tests/fixtures/damaged-recovery/object-identity.pdf"
-            ),
-            path,
-        )
-        .unwrap();
-    });
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/pdf-page-ops/tests/fixtures/damaged-recovery");
     let delete = || PageOp::Delete { pages: vec![0] };
+    // The catalog reaches object 7, but its header says 99. Repair cannot account for every object.
+    let mut incomplete = check_pdf("incomplete", |path| {
+        fs::copy(fixtures.join("object-identity.pdf"), path).unwrap();
+    });
+    assert!(run(&mut incomplete, delete()).is_err());
+    assert!(!incomplete.edits.dirty());
+    assert_eq!(fs::read(current(&incomplete)).unwrap(), incomplete.original);
+
+    // All objects are present. Only the index points at object 8 instead of object 7.
+    let mut doc = check_pdf("damaged-index", |path| {
+        let pdf = fs::read_to_string(fixtures.join("healthy.pdf")).unwrap();
+        fs::write(path, pdf.replace("0000000581", "0000000621")).unwrap();
+    });
     run(&mut doc, delete()).unwrap();
     assert_eq!(texts(&current(&doc)), ["Second page"]);
     undo(&mut doc);
