@@ -4021,9 +4021,10 @@ impl Viewer {
         );
         let count = session::last_session_count(cx);
         let strings = &cx.global::<Settings>().active.strings;
-        let reopen = strings
-            .text("emptyState.reopenLastSession")
-            .replace("{count}", &strings.format_uint(count as u64));
+        let mut reopen = strings.text("emptyState.reopenLastSession").to_owned();
+        if count > 0 {
+            reopen = format!("{reopen} ({})", strings.format_uint(count as u64));
+        }
         let open_panel = div()
             .id("start-open-panel")
             .flex()

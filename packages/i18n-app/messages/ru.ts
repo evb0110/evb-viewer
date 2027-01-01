@@ -2198,7 +2198,7 @@ export default {
         match: 'Совпадение {index}',
     },
     emptyState: {
-        reopenLastSession: 'Открыть прошлый сеанс ({count})',
+        reopenLastSession: 'Открыть прошлый сеанс',
         recentFiles: 'Недавние файлы',
         removeFromRecent: 'Убрать из недавних',
         removeUnavailable: 'Убрать недоступные',
