@@ -30,7 +30,7 @@ use gpui::{
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 pub(super) mod annotations;
@@ -83,6 +83,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
+    asked: Option<Instant>,
     estimate: Option<eta::Countdown>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
@@ -492,6 +493,7 @@ impl Viewer {
                 }
                 viewer.export.running =
                     Some((Running::Docx(approved.0.clone()), 0, selected_count));
+                viewer.export.asked = Some(Instant::now());
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some(approved)
@@ -507,7 +509,13 @@ impl Viewer {
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
@@ -619,6 +627,12 @@ impl Viewer {
                 });
                 if let Some(notice) = &mut viewer.export.outcome {
                     notice.warn_about_rights(lost, strings);
+                }
+                if !stopped
+                    && !matches!(event, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
                 }
                 cx.notify();
             });
@@ -1414,6 +1428,7 @@ impl Viewer {
                     && viewer.targets_current(generation, cx) {
                     let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
                     viewer.export.running = Some((Running::Engine(approved.0.clone(), format), 0, total));
+                    viewer.export.asked = Some(Instant::now());
                     viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
                     return Some(approved);
                 }
@@ -1455,7 +1470,13 @@ impl Viewer {
             let (answer, ()) = futures::join!(queue.file(work), progress);
             let (result, opened) = answer.unwrap_or((output::Outcome::Cancelled, None));
             let _ = viewer.update_in(cx, |viewer, window, cx| {
-                viewer.export.running = None;
+                let asked = viewer.export.asked.take();
+                let stopped = viewer
+                    .export
+                    .running
+                    .take()
+                    .and_then(|(running, ..)| running.handle().map(Stop::stopped))
+                    .unwrap_or(false);
                 viewer.finish_pdf(
                     attempt,
                     !matches!(&result, output::Outcome::Saved { .. }),
@@ -1574,6 +1595,12 @@ impl Viewer {
                     notice.warn_about_rights(lost, strings);
                 }
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
+                if !stopped
+                    && !matches!(outcome, "cancelled")
+                    && let Some(asked) = asked
+                {
+                    crate::workspace::attention::job_ended(asked, cx);
+                }
                 cx.notify();
             });
         }));
@@ -3938,4 +3965,55 @@ fn lost_text_is_named_by_page_in_every_language() {
             "{locale}: {message}"
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_export_gives_one_sign_unless_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::store::{Store, drill::testing as drill};
+    use crate::workspace::{attention::Event, attention::testing as att, session};
+    use std::time::Duration;
+    let (root, h, mut view) = session::tests::window_of("exp-sign", &["book.pdf"], cx);
+    let v = h
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        cx.global_mut::<session::Session>().store = Some(Store::open(&root.join("s")).unwrap());
+        att::record(cx);
+        att::set_long_job(Duration::ZERO, cx);
+    });
+    view.deactivate_window();
+    let sign = vec![Event::RequestAttention(Some(h.window_id()))];
+    for (cancel, want) in [(false, sign), (true, vec![])] {
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        if cancel {
+            let (slot, target) = (held.clone(), root.join("book.pdf"));
+            drill::on("export:chosen", move || {
+                let mut g = files::testing::Guard::new(2, Duration::from_secs(3600));
+                g.hold(target.clone());
+                *slot.lock().unwrap() = Some(g);
+                Ok(())
+            });
+        }
+        let req = output::Export {
+            format: output::Format::Png,
+            pages: vec![1],
+            conversion: Default::default(),
+            bookmarks: false,
+        };
+        v.update_in(&mut view, |v, w, cx| {
+            v.choose_output(req, v.shown_generation(), w, cx)
+        });
+        let dest = root.join(format!("out-{cancel}.png"));
+        view.simulate_new_path_selection(move |_| Some(dest.clone()));
+        view.run_until_parked();
+        drill::clear();
+        if cancel {
+            v.update(&mut view, |v, cx| v.cancel_export(cx));
+            view.run_until_parked();
+            drop(held.lock().unwrap().take());
+        }
+        assert_eq!(view.update(|_, cx| att::take_events(cx)), want);
+    }
+    let _ = std::fs::remove_dir_all(root);
 }
