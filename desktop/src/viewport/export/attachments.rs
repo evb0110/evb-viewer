@@ -15,7 +15,7 @@ pub(in crate::viewport) type Listed = ui::kept::Kept<(u64, Arc<str>), Attachment
 
 impl Viewer {
     /// The catalog names them, or a page has a paper clip.
-    pub(in crate::viewport) fn has_attachments(&self, cx: &App) -> bool {
+    pub(in crate::viewport) fn has_attachments(&self, cx: &gpui::App) -> bool {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         extras.is_some_and(|(files, _)| files)
             || self.shared().is_some_and(|doc| {
