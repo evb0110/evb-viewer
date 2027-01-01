@@ -472,6 +472,41 @@ impl Viewer {
         Some(numbering)
     }
 
+    /// Whether the form, open or not, holds choices of the reader that Apply would still write, or
+    /// that it cannot write yet.
+    pub(in crate::viewport) fn has_unapplied_numbering(&self, cx: &App) -> bool {
+        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
+            return false;
+        };
+        let (start, prefix) = (state.start.read(cx), state.prefix.read(cx).text());
+        if start.typed(cx) || state.opening.read(cx).typed(cx) {
+            return true;
+        }
+        let untouched = state.typed_for(&self.rail.selection).is_none()
+            && state.style == 0
+            && prefix.is_empty()
+            && start.value() == Some(1.)
+            && state.printed_as.is_none();
+        if untouched {
+            return false;
+        }
+        // A tab released from memory had nothing unapplied (`is_eviction_protected`).
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let current = (doc.edits.as_ref()).and_then(|edits| edits.metadata().labels.as_deref());
+        let (Some(form), Some(current)) = (self.numbering_snapshot(state, cx), current) else {
+            return true;
+        };
+        let Some((first, last)) = form.ready().filter(|_| form.printed_as == state.printed_as)
+        else {
+            return true;
+        };
+        let (total, labels) = (form.total, form.replacement(prefix));
+        metadata::replace(total, current, first, last, &labels)
+            != metadata::normalize(current, total)
+    }
+
     fn apply_label_range(
         &mut self,
         total: u32,
@@ -971,9 +1006,13 @@ mod tests {
             })
         };
         settle(cx);
+        let unapplied = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).has_unapplied_numbering(cx))
+        };
 
         // A selection with a gap names no pages, so Apply does nothing.
         assert_eq!(target(cx), (None, String::new()));
+        assert!(!unapplied(cx), "the form as it opens");
         let before = labels(cx);
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
         settle(cx);
@@ -991,6 +1030,31 @@ mod tests {
         assert_eq!(target(cx), (Some((2, 3)), "2-3".to_owned()));
         let selected = cx.update(|_, cx| view.read(cx).rail.selection.clone());
         assert_eq!(selected.iter().copied().collect::<Vec<_>>(), [2, 3]);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let state = viewer.tab.sidebar.as_mut().unwrap().numbering.as_mut();
+                let prefix = state.unwrap().prefix.clone();
+                prefix.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "A-", window, cx);
+                });
+                viewer.toggle_sidebar_numbering(cx);
+            });
+        });
+        assert!(unapplied(cx), "a closed form keeps its choices");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar_numbering(cx);
+                viewer.apply_sidebar_numbering(cx);
+            })
+        });
+        settle(cx);
+        assert_eq!(labels(cx)[1].as_deref(), Some("A-1"));
+        assert!(!unapplied(cx), "the document has them now");
+        cx.update(|window, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let prefix = sidebar.numbering.as_ref().unwrap().prefix.clone();
+            prefix.update(cx, |field, cx| field.set_text("", window, cx));
+        });
 
         // Selecting another page drops the typed range.
         view.update(cx, |viewer, cx| {

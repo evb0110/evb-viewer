@@ -640,12 +640,16 @@ impl Viewer {
         }
     }
 
+    /// Work that a Save does not write yet, counting what the reader typed and did not apply.
+    pub(crate) fn has_unsaved_work(&self, cx: &App) -> bool {
+        self.shows_unsaved(cx) || self.has_unapplied_numbering(cx)
+    }
+
     /// Whether the reader is in the middle of something here that no start brings back, though no
     /// work is lost with it. See `session::restart_waits_for`.
     pub(crate) fn has_passing_place(&self, cx: &App) -> bool {
         self.scan_open()
             || self.capture.active()
-            || (self.tab.sidebar.as_ref()).is_some_and(|sidebar| sidebar.numbering_open)
             // It would ask for its password again.
             || self.owner().is_some_and(|shared| shared.read(cx).protected)
     }

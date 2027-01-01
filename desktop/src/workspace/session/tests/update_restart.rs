@@ -2333,10 +2333,26 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
 /// sealing and restarting preserves the exact title the reader saw.
 #[gpui::test]
 fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui::TestAppContext) {
+    bookmark_title_survives_update_restart(false, cx);
+}
+
+/// The title is typed, its field still has the keyboard, and another app is in front.
+#[gpui::test]
+fn bookmark_title_typed_before_leaving_the_app_survives_update_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    bookmark_title_survives_update_restart(true, cx);
+}
+
+fn bookmark_title_survives_update_restart(in_background: bool, cx: &mut gpui::TestAppContext) {
     use crate::application::update::sealed;
     use gpui::EntityInputHandler as _;
 
-    let profile = Profile::new("w45-unfocused-composing-bookmark");
+    let profile = Profile::new(if in_background {
+        "typed-bookmark-in-background"
+    } else {
+        "w45-unfocused-composing-bookmark"
+    });
     let mut before = cx.new_app();
     let (writes, shared) = before.update(|cx| {
         let (options, writes) = profile.ready_app(cx);
@@ -2375,17 +2391,26 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
             viewer.start_bookmark_rename_for_test(window, cx)
         });
         field.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(None, "第１章", Some(0..3), window, cx);
+            if in_background {
+                f.replace_text_in_range(None, "第１章", window, cx);
+            } else {
+                f.replace_and_mark_text_in_range(None, "第１章", Some(0..3), window, cx);
+            }
         });
         // Move focus elsewhere without ending the composition.
         let other = cx.focus_handle();
-        window.focus(&other, cx);
+        if !in_background {
+            window.focus(&other, cx);
+        }
         (field, other)
     });
+    if in_background {
+        view.deactivate_window();
+    }
     view.run_until_parked();
 
     view.read(|cx| {
-        assert!(field.read(cx).is_composing());
+        assert_eq!(field.read(cx).is_composing(), !in_background);
         assert!(viewer.read(cx).is_typing_bookmark_title());
         assert_eq!(field.read(cx).text(), "第１章");
     });
