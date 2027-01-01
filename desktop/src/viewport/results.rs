@@ -20,10 +20,7 @@ use gpui::{
     MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
-use std::{
-    collections::{BTreeSet, HashSet},
-    ops::Range,
-};
+use std::{collections::BTreeSet, ops::Range};
 use unicode_bidi::{BidiClass, bidi_class};
 
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
@@ -125,22 +122,17 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     (text.replace(['\n', '\r', '\t'], " "), matched)
 }
 
-fn preview_element(
-    hit: &Hit,
+pub(super) fn preview_element(
+    block: gpui::Stateful<gpui::Div>,
+    (text, matched): (String, Range<usize>),
     highlight: Hsla,
     theme: Theme,
     scale: f32,
-    viewer: Entity<Viewer>,
-    index: usize,
-    cut: &HashSet<String>,
+    clipped: bool,
+    record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
 ) -> impl IntoElement {
-    let ordinal = hit.match_index;
-    let (text, matched) = preview(&hit.excerpt);
-    let key = format!("hit-{ordinal}");
-    let tip = cut.contains(&key).then(|| text.clone());
-    let block = div()
-        .id(("search-excerpt", ordinal))
-        .debug_selector(move || format!("search-excerpt-{ordinal}"))
+    let tip = clipped.then(|| text.clone());
+    let block = block
         .relative()
         .when_some(tip, |block, tip| block.app_tooltip(tip, ""))
         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
@@ -161,7 +153,7 @@ fn preview_element(
             .map(|part| (SharedString::from(part.to_owned()), 0..0))
             .collect();
         return block
-            .child(cut_probe(viewer, key, parts, 1, Some(index)))
+            .child(cut_probe(parts, 1, record))
             .when(!before.is_empty(), |d| {
                 d.child(
                     div()
@@ -186,7 +178,7 @@ fn preview_element(
     }
     let parts = vec![(SharedString::from(text.clone()), matched.clone())];
     block
-        .child(cut_probe(viewer, key, parts, 3, Some(index)))
+        .child(cut_probe(parts, 3, record))
         .whitespace_normal()
         .line_clamp(3)
         .text_ellipsis()
@@ -223,15 +215,41 @@ fn incomplete_text(coverage: &search::Coverage, strings: &Strings) -> Option<Str
     (!text.is_empty()).then(|| text.join(" "))
 }
 
-/// Measures the text its parent paints, where the parent's font and width are
-/// known, and records under `key` whether any part needs more than `lines`.
-/// The bytes of a part in its range are bold.
-fn cut_probe(
+fn record_cut(
     viewer: Entity<Viewer>,
     key: String,
+    index: Option<usize>,
+) -> impl FnOnce(bool, usize, &mut gpui::App) -> bool {
+    move |cut, count, cx| {
+        viewer.update(cx, |viewer, _| {
+            let Some(found) = viewer.found_mut() else {
+                return false;
+            };
+            let changed = if cut {
+                found.cut.insert(key)
+            } else {
+                found.cut.remove(&key)
+            };
+            let mut resized = false;
+            if let Some(index) = index
+                && index < found.results.len()
+            {
+                found.excerpt_lines.resize(found.results.len(), 0);
+                let measured = count.clamp(1, 3) as u8;
+                resized = found.excerpt_lines[index] != measured;
+                found.excerpt_lines[index] = measured;
+            }
+            changed || resized
+        })
+    }
+}
+
+/// Measure with the parent's font and width. The owner records clipping and, for
+/// variable-height rows, the number of visible lines. Redraw only on a change.
+pub(super) fn cut_probe(
     parts: Vec<(SharedString, Range<usize>)>,
     lines: usize,
-    index: Option<usize>,
+    record: impl FnOnce(bool, usize, &mut gpui::App) -> bool + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
@@ -271,28 +289,9 @@ fn cut_probe(
                         painted > lines
                     })
             });
-            viewer.update(cx, |viewer, _| {
-                let Some(found) = viewer.found_mut() else {
-                    return;
-                };
-                let changed = if cut {
-                    found.cut.insert(key)
-                } else {
-                    found.cut.remove(&key)
-                };
-                let mut resized = false;
-                if let Some(index) = index
-                    && index < found.results.len()
-                {
-                    found.excerpt_lines.resize(found.results.len(), 0);
-                    let measured = count.clamp(1, 3) as u8;
-                    resized = found.excerpt_lines[index] != measured;
-                    found.excerpt_lines[index] = measured;
-                }
-                if changed || resized {
-                    window.request_animation_frame();
-                }
-            });
+            if record(cut, count, cx) {
+                window.request_animation_frame();
+            }
         },
         |_, _, _, _| {},
     )
@@ -607,11 +606,9 @@ impl Viewer {
                                 .min_w_0()
                                 .truncate()
                                 .child(cut_probe(
-                                    cx.entity(),
-                                    "summary".into(),
                                     vec![(query.clone().into(), 0..0)],
                                     1,
-                                    None,
+                                    record_cut(cx.entity(), "summary".into(), None),
                                 ))
                                 .child(query),
                         )
@@ -921,11 +918,9 @@ impl Viewer {
                         d.app_tooltip(title.clone(), "")
                     })
                     .child(cut_probe(
-                        cx.entity(),
-                        key,
                         vec![(title.clone().into(), 0..0)],
                         1,
-                        None,
+                        record_cut(cx.entity(), key, None),
                     ))
                     .child(title)
             })
@@ -969,14 +964,15 @@ impl Viewer {
         let page = strings
             .text("searchResults.page")
             .replace("{page}", &hit.page_number.to_string());
-        let (excerpt, _) = preview(&hit.excerpt);
+        let (excerpt, matched) = preview(&hit.excerpt);
+        let ordinal = hit.match_index;
+        let key = format!("hit-{ordinal}");
         let list_focus = self
             .tab
             .sidebar
             .as_ref()
             .map(|sidebar| sidebar.focuses.list.clone());
         let focused = list_focus.clone();
-        let ordinal = hit.match_index;
         crate::ui::panel::row(("search-result", ordinal), &theme, current, cursor && ring)
             .debug_selector(move || format!("search-hit-{ordinal}"))
             .role(Role::ListItem)
@@ -1000,13 +996,15 @@ impl Viewer {
                     .child(title),
             )
             .child(preview_element(
-                hit,
+                div()
+                    .id(("search-excerpt", ordinal))
+                    .debug_selector(move || format!("search-excerpt-{ordinal}")),
+                (excerpt, matched),
                 highlight,
                 theme,
                 scale,
-                cx.entity(),
-                index,
-                &found.cut,
+                found.cut.contains(&key),
+                record_cut(cx.entity(), key, Some(index)),
             ))
             // The list takes the keys after a click.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
