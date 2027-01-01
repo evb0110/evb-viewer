@@ -65,9 +65,8 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page, or a page painted without some rows of a picture, says, and the label of
-/// its Retry. A page over a size limit or with a damaged picture has none: asking again changes
-/// neither.
+/// A partial page can lack text, graphics or part of a picture. Only name
+/// the cause when the renderer gives one, and offer Retry when it can help.
 fn notice_text(
     strings: &Strings,
     painted: bool,
@@ -761,10 +760,7 @@ mod tests {
         );
         assert_eq!(
             super::notice_text(&strings, true, None),
-            (
-                "A picture on this page is damaged. Only part of it is shown.".to_owned(),
-                None
-            )
+            ("Part of this page could not be displayed.".to_owned(), None)
         );
         let damaged = Error::new("corrupt-xref", "broken");
         assert!(

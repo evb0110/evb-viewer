@@ -6095,7 +6095,12 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
             "changed" | "removed" => {
                 // The drive answers, so a second try is no different from the first.
                 for _ in 0..2 {
-                    assert_eq!(save(None).unwrap_err(), "conflict", "{case}");
+                    let reason = if case == "removed" {
+                        "original-missing"
+                    } else {
+                        "conflict"
+                    };
+                    assert_eq!(save(None).unwrap_err(), reason, "{case}");
                     let now = std::fs::read(&source).ok();
                     assert_eq!(now, (case == "changed").then(|| others.to_vec()));
                 }

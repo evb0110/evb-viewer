@@ -119,11 +119,13 @@ impl Prepared {
         printer: Option<String>,
         #[cfg(any(target_os = "linux", windows))] stop: Stop,
         #[cfg(any(target_os = "linux", windows))] parent: print::DialogParent,
+        finishing: futures::channel::oneshot::Sender<()>,
     ) -> Result<Value, Error> {
         #[cfg(test)]
         if matches!(self.pdf, Pdf::Test(_)) {
             #[cfg(any(target_os = "linux", windows))]
             let _ = (stop, parent);
+            let _ = finishing;
             return Ok(json!({
                 "route": "test",
                 "printer": printer,
@@ -141,6 +143,7 @@ impl Prepared {
             stop,
             #[cfg(any(target_os = "linux", windows))]
             parent,
+            finishing,
         )
     }
 }

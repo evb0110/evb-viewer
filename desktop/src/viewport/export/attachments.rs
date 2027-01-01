@@ -317,18 +317,18 @@ impl Viewer {
         }));
     }
 
-    fn attachments_saved(
+    pub(super) fn attachments_saved(
         &mut self,
         result: Result<Option<Saved>, output::OutputNotice>,
         strings: &Strings,
     ) {
-        let mut outcome = ExportOutcome::plain(String::new(), false);
-        let event = match result {
+        let (event, outcome) = match result {
             Ok(Some(Saved {
                 mut paths,
                 failed,
                 lost_rights,
             })) => {
+                let mut outcome = ExportOutcome::plain(String::new(), false);
                 let count = paths.len().to_string();
                 outcome.line = fill(
                     strings.text("sidebar.attachmentsSaved"),
@@ -344,26 +344,19 @@ impl Viewer {
                 });
                 outcome.warn_about_rights(lost_rights, strings);
                 outcome.reveal = (!paths.is_empty()).then(|| paths.swap_remove(0));
-                "saved"
+                ("saved", Some(outcome))
             }
-            Ok(None) => {
-                outcome.line = format!(
-                    "{} · {}",
-                    strings.text("sidebar.attachments"),
-                    strings.text("annotations.replyStatus.cancelled")
-                );
-                "cancelled"
-            }
+            Ok(None) => ("cancelled", None),
             Err(notice) => {
                 let detail = notice.diagnostic_text();
                 crate::app_log::error(&format!("saving attached files failed: {detail}"));
-                (outcome.line, outcome.detail) = (notice.line, notice.detail);
-                outcome.warn = true;
-                "failed"
+                let mut outcome = ExportOutcome::plain(notice.line, true);
+                outcome.detail = notice.detail;
+                ("failed", Some(outcome))
             }
         };
-        self.export.attached = Some(outcome.seq);
-        self.export.outcome = Some(outcome);
+        self.export.attached = outcome.as_ref().map(|outcome| outcome.seq);
+        self.export.outcome = outcome;
         self.record(serde_json::json!({"event": "attachments-saved", "outcome": event}));
     }
 }
