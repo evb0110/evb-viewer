@@ -1,7 +1,7 @@
 //! Toggle switch: Stable's `AppSwitch` over `gpui_component::switch::Switch`.
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
-//! localized label/description strings, and updates state in [`Switch::on_change`].
+//! localized label/description strings, and updates state in [`Switch::press`].
 use super::Press;
 use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
 use crate::shell::{settings::Settings, theme::Theme};

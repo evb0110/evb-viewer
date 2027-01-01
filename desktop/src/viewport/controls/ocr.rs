@@ -606,7 +606,7 @@ impl Viewer {
             (_, Page::Languages) => {
                 targets.push(Act::Search);
                 if states.is_some() {
-                    let query = dialog.search.read(cx).text().to_owned();
+                    let query = dialog.search.read(cx).settled().to_owned();
                     let all = chooser::items(form, &state, &failed, &query, strings);
                     for item in all.iter().filter(|item| item.group == Group::Selected) {
                         if !item.primary {
@@ -1835,7 +1835,7 @@ impl Viewer {
                 );
             }
             (_, Page::Languages) => {
-                let query = ocr.search.read(cx).text().to_owned();
+                let query = ocr.search.read(cx).settled().to_owned();
                 if let Some(note) = session.description(&strings)
                     && form.languages == session.settings.languages
                 {
