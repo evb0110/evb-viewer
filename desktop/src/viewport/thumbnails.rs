@@ -3765,7 +3765,7 @@ mod tests {
             viewer.scale_factor = 2.;
             viewer.sides.start(false, false);
             viewer.rested = true;
-            viewer.backdate_last_input_for_test(Duration::from_millis(200));
+            viewer.backdate_last_input_for_test(Duration::from_millis(400));
             viewer.plan_first_screen(window, cx);
             assert!(viewer.rail.wanted_overscan.is_empty());
             viewer.backdate_last_input_for_test(Duration::from_millis(600));

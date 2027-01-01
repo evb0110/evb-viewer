@@ -32,7 +32,7 @@ pub(crate) const MAX_IN_MEMORY_BYTES: usize = 16 << 20;
 pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
 /// Leave a burst of turns or zooms alone. Only the first screen of the
 /// closed page list can start this early, one decode at a time.
-pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_millis(300);
+pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_millis(450);
 /// Gentle pacing between consecutive idle preview renders.
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
