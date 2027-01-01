@@ -7,6 +7,7 @@ use crate::{
     },
     ui::{ControlStates as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{AnyElement, ClickEvent, Context, Modifiers, Role, SharedString, div, prelude::*, px};
 
 impl FixTool {
@@ -39,10 +40,15 @@ impl Viewer {
         self.scan_set_preview_view_mode(PreviewViewMode::Cleaned, cx);
     }
 
-    pub(super) fn scan_fix_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_fix_controls(
+        &self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use FixTool::*;
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let strings = active.strings.clone();
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);

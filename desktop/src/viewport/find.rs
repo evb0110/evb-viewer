@@ -24,6 +24,7 @@ use crate::{
     },
     ui::TooltipExt as _,
 };
+use evb_ui::Look;
 use futures::StreamExt;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -3402,7 +3403,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let focuses = &sidebar.focuses;
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
@@ -3542,7 +3543,7 @@ impl Viewer {
             });
         let scope = self.search_scope_control(cx);
         let body = if in_all {
-            self.all_search_results(ring, column, cx)
+            self.all_search_results(ring, column, window, cx)
         } else {
             self.search_results(ring, column, window, cx)
         };
