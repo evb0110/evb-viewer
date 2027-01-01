@@ -1705,6 +1705,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zbus 6.7.0",
+ "zune-jpeg",
 ]
 
 [[package]]
