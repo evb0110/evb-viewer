@@ -139,7 +139,8 @@ describe('browser document lifecycle UI', () => {
             await chooser.setFiles(await parityPdf());
             await settleActiveOpen(page);
             for (const name of ['Undo', 'Redo', 'Back', 'Forward']) {
-                expect(await button(name).isVisible(), `empty history button ${name}`).toBe(false);
+                expect(await button(name).isVisible(), `empty history button ${name}`).toBe(true);
+                expect(await button(name).isDisabled(), `empty history button ${name}`).toBe(true);
             }
             await button('Find...').click();
             await page.locator('.document-search-bar input:focus').waitFor();

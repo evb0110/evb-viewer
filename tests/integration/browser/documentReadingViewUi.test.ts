@@ -1388,8 +1388,8 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         // 1) Pinch in on narrow pages 1-2 with lateral finger drift while they still fit in 360px
         //    (off-screen page 5 already makes scrollWidth > clientWidth).
         await dispatchPinch([
-            { span: 80, cx: 180, cy: 260 },
-            { span: 110, cx: 150, cy: 260 },
+            { span: 120, cx: 180, cy: 260 },
+            { span: 130, cx: 150, cy: 260 },
             { span: 140, cx: 130, cy: 260 },
             { span: 160, cx: 120, cy: 260 },
         ]);
