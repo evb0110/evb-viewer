@@ -13,8 +13,8 @@
 //!   common name is the publisher pinned at compile time, on the installer and
 //!   again on the installed executable before it is started.
 //!
-//! `handoff.json` only says where the app lives, which process to wait for and
-//! the user's channel. It cannot carry a pin, digest or path to run: unknown
+//! `handoff.json` identifies the installation and process, the requested update
+//! and how to reopen. It cannot carry a pin, digest or path to run: unknown
 //! fields are rejected. The launcher never stops a running installer or app;
 //! only its own never-resumed child may be cleaned up after a spawn failure.
 //! If another process from the installation is still running, or the executable
@@ -112,6 +112,8 @@ pub struct Handoff {
     pub cohort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_nightly: Option<bool>,
+    /// None for a click, otherwise whether to reopen in the background.
+    pub automatic: Option<bool>,
 }
 
 /// A staged installer that passed the handoff recheck. Dropping it releases
@@ -221,7 +223,7 @@ pub trait Platform {
         install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit>;
-    fn launch_app(&self, app_exe: &Path) -> io::Result<()>;
+    fn launch_app(&self, app_exe: &Path, background: bool) -> io::Result<()>;
     /// Shows `text` in a window of the launcher until the user closes it.
     fn notify(&self, text: &str);
     fn sleep(&self, duration: Duration);
@@ -664,8 +666,9 @@ pub fn run_handoff(
     // Startup probes handoff.lock before reading result.json. In particular
     // the old app would immediately exit if we launched it under this lock.
     drop(lock);
+    let background = handoff.as_ref().is_ok_and(|h| h.automatic == Some(true));
     if let Some((path, _read_guard)) = launch
-        && let Err(error) = platform.launch_app(&path)
+        && let Err(error) = platform.launch_app(&path, background)
     {
         outcome.launch_failed(format!("starting the app: {error}"));
         launcher.report(version, &outcome);
@@ -1055,6 +1058,13 @@ impl Launcher<'_> {
             };
         }
         let scope = match self.platform.scope(install_dir) {
+            Ok(Scope::AllUsers) if handoff.automatic.is_some() => {
+                return Outcome::Deferred {
+                    reason: "setup would ask for an administrator".into(),
+                    problem: Problem::NeedsAdministrator,
+                    relaunched: true,
+                };
+            }
             Ok(scope) => scope,
             Err(blocked) => {
                 return Outcome::Deferred {

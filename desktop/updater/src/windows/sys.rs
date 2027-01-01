@@ -638,8 +638,9 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn launch_app(&self, app_exe: &Path) -> io::Result<()> {
+    fn launch_app(&self, app_exe: &Path, background: bool) -> io::Result<()> {
         let mut command = Command::new(app_exe);
+        command.env("EVB_RESTORE_BACKGROUND", if background { "1" } else { "0" });
         if let Some(dir) = app_exe.parent() {
             command.current_dir(dir);
         }

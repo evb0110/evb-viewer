@@ -118,6 +118,12 @@ impl PublisherVerifier for Windows {
 }
 
 impl Installer for Windows {
+    #[cfg(windows)]
+    fn unattended(&self) -> bool {
+        use evb_updater::windows::{Platform, Scope, sys::WindowsPlatform};
+        matches!(WindowsPlatform.scope(&self.install), Ok(Scope::ThisUser))
+    }
+
     fn dir(&self) -> &Path {
         &self.dir
     }
@@ -251,7 +257,7 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &Attempt,
+        attempt: &Attempt,
     ) -> Result<Release, Blocked> {
         if self.running() {
             return Err(Blocked::new(Problem::Busy, "another launcher is active"));
@@ -272,6 +278,9 @@ impl Installer for Windows {
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });
+        if let Some(background) = attempt.ticket.automatic {
+            manifest["automatic"] = background.into();
+        }
         if let Some(on) = request.handoff_nightly() {
             manifest["native_nightly"] = on.into();
         }

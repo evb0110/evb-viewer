@@ -296,7 +296,7 @@ impl Platform for Handing {
     ) -> std::io::Result<InstallerExit> {
         Ok((self.setup)(dir))
     }
-    fn launch_app(&self, app: &Path) -> std::io::Result<()> {
+    fn launch_app(&self, app: &Path, _: bool) -> std::io::Result<()> {
         self.starts.borrow_mut().push(app.to_owned());
         Ok(())
     }

@@ -396,7 +396,25 @@ impl Owner {
             // SAFETY: combined session state, any input event. No event tap.
             Some(unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                System::SystemInformation::GetTickCount,
+                UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            };
+            let mut last = LASTINPUTINFO {
+                cbSize: size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            // SAFETY: last has the requested size. Both ticks wrap at 32 bits.
+            let elapsed = unsafe {
+                (GetLastInputInfo(&mut last) != 0)
+                    .then(|| GetTickCount().wrapping_sub(last.dwTime))?
+            };
+            // A timestamp slightly ahead of the clock is not a long idle.
+            Some(f64::from(elapsed as i32) / 1000.)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         None
     }
 
@@ -1659,6 +1677,7 @@ fn handle_event(
             } else if !skipped
                 && let StateSummary::Ready { version } = state
                 && owner.automatic(&version)
+                && owner.source.live().is_none_or(Updates::unattended)
                 && owner.idle_seconds().is_some()
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
