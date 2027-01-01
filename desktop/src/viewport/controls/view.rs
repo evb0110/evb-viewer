@@ -11,7 +11,7 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{Button, ButtonLook};
+use crate::ui::Button;
 use crate::ui::{ControlStates as _, Held};
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,

@@ -372,6 +372,7 @@ fn provider_choice(
                 .keyboard_control(theme)
                 .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+                .keeps_press_keys()
         })
         .child(div().flex_none().child(icon))
         .child(text_el)
