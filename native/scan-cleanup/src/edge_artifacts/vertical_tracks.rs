@@ -1567,6 +1567,8 @@ fn chain_collinear(
 
 struct OwnedTrack {
     track: Track,
+    /// A binding bar that runs off the sheet at both ends.
+    is_bar: bool,
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
     /// Bridged gaps connecting narrow collinear detached caps to the trunk.
@@ -1628,7 +1630,7 @@ fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
     (from..to).all(|x| !ink.get(x, y))
 }
 
-/// The rest of a binding bar above and below `track`, when one dark bar runs
+/// Every row of the binding bar `track` belongs to, when one dark bar runs
 /// off the sheet at the head and at the tail. Beyond the leaves it may step
 /// aside or widen; lines that cross it, such as the edges of the leaves, are
 /// stepped over.
@@ -1637,22 +1639,23 @@ fn bar_off_sheet(
     scale: &Scale,
     track: &Track,
     (sheet_top, sheet_bottom): (usize, usize),
-) -> Option<[Vec<RowRun>; 2]> {
+) -> Option<Vec<RowRun>> {
     if track.kind != TrackKind::Binding || !search.seam_supported {
         return None;
     }
     let (max_run, max_gap) = (scale.px(MAX_BINDING_RUN_MM), scale.px(MAX_GAP_MM));
     let contact = scale.px(CONTACT_MM);
-    let follow = |from: RowRun, rows: &mut dyn Iterator<Item = usize>, edge: usize| {
-        let mut last = from;
-        let mut found = Vec::new();
+    let start = track.runs[track.runs.len() / 2];
+    let mut bar = vec![start];
+    let mut follow = |rows: &mut dyn Iterator<Item = usize>, edge: usize| {
+        let mut last = start;
         for y in rows {
             if y.abs_diff(last.y) > max_gap {
                 break;
             }
             let aside = RowRun {
-                left: last.left.saturating_sub(from.width()),
-                right: last.right + from.width(),
+                left: last.left.saturating_sub(start.width()),
+                right: last.right + start.width(),
                 ..last
             };
             let next = [last, aside]
@@ -1660,18 +1663,16 @@ fn bar_off_sheet(
                 .find_map(|near| flare_merged_run(search, scale, false, 0.0, near, y))
                 .filter(|run| run.width() <= max_run);
             if let Some(run) = next {
-                found.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
-                found.push(run);
+                bar.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
+                bar.push(run);
                 last = run;
             }
         }
-        (last.y.abs_diff(edge) <= contact).then_some(found)
+        last.y.abs_diff(edge) <= contact
     };
-    let (first, end) = (track.runs[0], *track.runs.last()?);
-    Some([
-        follow(first, &mut (sheet_top..first.y).rev(), sheet_top)?,
-        follow(end, &mut (end.y + 1..=sheet_bottom), sheet_bottom)?,
-    ])
+    let off_sheet = follow(&mut (sheet_top..start.y).rev(), sheet_top)
+        && follow(&mut (start.y + 1..=sheet_bottom), sheet_bottom);
+    off_sheet.then_some(bar)
 }
 
 /// The share of an adjacent 1 mm strip that carries continuing tone.
@@ -1790,16 +1791,8 @@ fn qualify(
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &fitted, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &fitted, false, sheet);
     let mut cap_gaps = Vec::new();
-    if let Some([head, tail]) = bar {
-        if !top_contact {
-            top_flare = head;
-            top_contact = true;
-        }
-        if !bottom_contact {
-            bottom_flare = tail;
-            bottom_contact = true;
-        }
-    }
+    top_contact |= bar.is_some();
+    bottom_contact |= bar.is_some();
     if !top_contact {
         if let Some(cap) = detached_cap(search, scale, components, &fitted, true, sheet, x_height) {
             top_flare.extend(cap.rows);
@@ -1828,6 +1821,8 @@ fn qualify(
     flare.extend(widen_binding_zone_runs(
         search, scale, &fitted, false, sheet,
     ));
+    let is_bar = bar.is_some();
+    flare.extend(bar.into_iter().flatten());
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -1837,6 +1832,7 @@ fn qualify(
         };
     Some(OwnedTrack {
         track,
+        is_bar,
         flare,
         cap_gaps,
         priority,
@@ -3212,8 +3208,14 @@ fn protect_rows(
     }
     let unambiguous = support_rows
         .iter()
-        .filter(|run| !joined[run.y])
-        .map(|run| (run.y, run.left, run.right + 1))
+        .filter_map(|run| {
+            if !joined[run.y] {
+                return Some((run.y, run.left, run.right + 1));
+            }
+            // A cut may follow the bar past a line or glyph that touches it.
+            let (left, right) = envelope_at(run.y).filter(|_| owned.is_bar)?;
+            Some((run.y, left.ceil() as usize, right as usize + 1))
+        })
         .collect();
     let rows = runs
         .into_iter()
