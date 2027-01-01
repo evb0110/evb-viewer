@@ -41,6 +41,20 @@ impl<V> Press<V> {
     }
 }
 
+impl Press {
+    /// [`Self::when`] for a button whose row disappears with the press: the rest of a double
+    /// click must not reach the button that moves under the pointer.
+    pub fn once(may: bool, action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self::when(may, move |event, window, cx| {
+            if super::icon_button::first_click(event.click_count()) {
+                action(event, window, cx);
+            } else {
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
 impl<V> Clone for Press<V> {
     fn clone(&self) -> Self {
         match self {

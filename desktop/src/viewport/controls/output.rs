@@ -2388,10 +2388,9 @@ impl Viewer {
                         theme.chrome
                     })
                     .border_color(theme.border)
-                    .disabled(disabled)
-                    .on_click(move |_, w, cx| {
+                    .press(Press::when(!disabled, move |_, w, cx| {
                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
-                    })
+                    }))
             };
             let mut rows = d.rows();
             if d.layout.imposed() && !d.layout.combine {

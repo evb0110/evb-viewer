@@ -740,7 +740,7 @@ fn render_assistant_band(
                                 add_label.clone(),
                                 layout,
                             )
-                            .on_click(move |_, window, cx| open_add_header(window, cx)),
+                            .press(Press::task(layout.editable, open_add_header)),
                         ),
                 ),
         )
@@ -1102,14 +1102,12 @@ fn ghost_icon(
         .size(px(tokens::CONTROL_HEIGHT_XS * layout.scale))
         .icon_size(px(tokens::ICON_SIZE_XS * layout.scale))
         .icon_color(layout.theme.text)
-        .disabled(!layout.editable)
 }
 
 /// The lock of a value that can be kept as a secret.
 fn secret_toggle(
     id: impl Into<gpui::ElementId>,
     secret: bool,
-    configured: bool,
     layout: AssistantSectionLayout,
     strings: &Strings,
 ) -> IconButton {
@@ -1128,7 +1126,6 @@ fn secret_toggle(
     .pressed(secret)
     .icon_color(layout.theme.text)
     .bg(gpui::transparent_black())
-    .disabled(!layout.editable || configured)
 }
 
 /// `SettingsAgentAccentSwatches.vue`: `ACCENTS` as round buttons.
@@ -1401,7 +1398,11 @@ fn render_detail_header(
         .children(action.map(|button| {
             div()
                 .debug_selector(|| "settings-provider-remove".into())
-                .child(button.on_remove(move |_, window, cx| confirm(window, cx)))
+                .child(
+                    button.press(Press::once(layout.editable, move |_, window, cx| {
+                        confirm(window, cx)
+                    })),
+                )
         }))
         .into_any_element()
 }
@@ -1711,14 +1712,8 @@ fn render_runtime_section(
             .when(secret, |d| {
                 let toggle = act(state, |s, _, cx| s.toggle_secret_args(cx));
                 d.child(
-                    secret_toggle(
-                        "settings-args-secret",
-                        detail.secret_args,
-                        kept,
-                        layout,
-                        strings,
-                    )
-                    .on_click(move |_, window, cx| toggle(window, cx)),
+                    secret_toggle("settings-args-secret", detail.secret_args, layout, strings)
+                        .press(Press::task(layout.editable && !kept, toggle)),
                 )
             })
             .when(kept, |d| {
@@ -1905,14 +1900,8 @@ fn render_environment_section(
                 div()
                     .debug_selector(move || format!("settings-env-secret-{index}"))
                     .child(
-                        secret_toggle(
-                            ("settings-env-secret", id),
-                            row.secret,
-                            row.configured,
-                            layout,
-                            strings,
-                        )
-                        .on_click(move |_, window, cx| toggle(window, cx)),
+                        secret_toggle(("settings-env-secret", id), row.secret, layout, strings)
+                            .press(Press::task(layout.editable && !row.configured, toggle)),
                     ),
             )
             .child(
@@ -1926,7 +1915,9 @@ fn render_environment_section(
                             layout,
                         )
                         .icon_color(theme.error)
-                        .on_remove(move |_, window, cx| remove(window, cx)),
+                        .press(Press::once(layout.editable, move |_, window, cx| {
+                            remove(window, cx)
+                        })),
                     ),
             ),
         );
@@ -2219,7 +2210,9 @@ fn render_model_row(
     } else {
         theme.text
     })
-    .on_click(move |_, _, cx| runtime::toggle_favorite(&instance_id, &model_id, cx));
+    .press(Press::when(layout.editable, move |_, _, cx| {
+        runtime::toggle_favorite(&instance_id, &model_id, cx)
+    }));
     let id = model.id.clone();
     let action = if model.is_custom {
         let remove = act(state, move |s, _, cx| s.remove_model(&id, cx));
@@ -2230,7 +2223,9 @@ fn render_model_row(
             layout,
         )
         .icon_color(theme.error)
-        .on_remove(move |_, window, cx| remove(window, cx))
+        .press(Press::once(layout.editable, move |_, window, cx| {
+            remove(window, cx)
+        }))
     } else {
         let mut hidden = instance.hidden_models.clone();
         if model.is_hidden {
@@ -2256,7 +2251,7 @@ fn render_model_row(
         .pressed(model.is_hidden)
         .bg(gpui::transparent_black())
         .icon_color(theme.text)
-        .on_click(move |_, window, cx| toggle(window, cx))
+        .press(Press::task(layout.editable, toggle))
     };
     let show_slug = model.label != model.id;
     div()
@@ -2614,11 +2609,10 @@ fn render_add_form(
                 secret_toggle(
                     "settings-add-args-secret",
                     form.secret_args,
-                    false,
                     layout,
                     strings,
                 )
-                .on_click(move |_, window, cx| toggle(window, cx)),
+                .press(Press::task(layout.editable, toggle)),
             );
         }
         runtime = runtime.child(
@@ -2770,12 +2764,11 @@ fn render_mcp_band(
     .size(px(tokens::CONTROL_HEIGHT_SM * scale))
     .icon_size(px(tokens::ICON_SIZE_SM * scale))
     .border_color(theme.border)
-    .disabled(mcp.busy)
-    .on_click(|_, _, cx| {
+    .press(Press::when(!mcp.busy, |_, _, cx| {
         if cx.has_global::<Assistant>() {
             runtime::refresh_guide(cx);
         }
-    });
+    }));
 
     let status_card = div()
         .id("settings-mcp-card")

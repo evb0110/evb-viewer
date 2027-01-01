@@ -1184,9 +1184,10 @@ fn auto_value_row(
                     .size(s(18.0))
                     .icon_size(s(11.0))
                     .icon_color(theme.primary)
-                    .disabled(wait.is_some())
-                    .disabled_reason(wait.unwrap_or_default())
-                    .on_click(move |event, window, cx| on_reset(event, window, cx)),
+                    .press(match wait {
+                        Some(wait) => Press::Refused(Some(wait)),
+                        None => Press::run(move |event, window, cx| on_reset(event, window, cx)),
+                    }),
                 )
                 .into_any_element()
         }

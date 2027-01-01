@@ -171,10 +171,12 @@ impl Viewer {
             .child(
                 ui::IconButton::new(("attachment-save", at), "ph:download-simple", save)
                     .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-                    .disabled(self.exporting())
-                    .on_click(cx.listener(move |viewer, _, _, cx| {
-                        viewer.save_attachments(Some(at), cx);
-                    })),
+                    .press(Press::when(
+                        !self.exporting(),
+                        cx.listener(move |viewer, _, _, cx| {
+                            viewer.save_attachments(Some(at), cx);
+                        }),
+                    )),
             );
         Some(row.into_any_element())
     }

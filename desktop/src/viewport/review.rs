@@ -1702,21 +1702,23 @@ impl Viewer {
             "ph:trash",
             text(cx, "tabs.discardChanges"),
         )
-        .disabled(unavailable || self.review_locked(cx))
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
-                return;
-            };
-            if viewer.review_locked(cx) || (page, version) != (number, generation) {
-                return;
-            }
-            if let Some(shared) = viewer.shared() {
-                shared.update(cx, |doc, cx| {
-                    doc.discard_previous_review(number as u32, &expected, cx)
-                });
-            }
-            cx.notify();
-        }));
+        .press(Press::when(
+            !(unavailable || self.review_locked(cx)),
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
+                    return;
+                };
+                if viewer.review_locked(cx) || (page, version) != (number, generation) {
+                    return;
+                }
+                if let Some(shared) = viewer.shared() {
+                    shared.update(cx, |doc, cx| {
+                        doc.discard_previous_review(number as u32, &expected, cx)
+                    });
+                }
+                cx.notify();
+            }),
+        ));
         Some(
             div()
                 .flex()
@@ -1929,11 +1931,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_undo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_undo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Undo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Undo,
@@ -1952,11 +1954,11 @@ impl Viewer {
                         )
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .disabled(!can_redo)
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| {
+                        .press(Press::when(
+                            can_redo,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.review_activate(Tool::Redo, window, cx);
-                            },
+                            }),
                         )),
                     ),
                 Tool::Redo,

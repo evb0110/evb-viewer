@@ -2870,10 +2870,9 @@ impl Viewer {
                     .icon_size(s(tokens::CONTROL_ICON_SM))
                     .bg(theme.chrome)
                     .border_color(theme.strong_border)
-                    .disabled(at_start)
-                    .on_click(move |_, _, cx| {
+                    .press(Press::when(!at_start, move |_, _, cx| {
                         prev_entity.update(cx, |v, cx| v.optimize_step_preview_page(-1, cx));
-                    }),
+                    })),
                 )
                 .child(
                     div().min_w_0().max_w_full().child(
@@ -2896,10 +2895,9 @@ impl Viewer {
                     .icon_size(s(tokens::CONTROL_ICON_SM))
                     .bg(theme.chrome)
                     .border_color(theme.strong_border)
-                    .disabled(at_end)
-                    .on_click(move |_, _, cx| {
+                    .press(Press::when(!at_end, move |_, _, cx| {
                         next_entity.update(cx, |v, cx| v.optimize_step_preview_page(1, cx));
-                    }),
+                    })),
                 )
                 .into_any_element()
         } else {
