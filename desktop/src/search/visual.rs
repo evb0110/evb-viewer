@@ -253,7 +253,6 @@ mod tests {
                 pages: 1,
             },
             revision: "placed-test".into(),
-            scratch,
             engine,
         };
         for (query, spelling) in [
