@@ -119,6 +119,13 @@ pub struct TabState {
         skip_serializing_if = "Option::is_none"
     )]
     pub scan_review: Option<ScanCheckpoint>,
+    /// Native: what the Assistant and the reader said here, kept only over an update restart.
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) chats: Option<Vec<crate::assistant::chat::Kept>>,
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
@@ -512,7 +519,14 @@ impl Checkpoints {
     }
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
-        fsio::write_atomic(&self.path(window)?, &stored.encode())
+        // Chats are for this user alone. Every other checkpoint keeps the rights it always had.
+        let chats = stored.workspace.tabs.iter().any(|tab| tab.chats.is_some());
+        let write = if chats {
+            fsio::write_private
+        } else {
+            fsio::write_atomic
+        };
+        write(&self.path(window)?, &stored.encode())
             .map_err(|error| fsio::name_full_disk(self.store.root(), error))
     }
 

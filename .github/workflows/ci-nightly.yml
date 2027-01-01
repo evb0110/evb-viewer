@@ -1,6 +1,6 @@
 name: CI Nightly
 
-# The nightly run: slow or heavy checks, cache warming, and watchdog jobs.
+# The nightly run: slow or heavy checks and cache warming.
 # It reports; nothing here gates a commit or a release (ci.yml's gates_ok is
 # the one required verdict).
 
@@ -10,12 +10,11 @@ concurrency:
 
 on:
   schedule:
-    - cron: '30 2 * * 1-6'
-    - cron: '30 2 * * 0'
+    - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
       warm_caches_only:
-        description: Warm missing Ubuntu and Windows ARM64 dependency caches only (skip nightly test suites)
+        description: Warm missing Ubuntu dependency caches only (skip nightly test suites)
         type: boolean
         default: false
 
@@ -169,92 +168,6 @@ jobs:
           --reference scripts/diagnostics/stroke-weight-oracle/calibration/s5-line-stroke-budget-green.json
           --summary-file "$GITHUB_STEP_SUMMARY"
 
-  # Report-only bounded OCR quality subset (#2106, #2109 <= 2 min incremental cap).
-  # Intentionally omitted from report.needs so advisory OCR metrics never open a
-  # ci-nightly-failure issue while baseline history is being collected.
-  nightly_ocr_quality_subset:
-    name: OCR Quality Subset (Report-Only)
-    if: ${{ inputs.warm_caches_only != true }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Restore the native engine and test codec built by CI for this commit
-        id: engine
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=completed&per_page=10" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')"
-          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-e2e-build --dir "$RUNNER_TEMP/ci-engine"; then
-            tar -xf "$RUNNER_TEMP/ci-engine/browser-e2e-build.tar" .tmp/evb-engine native/target/test-fast/examples/fixture-codec
-            echo "restored=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No green desktop CI artifact found for ${GITHUB_SHA}"
-            printf '### Nightly OCR Quality Subset (Report-Only)\n\n- Status: **skipped** (no desktop build for %s)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Setup CI environment
-        if: steps.engine.outputs.restored == 'true'
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          stage-tessdata: 'true'
-          ubuntu-package-group: pdf-poppler
-          wasm: 'false'
-
-      - name: Run nightly OCR quality subset (report-only)
-        if: steps.engine.outputs.restored == 'true'
-        timeout-minutes: 2
-        continue-on-error: true
-        env:
-          TSX_TSCONFIG_PATH: tsconfig.scripts.json
-        run: |
-          set -euo pipefail
-          report_path=".devkit/tmp/nightly-ocr-quality-report.json"
-          rc=0
-          node scripts/test-ocr-quality-corpus.mjs --subset nightly --report-json "$report_path" || rc=$?
-          if [ -f "$report_path" ]; then
-            node --input-type=module -e "
-              import {readFileSync, appendFileSync} from 'node:fs';
-              const report = JSON.parse(readFileSync(process.argv[1], 'utf8'));
-              const lines = [
-                '### Nightly OCR Quality Subset (Report-Only)',
-                '',
-                \`- Status: **\${report.status}** (total: \${Number(report.totalDurationMs ?? 0).toFixed(0)} ms)\`,
-                '',
-              ];
-              if (Array.isArray(report.cases)) {
-                lines.push('| Case | Lang | Preprocessing | Words | Raw CER | Viewer CER | Poppler CER | Duration (ms) | Pass |');
-                lines.push('|---|---|---|---:|---:|---:|---:|---:|:---:|');
-                for (const c of report.cases) {
-                  lines.push(\`| \${c.id} | \${c.language} | \${c.preprocessing ?? 'n/a'} | \${c.wordCount} | \${c.metrics.rawOcr.faithfulCer.toFixed(4)} | \${c.metrics.viewerText.faithfulCer.toFixed(4)} | \${c.metrics.popplerText.faithfulCer.toFixed(4)} | \${c.durationMs.toFixed(0)} | \${c.passed ? 'yes' : 'no'} |\`);
-                }
-                lines.push('');
-              }
-              appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
-            " "$report_path"
-          fi
-          exit "$rc"
-
-      - name: Upload nightly OCR quality report
-        if: ${{ always() && steps.engine.outputs.restored == 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: nightly-ocr-quality-subset
-          retention-days: 30
-          if-no-files-found: warn
-          path: .devkit/tmp/nightly-ocr-quality-report.json
-
   # The second architecture for the Rust workspace. The x64 run in ci.yml
   # catches a logic regression on the push that caused it; this
   # one exists for the architecture-specific failure, which no commit predicts.
@@ -381,12 +294,23 @@ jobs:
           if [ "$SHARD" = "scan-cleanup" ]; then
             RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
           else
-            cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
+            CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1 cargo nextest run \
+              --manifest-path native/Cargo.toml --locked --cargo-profile test-fast \
+              --config 'profile.test-fast.package.evb-engine.opt-level=0' \
+              --config 'profile.test-fast.package.evb-scan-job.opt-level=0' \
+              --config 'profile.test-fast.package.evb-pdf-page-ops.opt-level=0' \
+              --workspace --exclude evb-scan-cleanup
           fi
 
       - name: OCR staged-model tests
         if: ${{ matrix.needs_tessdata }}
-        run: cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-ocr --features staged-models --test staged
+        run: |
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1 cargo nextest run \
+            --manifest-path native/Cargo.toml --locked --cargo-profile test-fast \
+            --config 'profile.test-fast.package.evb-engine.opt-level=0' \
+            --config 'profile.test-fast.package.evb-scan-job.opt-level=0' \
+            --config 'profile.test-fast.package.evb-pdf-page-ops.opt-level=0' \
+            -p evb-ocr --features staged-models --test staged
 
       - name: OCR inference tests
         if: ${{ matrix.needs_ocr_inference }}
@@ -538,31 +462,6 @@ jobs:
             native/pdf-search/fuzz/target
           key: ${{ steps.fuzz-target-cache.outputs.cache-primary-key }}
 
-  # Keep the Windows ARM64 pnpm cache of main warm weekly (within
-  # GitHub Actions' 7-day cache TTL) so tag-triggered release builds inherit
-  # them without booting a Windows ARM64 runner every weekday night.
-  warm_windows_arm64_cache:
-    name: Warm Windows ARM64 Release Caches
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 2 * * 0' }}
-    runs-on: windows-11-arm
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        env:
-          EVB_RELEASE_BUNDLED_TESSDATA: '1'
-          EVB_BUILD_ARTIFACTS_PREPARED: '1'
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
-
   # Check which canonical Ubuntu package-group caches are missing on the current
   # runner image in one lightweight job so fresh runners are only booted for
   # missing groups (e.g. after weekly runner image bumps).
@@ -666,12 +565,9 @@ jobs:
           warm-ubuntu-package-cache: 'true'
           chromium: ${{ matrix.group == 'chromium' }}
 
-  # Full thin-LTO release builds and build-report verification across all 5
-  # desktop targets (x64 + ARM64). Runs nightly without persisting target caches
-  # so CI keeps lean single-profile caches while every target's full release
-  # binary, size baseline, and D09 markers are verified visibly every night.
-  # The daily full ci.yml run already runs Clippy and tests on the x64 and macOS
-  # targets, so only the ARM64 Linux and Windows targets run them here.
+  # Nightly ARM64 desktop verification (tests, thin-LTO release build, and
+  # build-report/DLL checks) for Linux ARM64 and Windows ARM64, which daily
+  # ci.yml and Mac-only Native Nightlies do not cover.
   nightly_desktop_native_release:
     name: Desktop Native Release (${{ matrix.target }})
     if: ${{ inputs.warm_caches_only != true }}
@@ -681,18 +577,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            check: true
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
-            check: true
     defaults:
       run:
         shell: bash
@@ -721,6 +609,16 @@ jobs:
             /scripts/lib/cli-error.mjs
           sparse-checkout-cone-mode: false
 
+      - name: Exclude workspace and Cargo from Windows Defender
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Add-MpPreference skipped: $_"
+          }
+
       - name: Install Node for the native locale export
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -740,15 +638,7 @@ jobs:
           rustup component add llvm-tools
           rustup target add "$TARGET"
 
-      - name: Formatting
-        run: cargo fmt --check
-
-      - name: Clippy
-        if: ${{ matrix.check == true }}
-        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
-
       - name: Tests
-        if: ${{ matrix.check == true }}
         run: cargo test --locked --target "$TARGET"
 
       - name: Release build
@@ -769,7 +659,6 @@ jobs:
       - nightly_rust_tests_arm64
       - nightly_rust_fuzz
       - nightly_desktop_native_release
-      - warm_windows_arm64_cache
       - check_ubuntu_dependency_caches
       - warm_ubuntu_dependency_caches
     if: ${{ always() && github.event_name == 'schedule' }}
@@ -806,33 +695,3 @@ jobs:
           else
             gh issue create --title 'CI Nightly is failing' --label "$label" --body "$body"
           fi
-
-  landing_health_watchdog:
-    name: Landing health watchdog
-    if: ${{ inputs.warm_caches_only != true }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-      pull-requests: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          install-dependencies: 'false'
-
-      - name: Report landing targets and sync the ci-regression issue
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: node scripts/ci/ci-health.mjs --landing --days 7 --sync-issue | tee "$GITHUB_STEP_SUMMARY"

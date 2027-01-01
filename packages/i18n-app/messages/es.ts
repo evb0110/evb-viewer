@@ -2600,7 +2600,7 @@ export default {
         waitsForWork: 'Se reiniciará cuando termine el trabajo en curso.',
         waitsForDialog: 'Se reiniciará cuando cierres el diálogo o el menú.',
         waitsForDraft: 'Se reiniciará cuando envíes o borres el mensaje al Assistant.',
-        waitsForChat: 'Se reiniciará cuando no haya ningún chat del Assistant abierto.',
+        waitsForFullscreen: 'Se reiniciará cuando salga de la pantalla completa.',
         waitsForCombine: 'Se reiniciará cuando la lista para combinar esté vacía.',
         waitsForPause: 'Se reiniciará tras diez minutos de pausa.',
         restartNow: 'Reiniciar ahora',

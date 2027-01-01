@@ -272,6 +272,16 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     let (handle, mut view) = first_window(cx);
     let viewer = first_viewer(handle, cx);
     view.update(|window, _| window.activate_window());
+    // A finished chat comes back, so it holds nothing.
+    cx.update(|cx| {
+        let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
+        let owner = chat::DocumentTab::of(tab, viewer.read(cx), cx);
+        let instance = "codex".to_owned();
+        let chats = runtime::chats(cx).unwrap();
+        let chat = chats.open_for_test(&chat::Key { instance, owner }, Driver::Codex);
+        let answer = chat::Message::for_test(chat::Role::Assistant, "Answer", None, Some(1));
+        chat.messages.push(answer);
+    });
     // The reader has just done something when the download ends.
     let ready = |version: &str, origin, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
@@ -338,48 +348,35 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     ready("0.2.5", Origin::Auto, cx);
     assert!(quiet(3., cx).is_empty(), "this version was tried before");
 
-    type Hold = fn(&mut Viewer, bool, &mut App);
-    let holds: [(&str, Hold); 2] = [
-        ("updates.waitsForWork", |viewer, on, cx| {
-            (viewer.shared().unwrap().clone()).update(cx, |doc, _| {
-                doc.ocr.status = if on {
-                    Status::Running(Phase::Preparing)
-                } else {
-                    Status::Idle
-                };
-            });
-        }),
-        ("updates.waitsForChat", |viewer, on, cx| {
-            let window = workspaces(cx)[0];
-            let tab = (window.read(cx).unwrap().owned_tabs().next().unwrap().0).clone();
-            let key = chat::Key {
-                instance: "codex".into(),
-                owner: chat::DocumentTab::of(tab, viewer, cx),
+    let working = |on, cx: &mut gpui::TestAppContext| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = if on {
+                Status::Running(Phase::Preparing)
+            } else {
+                Status::Idle
             };
-            let chats = runtime::chats(cx).unwrap();
-            let chat = chats.open_for_test(&key, Driver::Codex);
-            chat.messages.clear();
-            if on {
-                (chat.messages).push(chat::Message::for_test(
-                    chat::Role::Assistant,
-                    "Answer",
-                    None,
-                    Some(1),
-                ));
-            }
-        }),
-    ];
-    for (reason, hold) in holds {
-        let set = |on, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| viewer.update(cx, |v, cx| hold(v, on, cx)));
-        };
-        set(true, cx);
-        ready("0.2.6", Origin::Manual, cx);
-        says(reason, cx);
-        assert!(quiet(900., cx).is_empty(), "{reason}");
-        set(false, cx);
-        assert_eq!(quiet(3., cx), [Command::Install], "{reason}");
-    }
+        });
+    };
+    working(true, cx);
+    ready("0.2.6", Origin::Manual, cx);
+    says("updates.waitsForWork", cx);
+    assert!(quiet(900., cx).is_empty());
+    working(false, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+
+    // Full screen may be a presentation. Behind another app it is none.
+    view.update(|window, _| window.toggle_fullscreen());
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForFullscreen", cx);
+    assert!(quiet(900., cx).is_empty());
+    view.deactivate_window();
+    assert!(quiet(0., cx).is_empty());
+    says("updates.waitsForPause", cx);
+    view.update(|window, _| {
+        window.activate_window();
+        window.toggle_fullscreen();
+    });
+    assert_eq!(quiet(3., cx), [Command::Install]);
 
     // Later keeps the notice away, not the restart.
     shared.update(cx, |doc, _| doc.protected = true);

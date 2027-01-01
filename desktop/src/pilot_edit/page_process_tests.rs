@@ -7868,10 +7868,9 @@ fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
     let Finish::Written(candidate, outline) = finish else {
         panic!("the finished pages were lost");
     };
-    let stopped = outline.stopped.unwrap();
     assert_eq!(outline.read.unwrap(), [1, 2, 3]);
-    assert_eq!((stopped.with_text, stopped.total), (3, 6));
-    assert_eq!(stopped.left, [4, 5, 6]);
+    assert_eq!((outline.with_text, outline.total), (3, 6));
+    assert_eq!(outline.stopped_before.unwrap(), [4, 5, 6]);
     adopt(&mut doc, &basis, &candidate);
     assert_eq!(
         words(&current(&doc)),
@@ -8017,7 +8016,8 @@ fn an_undone_page_change_gives_the_opened_file_its_text() {
     let now = ocr::follow(&mut candidate, &outline, &split, &halves, jobs, &stop);
     let now = now.unwrap_or_else(|_| panic!("no text"));
     assert_eq!(now.changed, [2, 3]);
-    let left: std::collections::BTreeSet<u32> = now.stopped.unwrap().left.into_iter().collect();
+    assert_eq!((now.with_text, now.total), (2, 6));
+    let left: std::collections::BTreeSet<u32> = now.stopped_before.unwrap().into_iter().collect();
     assert_eq!(left, [2, 3, 5, 6, 7, 8].into());
     let text = ["word1", "", "", "word3", "", "", "", ""];
     assert_eq!(words(candidate.path()), text);
