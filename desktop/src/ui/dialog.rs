@@ -17,13 +17,57 @@ use crate::shell::theme::Theme;
 use crate::ui::ControlStates as _;
 use evb_ui::Look;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
-    px, rgba, svg,
+    AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, ElementId, Entity, FocusHandle,
+    Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    RenderOnce, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, Window,
+    WindowId, deferred, div, point, prelude::FluentBuilder, px, rgba, size, svg,
 };
 use gpui_component::InteractiveElementExt as _;
-use std::rc::Rc;
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
+
+/// Deferred paint priority for window modal dialogs: above normal chrome, the
+/// sidebar (including narrow overlay sidebars), and split panes, and below
+/// floating menus, selects, popovers (100), toasts (200), and the update seal.
+pub const MODAL_PRIORITY: usize = 80;
+
+type ModalSlot = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+#[derive(Default)]
+struct ModalHosts(HashMap<WindowId, Weak<Cell<Option<Bounds<Pixels>>>>>);
+
+impl Global for ModalHosts {}
+
+/// Marks `element` as the window area that modal dialogs cover and center in
+/// (below the toolbar and above the status bar, spanning the sidebar, every
+/// split half, and the assistant panel). The slot lives with the window and
+/// vanishes automatically when the window closes.
+pub fn modal_host(element: gpui::Div, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let slot = window.use_keyed_state("ui-modal-host", cx, |_, _| {
+        Rc::new(Cell::new(None::<Bounds<Pixels>>))
+    });
+    let cell = slot.read(cx).clone();
+    let id = window.window_handle().window_id();
+    let hosts = &mut cx.default_global::<ModalHosts>().0;
+    hosts.retain(|_, weak| weak.strong_count() > 0);
+    hosts.insert(id, Rc::downgrade(&cell));
+    element.relative().child(
+        gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| ())
+            .absolute()
+            .inset_0(),
+    )
+}
+
+fn window_modal_area(window: &Window, cx: &App) -> Option<ModalSlot> {
+    let id = window.window_handle().window_id();
+    cx.try_global::<ModalHosts>()?
+        .0
+        .get(&id)
+        .and_then(Weak::upgrade)
+}
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -387,21 +431,66 @@ struct Placement {
 
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keep the last presented top for this opening only. Measure and place
+        // before hit testing, including when the host is just one split pane.
+        let placement =
+            window.use_keyed_state((ElementId::from(&self.focus), "dialog-top"), cx, |_, _| {
+                Cell::new(None::<Placement>)
+            });
+        if let Some(host_area) = window_modal_area(window, cx) {
+            let fullscreen = self.fullscreen;
+            return deferred(
+                gpui::canvas(
+                    move |fallback, window, cx| {
+                        let bounds = if fullscreen {
+                            super::content_bounds(window)
+                        } else {
+                            host_area.get().unwrap_or(fallback)
+                        };
+                        let mut layer = self.into_layer(Some(bounds.size), placement, window, cx);
+                        layer.prepaint_as_root(
+                            bounds.origin,
+                            size(
+                                AvailableSpace::Definite(bounds.size.width),
+                                AvailableSpace::Definite(bounds.size.height),
+                            ),
+                            window,
+                            cx,
+                        );
+                        layer
+                    },
+                    |_, mut layer, window, cx| layer.paint(window, cx),
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .with_priority(MODAL_PRIORITY)
+            .into_any_element();
+        }
+        self.into_layer(None, placement, window, cx)
+    }
+}
+
+impl Dialog {
+    fn into_layer(
+        self,
+        fixed: Option<Size<Pixels>>,
+        placement: Entity<Cell<Option<Placement>>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let focus = self.focus.clone();
         let dismiss = self.on_dismiss.clone();
         let on_bounds = self.on_bounds.clone();
         let look = Look::of(cx);
         let scale = look.scale(window);
         let scrim = look.theme().scrim;
-        // Keep the last presented top for this opening only. Measure and place
-        // before hit testing, including when the host is just one split pane.
-        let placement =
-            window.use_keyed_state((ElementId::from(&focus), "dialog-top"), cx, |_, _| {
-                std::cell::Cell::new(None::<Placement>)
-            });
-        let layer = div()
-            .absolute()
-            .inset_0()
+        let backdrop = match fixed {
+            Some(size) => div().w(size.width).h(size.height),
+            None => div().absolute().inset_0(),
+        };
+        let layer = backdrop
+            .debug_selector(|| "dialog-backdrop".into())
             .overflow_hidden()
             .occlude()
             .bg(scrim)
@@ -431,7 +520,7 @@ impl RenderOnce for Dialog {
                         let mut surface =
                             self.surface(host.size, area.size.height, reserved, window, cx);
                         let measured = surface.layout_as_root(
-                            gpui::size(area.size.width.into(), gpui::AvailableSpace::MaxContent),
+                            size(area.size.width.into(), AvailableSpace::MaxContent),
                             window,
                             cx,
                         );
@@ -457,11 +546,8 @@ impl RenderOnce for Dialog {
                 )
                 .size_full(),
             );
-        super::motion::overlay_in(layer, &focus)
+        super::motion::overlay_in(layer, &focus).into_any_element()
     }
-}
-
-impl Dialog {
     fn surface(
         self,
         viewport: gpui::Size<Pixels>,
