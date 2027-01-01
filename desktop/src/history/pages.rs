@@ -209,13 +209,22 @@ impl PageMap {
         &self.pages
     }
 
-    /// Where the one-based `pages` are now.
+    /// Where the one-based `pages` are now: of a page split in two, both halves.
     pub fn follow(&self, pages: &BTreeSet<u32>) -> BTreeSet<u32> {
-        (1..)
-            .zip(&self.pages)
-            .filter(|(_, slot)| matches!(slot, Slot::From(old) if pages.contains(&(old + 1))))
-            .map(|(page, _)| page)
-            .collect()
+        let mut now = BTreeSet::new();
+        for (index, slot) in (0..).zip(&self.pages) {
+            let follows = match slot {
+                Slot::From(old) => pages.contains(&(old + 1)),
+                // An added page drawn anew is the other half of the one before it.
+                Slot::Inserted => {
+                    now.contains(&index) && self.redrawn(index - 1) && self.redrawn(index)
+                }
+            };
+            if follows {
+                now.insert(index + 1);
+            }
+        }
+        now
     }
 
     /// The zero-based page `page` became, or none when the operation removed it.

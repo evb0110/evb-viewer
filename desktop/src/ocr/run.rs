@@ -694,20 +694,17 @@ pub fn follow(
         .map_err(|error| Box::new(engine_failed("engine", Some(error.into()))))?;
     let mut finished = BTreeMap::new();
     let mut now = BTreeMap::new();
-    let mut changed = Vec::new();
+    let mut changed = moved.follow(&read.keys().copied().collect());
+    changed.retain(|page| moved.redrawn(page - 1));
     for (page, slot) in (1..).zip(moved.slots()) {
         let Slot::From(before) = slot else {
-            // The other half of a page split in two.
-            if moved.redrawn(page - 1) && changed.last() == Some(&(page - 1)) {
-                changed.push(page);
-            }
             continue;
         };
         now.insert(before + 1, page);
-        match read.remove(&(before + 1)) {
-            Some(_) if moved.redrawn(page - 1) => changed.push(page),
-            Some(file) => _ = finished.insert(page, file),
-            None => {}
+        if let Some(file) = read.remove(&(before + 1))
+            && !changed.contains(&page)
+        {
+            finished.insert(page, file);
         }
     }
     if finished.is_empty() {
@@ -750,14 +747,14 @@ pub fn follow(
         no_text_count: count("noTextPages"),
         stopped: outline.stopped.map(|stopped| Stopped {
             with_text: count("recognizedPages"),
-            left: (stopped.left.iter())
-                .filter_map(|page| now.get(page).copied())
-                .chain(changed.iter().copied())
+            left: (moved.follow(&stopped.left.iter().copied().collect()))
+                .union(&changed)
+                .copied()
                 .collect(),
             ..stopped
         }),
         read: Some(read),
-        changed,
+        changed: changed.into_iter().collect(),
         ..outline
     })
 }

@@ -2499,6 +2499,7 @@ impl OcrDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::pages::PageMap;
     use crate::ocr::run::Outline;
     use crate::shell::settings::PreferenceEdit;
     use crate::viewport::tab::tests::{editable_tab, linked};
@@ -3020,56 +3021,209 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What the reader does, and the range the dialog shows then ("" for All Pages).
+    enum Do {
+        Choose(&'static str),
+        /// Stop, with these pages not read yet.
+        Stop(std::ops::RangeInclusive<u32>),
+        Finish,
+        Pages(PageMap),
+        Save,
+        Undo,
+        Redo,
+    }
+
     #[gpui::test]
-    fn a_finished_recognition_shows_the_range_the_reader_chose_last(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-second-range", cx);
+    fn the_dialog_shows_the_unread_pages_or_the_readers_last_range(cx: &mut gpui::TestAppContext) {
+        use Do::*;
+        let delete = |pages: &[u32]| Pages(PageMap::delete(40, pages).unwrap());
+        let split = |count, page| Pages(PageMap::split(count, &[page]).unwrap());
+        let cases = [
+            (
+                "one range: Stop twice, Undo, Redo, Save, finish",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Undo, "1-10"),
+                    (Redo, "5-10"),
+                    (Stop(8..=10), "8-10"),
+                    (Save, "8-10"),
+                    (Finish, "1-10"),
+                    (Undo, "8-10"),
+                ],
+            ),
+            (
+                "a second range is stopped",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Finish, "1-10"),
+                    (Choose("20-30"), "20-30"),
+                    (Stop(24..=30), "24-30"),
+                    (Undo, "20-30"),
+                    (Redo, "24-30"),
+                    (Finish, "20-30"),
+                ],
+            ),
+            (
+                "a second range is read without a Stop",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Finish, "1-10"),
+                    (Choose("20-30"), "20-30"),
+                    (Finish, "20-30"),
+                    (Undo, "20-30"),
+                ],
+            ),
+            (
+                "all pages, and an unread one is split",
+                vec![
+                    (Finish, ""),
+                    (Stop(4..=6), "4-6"),
+                    (split(6, 4), "4-7"),
+                    (Undo, "4-6"),
+                    (Redo, "4-7"),
+                    (Finish, ""),
+                ],
+            ),
+            (
+                "a page that was read is split",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (split(40, 1), "6-11"),
+                    (Finish, "1-11"),
+                ],
+            ),
+            (
+                "a page is deleted",
+                vec![
+                    (Choose("2-10"), "2-10"),
+                    (Stop(5..=10), "5-10"),
+                    (delete(&[0]), "4-9"),
+                    (Undo, "5-10"),
+                    (Redo, "4-9"),
+                    (Finish, "1-9"),
+                ],
+            ),
+            (
+                "a page is deleted after a second range was typed",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Choose("20-30"), "20-30"),
+                    (delete(&[0]), "19-29"),
+                    (Undo, "20-30"),
+                ],
+            ),
+            (
+                "every unread page is deleted",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(8..=10), "8-10"),
+                    (delete(&[7, 8, 9]), "1-7"),
+                ],
+            ),
+            (
+                "a page is moved",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Pages(PageMap::move_pages(40, &[9], 0).unwrap()), "1, 6-10"),
+                    (Undo, "5-10"),
+                ],
+            ),
+            (
+                "a page is inserted",
+                vec![
+                    (Choose("1-10"), "1-10"),
+                    (Stop(5..=10), "5-10"),
+                    (Pages(PageMap::insert(40, 6, 1).unwrap()), "5-6, 8-11"),
+                    (Finish, "1-6, 8-11"),
+                ],
+            ),
+        ];
+        let (dir, view, cx) = editable_tab("ocr-range", cx);
         let document = cx.read(|cx| view.read(cx).ocr_document().unwrap());
-        let range = |cx: &mut VisualTestContext| {
-            open(&view, cx);
-            cx.read(|cx| {
-                let dialog = view.read(cx).ocr_dialog().unwrap();
-                dialog.custom.read(cx).text().to_owned()
-            })
-        };
-        let mut revision = 1;
-        let mut end = |left: std::ops::Range<u32>, cx: &mut VisualTestContext| {
-            revision += 1;
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
-                document.update(cx, |document, cx| {
-                    let run = document.admit_ocr_for_test(chooser::Pages::All { count: 40 });
-                    let outline = Outline {
-                        stopped: (!left.is_empty()).then(|| crate::ocr::run::Stopped {
-                            left: left.collect(),
+        let mut failed = Vec::new();
+        let mut newest = 1;
+        for (name, steps) in cases {
+            document.update(cx, |document, _| document.ocr = Default::default());
+            // The file revisions that Undo and Redo walk.
+            let (mut revisions, mut at) = (vec![newest], 0);
+            for (number, (step, expected)) in (1..).zip(steps) {
+                open(&view, cx);
+                if let Choose(range) = step {
+                    if cx.read(|cx| document.read(cx).ocr.settings.page_range) != PageRange::Custom
+                    {
+                        press("enter", cx);
+                        press("end enter", cx);
+                    }
+                    cx.update(|window, cx| {
+                        let field = view.read(cx).ocr_dialog().unwrap().custom.clone();
+                        field.update(cx, |field, cx| field.clear_text(cx));
+                        window.focus(&field.focus_handle(cx), cx);
+                        window.draw(cx).clear(cx);
+                    });
+                    cx.simulate_input(range);
+                    cx.run_until_parked();
+                }
+                match step {
+                    Undo => at -= 1,
+                    Redo => at += 1,
+                    Choose(_) => {}
+                    _ => {
+                        newest += 1;
+                        at += 1;
+                        revisions.truncate(at);
+                        revisions.push(newest);
+                    }
+                }
+                let adopted = crate::pilot_edit::Adopted {
+                    after: revisions[at],
+                };
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                    document.update(cx, |document, cx| {
+                        let mut go = |map| {
+                            let edits = document.edits.as_mut().unwrap();
+                            edits.ocr_adopted(adopted);
+                            document.commit_moved(map, cx);
+                        };
+                        let left = match step {
+                            Choose(_) => return,
+                            Stop(left) => left.collect(),
+                            Finish => Vec::new(),
+                            Pages(map) => return go(map),
+                            Save | Undo | Redo => return go(PageMap::identity(40)),
+                        };
+                        let run = document.admit_ocr_for_test(chooser::Pages::All { count: 40 });
+                        let outline = Outline {
+                            stopped: (!left.is_empty()).then(|| crate::ocr::run::Stopped {
+                                left,
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
-                        ..Default::default()
-                    };
-                    let adopted = crate::pilot_edit::Adopted { after: revision };
-                    document.ocr_committed(&run, adopted, outline, cx);
-                })
-            });
-        };
-        for (chosen, stopped_at, left) in [("1-10", 5, "5-10"), ("20-30", 24, "24-30")] {
-            range(cx);
-            if chosen == "1-10" {
-                press("enter", cx);
-                press("end enter", cx);
+                        };
+                        document.ocr_committed(&run, adopted, outline, cx);
+                    })
+                });
+                open(&view, cx);
+                let shown = cx.read(|cx| {
+                    let custom = document.read(cx).ocr.settings.page_range == PageRange::Custom;
+                    let dialog = view.read(cx).ocr_dialog().unwrap();
+                    custom.then(|| dialog.custom.read(cx).text().to_owned())
+                });
+                let shown = shown.unwrap_or_default();
+                if shown != expected {
+                    failed.push(format!(
+                        "{name}, step {number}: {shown:?}, not {expected:?}"
+                    ));
+                }
             }
-            cx.update(|window, cx| {
-                let field = view.read(cx).ocr_dialog().unwrap().custom.clone();
-                field.update(cx, |field, cx| field.clear_text(cx));
-                window.focus(&field.focus_handle(cx), cx);
-                window.draw(cx).clear(cx);
-            });
-            cx.simulate_input(chosen);
-            cx.run_until_parked();
-            let last = if chosen == "1-10" { 10 } else { 30 };
-            end(stopped_at..last + 1, cx);
-            assert_eq!(range(cx), left, "Stop leaves the unread pages");
-            end(0..0, cx);
-            assert_eq!(range(cx), chosen, "all of them are read");
         }
+        assert!(failed.is_empty(), "{failed:#?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
