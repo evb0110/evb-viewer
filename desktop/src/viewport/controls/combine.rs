@@ -2698,17 +2698,19 @@ mod tests {
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });
 
-        // Normal drag-and-drop inside the list still reorders row 0 -> 2.
-        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
-        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
-        cx.simulate_mouse_up(row2, MouseButton::Left, gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        cx.update(|_, cx| {
-            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
-            assert!(!page.drag.held());
-            assert_eq!(page.file_names(), vec!["b.pdf", "c.pdf", "a.pdf"]);
-        });
+        // The line shows in the half of the row the pointer is on, and the file lands there.
+        for (dy, order) in [
+            (-9., ["b.pdf", "a.pdf", "c.pdf"]),
+            (9., ["a.pdf", "c.pdf", "b.pdf"]),
+        ] {
+            let at = row2 + gpui::point(px(0.), px(dy));
+            cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let names = cx.read(|cx| view.read(cx).combine_names_for_test());
+            assert_eq!(names, order);
+        }
 
         let _ = std::fs::remove_dir_all(dir);
     }
