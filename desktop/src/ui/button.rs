@@ -213,7 +213,8 @@ impl Button {
         self
     }
 
-    /// The dialog or panel around it keeps the focus and moves the ring itself.
+    /// The dialog or panel around it keeps the focus and says which button Enter presses. The
+    /// ring shows it only to a reader who uses the keyboard.
     pub fn hosted(mut self, ringed: bool) -> Self {
         self.hosted = Some(ringed);
         self
@@ -248,7 +249,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let theme = self.theme;
         let s = |value: f32| px(value * self.scale);
         let (fill, ink, hover) = match self.look {
@@ -318,7 +319,9 @@ impl RenderOnce for Button {
             .children(self.stops.then_some(super::stop_place::StopPlace))
             .when_some(tooltip, |el, tooltip| el.app_tooltip(tooltip, ""));
         let el = match self.hosted {
-            Some(ringed) => el.when(ringed, |el| el.shadow(ring)),
+            Some(ringed) => el.when(ringed && window.last_input_was_keyboard(), |el| {
+                el.shadow(ring)
+            }),
             // A focused button that turns grey keeps the focus; Tab skips it from then on.
             None => el
                 .when_some(self.focus, |el, focus| el.track_focus(&focus))

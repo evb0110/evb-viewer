@@ -129,7 +129,6 @@ pub struct Dialog {
     body_vertical_padding: Option<(f32, f32)>,
     description_size: Option<f32>,
     close_ring: bool,
-    autofocus_close: bool,
     width: f32,
     fullscreen: bool,
     flush_body: bool,
@@ -162,7 +161,6 @@ impl Dialog {
             body_vertical_padding: None,
             description_size: None,
             close_ring: true,
-            autofocus_close: false,
             width: tokens::MODAL_MAX_WIDTH,
             fullscreen: false,
             flush_body: false,
@@ -252,11 +250,6 @@ impl Dialog {
     /// Optional status or accessory element placed on the leading edge of the footer.
     pub fn footer_leading(mut self, element: impl IntoElement) -> Self {
         self.footer_leading = Some(element.into_any_element());
-        self
-    }
-
-    pub fn autofocus_close(mut self) -> Self {
-        self.autofocus_close = true;
         self
     }
 
@@ -583,7 +576,7 @@ impl Dialog {
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
             let close_active =
                 self.close_ring && selected.is_none() && self.focus.is_focused(window);
-            let ring = close_active && (self.autofocus_close || window.last_input_was_keyboard());
+            let ring = close_active && window.last_input_was_keyboard();
             let back = self.on_back.is_some();
             let icon = if back { "ph:arrow-left" } else { "ph:x" };
             let close = self.on_back.unwrap_or(dismiss);
