@@ -12,6 +12,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+fn overlay_paths(label: &str) -> [std::path::PathBuf; 4] {
+    [
+        path(&format!("{label}-source"), "pdf"),
+        path(&format!("{label}-input"), "pdf"),
+        path(&format!("{label}-output"), "pdf"),
+        path(&format!("{label}-instructions"), "json"),
+    ]
+}
+
 fn path(label: &str, extension: &str) -> std::path::PathBuf {
     // Tests run in parallel threads and the clock can repeat a value, so a
     // per-process sequence keeps two paths with the same label apart.
@@ -557,10 +566,7 @@ fn overlay_without_annotations_preserves_absent_and_empty_page_arrays() {
 
 #[test]
 fn overlay_text_repairs_visual_order_without_changing_glyph_positions() {
-    let source = path("bidi-text-source", "pdf");
-    let input = path("bidi-text-input", "pdf");
-    let output = path("bidi-text-output", "pdf");
-    let instructions = path("bidi-text-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("bidi-text");
     let mut source_document = save_identity_text_source(
         &source,
         "Latin .كلذ 123",
@@ -611,10 +617,7 @@ fn overlay_text_repairs_visual_order_without_changing_glyph_positions() {
 
 #[test]
 fn overlay_text_normalizes_the_greek_micro_sign_in_extracted_text() {
-    let source = path("greek-micro-source", "pdf");
-    let input = path("greek-micro-input", "pdf");
-    let output = path("greek-micro-output", "pdf");
-    let instructions = path("greek-micro-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("greek-micro");
     save_identity_text_source(
         &source,
         "\u{00b5}\u{03ad}\u{03c4}\u{03c1}\u{03bf}",
@@ -682,10 +685,7 @@ fn overlay_text_treats_a_tounicode_cmap_past_the_stream_ceiling_as_unreadable() 
 
 #[test]
 fn overlay_text_copies_only_invisible_text_and_renames_colliding_fonts() {
-    let source = path("text-source", "pdf");
-    let input = path("text-input", "pdf");
-    let output = path("text-output", "pdf");
-    let instructions = path("text-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("text");
 
     let source_font = dictionary! {
         "Type" => "Font",
@@ -818,10 +818,7 @@ fn overlay_text_small_rewrite_is_safe_for_same_path_and_hardlink_output() {
         } else {
             "text-alias-same-path"
         };
-        let source = path(&format!("{label}-source"), "pdf");
-        let input = path(&format!("{label}-input"), "pdf");
-        let output = path(&format!("{label}-output"), "pdf");
-        let instructions = path(&format!("{label}-instructions"), "json");
+        let [source, input, output, instructions] = overlay_paths(label);
         save_single_page(
             &source,
             b"BT /F1 12 Tf 3 Tr 10 20 Td (Alias safe OCR) Tj ET".to_vec(),
@@ -862,10 +859,7 @@ fn overlay_text_small_rewrite_is_safe_for_same_path_and_hardlink_output() {
 
 #[test]
 fn overlay_text_rejects_singular_affines_before_mutating_the_pdf() {
-    let source = path("singular-source", "pdf");
-    let input = path("singular-input", "pdf");
-    let output = path("singular-output", "pdf");
-    let instructions = path("singular-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("singular");
     save_single_page(&source, Vec::new(), Dictionary::new());
     save_single_page(&input, Vec::new(), Dictionary::new());
     write(
@@ -886,10 +880,7 @@ fn overlay_text_rejects_singular_affines_before_mutating_the_pdf() {
 
 #[test]
 fn overlay_text_rejects_page_index_overflow_before_seeding_path_output() {
-    let source = path("overflow-source", "pdf");
-    let input = path("overflow-input", "pdf");
-    let output = path("overflow-output", "pdf");
-    let instructions = path("overflow-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("overflow");
     save_single_page(&source, Vec::new(), Dictionary::new());
     save_single_page(&input, Vec::new(), Dictionary::new());
     write(
@@ -913,10 +904,7 @@ fn overlay_text_rejects_page_index_overflow_before_seeding_path_output() {
 
 #[test]
 fn overlay_text_shares_one_cloned_font_program_across_pages() {
-    let source = path("shared-font-source", "pdf");
-    let input = path("shared-font-input", "pdf");
-    let output = path("shared-font-output", "pdf");
-    let instructions = path("shared-font-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("shared-font");
 
     let mut source_document = Document::with_version("1.7");
     let pages_id = source_document.new_object_id();
@@ -1029,10 +1017,7 @@ fn overlay_text_shares_one_cloned_font_program_across_pages() {
 
 #[test]
 fn overlay_text_filters_each_split_page_to_its_visible_source_half() {
-    let source = path("split-text-source", "pdf");
-    let input = path("split-text-input", "pdf");
-    let output = path("split-text-output", "pdf");
-    let instructions = path("split-text-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("split-text");
 
     save_single_page(
         &source,
@@ -1098,10 +1083,7 @@ fn overlay_text_filters_each_split_page_to_its_visible_source_half() {
 
 #[test]
 fn overlay_text_keeps_transforms_at_the_start_of_a_text_object() {
-    let source = path("ocr-transform-source", "pdf");
-    let input = path("ocr-transform-input", "pdf");
-    let output = path("ocr-transform-output", "pdf");
-    let instructions = path("ocr-transform-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("ocr-transform");
     // PyMuPDF can put a morph immediately after BT. These two transforms
     // put the first word at x=120. The next object starts back at x=20.
     save_single_page(
@@ -1149,10 +1131,7 @@ fn overlay_text_keeps_transforms_at_the_start_of_a_text_object() {
 fn overlay_text_keeps_text_state_selected_outside_text_objects() {
     // Internet Archive OCR layers select the font and render mode before BT,
     // using standard Courier without a Widths array.
-    let source = path("outside-state-source", "pdf");
-    let input = path("outside-state-input", "pdf");
-    let output = path("outside-state-output", "pdf");
-    let instructions = path("outside-state-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("outside-state");
     save_single_page(
         &source,
         b"3 Tr /F1 6 Tf q 1 0 0 1 5 0 cm BT 1 0 0 1 15 60 Tm (LEFT_ONLY) Tj ET /F1 6 Tf BT 1 0 0 1 115 60 Tm (RIGHT_ONLY) Tj ET BT 1 0 0 1 90 30 Tm (AB) Tj ET Q"
@@ -1208,10 +1187,7 @@ fn overlay_text_keeps_text_state_selected_outside_text_objects() {
 
 #[test]
 fn split_text_filter_tracks_consecutive_shows_and_splits_strings_and_tj_arrays_at_the_seam() {
-    let source = path("split-glyph-source", "pdf");
-    let input = path("split-glyph-input", "pdf");
-    let output = path("split-glyph-output", "pdf");
-    let instructions = path("split-glyph-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("split-glyph");
 
     save_single_page(
         &source,
@@ -1402,10 +1378,7 @@ fn split_text_filter_reports_unknown_widths_and_keeps_the_raster_pdf() {
 
 #[test]
 fn split_text_filter_measures_each_source_page_with_its_own_font_of_a_shared_name() {
-    let source = path("split-shared-name-source", "pdf");
-    let input = path("split-shared-name-input", "pdf");
-    let output = path("split-shared-name-output", "pdf");
-    let instructions = path("split-shared-name-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("split-shared-name");
 
     // Both source pages call their font /F1; the second one is half as wide,
     // so its glyphs all start before the seam at x=100.
@@ -1468,10 +1441,7 @@ fn split_text_filter_measures_each_source_page_with_its_own_font_of_a_shared_nam
 fn split_text_filter_measures_a_code_outside_the_font_widths_at_missing_width() {
     // InDesign exports carry helper fonts such as ZWAdobeF whose Widths cover
     // one code and which show others; those take MissingWidth, zero by default.
-    let source = path("split-missing-width-source", "pdf");
-    let input = path("split-missing-width-input", "pdf");
-    let output = path("split-missing-width-output", "pdf");
-    let instructions = path("split-missing-width-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("split-missing-width");
     let helper = dictionary! {
         "Type" => "Font",
         "Subtype" => "TrueType",
@@ -1519,10 +1489,7 @@ fn split_text_filter_measures_a_code_outside_the_font_widths_at_missing_width() 
 
 #[test]
 fn split_text_filter_skips_an_unbalanced_graphics_state_without_aborting_cleanup() {
-    let source = path("split-malformed-source", "pdf");
-    let input = path("split-malformed-input", "pdf");
-    let output = path("split-malformed-output", "pdf");
-    let instructions = path("split-malformed-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("split-malformed");
     save_single_page(
         &source,
         b"Q BT /F1 10 Tf 10 20 Td (MUST_NOT_LEAK) Tj ET".to_vec(),
@@ -2864,10 +2831,7 @@ fn replacing_a_written_layer_removes_it_whole_and_keeps_the_page_ink() {
 #[test]
 fn overlay_links_target_output_pages_without_copying_source_page_trees() {
     for action in [false, true] {
-        let source = path("link-source", "pdf");
-        let input = path("link-input", "pdf");
-        let output = path("link-output", "pdf");
-        let instructions = path("link-instructions", "json");
+        let [source, input, output, instructions] = overlay_paths("link");
         let mut document = save_two_pages(&source, [Vec::new(), Vec::new()], Dictionary::new());
         let source_pages = document.get_pages().into_values().collect::<Vec<_>>();
         for index in 0..2 {
@@ -3020,10 +2984,7 @@ fn overlay_maps_a_link_to_an_output_page_that_copies_no_text() {
         r#""linkOnly":true"#,
         r#""linkOnly":true,"unmappedGeometry":true"#,
     ] {
-        let source = path("link-only-source", "pdf");
-        let input = path("link-only-input", "pdf");
-        let output = path("link-only-output", "pdf");
-        let instructions = path("link-only-instructions", "json");
+        let [source, input, output, instructions] = overlay_paths("link-only");
         save_link_source(&source, LinkTarget::Explicit, true);
         save_empty_pages(&input, 2);
         // Output page 2 is a source page with no text: it only receives the link.
@@ -3054,10 +3015,7 @@ fn overlay_maps_a_link_to_an_output_page_that_copies_no_text() {
 #[test]
 fn overlay_resolves_named_destinations_to_the_output_page_they_name() {
     for target in [LinkTarget::LegacyNamed, LinkTarget::TreeNamed] {
-        let source = path("named-link-source", "pdf");
-        let input = path("named-link-input", "pdf");
-        let output = path("named-link-output", "pdf");
-        let instructions = path("named-link-instructions", "json");
+        let [source, input, output, instructions] = overlay_paths("named-link");
         save_link_source(&source, target, true);
         save_empty_pages(&input, 2);
         write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]},{"sourcePageIndex":1,"outputPageIndex":1,"matrix":[1,0,0,1,0,0]}]}"#).unwrap();
@@ -3198,10 +3156,7 @@ fn overlay_keeps_a_link_whose_destination_no_output_shows_and_drops_only_the_des
         (LinkTarget::TreeNamed, true),
         (LinkTarget::LegacyNamed, false),
     ] {
-        let source = path("outside-link-source", "pdf");
-        let input = path("outside-link-input", "pdf");
-        let output = path("outside-link-output", "pdf");
-        let instructions = path("outside-link-instructions", "json");
+        let [source, input, output, instructions] = overlay_paths("outside-link");
         save_link_source(&source, target, defined);
         save_empty_pages(&input, 1);
         write(
@@ -3386,16 +3341,7 @@ fn overlay_keeps_a_seam_note_and_its_reply_on_the_page_that_owns_it() {
     assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     run_text_box_command(&output, &parsed, None);
     // A note entry carries its reply thread, so the reply is read back with it.
-    let notes = fs::read_to_string(&parsed)
-        .unwrap()
-        .lines()
-        .skip(1)
-        .flat_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                .as_array()
-                .unwrap()
-                .clone()
-        })
+    let notes = parsed_entries(&fs::read_to_string(&parsed).unwrap())
         .filter(|entry| entry["kind"] == "note")
         .map(|entry| {
             let replies = entry["replies"]
@@ -3727,16 +3673,7 @@ fn overlay_split_notes_belong_to_source_regions_before_canvas_padding() {
         // be editable notes on their owning half, not foreign entries.
         run_text_box_command(&output, &parsed, None);
         let read_back_of_kind = |kind: &str| {
-            fs::read_to_string(&parsed)
-                .unwrap()
-                .lines()
-                .skip(1)
-                .flat_map(|line| {
-                    serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                        .as_array()
-                        .unwrap()
-                        .clone()
-                })
+            parsed_entries(&fs::read_to_string(&parsed).unwrap())
                 .filter(|entry| entry["kind"] == kind)
                 .map(|entry| {
                     (
@@ -4419,10 +4356,7 @@ fn overlay_composes_appearance_placement_in_rewrite_and_incremental_outputs() {
 
 #[test]
 fn overlay_clips_a_seam_highlight_appearance_without_rescaling_its_marks() {
-    let source = path("markup-appearance-source", "pdf");
-    let input = path("markup-appearance-input", "pdf");
-    let output = path("markup-appearance-output", "pdf");
-    let instructions = path("markup-appearance-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("markup-appearance");
     let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
     let page = document.get_pages()[&1];
     // Four points of red at x 90..94, painted by an appearance that spans the Rect.
@@ -4502,10 +4436,7 @@ fn overlay_keeps_a_highlight_whose_quad_array_is_malformed() {
         vec![40, 55, 70, 55],
         vec![40, 55, 70, 55, 40, 45, 70, 45, 999],
     ] {
-        let source = path("markup-malformed-source", "pdf");
-        let input = path("markup-malformed-input", "pdf");
-        let output = path("markup-malformed-output", "pdf");
-        let instructions = path("markup-malformed-instructions", "json");
+        let [source, input, output, instructions] = overlay_paths("markup-malformed");
         let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
         let page = document.get_pages()[&1];
         let annotation = document.add_object(dictionary! {
@@ -4565,10 +4496,7 @@ fn overlay_keeps_a_highlight_whose_quad_array_is_malformed() {
 
 #[test]
 fn overlay_admits_a_highlight_by_its_indirect_quads_not_its_rect() {
-    let source = path("markup-indirect-source", "pdf");
-    let input = path("markup-indirect-input", "pdf");
-    let output = path("markup-indirect-output", "pdf");
-    let instructions = path("markup-indirect-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("markup-indirect");
     let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
     let page = document.get_pages()[&1];
     // The quads sit left of the seam at x 100; the Rect straddles it.
@@ -4626,10 +4554,7 @@ fn overlay_admits_a_highlight_by_its_indirect_quads_not_its_rect() {
 
 #[test]
 fn overlay_places_a_highlight_without_a_rect_by_its_quads() {
-    let source = path("markup-no-rect-source", "pdf");
-    let input = path("markup-no-rect-input", "pdf");
-    let output = path("markup-no-rect-output", "pdf");
-    let instructions = path("markup-no-rect-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("markup-no-rect");
     let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
     let page = document.get_pages()[&1];
     let annotation = document.add_object(dictionary! {
@@ -4767,17 +4692,7 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_mirrored_affines() {
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
         assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         run_text_box_command(&output, &parsed, None);
-        let entries = fs::read_to_string(&parsed)
-            .unwrap()
-            .lines()
-            .skip(1)
-            .flat_map(|line| {
-                serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                    .as_array()
-                    .unwrap()
-                    .clone()
-            })
-            .collect::<Vec<_>>();
+        let entries = parsed_entries(&fs::read_to_string(&parsed).unwrap()).collect::<Vec<_>>();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["kind"], "text-box");
         assert_eq!(
@@ -5293,18 +5208,18 @@ fn save_legacy_marker_source(path: &Path, indirect: &[&str]) {
     document.save(path).unwrap();
 }
 
+fn parsed_entries(jsonl: &str) -> impl Iterator<Item = serde_json::Value> + '_ {
+    jsonl.lines().skip(1).flat_map(|line| {
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .clone()
+    })
+}
+
 /// Contents of every note entry in a `parse-annotations` output.
 fn parsed_note_contents(parsed: &Path) -> Vec<String> {
-    fs::read_to_string(parsed)
-        .unwrap()
-        .lines()
-        .skip(1)
-        .flat_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                .as_array()
-                .unwrap()
-                .clone()
-        })
+    parsed_entries(&fs::read_to_string(parsed).unwrap())
         .filter(|entry| entry["kind"] == "note")
         .map(|entry| entry["contents"].as_str().unwrap().to_string())
         .collect()
@@ -5599,16 +5514,7 @@ fn overlay_leaves_a_foreign_note_where_it_is_on_any_output_page() {
             "D:20261011000000Z".as_bytes(),
         );
         assert!(parse.is_ok());
-        let kinds: Vec<String> = fs::read_to_string(&parsed)
-            .unwrap()
-            .lines()
-            .skip(1)
-            .flat_map(|line| {
-                serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                    .as_array()
-                    .unwrap()
-                    .clone()
-            })
+        let kinds: Vec<String> = parsed_entries(&fs::read_to_string(&parsed).unwrap())
             .map(|entry| entry["kind"].as_str().unwrap().to_string())
             .collect();
         // Only a 150 pt page is too narrow for the 225 pt rectangle. On 300 pt the
@@ -5901,17 +5807,7 @@ fn note_threads(pdf: &Path, label: &str) -> Vec<(u64, String, Vec<String>)> {
         "D:20261011000000Z".as_bytes(),
     );
     assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
-    let entries = fs::read_to_string(&parsed)
-        .unwrap()
-        .lines()
-        .skip(1)
-        .flat_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["entries"]
-                .as_array()
-                .unwrap()
-                .clone()
-        })
-        .collect::<Vec<_>>();
+    let entries = parsed_entries(&fs::read_to_string(&parsed).unwrap()).collect::<Vec<_>>();
     let _ = remove_file(&parsed);
     let mut threads = entries
         .iter()
@@ -6116,10 +6012,7 @@ fn overlay_text_filters_reordered_rtl_glyphs_at_their_own_positions() {
 fn overlay_text_preserves_source_actual_text_whole_when_a_cut_cannot_divide_it() {
     for named in [false, true] {
         for nested in [false, true] {
-            let source = path("actual-source", "pdf");
-            let input = path("actual-input", "pdf");
-            let output = path("actual-output", "pdf");
-            let instructions = path("actual-instructions", "json");
+            let [source, input, output, instructions] = overlay_paths("actual");
             let property = if named {
                 "/Correction"
             } else {
@@ -6167,10 +6060,7 @@ fn overlay_text_preserves_source_actual_text_whole_when_a_cut_cannot_divide_it()
 
 #[test]
 fn overlay_text_divides_an_actual_text_line_that_crosses_the_page_cut() {
-    let source = path("cut-line-source", "pdf");
-    let input = path("cut-line-input", "pdf");
-    let output = path("cut-line-output", "pdf");
-    let instructions = path("cut-line-instructions", "json");
+    let [source, input, output, instructions] = overlay_paths("cut-line");
     // An OCR line written glyph by glyph under one /ActualText, over the seam
     // at x=100, and an ordinary line on each page.
     let hex = |text: &str| text.bytes().map(|b| format!("{b:02X}")).collect::<String>();
