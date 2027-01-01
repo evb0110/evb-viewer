@@ -19860,7 +19860,10 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
         assert_eq!(summary.lifetime, ui::ToastLifetime::Persistent);
         let text = summary.description.as_deref().unwrap();
         assert!(text.contains("Accessibility tags were removed"), "{text}");
-        assert!(text.contains("outside the cropped output: 2"), "{text}");
+        assert!(
+            text.contains("outside the cropped output: \u{2068}2\u{2069}."),
+            "{text}"
+        );
     });
     fs::remove_dir_all(root).unwrap();
 }
