@@ -792,6 +792,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(
         result,
         Outcome::Saved {
+            lost_rights: false,
             unavailable: vec![],
             path: crate::store::fsio::resolve_destination(&path).unwrap(),
         }
@@ -1676,6 +1677,58 @@ fn catalog(pdf: &Path) -> serde_json::Value {
     let scratch = engine::Scratch::create().unwrap();
     let job = serde_json::json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}});
     engine::run(&[pdf], &scratch, job).unwrap().report["data"].clone()
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/pdf-page-ops/tests/fixtures/damaged-recovery");
+    let delete = || PageOp::Delete { pages: vec![0] };
+    // The catalog reaches object 7, but its header says 99. Repair cannot account for every object.
+    let mut incomplete = check_pdf("incomplete", |path| {
+        fs::copy(fixtures.join("object-identity.pdf"), path).unwrap();
+    });
+    assert!(run(&mut incomplete, delete()).is_err());
+    assert!(!incomplete.edits.dirty());
+    assert_eq!(fs::read(current(&incomplete)).unwrap(), incomplete.original);
+
+    // All objects are present. Only the index points at object 8 instead of object 7.
+    let mut doc = check_pdf("damaged-index", |path| {
+        let pdf = fs::read_to_string(fixtures.join("healthy.pdf")).unwrap();
+        fs::write(path, pdf.replace("0000000581", "0000000621")).unwrap();
+    });
+    run(&mut doc, delete()).unwrap();
+    assert_eq!(texts(&current(&doc)), ["Second page"]);
+    undo(&mut doc);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert!(!doc.edits.dirty());
+
+    let mut metadata = doc.edits.metadata().clone();
+    metadata.bookmarks = Some(vec![bookmark("Keep", 1, vec![])]);
+    doc.edits.set_metadata(metadata).unwrap();
+    doc.edits
+        .highlight(
+            1,
+            boxes(&doc)[1],
+            &[[30., 120., 130., 120., 30., 90., 130., 90.]],
+        )
+        .unwrap();
+    run(&mut doc, delete()).unwrap();
+    let result = current(&doc);
+    assert_eq!(highlighted(&result), [0]);
+    assert_eq!(catalog(&result)["bookmarks"][0]["pageIndex"], 0);
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    // As in SharedDocument::import, an already loaded history keeps its unsaved edits.
+    // A fresh catalog import here would replace the pending bookmark with the empty disk list.
+    assert!(doc.edits.undo());
+    assert!(doc.edits.ready());
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert_eq!(
+        doc.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
+        1
+    );
+    assert_eq!(doc.edits.overlays().next().unwrap().page_index, 1);
 }
 
 #[test]

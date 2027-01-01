@@ -499,7 +499,8 @@ impl Export {
         })();
         match result {
             Ok((pdf, report)) => report.published(
-                copy.publish(stop, pdf.path()).map(|file| vec![file.path]),
+                copy.publish(stop, pdf.path())
+                    .map(|file| (vec![file.path], file.lost_rights)),
                 stop,
                 strings,
             ),

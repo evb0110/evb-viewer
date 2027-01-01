@@ -6148,6 +6148,7 @@ fn open_extracted(
             lost: crate::pilot_edit::combine::Lost::Reset,
         }],
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6252,6 +6253,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         let written = crate::output::pdf_copy::Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -6316,6 +6318,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let written = crate::output::pdf_copy::Written {
         losses: Vec::new(),
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6372,6 +6375,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
         let written = is_written.then(|| Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });
@@ -19412,10 +19416,44 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
     let mut seen = view_a.read(crate::application::probe_seq_for_test);
     gpui::TestAppContext::update(&view_a, |cx| {
         crate::application::present_for_test(cx);
+        let forward = |cx: &mut App| {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let request = Activation::Open(vec![a_pdf.clone()]);
+            crate::application::handle_activation(
+                Activation::Forwarded(Box::new(request), reply),
+                cx,
+            );
+            answer.try_recv().unwrap()
+        };
+        use crate::application::update::{self, StateSummary, test_support};
+        test_support::install_mock(
+            StateSummary::Exiting {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        assert!(!forward(cx));
+        assert!(crate::application::queued_for_test(cx).is_empty());
+        test_support::set_state(StateSummary::Idle, cx);
+        crate::application::shutdown::test_support::log_off();
+        quit(cx);
+        assert!(!forward(cx));
+        assert!(is_quitting(cx));
+        cancel_quit(cx);
+        quit(cx);
+        assert!(forward(cx));
+        assert!(!is_quitting(cx));
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
         assert!(crate::application::handle_activation(
             Activation::Open(vec![a_pdf]),
-            cx,
+            cx
         ));
+        assert!(update::accepting(cx));
     });
     wait_for_open(&mut view_a, &mut seen);
 

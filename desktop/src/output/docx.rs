@@ -33,6 +33,7 @@ pub struct Request {
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Saved {
+        lost_rights: bool,
         unavailable: Vec<u32>,
         path: PathBuf,
     },
@@ -182,7 +183,11 @@ impl Request {
                 Ok(!unavailable.is_empty())
             },
         ) {
-            Ok((_, path)) => Ok(Outcome::Saved { unavailable, path }),
+            Ok((_, path, lost_rights)) => Ok(Outcome::Saved {
+                unavailable,
+                path,
+                lost_rights,
+            }),
             Err(error) => failed(error),
         }
     }

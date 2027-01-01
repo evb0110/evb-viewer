@@ -978,6 +978,7 @@ impl WorkspaceWindow {
                     workspace.focus_active(window, cx);
                 }
                 workspace.record_placement(window, cx);
+                crate::shell::settings::Settings::follow_text_size(cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
@@ -1260,7 +1261,7 @@ impl WorkspaceWindow {
             && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
             self.opening
                 .push_back(Opening::new(id, Some(source), closed, cx));
             self.schedule_checkpoint(cx);
@@ -1540,7 +1541,7 @@ impl WorkspaceWindow {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
         if !self.tabs.get(tab).is_some_and(asks) {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
@@ -3386,7 +3387,7 @@ impl WorkspaceWindow {
             .iter()
             .any(|o| o.pending.strong_count() > 0 && shows(&o.id))
         {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         } else {
             return false;
         }
@@ -5285,7 +5286,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
-        session::call_off_close(window, cx);
+        session::call_off_close(Some(window), cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);

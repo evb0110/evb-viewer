@@ -55,6 +55,15 @@ pub struct ExportOutcome {
 }
 
 impl ExportOutcome {
+    fn warn_about_rights(&mut self, lost: bool, strings: &Strings) {
+        if lost {
+            self.warn = true;
+            self.line.push_str(" · ");
+            self.line
+                .push_str(strings.text("errors.save.savedLostRights"));
+        }
+    }
+
     fn plain(line: String, warn: bool) -> Self {
         Self {
             seq: next_export_outcome_seq(),
@@ -282,43 +291,30 @@ impl Viewer {
     /// success toast (Success tone + Show in folder) rather than the editor error toast.
     pub(super) fn extracted_pages_saved(
         &mut self,
-        path: PathBuf,
-        signature_warning: bool,
+        file: &output::pdf_copy::Written,
         cx: &mut Context<Self>,
     ) {
-        let name = path
+        let name = file
+            .path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let title = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("pageOps.extractPages")
-            .to_owned();
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("pageOps.extractPages").to_owned();
         let line = if name.is_empty() {
             title
         } else {
             format!("{title} · {name}")
         };
         self.editor.feedback_key("");
-        let seq = next_export_outcome_seq();
-        self.export.extracted = Some(seq);
-        self.export.outcome = Some(ExportOutcome {
-            seq,
-            description: signature_warning.then(|| {
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("pageOps.rewrittenSignatures")
-                    .to_owned()
-            }),
-            detail: None,
-            line,
-            warn: false,
-            retry: None,
-            reveal: Some(path),
-        });
+        let mut notice = ExportOutcome::plain(line, false);
+        notice.description = file
+            .signature_warning
+            .then(|| strings.text("pageOps.rewrittenSignatures").to_owned());
+        notice.reveal = Some(file.path.clone());
+        notice.warn_about_rights(file.lost_rights, strings);
+        self.export.extracted = Some(notice.seq);
+        self.export.outcome = Some(notice);
         self.record(serde_json::json!({"event": "pages-extracted"}));
     }
 
@@ -525,9 +521,11 @@ impl Viewer {
                     return;
                 }
                 let strings = &cx.global::<Settings>().active.strings;
-                let reveal = match &result {
-                    Ok(Outcome::Saved { path, .. }) => Some(path.clone()),
-                    _ => None,
+                let (reveal, lost) = match &result {
+                    Ok(Outcome::Saved {
+                        path, lost_rights, ..
+                    }) => (Some(path.clone()), *lost_rights),
+                    _ => (None, false),
                 };
                 let name = reveal
                     .as_deref()
@@ -627,6 +625,9 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if let Some(notice) = &mut viewer.export.outcome {
+                    notice.warn_about_rights(lost, strings);
+                }
                 if !stopped
                     && !matches!(event, "cancelled")
                     && let Some(asked) = asked
@@ -1508,6 +1509,7 @@ impl Viewer {
                     output::Format::MultipageTiff => Action::ExportTiff,
                     _ => Action::ExportImages,
                 };
+                let mut lost = false;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         losses,
@@ -1515,7 +1517,9 @@ impl Viewer {
                         paths,
                         text_lost,
                         dpi_clamped,
+                        lost_rights,
                     } => {
+                        lost = lost_rights;
                         let first = paths.first().cloned();
                         let title = strings.text(match format {
                             output::Format::MultipageTiff => "export.successTiff",
@@ -1587,6 +1591,9 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if let Some(notice) = &mut viewer.export.outcome {
+                    notice.warn_about_rights(lost, strings);
+                }
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 if !stopped
                     && !matches!(outcome, "cancelled")
