@@ -77,6 +77,18 @@ impl Fixture {
         .unwrap()
     }
 
+    fn book(&self) -> (PathBuf, DocumentDirectory) {
+        let book = self.file("Book.pdf", ORIGINAL);
+        let doc = self.open_from(&book);
+        (book, doc)
+    }
+
+    fn edited_book(&self) -> (PathBuf, DocumentDirectory) {
+        let (book, mut doc) = self.book();
+        append(&mut doc, EDIT_A);
+        (book, doc)
+    }
+
     fn reopen(&self) -> DocumentDirectory {
         DocumentDirectory::open(&self.store, "doc").unwrap()
     }
@@ -117,6 +129,15 @@ fn make_link(target: &Path, link: &Path) -> bool {
 
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
+}
+
+fn rewrite_mutation(source: Source<'_>) -> Mutation<'_> {
+    Mutation::new(Change::Rewrite {
+        source,
+        imported: false,
+        open_only: false,
+        destination: None,
+    })
 }
 
 fn append(doc: &mut DocumentDirectory, bytes: &[u8]) -> manifest::Revision {
@@ -177,9 +198,7 @@ fn assert_saved(result: &SaveResult) {
 fn publication_flush_failure_keeps_edits_and_original_until_confirmed() {
     for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
         let fixture = Fixture::new("failed-install");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         hooks::on("parent-dir-sync", move || {
             Err(io::Error::from_raw_os_error(code))
         });
@@ -213,9 +232,7 @@ fn publication_flush_failure_keeps_edits_and_original_until_confirmed() {
 #[test]
 fn publication_flush_failure_cannot_mask_a_proven_external_change() {
     let fixture = Fixture::new("equal-length-writer");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     hooks::on("parent-dir-sync", || {
         Err(io::Error::from_raw_os_error(libc::EIO))
     });
@@ -265,9 +282,7 @@ fn publication_flush_precedes_the_last_proof_and_skips_empty_reservations() {
 fn publication_flush_of_cleanup_or_on_an_unsupported_folder_does_not_fail_save() {
     for code in [libc::EINVAL, libc::ENOTSUP, libc::EACCES] {
         let fixture = Fixture::new("cleanup");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         let mut first = true;
         hooks::on("parent-dir-sync", move || {
             Err(io::Error::from_raw_os_error(
@@ -288,9 +303,7 @@ fn publication_flush_of_cleanup_or_on_an_unsupported_folder_does_not_fail_save()
 #[test]
 fn publication_flush_failure_allows_save_as_elsewhere() {
     let fixture = Fixture::new("another-drive");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     hooks::on("parent-dir-sync", || {
         Err(io::Error::from_raw_os_error(libc::EIO))
     });
@@ -335,16 +348,8 @@ fn store_files(fixture: &Fixture) -> Vec<String> {
 #[test]
 fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
     let fixture = Fixture::new("mutation-sync");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    let rewrite = || {
-        Mutation::new(Change::Rewrite {
-            source: Source::Path(&book),
-            imported: false,
-            open_only: false,
-            destination: None,
-        })
-    };
+    let (book, mut doc) = fixture.book();
+    let rewrite = || rewrite_mutation(Source::Path(&book));
     let first = doc.mutate(None, rewrite()).unwrap();
     let MutationResult::Committed(first) = first else {
         panic!("the first revision did not commit: {first:?}");
@@ -374,8 +379,7 @@ fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
 #[test]
 fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
     let fixture = Fixture::new("manifest-lost");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     // The first edit also takes in the original, a commit of its own.
     append(&mut doc, EDIT_B);
     let expected = doc.state().current.map(|current| current.id);
@@ -460,8 +464,7 @@ fn save_as_refuses_a_non_utf8_filename() {
 #[test]
 fn an_edit_saves_exactly_once_and_reopens_clean() {
     let fixture = Fixture::new("save");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     assert!(!doc.state().dirty);
     assert!(
         doc.state().current.is_none(),
@@ -489,8 +492,7 @@ fn an_edit_saves_exactly_once_and_reopens_clean() {
 #[test]
 fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let fixture = Fixture::new("undo");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let first = append(&mut doc, EDIT_A);
     doc.retain(&[1]).unwrap();
     let second = append(&mut doc, EDIT_B);
@@ -523,8 +525,7 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
 #[test]
 fn drafts_belong_to_their_revision() {
     let fixture = Fixture::new("drafts");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let drafts = json!({"annotations": [{"id": "a1", "page": 1}]});
     assert_eq!(
         doc.set_drafts(None, Some(drafts.clone()), DraftGuard::default())
@@ -546,9 +547,7 @@ fn drafts_belong_to_their_revision() {
 #[test]
 fn a20_save_refuses_a_file_changed_elsewhere_and_keeps_the_edit() {
     let fixture = Fixture::new("a20");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     fs::write(&book, EXTERNAL).unwrap();
     assert!(matches!(
         save(&mut doc),
@@ -608,9 +607,7 @@ fn drift_after_staging(folder: PathBuf, offset: u64, preserve_mtime: bool) {
 fn same_size_staging_drift_never_replaces_the_original() {
     for preserve_mtime in [false, true] {
         let fixture = Fixture::new("stage-drift");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         drift_after_staging(fixture.files.clone(), 8, preserve_mtime);
         let result = save(&mut doc);
         hooks::clear();
@@ -748,9 +745,7 @@ fn a_save_works_whatever_a_volume_answers_to_links_and_exclusive_renames() {
             ],
         ] {
             let fixture = Fixture::new("unlisted-refusal");
-            let book = fixture.file("Book.pdf", ORIGINAL);
-            let mut doc = fixture.open_from(&book);
-            append(&mut doc, EDIT_A);
+            let (book, mut doc) = fixture.edited_book();
             if !exchange {
                 hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
             }
@@ -783,9 +778,7 @@ fn a_save_works_whatever_a_volume_answers_to_links_and_exclusive_renames() {
 fn a_failed_save_puts_the_original_back_whatever_the_volume_answers() {
     for at_once in [true, false] {
         let fixture = Fixture::new("unlisted-put-back");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         refuse_moves(&[
             "move-write-through",
@@ -1046,9 +1039,7 @@ fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
         if !has_ids {
             hooks::no_file_ids();
         }
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         let racing = book.clone();
         hooks::on("s4-checked", move || {
             fs::remove_file(&racing)?;
@@ -1880,9 +1871,7 @@ fn a_copy_without_a_lock_leaves_the_save_of_one_that_found_it_alone() {
     fs::write(&unusable, b"").unwrap();
     super::name_locks::begin(&unusable);
     let theirs = fixture.base.join("profile-copy");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     let (go_on, waits) = mpsc::channel::<()>();
     let waits = std::cell::RefCell::new(Some(waits));
     let (files, second) = (fixture.files.clone(), fixture.base.join("second-profile"));
@@ -2321,8 +2310,7 @@ fn a_folder_reached_through_a_link_saves_where_it_points() {
 #[test]
 fn a_later_edit_stays_dirty_and_saves_once() {
     let fixture = Fixture::new("frontier");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let state = doc.state();
     let result = doc
         .save(SaveOptions {
@@ -2355,9 +2343,7 @@ fn a_later_edit_stays_dirty_and_saves_once() {
 fn an_unreadable_volume_keeps_the_record_until_it_returns() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new("volume");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
     assert!(save_fails(&mut doc));
     hooks::clear();
@@ -2391,9 +2377,7 @@ fn an_unreadable_volume_keeps_the_record_until_it_returns() {
 fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
     for exchange in [true, false] {
         let fixture = Fixture::new("failed-save");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         if !exchange {
             foreign::no_exchange();
         }
@@ -2491,9 +2475,7 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
     for (staged, crash) in [(false, false), (false, true), (true, false), (true, true)] {
         let case = format!("staged: {staged}, crash: {crash}");
         let fixture = Fixture::new("left-hidden");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         fail_and_leave_hidden();
         assert!(save_fails(&mut doc), "{case}");
         hooks::clear();
@@ -2608,31 +2590,14 @@ fn save_fails(doc: &mut DocumentDirectory) -> bool {
 #[test]
 fn a_revision_file_stays_while_a_reader_leases_it() {
     let fixture = Fixture::new("lease");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    doc.mutate(
-        None,
-        Mutation::new(Change::Rewrite {
-            source: Source::Bytes(EXTERNAL),
-            imported: false,
-            open_only: false,
-            destination: None,
-        }),
-    )
-    .unwrap();
+    let (book, mut doc) = fixture.book();
+    doc.mutate(None, rewrite_mutation(Source::Bytes(EXTERNAL)))
+        .unwrap();
     let lease = doc.lease_current().unwrap();
     let leased = lease.path.clone();
     let expected = doc.state().current.map(|current| current.id);
-    doc.mutate(
-        expected,
-        Mutation::new(Change::Rewrite {
-            source: Source::Bytes(ORIGINAL),
-            imported: false,
-            open_only: false,
-            destination: None,
-        }),
-    )
-    .unwrap();
+    doc.mutate(expected, rewrite_mutation(Source::Bytes(ORIGINAL)))
+        .unwrap();
     doc.retain(&[]).unwrap();
     let name = leased.file_name().unwrap().to_string_lossy().into_owned();
     assert!(!doc.snapshot().named_files().contains(&name));
@@ -2693,16 +2658,8 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
         }
         "rewrite" => {
             let expected = doc.state().current.map(|current| current.id);
-            doc.mutate(
-                expected,
-                Mutation::new(Change::Rewrite {
-                    source: Source::Bytes(EXTERNAL),
-                    imported: false,
-                    open_only: false,
-                    destination: None,
-                }),
-            )
-            .unwrap();
+            doc.mutate(expected, rewrite_mutation(Source::Bytes(EXTERNAL)))
+                .unwrap();
         }
         "save" => {
             save(&mut doc);
@@ -2998,9 +2955,7 @@ fn exchange_supported() -> bool {
 #[test]
 fn a_save_whose_swap_lost_the_replaced_file_is_done() {
     let fixture = Fixture::new("lost-by-swap");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     hooks::swap_renames_over(&book);
     let result = save(&mut doc);
     hooks::clear();
@@ -3242,9 +3197,7 @@ fn a_held_staging_file_never_costs_the_original() {
     use std::{cell::RefCell, rc::Rc};
     for hard_links in [true, false] {
         let fixture = Fixture::new("held-staging");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         let holder = Rc::new(RefCell::new(None));
         let (base, files, held) = (fixture.base.clone(), fixture.files.clone(), holder.clone());
         hooks::on("s3-staged", move || {
@@ -3307,9 +3260,7 @@ fn a_held_staging_file_never_costs_the_original() {
 #[test]
 fn a_volume_that_is_away_keeps_the_record_through_a_discard() {
     let fixture = Fixture::new("away");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
+    let (book, mut doc) = fixture.edited_book();
     hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
     refuse_moves(&[
         "move-write-through",
@@ -3692,8 +3643,7 @@ fn the_copy_of_a_locked_file_can_be_removed() {
 #[test]
 fn cr2_drafts_roundtrip_sixty_four_levels() {
     let fixture = Fixture::new("cr2-depth-drafts");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let mut items = Vec::new();
     for level in (0..64).rev() {
         items = vec![json!({"title":format!("Level {level}"),"pageIndex":0,"items":items})];
@@ -4622,8 +4572,7 @@ fn told(profile: &Path, book: &Path) -> Vec<(PathBuf, KeptCause)> {
 #[test]
 fn a_kept_version_is_on_the_list_before_it_gets_its_name() {
     let (fixture, profile) = listing("listed-first");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let notice = save_notice_beside_a_change(&mut doc, &book);
     let kept = notice.kept.clone();
     hooks::clear();
@@ -4658,9 +4607,7 @@ fn a_kept_version_is_on_the_list_before_it_gets_its_name() {
 fn a_listed_version_that_is_still_hidden_is_told_where_it_is() {
     for name_is_taken in [false, true] {
         let (fixture, profile) = listing("listed-hidden");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         fail_and_leave_hidden();
         assert!(save_fails(&mut doc));
         hooks::clear();
@@ -4727,8 +4674,7 @@ fn a_list_that_does_not_take_a_version_stops_no_save() {
     for is_synced_late in [false, true] {
         let (fixture, profile) = listing("listed-late");
         let list = kept_notices::path(&profile);
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
+        let (book, mut doc) = fixture.book();
         if is_synced_late {
             hooks::on("kept-synced", || Err(io::Error::other(drill::Forced)));
         } else {
@@ -4773,8 +4719,7 @@ fn a_name_that_another_file_takes_first_leaves_the_list() {
 fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
     let (fixture, profile) = listing("listed-never");
     let list = kept_notices::path(&profile);
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     fs::create_dir(&list).unwrap();
     append(&mut doc, EDIT_A);
     foreign::change_at("s4-checked", &book);
@@ -5078,8 +5023,7 @@ fn an_owed_obligation_stays_while_the_parent_folder_is_unreachable() {
 fn a_finished_save_is_not_unsaved_because_an_earlier_version_is_owed() {
     let (fixture, profile) = listing("listed-owed");
     let list = kept_notices::path(&profile);
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     fs::create_dir(&list).unwrap();
     fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
     append(&mut doc, EDIT_A);
@@ -5123,8 +5067,7 @@ fn a_finished_save_is_not_unsaved_because_an_earlier_version_is_owed() {
 #[test]
 fn the_old_app_finds_a_version_that_no_window_has_written_down() {
     let (fixture, profile) = listing("listed-plain");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let first = save_beside_a_change(&mut doc, &book);
     hooks::clear();
     let plain = || {
@@ -6320,8 +6263,7 @@ fn two_workers_reusing_a_kept_name_carry_their_own_receipts() {
 #[test]
 fn a_copy_that_is_away_for_a_while_is_told_again() {
     let (fixture, profile) = listing("listed-away");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let kept = save_beside_a_change(&mut doc, &book);
     hooks::clear();
     let away = kept.with_file_name("Away.pdf");
@@ -6350,9 +6292,7 @@ fn another_file_is_saved_while_a_save_hangs_in_its_drive() {
 fn a_copy_never_replaces_a_file_that_appears_at_the_last_moment() {
     for can_create in [true, false] {
         let fixture = Fixture::new(&format!("copy-arrival-{can_create}"));
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
+        let (book, mut doc) = fixture.edited_book();
         if !can_create {
             refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
         }
@@ -6605,8 +6545,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     use std::io::Write;
 
     let fixture = Fixture::new("revision-exclusive");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let first = append(&mut doc, EDIT_A);
     let expected = Some(first.id);
     let next = doc.snapshot().next;
@@ -6615,16 +6554,8 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     // Existing regular file at the next revision path must survive failed exclusive creation.
     fs::write(&target, EXTERNAL).unwrap();
     assert!(
-        doc.mutate(
-            expected,
-            Mutation::new(Change::Rewrite {
-                source: Source::Bytes(EDIT_B),
-                imported: false,
-                open_only: false,
-                destination: None,
-            }),
-        )
-        .is_err()
+        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)))
+            .is_err()
     );
     assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
 
@@ -6633,16 +6564,8 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
     fs::create_dir(&target).unwrap();
     fs::write(target.join("child"), EXTERNAL).unwrap();
     assert!(
-        doc.mutate(
-            expected,
-            Mutation::new(Change::Rewrite {
-                source: Source::Bytes(EDIT_B),
-                imported: false,
-                open_only: false,
-                destination: None,
-            }),
-        )
-        .is_err()
+        doc.mutate(expected, rewrite_mutation(Source::Bytes(EDIT_B)))
+            .is_err()
     );
     assert!(target.is_dir());
     assert_eq!(fs::read(target.join("child")).unwrap(), EXTERNAL);
@@ -6654,16 +6577,8 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
         Err(io::Error::other(drill::Forced))
     };
     assert!(
-        doc.mutate(
-            expected,
-            Mutation::new(Change::Rewrite {
-                source: Source::Writer(&mut write_cut),
-                imported: false,
-                open_only: false,
-                destination: None,
-            }),
-        )
-        .is_err()
+        doc.mutate(expected, rewrite_mutation(Source::Writer(&mut write_cut)))
+            .is_err()
     );
     assert!(!target.exists());
 }
@@ -6671,8 +6586,7 @@ fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_o
 #[test]
 fn adopt_copy_keeps_an_existing_revision_and_source_on_collision() {
     let fixture = Fixture::new("adopt-copy-exclusive");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
 
     // Existing regular file at r1.pdf survives a failed Source::Move.
@@ -6696,8 +6610,7 @@ fn adopt_copy_keeps_an_existing_revision_and_source_on_collision() {
 #[test]
 fn move_into_store_keeps_the_source_copy_when_flush_fails() {
     let fixture = Fixture::new("move-into-store-flush");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
     let copy = doc.copy_path();
     fs::write(&copy, ORIGINAL).unwrap();
@@ -6713,8 +6626,7 @@ fn move_into_store_keeps_the_source_copy_when_flush_fails() {
 #[test]
 fn move_into_store_cleans_target_when_reopen_fails() {
     let fixture = Fixture::new("move-into-store-reopen");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
+    let (book, mut doc) = fixture.book();
     let r1 = fixture.doc_dir().join("r1.pdf");
     let copy = doc.copy_path();
     fs::write(&copy, ORIGINAL).unwrap();
