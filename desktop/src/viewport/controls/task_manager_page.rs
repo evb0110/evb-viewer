@@ -1653,7 +1653,15 @@ mod tests {
         );
         assert_eq!(state(&mut cx), (1, true));
         assert!(cx.debug_bounds("tm-table").is_some());
-        cx.executor().advance_clock(SAMPLE_INTERVAL);
+        let drawn = viewer.read_with(&cx, |v, _| v.render_count());
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
+        assert_eq!(state(&mut cx), (1, true));
+        assert_eq!(
+            viewer.read_with(&cx, |v, _| v.render_count()),
+            drawn,
+            "drawn again without a new number"
+        );
+        cx.executor().advance_clock(SAMPLE_INTERVAL / 2);
         assert_eq!(state(&mut cx), (2, true));
 
         cx.update(|_, cx| viewer.update(cx, |v, _| v.set_pane_visible(false)));
