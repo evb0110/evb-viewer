@@ -146,7 +146,7 @@ struct CardOwner {
     composing: bool,
 }
 
-type Reopen = futures::future::LocalBoxFuture<
+type ReopenTask = futures::future::LocalBoxFuture<
     'static,
     Result<std::rc::Rc<std::cell::RefCell<crate::viewport::Opened>>, Error>,
 >;
@@ -158,7 +158,7 @@ pub struct SharedDocument {
     grant: Option<Grant>,
     /// Only panes reopening this generation together can join. No pane keeps a
     /// failed open alive or holds the reader after the last view lets go.
-    pub(crate) reopening: Option<futures::future::WeakShared<Reopen>>,
+    pub(crate) reopening: Option<futures::future::WeakShared<ReopenTask>>,
     // UI projections of the store. Painting a tab, serializing a window
     // and switching views must not wait for a publication's directory lock.
     destination: PathBuf,
