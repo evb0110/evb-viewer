@@ -656,6 +656,7 @@ describe('browser split-pane tagged PDF accessibility identity scope (R05)', () 
             await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
             await leftPane.getByRole('tab', { name: 'Pages', exact: true }).click();
             await leftPane.locator('[data-thumbnail-page="1"]').first().click({ button: 'right' });
+            expect(await leftPane.locator('.app-sidebar-shell').evaluate((sidebar) => sidebar.scrollLeft)).toBe(0);
             await page.getByRole('menuitem', { name: 'Delete Pages', exact: true }).click();
 
             await expect.poll(() => page.locator('.page-controls-total').textContent()).toBe('3');

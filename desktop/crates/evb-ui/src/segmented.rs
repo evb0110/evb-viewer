@@ -8,17 +8,17 @@
 use crate::{
     ControlStates as _, Look, Press, Theme, contrast,
     press::refuse,
+    radio::{GroupFocus, Radios},
     tokens::{
         self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
         LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
     },
 };
 use gpui::{
-    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative, rgba, svg,
+    App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px, relative, rgba, svg,
 };
-use std::rc::Rc;
 
 /// One option inside [`SegmentedControl`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,21 +111,6 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
     }
 }
 
-/// The option a navigation key moves to in a list of options, passing over the refused ones.
-pub(super) fn key_target(key: &str, current: usize, refused: &[bool]) -> Option<usize> {
-    let len = refused.len();
-    let open = |index: &usize| !refused[*index];
-    match key {
-        "right" | "down" => (1..=len).map(|step| (current + step) % len).find(open),
-        "left" | "up" => (1..=len)
-            .map(|step| (current + len - step) % len)
-            .find(open),
-        "home" => (0..len).find(open),
-        "end" => (0..len).rev().find(open),
-        _ => None,
-    }
-}
-
 impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = Look::of(cx);
@@ -134,19 +119,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let palette = contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let group_refused = self.press.refused();
-        let refused: Rc<[bool]> = (self.options.iter())
-            .map(|option| group_refused || option.refused)
-            .collect();
         let selected_ix = self.options.iter().position(|o| o.value == self.selected);
-
-        let handles: Vec<FocusHandle> = (0..self.options.len())
-            .map(|ix| {
-                let is_tab_stop = !group_refused && ix == selected_ix.unwrap_or(0);
-                let key = (self.id.clone(), SharedString::from(ix.to_string()));
-                let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
-                state.read(cx).clone().tab_stop(is_tab_stop)
-            })
-            .collect();
+        let options = self.options.iter().map(|o| (o.value.clone(), o.refused));
+        let radios = Radios::new(
+            &self.id,
+            options,
+            selected_ix,
+            self.press,
+            GroupFocus::Options,
+            window,
+            cx,
+        );
 
         let equal_widths = self.equal_widths;
         let stacked = self.stacked;
@@ -175,18 +158,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .when(group_refused, |el| refuse(el.opacity(OPACITY_DISABLED)));
 
         let option_count = self.options.len();
-        let values: Rc<[T]> = self.options.iter().map(|o| o.value.clone()).collect();
         for (ix, option) in self.options.into_iter().enumerate() {
-            let is_selected = option.value == self.selected;
-            let item_disabled = refused[ix];
-            let handle = handles[ix].clone();
-            let focused = handle.is_focused(window);
-            let value = option.value;
-            let press = self.press.clone();
-            let on_key = self.press.clone();
-            let values = values.clone();
-            let refused = refused.clone();
-            let nav_handles = handles.clone();
+            let is_selected = selected_ix == Some(ix);
+            let item_disabled = radios.refused(ix);
 
             let fg = if is_selected {
                 theme.primary
@@ -196,19 +170,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 theme.text
             };
 
-            let mut segment = div()
+            let segment = div()
                 .id((self.id.clone(), SharedString::from(ix.to_string())))
-                .debug_selector(|| format!("{}-{ix}", self.id))
-                .role(Role::RadioButton)
-                .aria_label(option.label.clone())
-                .aria_selected(is_selected)
-                .aria_toggled(if is_selected {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .when(item_disabled, refuse)
-                .track_focus(&handle)
+                .debug_selector(|| format!("{}-{ix}", self.id));
+            let mut segment = radios
+                .option(ix, option.label.clone(), segment)
                 .relative()
                 .flex()
                 .when(equal_widths, |el| {
@@ -265,28 +231,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 })
                 .when(equal_widths && ix + 1 == option_count, |el| {
                     el.rounded_r(px((CONTROL_RADIUS - 1.).max(0.)))
-                })
-                .on_click(move |_, window, cx| {
-                    if item_disabled {
-                        return;
-                    }
-                    window.focus(&handle, cx);
-                    if !is_selected {
-                        press.go(&value, window, cx);
-                    }
-                })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let target = match event.keystroke.key.as_str() {
-                        "space" | "enter" if !item_disabled => Some(ix),
-                        key => key_target(key, ix, &refused),
-                    };
-                    if let Some(next_ix) = target {
-                        cx.stop_propagation();
-                        window.focus(&nav_handles[next_ix], cx);
-                        if Some(next_ix) != selected_ix {
-                            on_key.go(&values[next_ix], window, cx);
-                        }
-                    }
                 });
 
             if let Some(icon) = option.icon {
@@ -307,7 +251,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
             // drawn as an overlay on keyboard focus only so mouse clicks stay clean and
             // keyboard focus never shifts the segment's inner content.
-            if focused && !item_disabled && window.last_input_was_keyboard() {
+            if radios.ring(ix, window) {
                 let (ring, inset) = if is_selected {
                     (theme.raised.on_ink, px(DROP_INDICATOR_HEIGHT))
                 } else {
@@ -440,7 +384,7 @@ mod tests {
     #[gpui::test]
     fn segmented_control_click_and_proportional_spanish_layout(cx: &mut TestAppContext) {
         use gpui::{Modifiers, point};
-        use std::cell::Cell;
+        use std::{cell::Cell, rc::Rc};
 
         struct ScaleHarness {
             selected: &'static str,

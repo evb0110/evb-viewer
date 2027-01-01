@@ -347,7 +347,10 @@ impl Viewer {
             Some(state.period),
         )
         .variant(RadioCardVariant::Table)
-        .controlled_focus(dialog.focus.clone(), state.footer_selected.is_none())
+        .focus(ui::radio::GroupFocus::Surface(
+            dialog.focus.clone(),
+            state.footer_selected.is_none(),
+        ))
         .reveal_selected(
             state
                 .reveal_period
