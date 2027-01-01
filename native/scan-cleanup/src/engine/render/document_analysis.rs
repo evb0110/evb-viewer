@@ -2088,6 +2088,25 @@ fn printed_edges(image: &GrayImage, domains: &[Rect], dpi: f64) -> Option<Arc<Bi
     mask.map(Arc::new)
 }
 
+/// A box is relative to its leaf, whose cut can move after the box was drawn.
+pub(super) fn manual_protection_rect(
+    options: &CleanupOptions,
+    half: PageHalf,
+    region: Rect,
+    width: usize,
+    height: usize,
+) -> Option<Rect> {
+    let manual = options.resolved_manual_content_for(half, width, height)?;
+    let x = manual.x.clamp(0., region.width);
+    let y = manual.y.clamp(0., region.height);
+    Some(Rect::new(
+        region.x + x,
+        region.y + y,
+        manual.right().min(region.width) - x,
+        manual.bottom().min(region.height) - y,
+    ))
+}
+
 /// Operator protection on the analysis grid: manual picture authority and
 /// each leaf's manual content box.
 fn manual_protected_mask(
@@ -2099,20 +2118,13 @@ fn manual_protected_mask(
 ) -> Option<BinaryImage> {
     let mut protected = manual_picture_crop_authority(options, size.0, size.1);
     for &(region, half) in leaf_regions {
-        if let Some(manual) = options.resolved_manual_content_for(half, full_width, full_height) {
+        if let Some(manual) = manual_protection_rect(options, half, region, full_width, full_height)
+        {
             let mask = protected.get_or_insert_with(|| BinaryImage::new(size.0, size.1));
-            let left = ((region.x + manual.x.clamp(0.0, region.width)) * scale_x)
-                .floor()
-                .clamp(0.0, size.0.saturating_sub(1) as f64) as usize;
-            let top = ((region.y + manual.y.clamp(0.0, region.height)) * scale_y)
-                .floor()
-                .clamp(0.0, size.1.saturating_sub(1) as f64) as usize;
-            let right = ((region.x + manual.right().clamp(0.0, region.width)) * scale_x)
-                .ceil()
-                .clamp(0.0, size.0 as f64) as usize;
-            let bottom = ((region.y + manual.bottom().clamp(0.0, region.height)) * scale_y)
-                .ceil()
-                .clamp(0.0, size.1 as f64) as usize;
+            let left = (manual.x * scale_x).floor() as usize;
+            let top = (manual.y * scale_y).floor() as usize;
+            let right = (manual.right() * scale_x).ceil().min(size.0 as f64) as usize;
+            let bottom = (manual.bottom() * scale_y).ceil().min(size.1 as f64) as usize;
             for y in top..bottom {
                 for x in left..right {
                     mask.set(x, y, true);

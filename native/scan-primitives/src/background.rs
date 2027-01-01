@@ -109,7 +109,7 @@ pub fn normalize_illumination_with_masks(
 }
 
 pub fn normalize_illumination_rgb(luminance: &GrayImage, source: &RgbImage, _dpi: f64) -> RgbImage {
-    normalize_illumination_rgb_with_masks(luminance, source, None, None, None)
+    normalize_illumination_color_with_masks(luminance, source, None, None, None, false).1
 }
 
 fn non_empty_binary(mask: Option<&BinaryImage>) -> Option<&BinaryImage> {
@@ -120,57 +120,6 @@ fn non_empty_gray(image: Option<&GrayImage>) -> Option<&GrayImage> {
     image.filter(|image| {
         image.width() > 0 && image.height() > 0 && image.data().iter().any(|&v| v != 0)
     })
-}
-
-pub fn normalize_illumination_rgb_with_masks(
-    luminance: &GrayImage,
-    source: &RgbImage,
-    model_exclusion_mask: Option<&BinaryImage>,
-    semantic_preservation_alpha: Option<&GrayImage>,
-    photo_preservation_alpha: Option<&GrayImage>,
-) -> RgbImage {
-    let model_exclusion_mask = non_empty_binary(model_exclusion_mask);
-    let semantic_preservation_alpha = non_empty_gray(semantic_preservation_alpha);
-    let photo_preservation_alpha = non_empty_gray(photo_preservation_alpha);
-    let IlluminationPreparation {
-        small,
-        candidate,
-        surface_basis,
-    } = prepare_illumination(luminance);
-    let paper_model =
-        paper_background_model_parts(&small, candidate, &surface_basis, model_exclusion_mask);
-    let source_median = median_luminance(luminance);
-    let paper_is_plausible = source_median >= MIN_PAPER_BACKGROUND_LUMINANCE as u8
-        && paper_background_plausible_from_sample(&small, &paper_model, Some(&surface_basis));
-    let mut normalized = if paper_is_plausible {
-        normalize_rgb_with_model(source, &paper_model)
-    } else {
-        conservative_luminance_levels(luminance, source)
-    };
-    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(luminance));
-    // A full-bleed photograph or colored cover has no paper field to white
-    // balance. Treating its spatially dominant color as paper turns dark art
-    // into a pale, noisy rectangle. Mixed output still calibrates outside its
-    // explicit picture mask; an unmasked Color page is calibrated only after
-    // the background model establishes that paper is actually plausible.
-    if paper_is_plausible
-        || source_median >= MIN_PAPER_BACKGROUND_LUMINANCE as u8
-        || model_exclusion_mask.is_some()
-    {
-        calibrate_rgb_paper_field_from_model(
-            luminance,
-            &paper_model,
-            &mut normalized,
-            model_exclusion_mask,
-        );
-    }
-    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
-        blend_preserved_color(source, Some(lut), &mut normalized, alpha);
-    }
-    if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_color(source, None, &mut normalized, alpha);
-    }
-    normalized
 }
 
 fn median_luminance(source: &GrayImage) -> u8 {
@@ -197,13 +146,14 @@ fn median_luminance(source: &GrayImage) -> u8 {
 /// Calibration follows the color-page paper gate: when no exclusion mask is
 /// given and the source median luminance is below `MIN_PAPER_BACKGROUND_LUMINANCE`
 /// (dark full-bleed cover), paper-field calibration is skipped on both outputs.
-pub fn normalize_illumination_pair_with_masks(
+pub fn normalize_illumination_color_with_masks(
     luminance: &GrayImage,
     source: &RgbImage,
     model_exclusion_mask: Option<&BinaryImage>,
     semantic_preservation_alpha: Option<&GrayImage>,
     photo_preservation_alpha: Option<&GrayImage>,
-) -> (GrayImage, RgbImage) {
+    include_luminance: bool,
+) -> (Option<GrayImage>, RgbImage) {
     let model_exclusion_mask = non_empty_binary(model_exclusion_mask);
     let semantic_preservation_alpha = non_empty_gray(semantic_preservation_alpha);
     let photo_preservation_alpha = non_empty_gray(photo_preservation_alpha);
@@ -218,34 +168,46 @@ pub fn normalize_illumination_pair_with_masks(
         || median_luminance(luminance) >= MIN_PAPER_BACKGROUND_LUMINANCE as u8;
     let use_background_for_color = color_page_has_paper
         && paper_background_plausible_from_sample(&small, &paper_model, Some(&surface_basis));
-    let (mut normalized_luminance, mut normalized_color) = parallel::join(
-        || normalize_with_model(luminance, &paper_model),
-        || {
-            if use_background_for_color {
-                normalize_rgb_with_model(source, &paper_model)
-            } else {
-                conservative_luminance_levels(luminance, source)
-            }
-        },
-    );
-    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(luminance));
+    let color = || {
+        if use_background_for_color {
+            normalize_rgb_with_model(source, &paper_model)
+        } else {
+            conservative_luminance_levels(luminance, source)
+        }
+    };
+    let (mut gray, mut rgb) = if include_luminance {
+        parallel::join(
+            || Some(normalize_with_model(luminance, &paper_model)),
+            color,
+        )
+    } else {
+        (None, color())
+    };
     if color_page_has_paper {
-        calibrate_paper_field(
-            &mut normalized_luminance,
-            Some(&mut normalized_color),
-            model_exclusion_mask,
-            None,
-        );
+        if let Some(gray) = &mut gray {
+            calibrate_paper_field(gray, Some(&mut rgb), model_exclusion_mask, None);
+        } else {
+            calibrate_rgb_paper_field_from_model(
+                luminance,
+                &paper_model,
+                &mut rgb,
+                model_exclusion_mask,
+            );
+        }
     }
-    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
-        blend_preserved_luminance(luminance, Some(lut), &mut normalized_luminance, alpha);
-        blend_preserved_color(source, Some(lut), &mut normalized_color, alpha);
+    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(luminance));
+    for (alpha, lut) in [
+        (semantic_preservation_alpha, semantic_lut.as_ref()),
+        (photo_preservation_alpha, None),
+    ] {
+        if let Some(alpha) = alpha {
+            if let Some(gray) = &mut gray {
+                blend_preserved_luminance(luminance, lut, gray, alpha);
+            }
+            blend_preserved_color(source, lut, &mut rgb, alpha);
+        }
     }
-    if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_luminance(luminance, None, &mut normalized_luminance, alpha);
-        blend_preserved_color(source, None, &mut normalized_color, alpha);
-    }
-    (normalized_luminance, normalized_color)
+    (gray, rgb)
 }
 
 struct PreservationAlphaLookup {
@@ -3787,7 +3749,8 @@ mod tests {
         alpha.set(4, 4, 192);
         alpha.set(7, 7, 255);
         let (gray, rgb) =
-            normalize_illumination_pair_with_masks(&gray, &rgb, None, None, Some(&alpha));
+            normalize_illumination_color_with_masks(&gray, &rgb, None, None, Some(&alpha), true);
+        let gray = gray.unwrap();
         // The center lies halfway between four alpha samples averaging 96.
         assert_eq!(gray.get(4, 4), 219);
         assert_eq!(rgb.get(4, 4), [227, 219, 204]);
@@ -4302,7 +4265,7 @@ mod tests {
             detail.get(10, 10)
         );
         let (_, paired) =
-            normalize_illumination_pair_with_masks(&luminance, &rgb, None, None, None);
+            normalize_illumination_color_with_masks(&luminance, &rgb, None, None, None, true);
         assert!(
             paired.get(10, 10)[0] < 130,
             "paired renderer mistook full-bleed dark color for paper: {:?}",
@@ -4607,6 +4570,25 @@ mod tests {
         for (index, &value) in r1.iter().enumerate() {
             assert!((value / r1_sum - f64::from(index == 1)).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn dark_picture_leaves_the_same_paper_in_preview_and_export() {
+        let mut rgb = RgbImage::new(768, 576, [226, 220, 218]);
+        let mut gray = GrayImage::new(768, 576, 221);
+        let mut mask = BinaryImage::new(768, 576);
+        for y in 74..=502 {
+            for x in 99..=669 {
+                let stripe = (y - 74) % 15 == 0;
+                rgb.set(x, y, if stripe { [225, 224, 220] } else { [85; 3] });
+                gray.set(x, y, if stripe { 223 } else { 85 });
+                mask.set(x, y, x > 99 && x < 669 && y > 74 && y < 502);
+            }
+        }
+        let render = |pair| {
+            normalize_illumination_color_with_masks(&gray, &rgb, Some(&mask), None, None, pair).1
+        };
+        assert_eq!(render(false).data(), render(true).data());
     }
 
     #[test]
