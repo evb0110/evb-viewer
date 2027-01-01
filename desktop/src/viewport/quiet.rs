@@ -21,7 +21,7 @@ use std::{
 /// read. Below the second the eye can follow one.
 const FAST: f64 = 6.0;
 const SLOW: f64 = 4.0;
-const SPEED_WINDOW: Duration = Duration::from_millis(100);
+pub(super) const SPEED_WINDOW: Duration = Duration::from_millis(100);
 /// Without a move for this long, and in this many frames, the view no longer runs.
 /// One slow frame can come before the moves it held up.
 const STILL: Duration = Duration::from_millis(40);

@@ -430,6 +430,8 @@ pub struct Tiles<I> {
     in_flight: VecDeque<InFlight>,
     /// Separate thumbnail lane requests in send order with generation and start time (SB-T4).
     rail_in_flight: VecDeque<(TileKey, u64, Instant)>,
+    /// When the last thumbnail came and how long the reader drew it.
+    rail_drawn: Option<(Instant, Duration)>,
     /// Consecutive thumbnail render failures per key (capped at `THUMBNAIL_MAX_ATTEMPTS`, SB-T4).
     rail_failures: HashMap<TileKey, u8>,
     /// Permanent reader refusals survive scrolling out of view. One key covers
@@ -472,6 +474,7 @@ impl<I> Default for Tiles<I> {
             disk_thumbnails: HashMap::new(),
             in_flight: VecDeque::new(),
             rail_in_flight: VecDeque::new(),
+            rail_drawn: None,
             rail_failures: HashMap::new(),
             refusals: HashMap::new(),
             damaged: HashMap::new(),
@@ -1839,6 +1842,26 @@ impl<I> Tiles<I> {
             .or_else(|| self.next_ahead_request(generation, ledger))
     }
 
+    /// Whether a tile in view is not yet asked for. Thumbnails let it go first.
+    pub fn viewport_waits(&self) -> bool {
+        self.plan.iter().any(|key| {
+            self.entries
+                .get(key)
+                .is_some_and(|entry| !entry.thumbnail && matches!(entry.state, State::Reserved))
+        })
+    }
+
+    pub fn rail_drawn(&self) -> Option<(Instant, Duration)> {
+        self.rail_drawn
+    }
+
+    /// Whether this thumbnail is wanted and not yet asked for.
+    pub fn thumbnail_waits(&self, key: &TileKey) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
+    }
+
     /// The next of the `priority` thumbnails, ahead of full-res viewport tiles.
     /// Respects `policy.thumbnail_in_flight`.
     pub fn next_priority_rail_request(
@@ -1874,12 +1897,7 @@ impl<I> Tiles<I> {
         if self.rail_in_flight.len() >= ledger.policy().thumbnail_in_flight.max(1) {
             return None;
         }
-        let viewport_waiting = self.plan.iter().any(|key| {
-            self.entries
-                .get(key)
-                .is_some_and(|entry| !entry.thumbnail && matches!(entry.state, State::Reserved))
-        });
-        if viewport_waiting {
+        if self.viewport_waits() {
             return None;
         }
         let key = self
@@ -2160,7 +2178,11 @@ impl<I> Tiles<I> {
         else {
             return Delivery::Unexpected;
         };
-        let (key, _, _) = self.rail_in_flight.remove(position).expect("positioned");
+        let (key, _, sent) = self.rail_in_flight.remove(position).expect("positioned");
+        let now = Instant::now();
+        // One that was sent behind another waited for it first.
+        let began = self.rail_drawn.map_or(sent, |(came, _)| came.max(sent));
+        self.rail_drawn = Some((now, now.saturating_duration_since(began)));
         let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
         if !ok {
             if wanted && !cancelled {

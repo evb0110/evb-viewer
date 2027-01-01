@@ -8,7 +8,8 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
+    Placed, StretchedImages, Viewer, controls::Choice, pages, quiet::SPEED_WINDOW,
+    stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -34,7 +35,7 @@ use gpui::{
     canvas, div, fill, hsla, point, prelude::*, px, rgb, size, svg,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -422,6 +423,8 @@ pub(super) struct Rail {
     manual_cooldown_until: Option<Instant>,
     /// Programmatic auto-follow scroll guard deadline (160 ms, SB-T6).
     programmatic_guard_until: Option<Instant>,
+    /// Where the list stood in the last `SPEED_WINDOW`.
+    passed: VecDeque<(Instant, f64)>,
     origin: Point<Pixels>,
     items: Vec<Item>,
     /// Visible thumbnails ordered by current page first, then reading order (SB-T4).
@@ -545,6 +548,42 @@ impl Rail {
             stretched,
             ..Self::default()
         };
+    }
+
+    /// While the list moves: the thumbnails that stay in view at least as long again as the
+    /// reader takes to draw one, and whether rows leave undrawn. Drawing from the top would
+    /// always be busy with the row that is about to leave.
+    pub(super) fn in_time(
+        &self,
+        took: Duration,
+        waits: impl Fn(&TileKey) -> bool,
+    ) -> Option<(Vec<TileKey>, bool)> {
+        let ((since, from), (until, to)) = (*self.passed.front()?, *self.passed.back()?);
+        let shown = self.shown?;
+        if from == to {
+            return None;
+        }
+        let way = (to - from).abs() / until.duration_since(since).as_secs_f64()
+            * (took * 2).as_secs_f64();
+        let in_time = |key: &&TileKey| {
+            self.items
+                .iter()
+                .find(|item| item.key.as_ref() == Some(*key))
+                .is_some_and(|item| {
+                    let left = if to > from {
+                        item.row_bounds.bottom() - shown.top()
+                    } else {
+                        shown.bottom() - item.row_bounds.top()
+                    };
+                    f64::from(f32::from(left)) >= way
+                })
+        };
+        let keys = self.wanted_visible.iter().chain(&self.wanted_overscan);
+        let lost = self
+            .wanted_visible
+            .iter()
+            .any(|key| waits(key) && !in_time(&key));
+        Some((keys.filter(in_time).cloned().collect(), lost))
     }
 
     fn note_manual_interaction(&mut self, now: Instant) {
@@ -929,6 +968,7 @@ impl Viewer {
         self.ensure_rail_layout(layout, ui_scale);
         if prev_layout_key != self.rail.layout_key {
             self.rail.held = 0.0;
+            self.rail.passed.clear();
         }
         self.rail
             .settle_footer(f32::from(bounds.size.height), full_h, previous);
@@ -974,6 +1014,7 @@ impl Viewer {
                 {
                     self.rail.scroll = next_scroll;
                     self.rail.programmatic_guard_until = Some(now + PROGRAMMATIC_SCROLL_GUARD);
+                    self.rail.passed.clear();
                     self.rested = false;
                 }
                 self.rail.followed = self.page;
@@ -995,6 +1036,12 @@ impl Viewer {
             0.0
         };
         let scroll = self.rail.scroll;
+        self.rail.passed.push_back((now, scroll));
+        while (self.rail.passed.front())
+            .is_some_and(|(at, _)| now.duration_since(*at) >= SPEED_WINDOW)
+        {
+            self.rail.passed.pop_front();
+        }
         let total_h = layout.row_h;
         let slot_w = layout.slot_thumb_w;
         let slot_h = layout.slot_thumb_h;
@@ -1202,7 +1249,7 @@ impl Viewer {
             .fade_rows(self.document.as_ref(), items, scale_factor, cx)
     }
 
-    fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
         if self.rail.follow_settle_task.is_some() {
             return;
         }
@@ -3309,6 +3356,58 @@ mod tests {
                 rest.windows(2).all(|w| w[0] < w[1]),
                 "remaining visible thumbnails must be in strict reading order, got {visible_40:?}"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_moving_list_asks_only_for_thumbnails_that_are_seen(cx: &mut gpui::TestAppContext) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 158];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let rail = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(1800.)));
+            let took = Duration::from_millis(50);
+            viewer.prepare_rail(rail, 2.0, cx);
+            assert!(viewer.rail.in_time(took, |_| true).is_none(), "at rest");
+
+            // One row in 50 ms, down and then up again.
+            let row = viewer.rail.stride();
+            for (from, to) in [(10., 11.), (11., 10.)] {
+                viewer.rail.passed.clear();
+                for at in [from, to] {
+                    viewer.rail.scroll = at * row;
+                    viewer
+                        .rail
+                        .note_manual_interaction(cx.background_executor().now());
+                    viewer.prepare_rail(rail, 2.0, cx);
+                    cx.background_executor().advance_clock(took);
+                }
+                let visible: Vec<u32> = viewer.rail.wanted().iter().map(|k| k.page).collect();
+                let (keys, lost) = viewer.rail.in_time(took, |_| true).unwrap();
+                let asked: Vec<u32> = keys.iter().map(|k| k.page).collect();
+                assert!(lost, "the leaving row cannot be drawn in time");
+                let (leaving, coming) = if to > from {
+                    (visible[0], visible[visible.len() - 1])
+                } else {
+                    (visible[visible.len() - 1], visible[0])
+                };
+                assert!(!asked.contains(&leaving), "{leaving} in {asked:?}");
+                assert!(asked.contains(&coming), "{coming} not in {asked:?}");
+                // A quick reader loses nothing.
+                let quick = viewer
+                    .rail
+                    .in_time(Duration::from_millis(1), |key| key.page != leaving);
+                assert!(!quick.unwrap().1);
+            }
+            cx.background_executor().advance_clock(SPEED_WINDOW);
+            viewer.prepare_rail(rail, 2.0, cx);
+            assert!(viewer.rail.in_time(took, |_| true).is_none(), "stopped");
         });
     }
 
