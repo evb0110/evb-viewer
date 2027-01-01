@@ -54,7 +54,7 @@ impl LogFile {
             }
             Destination::select(&path, &[], &records)
         })()
-        .map_err(|error| Failure::from(error).report(strings))?;
+        .map_err(|error| OutputNotice::selection_failure(&path, error, strings))?;
         if !chosen && destination.existed() {
             return Err(OutputNotice::plain(
                 strings.text("errors.export.nameTaken").to_owned(),

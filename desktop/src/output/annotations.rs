@@ -1,9 +1,6 @@
 //! A document's annotations as a text or Word file.
 use super::{
-    OutputNotice, Source,
-    docx::supported as names_docx,
-    publication::{Destination, Failure},
-    snapshot,
+    OutputNotice, Source, docx::supported as names_docx, publication::Destination, snapshot,
 };
 use crate::{
     jobs::Stop,
@@ -91,7 +88,7 @@ impl Target {
             });
         match result {
             Ok(_) => Ok(true),
-            Err(Failure::Failed(_)) if stop.stopped() => Ok(false),
+            Err(failure) if failure.cancelled(stop) => Ok(false),
             Err(failure) => Err(failure.report(strings)),
         }
     }
