@@ -102,6 +102,8 @@ it('verifies only an explicitly ordered Mac set and keeps the complete gate inta
     const env = { EVB_RELEASE_DESKTOP: 'native', EVB_STABLE_MAC_COMMON: 'v0.1.9', EVB_RELEASE_TARGET_SHA: commit };
     files.set('evb-viewer-mac-only.json', JSON.stringify({ schema: 1, version: stable, commit, common: 'v0.1.9' }) + '\n');
     expect(await check(files, stable, env)).toMatchObject({ status: 0 });
+    expect(await check(files, stable, { ...env, EVB_RELEASE_DESKTOP: '' })).toMatchObject({ status: 0 });
+    expect((await check(files, stable, { ...env, EVB_RELEASE_DESKTOP: 'electron' })).status).not.toBe(0);
     expect((await check(files)).status).not.toBe(0);
     expect((await check(files, stable, { ...env, EVB_STABLE_MAC_COMMON: 'v0.2.1' })).status).not.toBe(0);
     expect((await check(files, stable, { ...env, EVB_RELEASE_TARGET_SHA: 'b'.repeat(40) })).status).not.toBe(0);
