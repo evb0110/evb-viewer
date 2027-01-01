@@ -5,8 +5,8 @@
 use super::{
     can_edit_settings, matches_query,
     settings_providers::{
-        AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, Split, args_configured,
-        instances, may_edit,
+        AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, args_configured, instances,
+        may_edit,
     },
 };
 use crate::shell::status::{Message as _, Voice};
@@ -36,7 +36,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
+    Role, SharedString, Toggled, Window, div, prelude::*, px, relative, svg,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -825,14 +825,6 @@ fn render_assistant_band(
     };
     let detail_inner = render_provider_detail(state, selected_instance, detail_width, layout, cx);
 
-    let read = state.read(cx);
-    let (cell, page) = (read.split.clone(), read.page_scroll.clone());
-    let sticky = if split {
-        cell.get().sticky(&page)
-    } else {
-        px(0.)
-    };
-    let rail_cell = cell.clone();
     let rail = div()
         .debug_selector(|| "settings-assistant-rail".into())
         .min_w_0()
@@ -843,25 +835,7 @@ fn render_assistant_band(
         .when(!split, |d| {
             d.w_full().border_b_1().border_color(theme.border)
         })
-        .child(
-            div()
-                .relative()
-                .top(sticky)
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            rail_cell.set(Split {
-                                rail: bounds.size.height,
-                                ..rail_cell.get()
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .child(rail_content),
-        );
+        .child(rail_content);
     let detail = div()
         .debug_selector(|| "settings-assistant-detail".into())
         .flex_1()
@@ -871,7 +845,6 @@ fn render_assistant_band(
         .child(detail_inner);
     let split_host = div()
         .id("settings-assistant-split")
-        .relative()
         .flex()
         .when(split, |d| d.flex_row().items_stretch())
         .when(!split, |d| d.flex_col())
@@ -879,20 +852,6 @@ fn render_assistant_band(
         .min_w_0()
         .border_y_1()
         .border_color(theme.border)
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    cell.set(Split {
-                        top: bounds.top() - page.bounds().top() - page.offset().y,
-                        height: bounds.size.height,
-                        ..cell.get()
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
         .child(rail)
         .child(detail);
 
@@ -3244,6 +3203,7 @@ mod tests {
 
     struct AssistantSettingsHost {
         state: Entity<AssistantSettingsState>,
+        page: ScrollHandle,
     }
 
     impl Render for AssistantSettingsHost {
@@ -3268,7 +3228,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
-                .track_scroll(&self.state.read(cx).page_scroll)
+                .track_scroll(&self.page)
                 .children(sections);
             div()
                 .relative()
@@ -3294,7 +3254,7 @@ mod tests {
         // Someone who already uses it sees it at once.
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
-            let state = AssistantSettingsState::new(ScrollHandle::new(), window, cx);
+            let state = AssistantSettingsState::new(window, cx);
             assert!(state.read(cx).mcp_open);
         });
         drop(rig);
@@ -3309,9 +3269,7 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        let page = rig
-            .state(&cx)
-            .read_with(&cx, |state, _| state.page_scroll.clone());
+        let page = rig.host.read_with(&cx, |host, _| host.page.clone());
         page.scroll_to_bottom();
         draw(&mut cx);
         let trigger = cx.debug_bounds("settings-mcp-guide").unwrap();
@@ -3466,7 +3424,8 @@ mod tests {
         });
         let handle = cx.open_window(size(px(900.), px(900.)), |window, cx| {
             AssistantSettingsHost {
-                state: AssistantSettingsState::new(ScrollHandle::new(), window, cx),
+                state: AssistantSettingsState::new(window, cx),
+                page: ScrollHandle::new(),
             }
         });
         let host = handle.entity(cx).unwrap();
@@ -3495,7 +3454,7 @@ mod tests {
     }
 
     fn scroll_to_end(rig: &Rig, cx: &mut VisualTestContext) {
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        let page = rig.host.read_with(cx, |host, _| host.page.clone());
         page.scroll_to_bottom();
         draw(cx);
         draw(cx);
@@ -3835,25 +3794,33 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_list_stays_in_view_beside_a_long_form(cx: &mut TestAppContext) {
+    fn the_list_scrolls_with_its_page(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
         // A low window with the section below unfolded leaves room to scroll.
         cx.simulate_resize(size(px(900.), px(600.)));
         rig.open_mcp(cx);
         draw(cx);
-        let before = cx.debug_bounds("settings-provider-row-codex").unwrap();
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
-        page.set_offset(gpui::point(px(0.), px(-500.)));
-        draw(cx);
-        let after = cx.debug_bounds("settings-provider-row-codex").unwrap();
-        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
-        assert!(before.top() > px(100.) && detail.top() < px(-100.));
-        assert!(after.top() >= px(0.) && after.top() < px(4.), "{after:?}");
-        // Another provider is shown from its first field.
+        let tops = |cx: &mut VisualTestContext| {
+            ["settings-provider-row-claude", "settings-assistant-detail"]
+                .map(|part| cx.debug_bounds(part).unwrap().top())
+        };
+        let [row, form] = tops(cx);
+        let middle = cx.debug_bounds("settings-provider-row-claude").unwrap();
+        for step in 1..=3_u8 {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: middle.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-50.))),
+                ..Default::default()
+            });
+            draw(cx);
+            let moved = px(50.) * f32::from(step);
+            assert_eq!(tops(cx), [row - moved, form - moved]);
+        }
+        // Another provider is shown where the reader is.
+        let before = tops(cx);
         click("settings-provider-row-claude", cx);
-        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
-        assert!(detail.top().abs() < px(4.), "{detail:?}");
+        assert_eq!(tops(cx), before);
     }
 
     #[gpui::test]
@@ -3903,8 +3870,7 @@ mod tests {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
         let first = rig.state(cx);
-        let second =
-            cx.update(|window, cx| AssistantSettingsState::new(ScrollHandle::new(), window, cx));
+        let second = cx.update(|window, cx| AssistantSettingsState::new(window, cx));
         // Edits the variable of that name, or the new row.
         let write = |page: &Entity<AssistantSettingsState>,
                      name: &str,
@@ -4081,7 +4047,7 @@ mod tests {
         };
         let clear = |cx: &mut VisualTestContext| {
             draw(cx);
-            let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+            let page = rig.host.read_with(cx, |host, _| host.page.clone());
             let top = cx
                 .debug_bounds("icon-button:settings-args-clear")
                 .unwrap()
@@ -4164,7 +4130,7 @@ mod tests {
         let cx = &mut cx;
         let before = rig.saved();
         let field = cx.debug_bounds("settings-launch-args").unwrap();
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        let page = rig.host.read_with(cx, |host, _| host.page.clone());
         page.set_offset(gpui::point(px(0.), px(400.) - field.top()));
         draw(cx);
         let value = cx.debug_bounds("settings-launch-args-value").unwrap();
