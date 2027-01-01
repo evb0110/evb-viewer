@@ -6780,8 +6780,9 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                let mouse = window.mouse_position();
                                 viewer.text_hitboxes = (viewer.document.iter())
-                                    .flat_map(|doc| doc.text.text_boxes(window.mouse_position()))
+                                    .flat_map(|doc| doc.text.text_boxes(mouse))
                                     .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
                                     .collect();
                                 viewer.multiply_highlights(&mut frame, window);
