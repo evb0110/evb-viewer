@@ -1601,6 +1601,21 @@ impl Viewer {
     }
 }
 
+/// Single-owner queue-availability state for one print flow.
+///
+/// On Linux, `OutputDialog` starts one `print::queues` probe when Print opens
+/// and hands off either its still-running task (`Pending`) or its completed
+/// result (`Decided`) to `prepare_print`, so UI and execution share one probe.
+pub(super) enum PrintQueues {
+    /// No dialog probe was started (non-Linux, PrintCurrentPage, or PrintLayout).
+    Probe,
+    /// A Linux dialog probe is already running; moving it into `prepare_print`
+    /// keeps it alive across dialog dismissal without starting a second probe.
+    Pending(Stop, Task<Result<Vec<String>, Error>>),
+    /// The dialog probe already completed.
+    Decided(Vec<String>),
+}
+
 impl Viewer {
     /// Prints one-based `pages`, chosen on the bytes of `generation`.
     pub(super) fn start_print(
@@ -1608,14 +1623,14 @@ impl Viewer {
         print: output::Print,
         pages: Vec<u32>,
         generation: u64,
-        decided_queues: Option<Vec<String>>,
+        print_queues: PrintQueues,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.prepare_print(
             pages,
             generation,
-            decided_queues,
+            print_queues,
             window,
             cx,
             move |source, pages, stop, progress| print.prepare(source, pages, stop, progress),
@@ -1626,7 +1641,7 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         generation: u64,
-        decided_queues: Option<Vec<String>>,
+        print_queues: PrintQueues,
         window: &mut Window,
         cx: &mut Context<Self>,
         prepare: impl FnOnce(
@@ -1638,17 +1653,28 @@ impl Viewer {
         + Send
         + 'static,
     ) {
+        enum QueuesStep {
+            Probe,
+            InFlight(Task<Result<Vec<String>, Error>>),
+            Decided(Vec<String>),
+        }
+        let (stop, queues_step) = match print_queues {
+            PrintQueues::Pending(stop, task) => (stop, QueuesStep::InFlight(task)),
+            PrintQueues::Decided(queues) => (Stop::default(), QueuesStep::Decided(queues)),
+            PrintQueues::Probe => (Stop::default(), QueuesStep::Probe),
+        };
         if !self.targets_current(generation, cx) {
+            stop.stop();
             return;
         }
         let Some(mut source) = self.output_source(cx) else {
+            stop.stop();
             self.open_error("print.failed", None, cx);
             return;
         };
         let owner = source.owner;
         let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
-        let stop = Stop::default();
         self.export.outcome = None;
         self.export.print_warning = None;
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
@@ -1664,18 +1690,37 @@ impl Viewer {
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
-            let work = executor.clone().spawn(async move {
-                let prepared = preparing
+            let work = async move {
+                let prepared = match preparing
                     .await
-                    .ok_or_else(|| Error::new("cancelled", "Print cancelled"))??;
-                match decided_queues {
-                    Some(_) if cancel.stopped() => Err(Error::new("cancelled", "Print cancelled")),
-                    Some(queues) => Ok((prepared, queues)),
-                    None => crate::print::queues(&cancel, &executor)
+                    .ok_or_else(|| Error::new("cancelled", "Print cancelled"))
+                    .and_then(|res| res)
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        cancel.stop();
+                        return Err(error);
+                    }
+                };
+                match queues_step {
+                    QueuesStep::Decided(_) if cancel.stopped() => {
+                        Err(Error::new("cancelled", "Print cancelled"))
+                    }
+                    QueuesStep::Decided(queues) => Ok((prepared, queues)),
+                    QueuesStep::InFlight(task) => {
+                        if cancel.stopped() {
+                            Err(Error::new("cancelled", "Print cancelled"))
+                        } else {
+                            task.await.map(|queues| (prepared, queues))
+                        }
+                    }
+                    QueuesStep::Probe => executor
+                        .clone()
+                        .spawn(async move { crate::print::queues(&cancel, &executor).await })
                         .await
                         .map(|queues| (prepared, queues)),
                 }
-            });
+            };
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
@@ -2596,7 +2641,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
-                    None,
+                    PrintQueues::Probe,
                     window,
                     cx,
                     move |source, _, stop, _| {
@@ -2646,7 +2691,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
-                    None,
+                    PrintQueues::Probe,
                     window,
                     cx,
                     |_, _, _, _| Err(Error::new("print", "source became available")),
@@ -2736,7 +2781,7 @@ mod tests {
                         output::Print::default(),
                         vec![],
                         generation,
-                        None,
+                        PrintQueues::Probe,
                         window,
                         cx,
                     );

@@ -1,5 +1,6 @@
 //! One-based physical pages for offline output, printing, DjVu conversion, and DOCX export.
 //! A printed page label is never a page index.
+use super::super::export::PrintQueues;
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::{Access, Button, ButtonLook, Press};
@@ -319,17 +320,15 @@ pub(super) struct OutputDialog {
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
-    /// Single availability decision from `print::queues`: `None` while probing
-    /// or when unavailable, `Some([])` when the system print dialog decides
-    /// scaling, and `Some(queues)` when Linux CUPS queues own delivery.
-    print_queues: Option<Vec<String>>,
-    print_probe_stop: Option<Stop>,
-    _print_probe: Option<gpui::Task<()>>,
+    /// Single availability decision from `print::queues`: `Probe` when no
+    /// dialog probe runs (non-Linux), `Pending` while Linux probes in flight,
+    /// and `Decided([])` / `Decided(queues)` once decided.
+    print_queues: PrintQueues,
 }
 
 impl Drop for OutputDialog {
     fn drop(&mut self) {
-        if let Some(stop) = &self.print_probe_stop {
+        if let PrintQueues::Pending(stop, _) = &self.print_queues {
             stop.stop();
         }
     }
@@ -598,8 +597,9 @@ impl OutputDialog {
 
     fn scale_by_system(&self) -> bool {
         match &self.print_queues {
-            Some(queues) => queues.is_empty(),
-            None => cfg!(all(target_os = "linux", not(test))),
+            PrintQueues::Decided(queues) => queues.is_empty(),
+            PrintQueues::Pending(..) => true,
+            PrintQueues::Probe => false,
         }
     }
 
@@ -974,38 +974,45 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
-        let probe_stop = (print && cfg!(all(target_os = "linux", not(test)))).then(Stop::default);
-        let print_probe = probe_stop.as_ref().map(|stop| {
-            let stop = stop.clone();
-            cx.spawn(async move |viewer, cx| {
+        let print_queues = if print && cfg!(all(target_os = "linux", not(test))) {
+            let stop = Stop::default();
+            let probe_stop = stop.clone();
+            let check_stop = stop.clone();
+            let task = cx.spawn(async move |viewer, cx| {
                 let executor = cx.background_executor().clone();
                 let result = executor
                     .clone()
-                    .spawn(async move { crate::print::queues(&stop, &executor).await })
+                    .spawn(async move { crate::print::queues(&probe_stop, &executor).await })
                     .await;
-                let Ok(queues) = result else {
-                    return;
-                };
-                let _ = viewer.update(cx, |viewer, cx| {
-                    if let Some(Dialog {
-                        panel: Panel::Output(dialog),
-                        selected,
-                        ..
-                    }) = &mut viewer.controls.dialog
-                        && matches!(dialog.target, Target::Print(_))
-                    {
-                        let current = dialog.rows().get(*selected).copied();
-                        dialog.print_queues = Some(queues);
-                        if let Some(row) = current
-                            && let Some(index) = dialog.rows().iter().position(|r| *r == row)
+                if !check_stop.stopped()
+                    && let Ok(queues) = &result
+                {
+                    let queues = queues.clone();
+                    let _ = viewer.update(cx, |viewer, cx| {
+                        if let Some(Dialog {
+                            panel: Panel::Output(dialog),
+                            selected,
+                            ..
+                        }) = &mut viewer.controls.dialog
+                            && matches!(dialog.target, Target::Print(_))
                         {
-                            *selected = index;
+                            let current = dialog.rows().get(*selected).copied();
+                            dialog.print_queues = PrintQueues::Decided(queues);
+                            if let Some(row) = current
+                                && let Some(index) = dialog.rows().iter().position(|r| *r == row)
+                            {
+                                *selected = index;
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                });
-            })
-        });
+                    });
+                }
+                result
+            });
+            PrintQueues::Pending(stop, task)
+        } else {
+            PrintQueues::Probe
+        };
         let dialog = OutputDialog {
             selects: match target {
                 Target::ExportPdf => &[
@@ -1060,9 +1067,7 @@ impl Viewer {
             _range_focus: range_focus,
             _range_blur: range_blur,
             range_touched: false,
-            print_queues: None,
-            print_probe_stop: probe_stop,
-            _print_probe: print_probe,
+            print_queues,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -1469,13 +1474,17 @@ impl Viewer {
             selected,
             ..
         }) = &mut self.controls.dialog
-            && let Target::Print(options) = &mut dialog.target
         {
-            change(options);
-            if let Some(index) = dialog.rows().iter().position(|r| *r == row) {
-                *selected = index;
+            if !dialog.rows().contains(&row) {
+                return;
             }
-            cx.notify();
+            if let Target::Print(options) = &mut dialog.target {
+                change(options);
+                if let Some(index) = dialog.rows().iter().position(|r| *r == row) {
+                    *selected = index;
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -1557,9 +1566,7 @@ impl Viewer {
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else if row == Row::Scale {
-                        if !d.scale_by_system() && options.offers_actual_size() {
-                            options.actual_size ^= true;
-                        }
+                        options.actual_size ^= true;
                     } else {
                         options.orientation =
                             chooser::step(&ORIENTATIONS, options.orientation, delta);
@@ -1636,9 +1643,11 @@ impl Viewer {
                     let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let scale_by_system = d.scale_by_system();
-                    let decided_queues = matches!(target, Target::Print(_))
-                        .then(|| d.print_queues.take())
-                        .flatten();
+                    let print_queues = if matches!(target, Target::Print(_)) {
+                        std::mem::replace(&mut d.print_queues, PrintQueues::Probe)
+                    } else {
+                        PrintQueues::Probe
+                    };
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
@@ -1655,7 +1664,7 @@ impl Viewer {
                             self.prepare_print(
                                 std::mem::take(&mut request.pages),
                                 generation,
-                                None,
+                                PrintQueues::Probe,
                                 window,
                                 cx,
                                 move |source, pages, stop, progress| {
@@ -1708,7 +1717,7 @@ impl Viewer {
                             if scale_by_system {
                                 print.actual_size = false;
                             }
-                            self.start_print(print, pages, generation, decided_queues, window, cx)
+                            self.start_print(print, pages, generation, print_queues, window, cx)
                         }
                         Target::Split => {
                             let pages = pages.into_iter().map(|page| page - 1).collect();
@@ -3555,13 +3564,18 @@ mod tests {
             let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel else {
                 panic!("print")
             };
-            output.print_queues = Some(Vec::new());
+            output.print_queues = PrintQueues::Decided(Vec::new());
             cx.notify();
         });
         cx.run_until_parked();
         let fit_bounds = cx.debug_bounds("print-scale-option-0").unwrap();
         assert!(cx.debug_bounds("print-scale-option-1").is_some());
         cx.simulate_click(fit_bounds.center(), Modifiers::none());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Scale, 1, window, cx);
+            });
+        });
         cx.run_until_parked();
         cx.read(|cx| {
             let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
@@ -3578,16 +3592,20 @@ mod tests {
             ));
         });
 
-        // CUPS queues decided: Scale is active again and Fit can be selected.
+        // CUPS queues decided: Scale is active again and keyboard/click toggle it.
         view.update(cx, |viewer, cx| {
             let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel else {
                 panic!("print")
             };
-            output.print_queues = Some(vec!["office".into()]);
+            output.print_queues = PrintQueues::Decided(vec!["office".into()]);
             cx.notify();
         });
         cx.run_until_parked();
-        cx.simulate_click(fit_bounds.center(), Modifiers::none());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Scale, 1, window, cx);
+            });
+        });
         cx.run_until_parked();
         cx.read(|cx| {
             let Panel::Output(output) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
@@ -3604,23 +3622,85 @@ mod tests {
             ));
         });
 
-        // Passing those decided queues into prepare_print reaches queue
-        // confirmation directly without re-probing portal availability.
+        // Dismissing while a Linux probe is pending cancels that probe.
+        let cancel_stop = Stop::default();
+        cx.update(|_, cx| {
+            let (_tx, rx) =
+                futures::channel::oneshot::channel::<Result<Vec<String>, crate::engine::Error>>();
+            let pending = cx.background_executor().spawn(async move {
+                rx.await
+                    .unwrap_or_else(|_| Err(crate::engine::Error::new("cancelled", "cancelled")))
+            });
+            view.update(cx, |viewer, cx| {
+                let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel
+                else {
+                    panic!("print")
+                };
+                output.print_queues = PrintQueues::Pending(cancel_stop.clone(), pending);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Cancel, 1, window, cx);
+            });
+        });
+        assert!(cancel_stop.stopped());
+
+        // Applying via Row::Apply while a probe is pending keeps the probe alive across
+        // dialog dismissal and transfers its Stop handle to prepare_print.
+        let apply_stop = Stop::default();
+        let (_apply_tx, apply_rx) =
+            futures::channel::oneshot::channel::<Result<Vec<String>, crate::engine::Error>>();
+        cx.update(|window, cx| {
+            let pending = cx.background_executor().spawn(async move {
+                apply_rx
+                    .await
+                    .unwrap_or_else(|_| Err(crate::engine::Error::new("cancelled", "cancelled")))
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+                let Panel::Output(output) = &mut viewer.controls.dialog.as_mut().unwrap().panel
+                else {
+                    panic!("print")
+                };
+                output.print_queues = PrintQueues::Pending(apply_stop.clone(), pending);
+                assert!(!output.rows().contains(&Row::Scale));
+                viewer.choose_row(Row::Apply, 1, window, cx);
+                assert!(viewer.controls.dialog.is_none());
+                assert!(!apply_stop.stopped());
+                viewer.cancel_export(cx);
+                assert!(apply_stop.stopped());
+            });
+        });
+        cx.run_until_parked();
+
+        // prepare_print awaits an in-flight probe directly into PrintConfirm without re-probing.
+        let handoff_stop = Stop::default();
+        let (handoff_tx, handoff_rx) =
+            futures::channel::oneshot::channel::<Result<Vec<String>, crate::engine::Error>>();
         cx.update(|window, cx| {
             cx.global_mut::<crate::workspace::session::Session>().store =
                 Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            let pending = cx.background_executor().spawn(async move {
+                handoff_rx
+                    .await
+                    .unwrap_or_else(|_| Err(crate::engine::Error::new("cancelled", "cancelled")))
+            });
             view.update(cx, |viewer, cx| {
                 let generation = viewer.shown_generation();
                 viewer.prepare_print(
                     vec![1],
                     generation,
-                    Some(vec!["office".into()]),
+                    PrintQueues::Pending(handoff_stop.clone(), pending),
                     window,
                     cx,
                     |_, _, _, _| Ok(crate::output::Prepared::for_test(0, vec![])),
                 );
             });
         });
+        assert!(!handoff_stop.stopped());
+        handoff_tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);

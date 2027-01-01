@@ -3107,7 +3107,7 @@ impl Viewer {
                     Default::default(),
                     pages,
                     targets.generation,
-                    None,
+                    super::export::PrintQueues::Probe,
                     window,
                     cx,
                 );
