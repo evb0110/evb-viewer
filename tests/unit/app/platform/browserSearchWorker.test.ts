@@ -310,44 +310,22 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
         expect(stale.data).toEqual({ stale: true });
     });
 
-    it('returns a typed protocol code for an unsafe regex before matching', async () => {
+    it('lets the engine decide which regular expressions are valid', async () => {
         const { dispatch } = await loadWorker();
+        const match = (id: number, text: string, query: string) =>
+            dispatch({
+                id,
+                type: 'matchPageText',
+                payload: { text, query, options: { matchCase: true, wholeWord: false, useRegex: true }, maxMatches: 2 },
+            });
 
-        const response = await dispatch({
-            id: 9,
-            type: 'matchPageText',
-            payload: {
-                text: 'a'.repeat(80_000),
-                query: '(a|aa)+b',
-                options: {
-                    matchCase: true,
-                    wholeWord: false,
-                    useRegex: true,
-                },
-                maxMatches: 2,
-            },
-        });
-
-        expect(response).toEqual({
-            id: 9,
-            ok: false,
-            error: 'Invalid search regex: pattern is too complex for document search',
-            errorCode: 'SEARCH_REGEX_LIMIT',
-            scope: 'search',
-            generation: 0,
-            peakLinearBytes: 0,
-            retainedLinearBytes: 0,
-            telemetry: expect.objectContaining({
-                phases: {
-                    queueMs: null,
-                    downloadMs: null,
-                    compileReadyMs: null,
-                    instantiateMs: null,
-                    executeMs: expect.any(Number),
-                    releaseMs: null,
-                },
-            }),
-        });
+        for (const query of [String.raw`\d+-\d+-\d+-\d+`, String.raw`\d+\-[\d\-]+`]) {
+            expect((await match(9, 'ISBN 12-34-56-78', query)).data.matches).toEqual([
+                { pageMatchIndex: 0, startOffset: 5, endOffset: 16 },
+            ]);
+        }
+        // A page without text still reports the pattern.
+        expect(await match(10, '', '(unclosed')).toMatchObject({ ok: false, errorCode: 'SEARCH_REGEX_INVALID' });
     });
 
     it('does not refill the worker index cache when evictCache arrives while a hydrating search is in flight', async () => {

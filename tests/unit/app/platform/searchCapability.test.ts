@@ -4,8 +4,8 @@ import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { buildPdfSearchExcerpt, validateSearchQuery } from '@pdf-core';
+import { buildPdfSearchExcerpt } from '@pdf-core';
+import { createPdfSearchWasmRunner } from '@tests/helpers/pdfSearchWasm';
 import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
@@ -16,40 +16,10 @@ import {
 import { FakeIndexedDbFactory } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { requireRequestId } from '@contracts/shared';
 
-const pdfSearchWasmModule = new WebAssembly.Module(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-search.wasm')));
 const testTextEncoder = new TextEncoder();
-const testTextDecoder = new TextDecoder();
 
 function createTestPdfSearchWasmExecutor() {
-    const instance = new WebAssembly.Instance(pdfSearchWasmModule, {});
-    const exports = instance.exports as {
-        memory: WebAssembly.Memory;
-        evb_pdf_search_alloc: (len: number) => number;
-        evb_pdf_search_free: (ptr: number, len: number) => void;
-        evb_pdf_search_run: (ptr: number, len: number) => number;
-        evb_pdf_search_output_ptr: () => number;
-        evb_pdf_search_output_len: () => number;
-        evb_pdf_search_error_ptr: () => number;
-        evb_pdf_search_error_len: () => number;
-    };
-    const runRaw = (request: Uint8Array): Uint8Array => {
-        const ptr = exports.evb_pdf_search_alloc(request.byteLength);
-        try {
-            new Uint8Array(exports.memory.buffer, ptr, request.byteLength).set(request);
-            const status = exports.evb_pdf_search_run(ptr, request.byteLength);
-            if (status !== 0) {
-                const errPtr = exports.evb_pdf_search_error_ptr();
-                const errLen = exports.evb_pdf_search_error_len();
-                const msg = testTextDecoder.decode(new Uint8Array(exports.memory.buffer, errPtr, errLen));
-                throw new Error(msg);
-            }
-            const outPtr = exports.evb_pdf_search_output_ptr();
-            const outLen = exports.evb_pdf_search_output_len();
-            return new Uint8Array(exports.memory.buffer, outPtr, outLen).slice();
-        } finally {
-            exports.evb_pdf_search_free(ptr, request.byteLength);
-        }
-    };
+    const runRaw = createPdfSearchWasmRunner();
     let nextRequestId = 1;
     const workerIndexCache = new Map<string, { documentRevision: string; indexBytes: Uint8Array }>();
     const evictCache = (documentKey?: string) => {
@@ -110,7 +80,6 @@ function createTestPdfSearchWasmExecutor() {
                     contextChars: number;
                     resultOffset?: number | 'last';
                 };
-                validateSearchQuery(p.query, p.options);
                 const cachedEntry = p.documentKey === undefined ? undefined : workerIndexCache.get(p.documentKey);
                 const effectiveIndexBytes =
                     p.indexBytes ?? (cachedEntry?.documentRevision === p.documentRevision ? cachedEntry.indexBytes : undefined);
@@ -160,15 +129,6 @@ function createTestPdfSearchWasmExecutor() {
                     maxMatches: number;
                     resultOffset?: number | 'last';
                 };
-                validateSearchQuery(p.query, p.options);
-                if (p.text.length === 0) {
-                    return {
-                        matches: [],
-                        truncated: false,
-                        matchCount: 0,
-                        matchingMs: 0,
-                    };
-                }
                 const output = runRaw(
                     encodePdfSearchWasmRequest(
                         {
@@ -200,7 +160,6 @@ function createTestPdfSearchWasmExecutor() {
                     maxMatches: number;
                     resultOffset?: number | 'last';
                 };
-                validateSearchQuery(p.query, p.options);
                 const pages: Array<Record<string, unknown>> = [];
                 let batchMatchedCount = 0;
                 let collectedCount = 0;

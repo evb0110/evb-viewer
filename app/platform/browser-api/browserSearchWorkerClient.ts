@@ -14,7 +14,7 @@ import {
 } from '@app/platform/browser-api/browserSearchWorker.types';
 import { isRecord } from '@contracts/runtimeGuards';
 import { SEARCH_REGEX_MAX_EXECUTION_MS } from '@contracts/search';
-import { SearchRegexLimitError } from '@pdf-core';
+import { SearchRegexError } from '@pdf-core';
 import {
     attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
@@ -77,7 +77,7 @@ export class BrowserSearchWorkerTimeoutError extends Error {
 function isExpectedWorkerTermination(error: Error) {
     return (
         getErrorMessage(error) === 'ERR_BROWSER_SEARCH_CANCELED' ||
-        error instanceof SearchRegexLimitError ||
+        error instanceof SearchRegexError ||
         error instanceof BrowserSearchWorkerTimeoutError
     );
 }
@@ -163,8 +163,8 @@ function settleSearchWorkerResponse(
             ? result.output.error
             : 'Browser search worker returned an invalid error response';
     pending.reject(
-        result.success && result.output.errorCode === 'SEARCH_REGEX_LIMIT'
-            ? new SearchRegexLimitError(errorMessage)
+        result.success && result.output.errorCode === 'SEARCH_REGEX_INVALID'
+            ? new SearchRegexError('SEARCH_REGEX_INVALID', errorMessage)
             : new BrowserSearchWorkerRequestError(errorMessage),
     );
     releaseWorker();

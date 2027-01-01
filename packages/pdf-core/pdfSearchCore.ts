@@ -10,21 +10,17 @@ export type {
 } from '@contracts/search';
 
 export {
-    assertSafePdfSearchRegex,
     buildPdfSearchExcerpt,
-    buildPdfSearchRegex,
     buildOcrTextLayerIndexText,
     assembleSearchablePageText,
     assembleSearchablePageTextItems,
     collapseRepeatedPdfSearchPageText,
     findPdfSearchMatches,
-    iteratePdfSearchMatches,
     mapAssembledSearchablePageTextRange,
     normalizeSearchablePageText,
     normalizeSearchText,
-    SearchRegexLimitError,
+    SearchRegexError,
     SearchTextBudgetError,
-    validateSearchQuery,
 } from '@pdf-core/pdfSearchAlgorithms';
 
 export { PDF_SEARCH_PROGRESS_RESULT_BATCH_LIMIT } from '@pdf-core/pdfSearchProgressResultBatchLimit';
@@ -39,5 +35,3 @@ export {
     SEARCH_PDF_PATH_MAX_LENGTH,
     SEARCH_REQUEST_ID_MAX_LENGTH,
 } from '@contracts/search';
-
-export { matchPdfSearchPageWindow } from '@pdf-core/matchPdfSearchPageWindow';

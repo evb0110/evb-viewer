@@ -2,6 +2,7 @@ export { createDocumentPageSourceSearchBackend } from '@app/modules/document-vie
 export {
     DEFAULT_DOCUMENT_SEARCH_OPTIONS,
     getDocumentSearchQueryError,
+    getDocumentSearchRegexErrorKey,
     resolveDocumentSearchQuery,
     type IDocumentSearchMatch,
 } from '@app/modules/document-viewer/providers/documentSearch';
