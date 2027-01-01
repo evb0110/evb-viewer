@@ -8,7 +8,7 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, Source, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
+    Placed, StretchedImages, Viewer, controls::Choice, pages, stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -352,50 +352,6 @@ struct DropTarget {
     bar: Bounds<Pixels>,
 }
 
-/// Cached page-to-section lookup matching Stable's `createDocumentSectionLookup`.
-/// As in the outline tree, the last bookmark in document order wins ties at a page,
-/// and pages before the first bookmark destination have no section.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct SectionIndex {
-    entries: Vec<(usize, String)>,
-}
-
-impl SectionIndex {
-    pub(super) fn from_outline(items: &[serde_json::Value]) -> Self {
-        use std::collections::BTreeMap;
-
-        fn walk(items: &[serde_json::Value], titles: &mut BTreeMap<usize, String>) {
-            for item in items {
-                if let Some(page_index) = item["pageIndex"].as_u64() {
-                    let page = page_index as usize + 1;
-                    if let Some(raw) = item["title"].as_str() {
-                        let title = raw.trim();
-                        if !title.is_empty() {
-                            titles.insert(page, title.to_owned());
-                        }
-                    }
-                }
-                if let Some(children) = item["items"].as_array() {
-                    walk(children, titles);
-                }
-            }
-        }
-
-        let mut titles = BTreeMap::new();
-        walk(items, &mut titles);
-        Self {
-            entries: titles.into_iter().collect(),
-        }
-    }
-
-    pub(super) fn title_for_page(&self, page: usize) -> Option<&str> {
-        let pos = self.entries.partition_point(|(start, _)| *start <= page);
-        pos.checked_sub(1)
-            .and_then(|idx| self.entries.get(idx))
-            .map(|(_, title)| title.as_str())
-    }
-}
-
 impl StretchedPictures<TileKey> {
     pub(super) fn fade_rows<'a>(
         &mut self,
@@ -498,8 +454,6 @@ pub(super) struct Rail {
     blank_rows: usize,
     /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
     reveal: ThumbnailReveal,
-    /// Cached `(document_id, edits_generation)` and section index for thumbnail cards.
-    section_cache: Option<((u64, u64), SectionIndex)>,
 }
 
 impl Rail {
@@ -1560,48 +1514,6 @@ impl Viewer {
         )
     }
 
-    /// Synchronizes the cached section-name index against the active document's outline.
-    pub(super) fn sync_rail_sections(&mut self) {
-        let Some(document) = &self.document else {
-            self.rail.section_cache = None;
-            return;
-        };
-        let (key, items): ((u64, u64), Option<&[serde_json::Value]>) = match &document.source {
-            Source::Djvu(view) => ((document.id, 0), view.outline.as_deref().map(Vec::as_slice)),
-            Source::Pdf(_) => {
-                let Some(edits) = document.edits.as_ref() else {
-                    self.rail.section_cache = None;
-                    return;
-                };
-                (
-                    (document.id, edits.generation()),
-                    edits.metadata().bookmarks.as_deref(),
-                )
-            }
-        };
-        let Some(items) = items else {
-            self.rail.section_cache = None;
-            return;
-        };
-        if self
-            .rail
-            .section_cache
-            .as_ref()
-            .is_some_and(|(cached_key, _)| *cached_key == key)
-        {
-            return;
-        }
-        self.rail.section_cache = Some((key, SectionIndex::from_outline(items)));
-    }
-
-    /// The nearest preceding outline section name for a 1-based page number.
-    pub(super) fn rail_section_title(&self, page: usize) -> Option<&str> {
-        self.rail
-            .section_cache
-            .as_ref()
-            .and_then(|(_, index)| index.title_for_page(page))
-    }
-
     /// The 1-based configured opening page of the open PDF document, if any.
     pub(super) fn rail_opening_page(&self) -> Option<usize> {
         let document = self.document.as_ref()?;
@@ -1644,7 +1556,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         // Files dropped, let go of or carried out of the window end without another move.
         self.rail.files_over = self.rail.files_over.filter(|_| cx.has_active_drag());
-        self.sync_rail_sections();
+        self.prepare_chapter(cx);
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
         let count = self.pages().len();
@@ -1712,7 +1624,7 @@ impl Viewer {
                     let printed_detail = printed_label
                         .as_deref()
                         .map(|printed| page_label_tpl.replace("{label}", printed));
-                    let section_detail = viewer.rail_section_title(page);
+                    let section_detail = viewer.chapter_title(page);
                     let accessible_page = format!("{page_word} {page}");
                     let name = match &printed_detail {
                         Some(detail) => format!("{accessible_page}, {detail}"),
@@ -3205,48 +3117,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// R19.3: `SectionIndex` matches Stable's `createDocumentSectionLookup` rules.
-    #[test]
-    fn section_index_matches_stable_create_document_section_lookup() {
-        use serde_json::json;
-
-        let items = vec![
-            json!({
-                "title": "   ",
-                "pageIndex": 0,
-                "items": [
-                    {"title": "Preface", "pageIndex": 0, "items": []}
-                ]
-            }),
-            json!({
-                "title": "Unresolved",
-                "pageIndex": null,
-                "items": [
-                    {"title": "Appendix", "pageIndex": 1, "items": []}
-                ]
-            }),
-        ];
-        let index = SectionIndex::from_outline(&items);
-        assert_eq!(index.title_for_page(1), Some("Preface"));
-        assert_eq!(index.title_for_page(2), Some("Appendix"));
-        assert_eq!(index.title_for_page(3), Some("Appendix"));
-
-        // Tie-breaking at the same page: last bookmark in document order wins,
-        // and pages before the first bookmark have no section.
-        let tied = vec![json!({
-            "title": "Chapter 1",
-            "pageIndex": 2,
-            "items": [
-                {"title": "1.1 Intro", "pageIndex": 2, "items": []}
-            ]
-        })];
-        let tied_index = SectionIndex::from_outline(&tied);
-        assert_eq!(tied_index.title_for_page(1), None);
-        assert_eq!(tied_index.title_for_page(2), None);
-        assert_eq!(tied_index.title_for_page(3), Some("1.1 Intro"));
-        assert_eq!(tied_index.title_for_page(5), Some("1.1 Intro"));
-    }
-
     /// R19.3: compact thumbnail rows show the opening-page badge independently of the
     /// active page, resolve outline section names per page, and mount the selection bar
     /// below the rail so checking page 1 does not shift thumbnails under the pointer.
@@ -3271,7 +3141,9 @@ mod tests {
                     .import_metadata(Metadata {
                         bookmarks: Some(vec![
                             json!({"title": "Preface", "pageIndex": 0, "items": []}),
-                            json!({"title": "Appendix", "pageIndex": 1, "items": []}),
+                            json!({"title": "Appendix", "pageIndex": 1, "items": [
+                                {"title": "First table", "pageIndex": 1, "items": []},
+                            ]}),
                         ]),
                         opening: Some(Opening(Some(1))),
                         ..Default::default()
@@ -3305,9 +3177,9 @@ mod tests {
             let viewer = view.read(cx);
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.rail_opening_page(), Some(2));
-            assert_eq!(viewer.rail_section_title(1), Some("Preface"));
-            assert_eq!(viewer.rail_section_title(2), Some("Appendix"));
-            assert_eq!(viewer.rail_section_title(3), Some("Appendix"));
+            assert_eq!(viewer.chapter_title(1), Some("Preface"));
+            assert_eq!(viewer.chapter_title(2), Some("Appendix"));
+            assert_eq!(viewer.chapter_title(3), Some("Appendix"));
 
             let nodes = crate::ui::a11y_nodes(window);
             let opening_badges = nodes
