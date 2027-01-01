@@ -58,6 +58,35 @@ fn auto_scale(display: f32) -> f32 {
     (1.0 + (1.0 / display - 1.0) * 0.4).clamp(0.85, 1.0)
 }
 
+/// Windows' text size in percent, as the factor the automatic size grows by. It goes to 225, but the
+/// layouts are made for no more than the size "Large".
+#[cfg(any(windows, test))]
+fn text_scale(percent: u32) -> f32 {
+    (percent as f32 / 100.).clamp(1., 1.25)
+}
+
+#[cfg(all(windows, not(test)))]
+fn system_text_percent() -> Option<u32> {
+    use windows_sys::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        w,
+    };
+    let (mut percent, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: the query writes at most `size` bytes, one DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Accessibility"),
+            w!("TextScaleFactor"),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut percent).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(percent)
+}
+
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
 pub use crate::layout::ViewMode;
@@ -624,6 +653,8 @@ pub struct Preferences {
     /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
     /// Tests lay out the same on every platform.
     follows_display: bool,
+    /// How much larger Windows is told to draw text (Settings, Accessibility, Text size).
+    text_scale: f32,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -749,6 +780,7 @@ impl Preferences {
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
             follows_display: cfg!(all(windows, not(test))),
+            text_scale: 1.,
             #[cfg(test)]
             scale_override: None,
         }
@@ -761,7 +793,10 @@ impl Preferences {
             return Size::Fixed(scale);
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => Size::PerDisplay(auto_scale),
+            ("auto", ..) if self.follows_display => Size::PerDisplay {
+                controls: auto_scale,
+                text: self.text_scale,
+            },
             (_, _, scale) => Size::Fixed(scale),
         }
     }
@@ -1168,6 +1203,24 @@ impl Settings {
         }
     }
 
+    /// Follows the text size of Windows. Call it at start and when a window comes to the front,
+    /// which is where a person returns to after changing it.
+    pub fn follow_text_size(cx: &mut App) {
+        #[cfg(all(windows, not(test)))]
+        Self::set_text_size(system_text_percent().unwrap_or(100), cx);
+        #[cfg(not(all(windows, not(test))))]
+        let _ = cx;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_text_size(percent: u32, cx: &mut App) {
+        let text = text_scale(percent);
+        if cx.global::<Self>().active.text_scale != text {
+            cx.global_mut::<Self>().active.text_scale = text;
+            cx.refresh_windows();
+        }
+    }
+
     /// Re-runs `Settings::load` against the profile directory used at startup,
     /// replacing the global `Settings` and notifying observers and windows.
     pub fn reload(cx: &mut App) {
@@ -1206,6 +1259,7 @@ impl Settings {
         let shown = &store.active;
         let prev_language = shown.strings.language;
         reloaded.active.follows_display = shown.follows_display;
+        reloaded.active.text_scale = shown.text_scale;
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
