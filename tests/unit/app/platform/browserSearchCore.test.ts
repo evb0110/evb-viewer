@@ -42,6 +42,24 @@ vi.mock('@app/platform/browser-api/extractBrowserSearchPageText', async (importO
     extractBrowserSearchPageData: mocks.extractBrowserSearchPageData,
 }));
 
+function loadPages(numPages: number) {
+    mocks.loadBrowserPdfDocument.mockResolvedValue({
+        numPages,
+        getPage: mocks.getPage,
+        cleanup: mocks.cleanupDocument,
+        loadingTask: { destroy: mocks.destroyDocument },
+    });
+}
+
+function extractWord(text: string, x: number, y: number, width: number) {
+    mocks.extractBrowserSearchPageData.mockResolvedValue({
+        text,
+        words: [{ text, x, y, width, height: 10 }],
+        pageWidth: 200,
+        pageHeight: 200,
+    });
+}
+
 function ocrVisibilityResult(
     pages: Array<{
         pageNumber: number;
@@ -104,6 +122,31 @@ function sidecarCropResult(pages: Array<{ pageNumber: number; cropped?: boolean 
         output: new Blob([bytes]),
         report: { pageCount: pages.length, bytes: bytes.byteLength, data: null, appended: false },
     };
+}
+
+function viewerPage(pageNumber: number) {
+    return viewerDataResult({
+        kind: 'page',
+        pageNumber,
+        ref: { num: pageNumber, gen: 0 },
+        view: [0, 0, 612, 792],
+        rotation: 0,
+        userUnit: 1,
+        hasAnnotations: false,
+        hasStructure: false,
+    });
+}
+
+function viewerText(str: string, width: number, hasUnmappedText = false) {
+    return viewerDataResult({
+        kind: 'text',
+        content: {
+            items: str ? [{ str, dir: 'ltr', transform: [12, 0, 0, 12, 48, 720], width, height: 12, fontName: 'F1', hasEOL: false }] : [],
+            styles: str ? { F1: { fontFamily: 'sans-serif', vertical: false } } : {},
+            lang: null,
+            ...(hasUnmappedText ? { hasUnmappedText: true } : {}),
+        },
+    });
 }
 
 function viewerDataResult(data: unknown) {
@@ -461,12 +504,7 @@ describe('browserSearchCore', () => {
     });
 
     it('fails closed on mid-stream revision drift without reopening or serving subsequent pages', async () => {
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 40,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
+        loadPages(40);
         let extractedPages = 0;
         mocks.extractBrowserSearchPageData.mockImplementation(async () => {
             extractedPages += 1;
@@ -497,18 +535,8 @@ describe('browserSearchCore', () => {
     });
 
     it('fails closed on recentWordGeometry cache hits when the document revision drifts and clears cached state', async () => {
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 2,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
-        mocks.extractBrowserSearchPageData.mockResolvedValue({
-            text: 'Alpha',
-            words: [{ text: 'Alpha', x: 10, y: 90, width: 30, height: 10 }],
-            pageWidth: 200,
-            pageHeight: 200,
-        });
+        loadPages(2);
+        extractWord('Alpha', 10, 90, 30);
 
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/cached-drift.pdf');
@@ -536,12 +564,7 @@ describe('browserSearchCore', () => {
     });
 
     it('fails closed on pure-EVB lookups when revision drifts between cached pages or during crop/EVB reads', async () => {
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 2,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
+        loadPages(2);
         mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string; pages?: number[] } }) => {
             if (job.options?.operation === 'readPageSizesSidecar') {
                 return sidecarCropResult([
@@ -613,12 +636,7 @@ describe('browserSearchCore', () => {
     });
 
     it('fails closed after destroy on regular, cached word-geometry, pure-EVB, and in-flight reads', async () => {
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 2,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
+        loadPages(2);
         mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string } }) => {
             if (job.options?.operation === 'readPageSizesSidecar') {
                 return sidecarCropResult([
@@ -635,12 +653,7 @@ describe('browserSearchCore', () => {
                 },
             ]);
         });
-        mocks.extractBrowserSearchPageData.mockResolvedValue({
-            text: 'Alpha',
-            words: [{ text: 'Alpha', x: 10, y: 90, width: 30, height: 10 }],
-            pageWidth: 200,
-            pageHeight: 200,
-        });
+        extractWord('Alpha', 10, 90, 30);
 
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/post-destroy.pdf');
@@ -904,12 +917,7 @@ describe('browserSearchCore', () => {
 
         // 4) Aborting the document-level loadOptions.signal cancels subsequent cache hits too.
         mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
-        mocks.extractBrowserSearchPageData.mockResolvedValue({
-            text: 'Cached',
-            words: [{ text: 'Cached', x: 1, y: 1, width: 10, height: 10 }],
-            pageWidth: 200,
-            pageHeight: 200,
-        });
+        extractWord('Cached', 1, 1, 10);
         const docAbort = new AbortController();
         const docWithSignal = await loadBrowserSearchDocument('/tmp/doc-signal.pdf', { signal: docAbort.signal });
         try {
@@ -925,12 +933,7 @@ describe('browserSearchCore', () => {
         const { loadBrowserSearchDocument, streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
 
         // 1) Cached word geometry hit exceeding tighter maxOutputBytes returns overBudget.
-        mocks.extractBrowserSearchPageData.mockResolvedValue({
-            text: '0123456789',
-            words: [{ text: '0123456789', x: 1, y: 1, width: 50, height: 10 }],
-            pageWidth: 200,
-            pageHeight: 200,
-        });
+        extractWord('0123456789', 1, 1, 50);
         const doc = await loadBrowserSearchDocument('/tmp/over-budget-cache.pdf');
         try {
             await expect(doc.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: '0123456789' });
@@ -973,12 +976,7 @@ describe('browserSearchCore', () => {
         mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
         mocks.getPage.mockClear();
         mocks.destroyDocument.mockClear();
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 5,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
+        loadPages(5);
         mocks.getPage.mockImplementation(async (pageNumber: number) => ({ pageNumber, cleanup: vi.fn() }));
         mocks.extractBrowserSearchPageData.mockImplementation(async (page: { pageNumber: number }) =>
             page.pageNumber === 2 ? { text: '', overBudget: true } : { text: `ok ${page.pageNumber}` },
@@ -1100,12 +1098,7 @@ describe('browserSearchCore', () => {
             getTextContent: () => getTextContent(pageNumber),
             cleanup: pageCleanup,
         }));
-        mocks.loadBrowserPdfDocument.mockResolvedValue({
-            numPages: 2,
-            getPage: mocks.getPage,
-            cleanup: mocks.cleanupDocument,
-            loadingTask: { destroy: mocks.destroyDocument },
-        });
+        loadPages(2);
 
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/reuse-word-boxes.pdf');
@@ -1145,42 +1138,13 @@ describe('browserSearchCore', () => {
                     return viewerDataResult({ kind: 'document', pageCount: 5, hasLabels: false, hasDestinations: false });
                 }
                 if (query.kind === 'page') {
-                    return viewerDataResult({
-                        kind: 'page',
-                        pageNumber: query.pageNumber!,
-                        ref: { num: query.pageNumber!, gen: 0 },
-                        view: [0, 0, 612, 792],
-                        rotation: 0,
-                        userUnit: 1,
-                        hasAnnotations: false,
-                        hasStructure: false,
-                    });
+                    return viewerPage(query.pageNumber!);
                 }
                 if (query.kind === 'text') {
                     const entry = EXPECTED_VISIBLE_PDF_TEXT.find((item) => item.pageNumber === query.pageNumber);
                     const str = entry?.text ?? '';
                     const hasUnmappedText = Boolean(entry?.textUnavailable || entry?.incompleteText);
-                    return viewerDataResult({
-                        kind: 'text',
-                        content: {
-                            items: str
-                                ? [
-                                      {
-                                          str,
-                                          dir: 'ltr',
-                                          transform: [12, 0, 0, 12, 48, 720],
-                                          width: 120,
-                                          height: 12,
-                                          fontName: 'F1',
-                                          hasEOL: false,
-                                      },
-                                  ]
-                                : [],
-                            styles: str ? { F1: { fontFamily: 'sans-serif', vertical: false } } : {},
-                            lang: null,
-                            ...(hasUnmappedText ? { hasUnmappedText: true } : {}),
-                        },
-                    });
+                    return viewerText(str, 120, hasUnmappedText);
                 }
             }
             throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
@@ -1216,36 +1180,10 @@ describe('browserSearchCore', () => {
                     return viewerDataResult({ kind: 'document', pageCount: totalPages, hasLabels: false, hasDestinations: false });
                 }
                 if (query.kind === 'page') {
-                    return viewerDataResult({
-                        kind: 'page',
-                        pageNumber: query.pageNumber!,
-                        ref: { num: query.pageNumber!, gen: 0 },
-                        view: [0, 0, 612, 792],
-                        rotation: 0,
-                        userUnit: 1,
-                        hasAnnotations: false,
-                        hasStructure: false,
-                    });
+                    return viewerPage(query.pageNumber!);
                 }
                 if (query.kind === 'text') {
-                    return viewerDataResult({
-                        kind: 'text',
-                        content: {
-                            items: [
-                                {
-                                    str: `Vector page ${query.pageNumber} searchable token-${query.pageNumber}`,
-                                    dir: 'ltr',
-                                    transform: [12, 0, 0, 12, 48, 720],
-                                    width: 240,
-                                    height: 12,
-                                    fontName: 'F1',
-                                    hasEOL: false,
-                                },
-                            ],
-                            styles: { F1: { fontFamily: 'sans-serif', vertical: false } },
-                            lang: null,
-                        },
-                    });
+                    return viewerText(`Vector page ${query.pageNumber} searchable token-${query.pageNumber}`, 240);
                 }
             }
             throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
@@ -1328,36 +1266,10 @@ describe('browserSearchCore', () => {
                     return viewerDataResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
                 }
                 if (query.kind === 'page') {
-                    return viewerDataResult({
-                        kind: 'page',
-                        pageNumber: 1,
-                        ref: { num: 1, gen: 0 },
-                        view: [0, 0, 612, 792],
-                        rotation: 0,
-                        userUnit: 1,
-                        hasAnnotations: false,
-                        hasStructure: false,
-                    });
+                    return viewerPage(1);
                 }
                 if (query.kind === 'text') {
-                    return viewerDataResult({
-                        kind: 'text',
-                        content: {
-                            items: [
-                                {
-                                    str: 'CCITT page text',
-                                    dir: 'ltr',
-                                    transform: [12, 0, 0, 12, 48, 720],
-                                    width: 100,
-                                    height: 12,
-                                    fontName: 'F1',
-                                    hasEOL: false,
-                                },
-                            ],
-                            styles: { F1: { fontFamily: 'sans-serif', vertical: false } },
-                            lang: null,
-                        },
-                    });
+                    return viewerText('CCITT page text', 100);
                 }
             }
             throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
