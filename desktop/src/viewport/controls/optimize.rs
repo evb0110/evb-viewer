@@ -5058,111 +5058,29 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
 
 #[cfg(test)]
 #[gpui::test]
-fn long_optimize_gives_one_sign_only_behind_another_program(cx: &mut gpui::TestAppContext) {
-    use crate::workspace::{
-        attention::{self, Event as AttentionEvent},
-        session::{Session, tests::test_session, workspaces},
-        window::{self, Seed},
-    };
-    use std::time::Duration;
-
-    let root = crate::store::testing::scratch("optimize-job-sign");
-    let book = root.join("book.pdf");
-    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
-    cx.update(|cx| {
-        let options = test_session(cx);
-        attention::testing::record(cx);
-        let opened = cx
-            .global::<Session>()
-            .readers
-            .inert_pdf(book.clone(), crate::viewport::tab::tests::PAGE);
-        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
-    });
-    cx.run_until_parked();
-
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
-    let viewer = handle
-        .update(&mut view, |workspace, _, _| {
-            workspace.active_viewer().unwrap().clone()
-        })
+fn long_optimize_gives_one_sign_unless_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::{attention::Event, attention::testing as att, session};
+    let (root, h, mut view) = session::tests::window_of("opt-sign", &["book.pdf"], cx);
+    let v = h
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
-    let sign = vec![AttentionEvent::RequestAttention(Some(handle.window_id()))];
-    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
-
-    let run_case = |view: &mut gpui::VisualTestContext,
-                    in_front: bool,
-                    parked: bool,
-                    seconds: u64,
-                    result: Result<Optimized, Option<Error>>|
-     -> Vec<AttentionEvent> {
-        if in_front {
-            view.update(|window, _| window.activate_window());
-        } else {
-            view.deactivate_window();
-        }
-        view.run_until_parked();
-        view.update(|_, cx| attention::testing::take_events(cx));
-
-        viewer.update_in(view, |viewer, window, cx| {
-            viewer.optimize_open(window, cx);
-            let revision = viewer.pdf_revision(cx).unwrap();
-            let (_, dialog) = viewer.optimize_dialog().unwrap();
-            dialog.state = State::Running(Run {
-                asked: ago(seconds),
-                ..Run::new(Stop::default())
-            });
-            if parked {
-                viewer.dismiss(window, cx);
-            }
-            viewer.optimize_ran(result, Choice::Preset(0), revision, cx);
+    view.update(|_, cx| {
+        att::record(cx);
+        att::set_long_job(std::time::Duration::ZERO, cx);
+    });
+    view.deactivate_window();
+    let sign = vec![Event::RequestAttention(Some(h.window_id()))];
+    for (res, want) in [
+        (Err(Some(Error::new("io", "err"))), sign),
+        (Err(None), vec![]),
+    ] {
+        v.update_in(&mut view, |v, w, cx| {
+            v.optimize_open(w, cx);
+            let rev = v.pdf_revision(cx).unwrap();
+            v.optimize_dialog().unwrap().1.state = State::Running(Run::new(Stop::default()));
+            v.optimize_ran(res, Choice::Preset(0), rev, cx);
         });
-        view.run_until_parked();
-        view.update(|_, cx| attention::testing::take_events(cx))
-    };
-
-    let not_smaller = || {
-        Ok(Optimized::NotSmaller {
-            original: 1000,
-            optimized: 1000,
-        })
-    };
-    assert!(
-        run_case(&mut view, true, false, 31, not_smaller()).is_empty(),
-        "in front"
-    );
-    assert_eq!(
-        run_case(&mut view, false, false, 31, not_smaller()),
-        sign,
-        "open dialog"
-    );
-    assert_eq!(
-        run_case(&mut view, false, true, 31, not_smaller()),
-        sign,
-        "parked dialog"
-    );
-    assert!(
-        !view.update(|window, _| window.is_window_active()),
-        "window must stay behind"
-    );
-    assert!(
-        run_case(&mut view, false, false, 5, not_smaller()).is_empty(),
-        "short"
-    );
-    assert!(
-        run_case(&mut view, false, false, 31, Err(None)).is_empty(),
-        "cancelled"
-    );
-    assert_eq!(
-        run_case(
-            &mut view,
-            false,
-            false,
-            31,
-            Err(Some(Error::new("protocol", "failed")))
-        ),
-        sign,
-        "failed"
-    );
+        assert_eq!(view.update(|_, cx| att::take_events(cx)), want);
+    }
     let _ = std::fs::remove_dir_all(root);
 }

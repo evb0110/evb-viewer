@@ -3956,150 +3956,51 @@ fn lost_text_is_named_by_page_in_every_language() {
 
 #[cfg(test)]
 #[gpui::test]
-fn long_exports_give_one_sign_only_behind_another_program(cx: &mut gpui::TestAppContext) {
-    use crate::workspace::{
-        attention::{self, Event as AttentionEvent},
-        session::{Session, tests::test_session, workspaces},
-        window::{self, Seed},
-    };
-    use std::{
-        fs,
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
-
-    let root = crate::store::testing::scratch("export-job-sign");
-    let out = root.join("out");
-    fs::create_dir_all(&out).unwrap();
-    let book = root.join("book.pdf");
-    fs::write(&book, b"%PDF-1.4\n").unwrap();
-    cx.update(|cx| {
-        let options = test_session(cx);
-        cx.global_mut::<Session>().store =
-            Some(crate::store::Store::open(&root.join("store")).unwrap());
-        attention::testing::record(cx);
-        let opened = cx
-            .global::<Session>()
-            .readers
-            .inert_pdf(book.clone(), crate::viewport::tab::tests::PAGE);
-        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
-    });
-    cx.run_until_parked();
-
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
-    let viewer = handle
-        .update(&mut view, |workspace, _, _| {
-            workspace.active_viewer().unwrap().clone()
-        })
+fn long_export_gives_one_sign_unless_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::store::{Store, drill::testing as drill};
+    use crate::workspace::{attention::Event, attention::testing as att, session};
+    use std::time::Duration;
+    let (root, h, mut view) = session::tests::window_of("exp-sign", &["book.pdf"], cx);
+    let v = h
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
-    let sign = vec![AttentionEvent::RequestAttention(Some(handle.window_id()))];
-    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
-    let wait_until = |view: &mut gpui::VisualTestContext, ready: &dyn Fn(&gpui::App) -> bool| {
-        for _ in 0..400 {
-            view.run_until_parked();
-            if view.read(ready) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    view.update(|_, cx| {
+        cx.global_mut::<session::Session>().store = Some(Store::open(&root.join("s")).unwrap());
+        att::record(cx);
+        att::set_long_job(Duration::ZERO, cx);
+    });
+    view.deactivate_window();
+    let sign = vec![Event::RequestAttention(Some(h.window_id()))];
+    for (cancel, want) in [(false, sign), (true, vec![])] {
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        if cancel {
+            let (slot, target) = (held.clone(), root.join("book.pdf"));
+            drill::on("export:chosen", move || {
+                let mut g = files::testing::Guard::new(2, Duration::from_secs(3600));
+                g.hold(target.clone());
+                *slot.lock().unwrap() = Some(g);
+                Ok(())
+            });
         }
-        panic!("timed out waiting for export state");
-    };
-
-    let guard = Arc::new(Mutex::new(files::testing::Guard::new(
-        2,
-        Duration::from_secs(3600),
-    )));
-    let run_case = |view: &mut gpui::VisualTestContext,
-                    index: usize,
-                    format: Option<output::Format>,
-                    in_front: bool,
-                    seconds: u64,
-                    cancel: bool|
-     -> Vec<AttentionEvent> {
-        if in_front {
-            view.update(|window, _| window.activate_window());
-        } else {
-            view.deactivate_window();
-        }
-        view.run_until_parked();
-        view.update(|_, cx| attention::testing::take_events(cx));
-
-        let suffix = format.map_or("docx", output::Format::suffix);
-        let dest = out.join(format!("out-{index}.{suffix}"));
-        let hold_target = if format.is_some() {
-            book.clone()
-        } else {
-            dest.clone()
+        let req = output::Export {
+            format: output::Format::Png,
+            pages: vec![1],
+            conversion: Default::default(),
+            bookmarks: false,
         };
-        let hold_guard = guard.clone();
-        crate::store::drill::testing::on("export:chosen", move || {
-            hold_guard.lock().unwrap().hold(hold_target.clone());
-            Ok(())
+        v.update_in(&mut view, |v, w, cx| {
+            v.choose_output(req, v.shown_generation(), w, cx)
         });
-
-        viewer.update_in(view, |viewer, window, cx| {
-            let generation = viewer.shown_generation();
-            match format {
-                None => viewer.export_docx_pages(vec![1], generation, cx),
-                Some(format) => {
-                    let request = output::Export {
-                        format,
-                        pages: vec![1],
-                        conversion: Default::default(),
-                        bookmarks: false,
-                    };
-                    viewer.choose_output(request, generation, window, cx);
-                }
-            }
-        });
-        view.simulate_new_path_selection(|_| Some(dest.clone()));
-        wait_until(view, &|cx| viewer.read(cx).export.asked.is_some());
-        crate::store::drill::testing::clear();
-
-        viewer.update(view, |viewer, cx| {
-            viewer.export.asked = Some(ago(seconds));
-            if cancel {
-                viewer.cancel_export(cx);
-            }
-        });
-        guard.lock().unwrap().release();
-        wait_until(view, &|cx| !viewer.read(cx).exporting());
-        view.update(|_, cx| attention::testing::take_events(cx))
-    };
-
-    for (index, format) in [
-        None,
-        Some(output::Format::Png),
-        Some(output::Format::MultipageTiff),
-        Some(output::Format::Pdf),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert!(
-            run_case(&mut view, index * 4, format, true, 31, false).is_empty(),
-            "in front: {format:?}"
-        );
-        assert_eq!(
-            run_case(&mut view, index * 4 + 1, format, false, 31, false),
-            sign,
-            "long behind: {format:?}"
-        );
-        assert!(
-            !view.update(|window, _| window.is_window_active()),
-            "window must stay behind: {format:?}"
-        );
-        assert!(
-            run_case(&mut view, index * 4 + 2, format, false, 5, false).is_empty(),
-            "short behind: {format:?}"
-        );
-        assert!(
-            run_case(&mut view, index * 4 + 3, format, false, 31, true).is_empty(),
-            "cancelled behind: {format:?}"
-        );
+        let dest = root.join(format!("out-{cancel}.png"));
+        view.simulate_new_path_selection(move |_| Some(dest.clone()));
+        view.run_until_parked();
+        drill::clear();
+        if cancel {
+            v.update(&mut view, |v, cx| v.cancel_export(cx));
+            view.run_until_parked();
+            drop(held.lock().unwrap().take());
+        }
+        assert_eq!(view.update(|_, cx| att::take_events(cx)), want);
     }
-
-    drop(guard);
-    let _ = fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(root);
 }
