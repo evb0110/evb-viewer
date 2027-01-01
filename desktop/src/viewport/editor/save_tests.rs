@@ -1112,7 +1112,9 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
     let (view, shared, dir) = cx.read(|cx| views.read(cx).first_with_document());
     shared.update(cx, |doc, cx| {
         let edits = doc.edits.as_mut().unwrap();
-        edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
+        edits.fake_publish_as_for_test(|| Saved::LostRights {
+            unacknowledged: true,
+        });
         cx.notify();
     });
     cx.run_until_parked();
@@ -1132,10 +1134,15 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         // It stays until the reader closes it.
         assert!(viewer.editor.feedback_persistent_warning());
         let toasts = viewer.collect_toasts("tab-1", &view, cx);
-        let shown = toasts
+        let mut shown = toasts
             .iter()
             .filter(|t| t.id.as_ref() == "viewer-editor-tab-1");
-        assert_eq!(shown.count(), 1);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        assert_eq!(
+            shown.next().unwrap().details.as_deref(),
+            Some(strings.text("errors.save.savedUnacknowledged"))
+        );
+        assert!(shown.next().is_none());
     });
     let texts: std::collections::HashSet<_> = (0..LANGUAGES.len())
         .map(|index| Strings::new(index).text(key).to_owned())
@@ -1164,7 +1171,9 @@ fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
     close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
-        Saved::LostRights
+        Saved::LostRights {
+            unacknowledged: false,
+        }
     });
 }
 
@@ -1229,7 +1238,8 @@ fn close_after_a_save_that_left_bookmarks(
     cx.read(|cx| {
         let viewer = a.read(cx);
         let told = viewer.editor.feedback_state().map(|n| n.key());
-        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        let other =
+            matches!(outcome(), Saved::LostRights { .. }).then_some("errors.save.savedLostRights");
         assert_eq!(told, other);
         let toasts = viewer.collect_toasts("tab-1", &a, cx);
         let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
