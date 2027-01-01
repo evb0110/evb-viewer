@@ -2001,7 +2001,7 @@ fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, e
         window.focus(&trigger, cx);
         window.draw(cx).clear(cx);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.run_until_parked();
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -2571,7 +2571,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
@@ -2632,7 +2632,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         assert!(action_focus.is_focused(window));
         host.read(cx).focus_lost.set(0);
     });
-    visual.simulate_keystrokes("enter");
+    crate::ui::switch::tests::activate_key(visual, "enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let field_focus = field_of(&owner, cx).focus_handle(cx);
