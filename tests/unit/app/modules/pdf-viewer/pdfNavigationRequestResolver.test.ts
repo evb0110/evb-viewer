@@ -19,6 +19,58 @@ function request(overrides: Partial<IDocumentNavigationRequest> = {}): IDocument
     };
 }
 
+function textPage(number: number, left: number, top: number, width: number, height: number, contents: (string | HTMLBRElement)[]) {
+    const page = document.createElement('div');
+    page.className = 'page_container';
+    page.dataset.page = String(number);
+    page.getBoundingClientRect = () => cast<DOMRect>({ left, top, width, height });
+    const textLayer = document.createElement('div');
+    textLayer.className = 'text-layer';
+    const spans = contents.map((content) => {
+        if (typeof content !== 'string') {
+            return content;
+        }
+        const span = document.createElement('span');
+        span.textContent = content;
+        return span;
+    });
+    textLayer.append(...spans);
+    page.append(textLayer);
+    const container = document.createElement('div');
+    container.append(page);
+    return { container, spans, textLayer };
+}
+
+function needlePage(...contents: string[]) {
+    const { container, spans } = textPage(2, 10, 10, 100, 200, contents);
+    const second = spans[1]!;
+    Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
+        return cast<DOMRect>(
+            this.startContainer === second.firstChild
+                ? {
+                      left: 50,
+                      top: 110,
+                      width: 20,
+                      height: 10,
+                  }
+                : {
+                      left: 30,
+                      top: 50,
+                      width: 20,
+                      height: 10,
+                  },
+        );
+    });
+    return container;
+}
+
+function hyphenatedPage(lastLine: string) {
+    const lineBreak = document.createElement('br');
+    lineBreak.setAttribute('role', 'presentation');
+    const { container, spans } = textPage(80, 0, 0, 500, 1000, ['относительным ускоре-', lineBreak, 'ниями, а слагаемое', lastLine]);
+    return { container, line1: spans[0]!, line2: spans[2]!, line3: spans[3]! };
+}
+
 describe('PDF navigation request resolver', () => {
     it('places a restored reading point exactly where the reader left it', () => {
         const anchor = {
@@ -49,46 +101,8 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('resolves the requested duplicate occurrence from its canonical search range', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '2';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 10,
-                top: 10,
-                width: 100,
-                height: 200,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const first = document.createElement('span');
-        first.textContent = 'first needle ';
-        const second = document.createElement('span');
-        second.textContent = 'second needle';
-        textLayer.append(first, second);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
-
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
-        Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
-            return cast<DOMRect>(
-                this.startContainer === second.firstChild
-                    ? {
-                          left: 50,
-                          top: 110,
-                          width: 20,
-                          height: 10,
-                      }
-                    : {
-                          left: 30,
-                          top: 50,
-                          width: 20,
-                          height: 10,
-                      },
-            );
-        });
+        const container = needlePage('first needle ', 'second needle');
 
         try {
             expect(
@@ -113,27 +127,8 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('navigates to a folded word with its trailing accent drawn as its own span', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '2';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 10,
-                top: 10,
-                width: 100,
-                height: 200,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const word = document.createElement('span');
-        word.textContent = 'ἀγορα';
-        const accent = document.createElement('span');
-        accent.textContent = '\u0301';
-        textLayer.append(word, accent);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
+        const { container, spans } = textPage(2, 10, 10, 100, 200, ['ἀγορα', '\u0301']);
+        const accent = spans[1]!;
 
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
         Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
@@ -176,46 +171,8 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('prefers the page-local occurrence over a drifted identical canonical range', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '2';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 10,
-                top: 10,
-                width: 100,
-                height: 200,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const first = document.createElement('span');
-        first.textContent = 'first needle ';
-        const second = document.createElement('span');
-        second.textContent = 'second needle';
-        textLayer.append(first, second);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
-
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
-        Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
-            return cast<DOMRect>(
-                this.startContainer === second.firstChild
-                    ? {
-                          left: 50,
-                          top: 110,
-                          width: 20,
-                          height: 10,
-                      }
-                    : {
-                          left: 30,
-                          top: 50,
-                          width: 20,
-                          height: 10,
-                      },
-            );
-        });
+        const container = needlePage('first needle ', 'second needle');
 
         try {
             expect(
@@ -249,48 +206,8 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('uses the page-local occurrence when native offsets do not fit the text layer', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '2';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 10,
-                top: 10,
-                width: 100,
-                height: 200,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const first = document.createElement('span');
-        first.textContent = 'needle first';
-        const second = document.createElement('span');
-        second.textContent = 'needle second';
-        const third = document.createElement('span');
-        third.textContent = 'needle third';
-        textLayer.append(first, second, third);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
-
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
-        Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
-            return cast<DOMRect>(
-                this.startContainer === second.firstChild
-                    ? {
-                          left: 50,
-                          top: 110,
-                          width: 20,
-                          height: 10,
-                      }
-                    : {
-                          left: 30,
-                          top: 50,
-                          width: 20,
-                          height: 10,
-                      },
-            );
-        });
+        const container = needlePage('needle first', 'needle second', 'needle third');
 
         try {
             expect(
@@ -322,30 +239,7 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('resolves a hyphenated cross-line match using per-span rects without sweeping across br elements', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '80';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 0,
-                top: 0,
-                width: 500,
-                height: 1000,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const line1 = document.createElement('span');
-        line1.textContent = 'относительным ускоре-';
-        const lineBreak = document.createElement('br');
-        lineBreak.setAttribute('role', 'presentation');
-        const line2 = document.createElement('span');
-        line2.textContent = 'ниями, а слагаемое';
-        const line3 = document.createElement('span');
-        line3.textContent = 'ускорением';
-        textLayer.append(line1, lineBreak, line2, line3);
-        page.append(textLayer);
-        const container = document.createElement('div');
+        const { container, line1, line2 } = hyphenatedPage('ускорением');
         Object.defineProperty(container, 'clientWidth', {
             value: 600,
             configurable: true,
@@ -354,7 +248,6 @@ describe('PDF navigation request resolver', () => {
             value: 600,
             configurable: true,
         });
-        container.append(page);
 
         const originalGetClientRects = Range.prototype.getClientRects;
         Range.prototype.getClientRects = vi.fn(function (this: Range) {
@@ -463,31 +356,7 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('resolves a regex match across a hyphenated line break even when canonical offsets drifted', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '80';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 0,
-                top: 0,
-                width: 500,
-                height: 1000,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const line1 = document.createElement('span');
-        line1.textContent = 'относительным ускоре-';
-        const lineBreak = document.createElement('br');
-        lineBreak.setAttribute('role', 'presentation');
-        const line2 = document.createElement('span');
-        line2.textContent = 'ниями, а слагаемое';
-        const line3 = document.createElement('span');
-        line3.textContent = 'абсолютное ускорение';
-        textLayer.append(line1, lineBreak, line2, line3);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
+        const { container, line1, line2, line3 } = hyphenatedPage('абсолютное ускорение');
 
         const originalGetClientRects = Range.prototype.getClientRects;
         Range.prototype.getClientRects = vi.fn(function (this: Range) {
@@ -584,25 +453,7 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('disambiguates overlapping literal candidates for drifted regex targets using context', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '4';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 0,
-                top: 0,
-                width: 500,
-                height: 1000,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const word = document.createElement('span');
-        word.textContent = 'banana';
-        textLayer.append(word);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
+        const { container } = textPage(4, 0, 0, 500, 1000, ['banana']);
 
         const originalGetClientRects = Range.prototype.getClientRects;
         Range.prototype.getClientRects = vi.fn(function (this: Range) {
@@ -666,28 +517,7 @@ describe('PDF navigation request resolver', () => {
     });
 
     it('keeps page-level navigation instead of selecting a later hit when the text layer match count disagrees', () => {
-        const page = document.createElement('div');
-        page.className = 'page_container';
-        page.dataset.page = '1';
-        page.getBoundingClientRect = () =>
-            cast<DOMRect>({
-                left: 0,
-                top: 0,
-                width: 300,
-                height: 800,
-            });
-
-        const textLayer = document.createElement('div');
-        textLayer.className = 'text-layer';
-        const spans = ['i', 'n', 'in second', 'in last', 'ski', 'ng', '\u05d0'].map((content) => {
-            const span = document.createElement('span');
-            span.textContent = content;
-            return span;
-        });
-        textLayer.append(...spans);
-        page.append(textLayer);
-        const container = document.createElement('div');
-        container.append(page);
+        const { container, textLayer } = textPage(1, 0, 0, 300, 800, ['i', 'n', 'in second', 'in last', 'ski', 'ng', '\u05d0']);
 
         const selectedTexts: string[] = [];
         const originalGetClientRects = Range.prototype.getClientRects;
