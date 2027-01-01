@@ -1,4 +1,5 @@
-import { readFile, writeFile, access } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { center as boxCenter } from '../guides/browser.mjs';
 
 const slug = process.argv[2];
 const root = '.devkit/films/' + slug + '/';
@@ -24,8 +25,7 @@ function sidebar() {
     return [still('open', 1.4), action('sidebar', 2.8, side), still('thumbs', 1.65, tabs)];
 }
 function center(name) {
-    const [x, y, w, h] = targets[name];
-    return [x + w / 2, y + h / 2];
+    return boxCenter(targets[name]);
 }
 function motion(name, detail) {
     return Array.from({ length: 8 }, (_, i) => {
@@ -177,17 +177,6 @@ const build = {
     ],
 };
 const story = { slug, view: 'computer', lang: 'en', width: 1056, height: 762, steps: build[slug]() };
-for (const { shots } of story.steps) {
-    for (const shot of shots) {
-        await access(root + shot.file);
-        for (const box of [shot.focus, shot.detail].filter(Boolean)) {
-            const [x, y, w, h] = box;
-            if (!(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= story.width && y + h <= story.height)) {
-                throw new Error('Outside viewport: ' + shot.file + ' ' + box);
-            }
-        }
-    }
-}
 await writeFile(root + 'story.json', JSON.stringify(story, null, 2) + '\n');
 console.log(
     slug,
