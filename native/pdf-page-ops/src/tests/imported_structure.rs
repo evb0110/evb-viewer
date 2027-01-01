@@ -1332,9 +1332,6 @@ fn attached_files_are_listed_and_written_whatever_their_encoding() {
     }
     let bytes = saved(document);
     let run = |pages: &[u32]| run_attached_files(&bytes, pages);
-        let report = FileRequestRunner::new(host.clone()).execute(request).unwrap();
-        (serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(), host.sink_bytes())
-    };
     let (list, _) = run(&[]);
     assert_eq!(list["damaged"], false);
     let names: Vec<_> = list["files"].as_array().unwrap().iter()
