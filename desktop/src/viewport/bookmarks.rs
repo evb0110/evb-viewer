@@ -3826,45 +3826,44 @@ impl Viewer {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
             );
-        let mut controls = column
+        let can_remove = editable && !chosen.is_empty();
+        let remove_label = if !chosen.is_empty() {
+            strings.count("bookmarks.deleteSelectedBookmarks", removed)
+        } else {
+            strings.text("bookmarks.removeBookmark").to_owned()
+        };
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                crate::ui::IconButton::new("bookmark-remove", "ph:trash", remove_label)
+                    .size(px(32. * scale))
+                    .icon_size(px(16. * scale))
+                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .disabled(!can_remove)
+                    .when(can_remove, |b| b.icon_color(theme.error))
+                    .on_remove(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.commit_inline_editors(window, cx);
+                        viewer.remove_bookmark(cx);
+                    })),
+            )
+            .child(
+                icon_button("bookmark-add", "bookmarks.addBookmark", "ph:plus", editable).on_click(
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.add_bookmark_from_toolbar(window, cx);
+                    }),
+                ),
+            );
+        let controls = column
             .toolbar(&theme)
             .id("bookmark-controls")
             .debug_selector(|| "bookmark-controls".into())
             .role(Role::Toolbar)
             .aria_label(strings.text("bookmarks.controls").to_owned())
             .pt(px(crate::ui::tokens::SPACE_3XL * scale))
-            .child(display_group);
-        if !is_djvu {
-            let can_remove = editable && !chosen.is_empty();
-            let remove_label = if !chosen.is_empty() {
-                strings.count("bookmarks.deleteSelectedBookmarks", removed)
-            } else {
-                strings.text("bookmarks.removeBookmark").to_owned()
-            };
-            let actions = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    crate::ui::IconButton::new("bookmark-remove", "ph:trash", remove_label)
-                        .size(px(32. * scale))
-                        .icon_size(px(16. * scale))
-                        .radius(px(crate::ui::tokens::CONTROL_RADIUS))
-                        .disabled(!can_remove)
-                        .when(can_remove, |b| b.icon_color(theme.error))
-                        .on_remove(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.commit_inline_editors(window, cx);
-                            viewer.remove_bookmark(cx);
-                        })),
-                )
-                .child(
-                    icon_button("bookmark-add", "bookmarks.addBookmark", "ph:plus", editable)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.add_bookmark_from_toolbar(window, cx);
-                        })),
-                );
-            controls = controls.child(actions);
-        }
+            .child(display_group)
+            .child(actions);
 
         let count = shown.len();
         let container = div()
@@ -6585,6 +6584,17 @@ mod tests {
         cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(bookmark_titles(cx).is_empty());
+
+        view.update(cx, |viewer, cx| viewer.become_djvu_for_test(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("icon-button:bookmark-add"),
+            Some(add_bounds)
+        );
+        assert_eq!(
+            cx.debug_bounds("icon-button:bookmark-remove"),
+            Some(remove_bounds)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
