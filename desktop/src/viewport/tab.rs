@@ -96,7 +96,7 @@ impl SidebarSide {
 
 /// How the sidebar stands in its window in this frame.
 #[derive(Clone, Copy)]
-pub(super) struct SidebarPlace {
+pub(crate) struct SidebarPlace {
     pub width: Pixels,
     /// How wide its edge can be dragged.
     limit: f32,
@@ -106,7 +106,7 @@ pub(super) struct SidebarPlace {
 
 impl SidebarPlace {
     /// The width it takes from the halves beside it, its edge included.
-    pub(super) fn taken(&self, window: &Window) -> Pixels {
+    pub(crate) fn taken(&self, window: &Window) -> Pixels {
         if self.overlay {
             return px(0.0);
         }
@@ -2778,31 +2778,34 @@ impl Viewer {
         self.commit_inline_editors(window, cx);
         let open = !self.side.is_open();
         if open {
-            let reading = self.focus.clone();
-            let sidebar = self.sidebar_mut(cx);
-            match sidebar.panel {
-                Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations | Panel::Attachments => window.focus(&reading, cx),
-                Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
-                Panel::Search => {
-                    let text = sidebar.text.clone();
-                    let label = cx
-                        .global::<Settings>()
-                        .active
-                        .strings
-                        .text("sidebar.search")
-                        .to_owned();
-                    let query = sidebar
-                        .query
-                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
-                        .clone();
-                    window.focus(&query.focus_handle(cx), cx);
-                }
-            }
+            self.focus_panel(window, cx);
         } else {
             window.focus(&self.focus, cx);
         }
         self.turn_sidebar(open, cx);
+    }
+
+    /// Gives the keyboard to the panel the sidebar shows, as it opens.
+    pub(super) fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match self.sidebar_panel() {
+            Panel::Pages => self.sidebar_mut(cx).focuses.rail.clone(),
+            Panel::Annotations | Panel::Attachments => self.focus.clone(),
+            Panel::Bookmarks => self.sidebar_mut(cx).focuses.outline.clone(),
+            Panel::Search => self.query_field(cx).focus_handle(cx),
+        };
+        window.focus(&focus, cx);
+    }
+
+    /// The field of the Search panel, made when it is first needed.
+    fn query_field(&mut self, cx: &mut Context<Self>) -> Entity<Field> {
+        let sidebar = self.sidebar_mut(cx);
+        if sidebar.query.is_none() {
+            let text = sidebar.text.clone();
+            let strings = &cx.global::<Settings>().active.strings;
+            let label = strings.text("sidebar.search").to_owned();
+            sidebar.query = Some(Self::new_query_field(&text, label, cx));
+        }
+        sidebar.query.clone().expect("made above")
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -2903,29 +2906,22 @@ impl Viewer {
         true
     }
 
-    /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
-    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the sidebar on `panel`.
+    pub(super) fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.side.is_open() {
             self.toggle_sidebar(window, cx);
         }
-        if self.sidebar_panel() != Panel::Search {
-            self.show_sidebar_panel(Panel::Search, window, cx);
+        if self.sidebar_panel() != panel {
+            self.show_sidebar_panel(panel, window, cx);
         }
-        if let Some(sidebar) = self.tab.sidebar.as_mut() {
-            let text = sidebar.text.clone();
-            let label = cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("sidebar.search")
-                .to_owned();
-            let query = sidebar
-                .query
-                .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
-                .clone();
-            window.focus(&query.focus_handle(cx), cx);
-            query.update(cx, |field, cx| field.select_everything(window, cx));
-        }
+    }
+
+    /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Panel::Search, window, cx);
+        self.focus_panel(window, cx);
+        self.query_field(cx)
+            .update(cx, |field, cx| field.select_everything(window, cx));
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2973,7 +2969,7 @@ impl Viewer {
     }
 
     /// Where the sidebar stands in a window body of this size with `columns` of halves side by side.
-    pub(super) fn sidebar_place(
+    pub(crate) fn sidebar_place(
         &self,
         body: gpui::Size<Pixels>,
         columns: usize,
@@ -3310,13 +3306,7 @@ impl Viewer {
         let effective_width = f32::from(place.width);
         let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
-        let text = self.sidebar_mut(cx).text.clone();
-        let search_label = strings.text("sidebar.search").to_owned();
-        let query = self
-            .sidebar_mut(cx)
-            .query
-            .get_or_insert_with(|| Self::new_query_field(&text, search_label, cx))
-            .clone();
+        let query = self.query_field(cx);
         let tabs = self.sidebar_tabs(Some(panel), compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);

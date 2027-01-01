@@ -1875,16 +1875,21 @@ impl Viewer {
             )
             // Two halves share the sidebar: it says which document this is.
             .when(self.tab.context.is_split, |d| {
+                let name = self.shown_title(cx);
                 d.child(
                     div()
                         .id("sidebar-header-document")
-                        .debug_selector(|| "sidebar-header-document".into())
+                        .role(Role::Label)
+                        .aria_label(name.clone())
+                        .app_tooltip(name.clone(), "")
                         .flex_1()
+                        // Up to the dots of the "…" button, over its empty edge.
+                        .when(panel == Panel::Annotations, |d| d.mr(px(-14.0 * scale)))
                         .min_w_0()
                         .truncate()
                         .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
-                        .child(self.shown_title(cx)),
+                        .child(name),
                 )
             })
             .when_some(annotations_more, |d, button| d.child(button))
@@ -1910,41 +1915,8 @@ impl Viewer {
         self.commit_inline_editors(window, cx);
         self.note_bounds.clear();
         self.rested = false;
-        let reading = self.focus.clone();
-        let sidebar = self.sidebar_mut(cx);
-        sidebar.panel = panel;
-        let focus = match panel {
-            Panel::Pages => {
-                window.focus(&sidebar.focuses.rail, cx);
-                None
-            }
-            Panel::Annotations | Panel::Attachments => {
-                window.focus(&reading, cx);
-                None
-            }
-            Panel::Bookmarks => {
-                window.focus(&sidebar.focuses.outline, cx);
-                None
-            }
-            Panel::Search => {
-                let text = sidebar.text.clone();
-                let label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("sidebar.search")
-                    .to_owned();
-                Some(
-                    sidebar
-                        .query
-                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
-                        .clone(),
-                )
-            }
-        };
-        if let Some(field) = focus {
-            window.focus(&field.focus_handle(cx), cx);
-        }
+        self.sidebar_mut(cx).panel = panel;
+        self.focus_panel(window, cx);
         self.record(json!({"event":"sidebar-panel","panel":format!("{panel:?}")}));
         self.search_visibility_changed(cx);
         cx.notify();

@@ -2987,10 +2987,8 @@ impl Viewer {
                 });
             }
             Edit => {
-                if !self.side.is_open() {
-                    self.toggle_sidebar(window, cx);
-                }
-                self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
+                self.open_panel(super::tab::Panel::Annotations, window, cx);
+                self.focus_panel(window, cx);
             }
             Copy => {
                 self.copy_selection(CopyForm::Lines, cx);

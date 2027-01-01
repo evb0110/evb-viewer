@@ -73,17 +73,12 @@ impl Node {
         match self {
             Self::Leaf { .. } => 1,
             Self::Split {
-                orientation,
+                orientation: Orientation::Horizontal,
                 first,
                 second,
                 ..
-            } => {
-                let (first, second) = (first.columns(), second.columns());
-                match orientation {
-                    Orientation::Horizontal => first + second,
-                    Orientation::Vertical => first.max(second),
-                }
-            }
+            } => first.columns() + second.columns(),
+            Self::Split { first, second, .. } => first.columns().max(second.columns()),
         }
     }
 

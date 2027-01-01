@@ -103,14 +103,9 @@ impl SharedChrome {
         self.sidebar.update(cx, |sidebar, cx| {
             // A tab on its way to another window leaves the sidebar as it is.
             if let Some(viewer) = &sidebar.viewer {
-                let (shown, live, place) = {
-                    let viewer = viewer.read(cx);
-                    (
-                        viewer.sidebar_shown(cx),
-                        !viewer.without_sidebar(cx),
-                        viewer.sidebar_place(body, columns, window, cx),
-                    )
-                };
+                let view = viewer.read(cx);
+                let (shown, live) = (view.sidebar_shown(cx), !view.without_sidebar(cx));
+                let place = view.sidebar_place(body, columns, window, cx);
                 // Over a half without a document it would only be in the way.
                 sidebar.place = Some(place).filter(|place| shown && (live || !place.overlay));
                 if sidebar.place.is_none() || !live {
@@ -121,46 +116,23 @@ impl SharedChrome {
         })
     }
 
-    /// The width the sidebar would take from one document in a window body of this size.
-    pub(crate) fn sidebar_width(
-        &self,
-        body: Size<gpui::Pixels>,
-        window: &Window,
-        cx: &App,
-    ) -> gpui::Pixels {
-        let viewer = self.sidebar.read(cx).viewer.as_ref();
-        viewer.map_or(px(0.0), |viewer| {
-            let place = viewer.read(cx).sidebar_place(body, 1, window, cx);
-            place.taken(window)
-        })
-    }
-
     /// The window body: the sidebar in its place and the halves beside or under it.
     pub(crate) fn with_sidebar(&self, halves: AnyElement, window: &Window, cx: &mut App) -> Div {
         let row = div().relative().flex().flex_row().size_full();
         let halves = div().flex_1().min_w_0().h_full().child(halves);
-        let (place, viewer) = {
-            let sidebar = self.sidebar.read(cx);
-            (sidebar.place, sidebar.viewer.clone())
-        };
+        let SharedSidebar { place, viewer, .. } = self.sidebar.read(cx);
+        let (place, viewer) = (*place, viewer.clone());
         let Some(place) = place else {
             return row.child(halves);
         };
-        let size = gpui::StyleRefinement::default()
-            .flex_none()
-            .h_full()
-            .w(place.width);
         // GPUI rebuilds accessibility nodes during prepaint only.
-        let column = if window.is_a11y_active() {
-            div()
-                .flex_none()
-                .h_full()
-                .w(place.width)
-                .child(self.sidebar.clone())
-                .into_any_element()
+        let sidebar = if window.is_a11y_active() {
+            self.sidebar.clone().into_any_element()
         } else {
+            let size = gpui::StyleRefinement::default().size_full();
             self.sidebar.clone().cached(size).into_any_element()
         };
+        let column = div().flex_none().h_full().w(place.width).child(sidebar);
         if !place.overlay {
             let edge = crate::ui::Sash::placeholder(gpui::Axis::Horizontal)
                 .w(window.pixel_snap(px(crate::ui::Sash::GAP)));
@@ -177,15 +149,7 @@ impl SharedChrome {
                 .flex()
                 .flex_row()
                 .occlude()
-                .child(
-                    div()
-                        .flex_none()
-                        .h_full()
-                        .border_r_1()
-                        .border_color(theme.border)
-                        .shadow_lg()
-                        .child(column),
-                )
+                .child(column.shadow_lg())
                 .child(
                     div()
                         .id("sidebar-scrim")

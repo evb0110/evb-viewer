@@ -418,12 +418,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.side.is_open() {
-            self.toggle_sidebar(window, cx);
-        }
-        if self.sidebar_panel() != crate::viewport::tab::Panel::Pages {
-            self.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
-        }
+        self.open_panel(crate::viewport::tab::Panel::Pages, window, cx);
         if let Some(sidebar) = self.tab.sidebar.as_mut() {
             sidebar.numbering_open = true;
         }

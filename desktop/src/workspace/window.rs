@@ -6913,7 +6913,7 @@ impl Render for WorkspaceWindow {
             let mut pane = source.pane();
             if self.side.is_open() && !source.sidebar_shown(cx) {
                 // The page in front takes the whole window; the document will stand beside the sidebar.
-                pane.width -= self.chrome.sidebar_width(pane, window, cx);
+                pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
             }
             if opening.hold.is_some()
                 && !self.tabs[&opening.id]
