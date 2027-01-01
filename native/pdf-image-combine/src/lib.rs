@@ -3584,6 +3584,22 @@ mod tests {
         height_points: 36.0,
     };
 
+    #[cfg(not(target_family = "wasm"))]
+    fn auto_page<S>(source: S) -> PageSpec<S> {
+        PageSpec::Image {
+            page_size: None,
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source,
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::All,
+        }
+    }
+
     #[test]
     fn page_spec_golden_preserves_png_and_jpeg_icc_streams() {
         let profile = b"stage-3-equivalence-icc-profile";
@@ -4230,22 +4246,7 @@ mod tests {
         }
         let output_path = dir.join("combined.pdf");
 
-        let make_specs = || {
-            paths.iter().cloned().map(|source| {
-                Ok(PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source,
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                })
-            })
-        };
+        let make_specs = || paths.iter().cloned().map(|source| Ok(auto_page(source)));
 
         // Each tiny automatic PPM page reserves its raster plus the ~416 KiB
         // live Flate encoder, so a 2 MiB cap admits about four pages at once.
@@ -4348,22 +4349,7 @@ mod tests {
         }
         let output_path = dir.join("out.pdf");
 
-        let make_specs = || {
-            paths.iter().cloned().map(|source| {
-                Ok(PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source,
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                })
-            })
-        };
+        let make_specs = || paths.iter().cloned().map(|source| Ok(auto_page(source)));
 
         // Byte cap (16 bytes) is far smaller than every single JPEG and its
         // 64x64x3 decoded buffer: head-of-line priority must complete cleanly
@@ -4462,20 +4448,7 @@ mod tests {
         std::fs::write(&after, b"P5\n1 1\n255\n\x80").unwrap();
         let output_path = dir.join("out.pdf");
 
-        let make_spec = |source: PathBuf| {
-            Ok(PageSpec::Image {
-                page_size: None,
-                placement: None,
-                rotation_degrees: 0,
-                image: ImageSpec {
-                    source,
-                    compression: ImageCompression::Auto,
-                    processing: ImageProcessing::None,
-                    size_guardrail: None,
-                },
-                frames: FramePolicy::All,
-            })
-        };
+        let make_spec = |source: PathBuf| Ok(auto_page(source));
 
         // Test both path-backed and pre-opened InputSource pipelines under >=2 workers.
         let (tx, rx) = mpsc::channel();
@@ -4504,51 +4477,18 @@ mod tests {
             let input_err = write_pdf(
                 Vec::new(),
                 [
-                    PageSpec::Image {
-                        page_size: None,
-                        placement: None,
-                        rotation_degrees: 0,
-                        image: ImageSpec {
-                            source: InputSource::File {
-                                label: good.clone(),
-                                file: File::open(&good).unwrap(),
-                            },
-                            compression: ImageCompression::Auto,
-                            processing: ImageProcessing::None,
-                            size_guardrail: None,
-                        },
-                        frames: FramePolicy::All,
-                    },
-                    PageSpec::Image {
-                        page_size: None,
-                        placement: None,
-                        rotation_degrees: 0,
-                        image: ImageSpec {
-                            source: InputSource::File {
-                                label: panicking.clone(),
-                                file: File::open(&panicking).unwrap(),
-                            },
-                            compression: ImageCompression::Auto,
-                            processing: ImageProcessing::None,
-                            size_guardrail: None,
-                        },
-                        frames: FramePolicy::All,
-                    },
-                    PageSpec::Image {
-                        page_size: None,
-                        placement: None,
-                        rotation_degrees: 0,
-                        image: ImageSpec {
-                            source: InputSource::File {
-                                label: after.clone(),
-                                file: File::open(&after).unwrap(),
-                            },
-                            compression: ImageCompression::Auto,
-                            processing: ImageProcessing::None,
-                            size_guardrail: None,
-                        },
-                        frames: FramePolicy::All,
-                    },
+                    auto_page(InputSource::File {
+                        label: good.clone(),
+                        file: File::open(&good).unwrap(),
+                    }),
+                    auto_page(InputSource::File {
+                        label: panicking.clone(),
+                        file: File::open(&panicking).unwrap(),
+                    }),
+                    auto_page(InputSource::File {
+                        label: after.clone(),
+                        file: File::open(&after).unwrap(),
+                    }),
                 ],
                 &options,
                 |_| {},
@@ -4605,20 +4545,7 @@ mod tests {
                 let _ = write_pdf_paths(
                     Vec::new(),
                     &output_path,
-                    paths.iter().cloned().map(|source| {
-                        Ok(PageSpec::Image {
-                            page_size: None,
-                            placement: None,
-                            rotation_degrees: 0,
-                            image: ImageSpec {
-                                source,
-                                compression: ImageCompression::Auto,
-                                processing: ImageProcessing::None,
-                                size_guardrail: None,
-                            },
-                            frames: FramePolicy::All,
-                        })
-                    }),
+                    paths.iter().cloned().map(|source| Ok(auto_page(source))),
                     &options,
                     |count| {
                         if count == 1 {
@@ -4691,20 +4618,7 @@ mod tests {
                 worker_threads: 4,
                 ..PdfBuildOptions::default()
             };
-            let make_spec = |source: PathBuf| {
-                Ok(PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source,
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                })
-            };
+            let make_spec = |source: PathBuf| Ok(auto_page(source));
 
             // Index 0 is missing, index 1 is an unread FIFO: worker opening index 1
             // must reject it non-blocking so index 0's missing-file error returns promptly.
@@ -4884,20 +4798,7 @@ mod tests {
         let (_, single_metrics) = write_pdf_paths_impl(
             Vec::new(),
             &pdf_out,
-            paths.iter().cloned().map(|source| {
-                Ok(PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source,
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                })
-            }),
+            paths.iter().cloned().map(|source| Ok(auto_page(source))),
             &PdfBuildOptions {
                 worker_threads: 1,
                 max_open_input_fds: 2,
@@ -4967,20 +4868,10 @@ mod tests {
             paths[2].clone(),
         ];
         let make_mixed = || {
-            mixed_paths.iter().cloned().map(|source| {
-                Ok(PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source,
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                })
-            })
+            mixed_paths
+                .iter()
+                .cloned()
+                .map(|source| Ok(auto_page(source)))
         };
         let (expected_pdf, _) = write_pdf_paths_impl(
             Vec::new(),
@@ -5095,21 +4986,10 @@ mod tests {
                 let later_err = write_pdf(
                     Vec::new(),
                     [
-                        PageSpec::Image {
-                            page_size: None,
-                            placement: None,
-                            rotation_degrees: 0,
-                            image: ImageSpec {
-                                source: InputSource::File {
-                                    label: bg_path.clone(),
-                                    file: File::open(&bg_path).unwrap(),
-                                },
-                                compression: ImageCompression::Auto,
-                                processing: ImageProcessing::None,
-                                size_guardrail: None,
-                            },
-                            frames: FramePolicy::All,
-                        },
+                        auto_page(InputSource::File {
+                            label: bg_path.clone(),
+                            file: File::open(&bg_path).unwrap(),
+                        }),
                         make_affine_spec(),
                     ],
                     &PdfBuildOptions {
@@ -5145,20 +5025,11 @@ mod tests {
         // Multi-spec lookahead is also accounted in the FD cap.
         let (_, multi_metrics) = write_pdf_impl(
             Vec::new(),
-            (0..8).map(|_| PageSpec::Image {
-                page_size: None,
-                placement: None,
-                rotation_degrees: 0,
-                image: ImageSpec {
-                    source: InputSource::File {
-                        label: bg_path.clone(),
-                        file: File::open(&bg_path).unwrap(),
-                    },
-                    compression: ImageCompression::Auto,
-                    processing: ImageProcessing::None,
-                    size_guardrail: None,
-                },
-                frames: FramePolicy::All,
+            (0..8).map(|_| {
+                auto_page(InputSource::File {
+                    label: bg_path.clone(),
+                    file: File::open(&bg_path).unwrap(),
+                })
             }),
             &PdfBuildOptions {
                 worker_threads: 4,
@@ -5225,21 +5096,10 @@ mod tests {
                 let ordinary_reader = File::open(&fifo_for_thread).unwrap();
                 let ordinary_err = write_pdf(
                     Vec::new(),
-                    [PageSpec::Image {
-                        page_size: None,
-                        placement: None,
-                        rotation_degrees: 0,
-                        image: ImageSpec {
-                            source: InputSource::File {
-                                label: fifo_for_thread.clone(),
-                                file: ordinary_reader,
-                            },
-                            compression: ImageCompression::Auto,
-                            processing: ImageProcessing::None,
-                            size_guardrail: None,
-                        },
-                        frames: FramePolicy::All,
-                    }],
+                    [auto_page(InputSource::File {
+                        label: fifo_for_thread.clone(),
+                        file: ordinary_reader,
+                    })],
                     &options,
                     |_| {},
                 )
@@ -5255,21 +5115,10 @@ mod tests {
                 let tiff_reader = File::open(&fifo_for_thread).unwrap();
                 let tiff_err = write_pdf(
                     Vec::new(),
-                    [PageSpec::Image {
-                        page_size: None,
-                        placement: None,
-                        rotation_degrees: 0,
-                        image: ImageSpec {
-                            source: InputSource::File {
-                                label: PathBuf::from("streamed-fifo.tiff"),
-                                file: tiff_reader,
-                            },
-                            compression: ImageCompression::Auto,
-                            processing: ImageProcessing::None,
-                            size_guardrail: None,
-                        },
-                        frames: FramePolicy::All,
-                    }],
+                    [auto_page(InputSource::File {
+                        label: PathBuf::from("streamed-fifo.tiff"),
+                        file: tiff_reader,
+                    })],
                     &options,
                     |_| {},
                 )
@@ -5640,21 +5489,10 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, b"P5\n4 2\n255\n\x10\x20\x30\x40\x50\x60\x70\x80").unwrap();
-        let file_peak = peak(PageSpec::Image {
-            page_size: None,
-            placement: None,
-            rotation_degrees: 0,
-            image: ImageSpec {
-                source: InputSource::File {
-                    label: path.clone(),
-                    file: File::open(&path).unwrap(),
-                },
-                compression: ImageCompression::Auto,
-                processing: ImageProcessing::None,
-                size_guardrail: None,
-            },
-            frames: FramePolicy::All,
-        });
+        let file_peak = peak(auto_page(InputSource::File {
+            label: path.clone(),
+            file: File::open(&path).unwrap(),
+        }));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(
             file_peak,
@@ -5732,21 +5570,10 @@ mod tests {
         let build = |path: &Path, file: File| {
             write_pdf(
                 Vec::new(),
-                [PageSpec::Image {
-                    page_size: None,
-                    placement: None,
-                    rotation_degrees: 0,
-                    image: ImageSpec {
-                        source: InputSource::File {
-                            label: path.to_path_buf(),
-                            file,
-                        },
-                        compression: ImageCompression::Auto,
-                        processing: ImageProcessing::None,
-                        size_guardrail: None,
-                    },
-                    frames: FramePolicy::All,
-                }],
+                [auto_page(InputSource::File {
+                    label: path.to_path_buf(),
+                    file,
+                })],
                 &PdfBuildOptions::default(),
                 |_| {},
             )

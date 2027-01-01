@@ -1722,14 +1722,7 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn computes_points_from_dpi() {
-        assert_eq!(points(300, 300.0), 72.0);
-        assert_eq!(points(144, 72.0), 144.0);
-    }
-
-    #[test]
-    fn image_placement_changes_only_the_xobject_matrix_inside_the_media_box() {
+    fn placement_fixture() -> (ImagePage, PdfPageSize) {
         let page = ImagePage {
             width: 2,
             height: 2,
@@ -1747,6 +1740,40 @@ mod tests {
             width_points: 100.0,
             height_points: 200.0,
         };
+        (page, page_size)
+    }
+    fn patterned_mask() -> PbmP4Image {
+        PbmP4Image {
+            width: 13,
+            height: 7,
+            row_stride: 2,
+            bitmap: vec![
+                0b1010_0101,
+                0b1010_0000,
+                0b0101_1010,
+                0b0101_0000,
+                0b1111_0000,
+                0b1111_0000,
+                0b0000_1111,
+                0b0000_1000,
+                0b1000_0000,
+                0b0000_0000,
+                0b0000_0000,
+                0b1000_0000,
+                0b1111_1111,
+                0b1111_1000,
+            ],
+        }
+    }
+    #[test]
+    fn computes_points_from_dpi() {
+        assert_eq!(points(300, 300.0), 72.0);
+        assert_eq!(points(144, 72.0), 144.0);
+    }
+
+    #[test]
+    fn image_placement_changes_only_the_xobject_matrix_inside_the_media_box() {
+        let (page, page_size) = placement_fixture();
         let mut legacy = PdfWriter::new(Vec::new(), None).unwrap();
         legacy.add_page_with_size(&page, &page_size, None).unwrap();
         let legacy = String::from_utf8_lossy(&legacy.finish().unwrap()).into_owned();
@@ -1773,23 +1800,7 @@ mod tests {
 
     #[test]
     fn image_rotation_emits_rotate_without_swapping_the_media_box() {
-        let page = ImagePage {
-            width: 2,
-            height: 2,
-            dpi_x: 72.0,
-            dpi_y: 72.0,
-            color_space: "DeviceGray",
-            icc_profile: None,
-            payload: ImagePayload::RawFlate {
-                bits: 8,
-                data: vec![0],
-                decode_params: String::new(),
-            },
-        };
-        let page_size = PdfPageSize {
-            width_points: 100.0,
-            height_points: 200.0,
-        };
+        let (page, page_size) = placement_fixture();
 
         for rotation in [90, 270] {
             let mut writer = PdfWriter::new(Vec::new(), None).unwrap();
@@ -2460,27 +2471,7 @@ mod tests {
         use flate2::read::ZlibDecoder;
         use std::io::Read;
 
-        let mask = PbmP4Image {
-            width: 13,
-            height: 7,
-            row_stride: 2,
-            bitmap: vec![
-                0b1010_0101,
-                0b1010_0000,
-                0b0101_1010,
-                0b0101_0000,
-                0b1111_0000,
-                0b1111_0000,
-                0b0000_1111,
-                0b0000_1000,
-                0b1000_0000,
-                0b0000_0000,
-                0b0000_0000,
-                0b1000_0000,
-                0b1111_1111,
-                0b1111_1000,
-            ],
-        };
+        let mask = patterned_mask();
 
         let flate = deflate_bytes(&mask.bitmap).unwrap();
         let mut flate_rows = Vec::new();
@@ -2531,27 +2522,7 @@ mod tests {
         };
 
         let pdftoppm = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
-        let mask = PbmP4Image {
-            width: 13,
-            height: 7,
-            row_stride: 2,
-            bitmap: vec![
-                0b1010_0101,
-                0b1010_0000,
-                0b0101_1010,
-                0b0101_0000,
-                0b1111_0000,
-                0b1111_0000,
-                0b0000_1111,
-                0b0000_1000,
-                0b1000_0000,
-                0b0000_0000,
-                0b0000_0000,
-                0b1000_0000,
-                0b1111_1111,
-                0b1111_1000,
-            ],
-        };
+        let mask = patterned_mask();
         let payloads = [
             (
                 "flate",
@@ -4537,23 +4508,7 @@ if (budgetExceededError) {
             assert_eq!(native.code, NativeErrorCode::InvalidRequest);
         }
 
-        let page = ImagePage {
-            width: 2,
-            height: 2,
-            dpi_x: 72.0,
-            dpi_y: 72.0,
-            color_space: "DeviceGray",
-            icc_profile: None,
-            payload: ImagePayload::RawFlate {
-                bits: 8,
-                data: vec![0],
-                decode_params: String::new(),
-            },
-        };
-        let page_size = PdfPageSize {
-            width_points: 100.0,
-            height_points: 200.0,
-        };
+        let (page, page_size) = placement_fixture();
         let placement = PdfImagePlacement {
             x_points: 5.0,
             y_points: 7.0,
