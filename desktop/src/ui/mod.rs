@@ -490,7 +490,11 @@ pub fn install(cx: &mut App) {
     cx.bind_keys(kept);
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
     sync(cx);
-    cx.observe_global::<Settings>(sync).detach();
+    cx.observe_global::<Settings>(|cx| {
+        contrast::follow_system(cx);
+        sync(cx);
+    })
+    .detach();
 }
 
 /// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
@@ -528,6 +532,7 @@ pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
 /// [`evb_ui::contrast`] beside the component library, whose own colours come back only when it
 /// loads its theme again.
 pub mod contrast {
+    use super::Settings;
     pub use evb_ui::contrast::*;
     use gpui::App;
 
@@ -543,12 +548,15 @@ pub mod contrast {
         }
     }
 
-    /// Follows the system. Call it at start, when the system reports new colours and when a window
-    /// comes to the front.
+    /// Follows the system. Call it at start, when the system reports new colours, when a window
+    /// comes to the front and when the app goes from light to dark.
     pub fn follow_system(cx: &mut App) {
         // Tests decide for themselves, on any machine.
         if !cfg!(test) {
-            set(system(), cx);
+            let dark = cx
+                .try_global::<Settings>()
+                .is_some_and(|settings| settings.active.dark);
+            set(system(dark), cx);
         }
     }
 }
