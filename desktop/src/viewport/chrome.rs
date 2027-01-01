@@ -190,7 +190,7 @@ impl Viewer {
         (left.to_bits(), right.to_bits())
     }
 
-    fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
+    pub(super) fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
         let kept = self.keeping_start_while_opening(cx);
         let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
@@ -219,6 +219,9 @@ impl Viewer {
             } else {
                 opening_now
             },
+            modal: self.modal_open(cx),
+            loading: opening_now
+                || (self.tab.context.switching && self.opening_indicator_shown(cx)),
             continuous: self.continuous,
             blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
             actual_size: self.at_actual_size(),
@@ -365,7 +368,6 @@ impl Viewer {
         let viewport = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
         let docked_widths = self.docked_widths_bits(cx);
         let zoom_percent = self.pending_zoom_percent(page);
-        let focus = self.visual_chrome_focus(page, cx);
         if key.pane != self.pane
             || key.viewport != viewport
             || key.docked_widths != docked_widths
@@ -374,7 +376,7 @@ impl Viewer {
             || key.visual_pending != visual_pending
             || key.revision_bytes != revision_bytes
             || key.zoom_percent != zoom_percent
-            || key.save != self.status_save(viewer_id, focus, visual_pending, cx)
+            || key.save != self.status_save(viewer_id, visual_pending, cx)
         {
             return false;
         }
