@@ -4062,8 +4062,12 @@ mod tests {
         let mut lanes = Guard::new(2, Duration::from_secs(60));
         lanes.hold(share.join("held.pdf"));
         let win = cx.read(|cx| session::workspaces(cx)[0]);
-        let view = cx.read(|cx| win.read(cx).unwrap().agent_tabs().1[0].3.clone());
-        win.update(cx, |_, window, cx| {
+        let (tab, view) = cx.read(|cx| {
+            let tab = win.read(cx).unwrap().agent_tabs().1.remove(0);
+            (tab.0.clone(), tab.3.clone())
+        });
+        win.update(cx, |ws, window, cx| {
+            ws.activate_tab(&tab, window, cx);
             view.update(cx, |v, cx| {
                 v.focus_search(window, cx);
                 v.set_search_scope(SearchScope::All, window, cx);
