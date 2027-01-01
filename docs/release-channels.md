@@ -335,6 +335,7 @@ again, in one line.
   and `native_pdf_integration` when relevant).
 - **`main` push:** runs the Linux lanes, `Desktop Engine Tests (Linux)` and,
   after a web change, the `onMain` lanes (browser tests and strict build),
+  which turn the run red but are not part of `gates_ok` there,
   over the range since the last green push run (`scripts/ci/push-diff-base.sh`).
   macOS, Windows, Windows engine, and Android run once a day
   (daily `ci.yml` `schedule`, syncing `ci-daily-failure`) and on Stable

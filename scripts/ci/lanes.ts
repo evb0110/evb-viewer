@@ -43,10 +43,8 @@ export interface ICiLaneDefinition {
     readonly platform: TCiPlatform;
     readonly reason: string;
     readonly matrix?: IDesktopMatrixSpec;
-    /** Deferred to daily full CI and Stable candidates (and breakpoints for macOS/Windows desktop). */
-    readonly afterMerge?: true;
-    /** An `afterMerge` lane that also runs on each push to `main` that changed its part. */
-    readonly onMain?: true;
+    /** Deferred to daily full CI and Stable candidates. `onMain`: also on a push to `main` that changed its part, outside `gates_ok`. */
+    readonly afterMerge?: true | 'onMain';
 }
 
 /**
@@ -176,7 +174,10 @@ export const CI_LANES = [
     },
     {
         id: 'gates_ok',
-        workflows: [{ file: 'ci.yml', jobId: 'gates_ok' }],
+        workflows: [
+            { file: 'ci.yml', jobId: 'gates_ok' },
+            { file: 'ci.yml', jobId: 'gates_ok_push' },
+        ],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: ['**'],
         platform: 'linux-x64',
@@ -454,8 +455,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS, 'electron-builder.yml'],
         platform: 'linux-x64',
         reason: 'Renderer production bundle; on main pushes for app sources, daily full CI, and before Stable releases',
-        afterMerge: true,
-        onMain: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'native_pdf_integration',
@@ -481,8 +481,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
         reason: 'Browser integration esbuild shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
-        afterMerge: true,
-        onMain: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'browser_integration',
@@ -491,8 +490,7 @@ export const CI_LANES = [
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
         reason: 'Browser integration UI shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
-        afterMerge: true,
-        onMain: true,
+        afterMerge: 'onMain',
     },
     {
         id: 'scan_cleanup_oracles',
@@ -674,13 +672,9 @@ export function listDeclaredWorkflowJobIds(file: TCiWorkflowFile): string[] {
     return [...ids].sort();
 }
 
-function runsLater(lane: ICiLaneDefinition, event: string): boolean {
-    return lane.afterMerge === true && !(event === 'push' && lane.onMain);
-}
-
 /** ci.yml lanes that this event leaves to a later run under `desktop-focus`. */
 export function listAfterMergeLaneIds(event = 'pull_request'): string[] {
-    return CI_LANES.filter((lane) => runsLater(lane, event)).map((lane) => lane.id);
+    return CI_LANES.filter(({ afterMerge: later }: ICiLaneDefinition) => later && (event !== 'push' || later === true)).map(({ id }) => id);
 }
 
 /** Pull requests run Linux clippy + Windows check; main pushes run Linux clippy only; complete sets run all three OSes. */
@@ -847,7 +841,7 @@ export function buildCiRunLaneSummary(options: {
         mode: options.mode,
         event: options.event,
         running: ciLanes.filter(runs).map(toEntry),
-        deferred: options.completeSet ? [] : ciLanes.filter((lane) => runsLater(lane, options.event)).map(toEntry),
+        deferred: options.completeSet ? [] : ciLanes.filter(({ id }) => listAfterMergeLaneIds(options.event).includes(id)).map(toEntry),
     });
 }
 

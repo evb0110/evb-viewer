@@ -863,7 +863,9 @@ export function requireWorkflowGates(needs, event) {
         throw new Error('Incomplete changed-area job selection');
     }
     const nativeCacheHit = nativeCacheHitRaw === 'true';
-    const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
+    // On a push these turn only the run red. The export oracles wait for the strict build.
+    const outsideGate = event === 'push' ? ['strict_build', 'browser_integration', ...STRICT_BUILD_CONSUMERS] : [];
+    const rejected = CANONICAL_JOB_ORDER.filter((job) => !outsideGate.includes(job)).flatMap((job) => {
         if (job === 'browser_integration') {
             /** @type {string[]} */
             const failures = [];

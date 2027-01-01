@@ -322,7 +322,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
         inputs: readonly string[];
         platform: string;
         reason: string;
-        afterMerge?: true;
+        afterMerge?: true | 'onMain';
     }[];
     CI_POLICY_MODE: 'desktop-focus' | 'full';
     listAfterMergeLaneIds: (event?: string) => string[];
@@ -1611,6 +1611,37 @@ describe('changed-area classifier', () => {
             }
         });
 
+        it('leaves the web lanes out of the gate of a push only, where they turn just the run red', () => {
+            const web = ['strict_build', 'browser_integration_esbuild', 'browser_integration'];
+            const withoutWeb = (gate.needs as string[]).filter((job) => ![...web, 'scan_cleanup_oracles'].includes(job));
+            expect(jobs.gates_ok_push?.needs).toEqual(withoutWeb);
+            expect(jobs.gates_ok_push?.steps).toEqual(gate.steps);
+            // Nothing the push gate waits for may wait for a web lane itself.
+            expect(withoutWeb.filter((job) => [jobs[job]?.needs ?? []].flat().some((need) => web.includes(need)))).toEqual([]);
+
+            const all = makeNeeds(['app/app.vue'], 'push');
+            expect(all.strict_build?.result).toBe('success');
+            const push: IWorkflowNeeds = {
+                changed_areas: all.changed_areas,
+                ...Object.fromEntries(withoutWeb.map((job) => [job, all[job]!])),
+            };
+            expect(() => requireWorkflowGates(push, 'push')).not.toThrow();
+            push.lint = { result: 'failure' };
+            expect(() => requireWorkflowGates(push, 'push')).toThrow('lint: failure');
+
+            for (const [event, options] of [
+                ['schedule', {}],
+                ['workflow_dispatch', {}],
+                ['pull_request', { prLabels: [FULL_CI_LABEL] }],
+            ] as const) {
+                for (const job of web) {
+                    const full = makeNeeds(['app/app.vue'], event, options);
+                    full[job] = { result: 'failure' };
+                    expect(() => requireWorkflowGates(full, event), `${event} ${job}`).toThrow(`${job}: failure`);
+                }
+            }
+        });
+
         it('requires desktop_native, desktop_native_windows_exe, and the desktop-only decision before accepting a desktop-only selection', () => {
             const needs = makeNeeds(['desktop/src/main.rs']);
             expect(needs.changed_areas.outputs.desktop_only).toBe('true');
@@ -1825,14 +1856,18 @@ describe('changed-area classifier', () => {
             expect(bpWorkflow.concurrency['cancel-in-progress']).toBe(false);
             expect(jobs.publication_policy?.name).toBe('Publication Policy');
             // GitHub counts a skipped required check as passed, so a draft must not publish the required name.
+            // GitHub shows a skipped job's name unevaluated: as an expression it never equals gates_ok, and
+            // its first word keeps it out of the Nightly's release notes.
             expect(gate.name).toBe(
-                "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}",
+                "gates_ok${{ github.event_name == 'pull_request' && github.event.pull_request.draft && ' (draft, not run)' || '' }}",
             );
+            expect(jobs.gates_ok_push?.name).toBe("gates_ok${{ github.event_name != 'push' && ' (push only)' || '' }}");
+            expect(jobs.gates_ok_push?.if).toBe("${{ always() && github.event_name == 'push' }}");
             expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(
                 "${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             expect(gate.if?.replace(/\s+/gu, ' ').trim()).toBe(
-                "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
+                "${{ always() && github.event_name != 'push' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
@@ -2754,9 +2789,7 @@ describe('changed-area classifier', () => {
             expect(
                 lanesTable.CI_LANES.filter(
                     (lane) =>
-                        lane.workflows.some((ref) => ref.file === 'ci.yml') &&
-                        lane.id !== 'notify_scheduled_failure' &&
-                        lane.afterMerge !== true,
+                        lane.workflows.some((ref) => ref.file === 'ci.yml') && lane.id !== 'notify_scheduled_failure' && !lane.afterMerge,
                 )
                     .map((lane) => lane.id)
                     .sort(),
