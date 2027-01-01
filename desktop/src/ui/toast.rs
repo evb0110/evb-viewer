@@ -1107,7 +1107,7 @@ impl ToastHost {
     }
 }
 
-fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
+pub fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
     let palette = crate::ui::contrast::palette(dark);
     palette
         .shadow_popup
