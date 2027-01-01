@@ -15,6 +15,7 @@ test-support = ["gpui/test-support"]
 
 [dependencies]
 accesskit = "0.24"
+evb-pointer = { path = "../../vendor/evb_pointer" }
 gpui = "=0.3.0"
 gpui-base = "=1.1.0"
 log = "0.4"
