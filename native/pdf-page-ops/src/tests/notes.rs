@@ -4800,7 +4800,8 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
         dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
-            "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+            // A box may name any two opposite corners.
+            "BBox" => vec![16.into(), 16.into(), 0.into(), 0.into()],
             "Resources" => dictionary! {},
         },
         custom_ap_content.clone(),
