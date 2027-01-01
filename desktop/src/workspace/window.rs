@@ -194,6 +194,11 @@ pub fn seeds(
                         }),
                     holders: tab.holders,
                     shared: document,
+                    history: view
+                        .as_ref()
+                        .and_then(|_| tab.navigation.clone())
+                        .and_then(super::navigation::History::restored)
+                        .unwrap_or_default(),
                     view,
                     silent: is_silent.then_some(Silent {
                         unsaved,

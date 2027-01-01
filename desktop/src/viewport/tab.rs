@@ -11,6 +11,7 @@ use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     field::{self, Field},
+    history::pages::PageMap,
     jobs::files,
     layout::{Anchor, ViewMode},
     ledger::Tier,
@@ -98,6 +99,7 @@ pub struct TabSeed {
     /// taken from a view. The document can move on before the new view joins it.
     pub generation: Option<u64>,
     pub view: Option<ViewState>,
+    pub(crate) history: History,
     pub notes: Vec<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
@@ -244,7 +246,6 @@ pub struct ViewState {
     right_to_left: Option<bool>,
     hide_margins: bool,
     anchor: Option<Anchor>,
-    history: History,
     panels: Panels,
     query: (String, super::search_all::SearchScope),
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
@@ -319,9 +320,6 @@ impl ViewState {
             right_to_left: tab.right_to_left,
             hide_margins: tab.hide_margins,
             anchor: tab.anchor,
-            history: (tab.navigation.clone())
-                .and_then(History::restored)
-                .unwrap_or_default(),
             panels: tab.panels.unwrap_or_default(),
             query: Default::default(),
             search: None,
@@ -359,7 +357,6 @@ impl ViewState {
             right_to_left: view.view_mode.right_to_left,
             hide_margins: view.view_mode.hide_margins,
             anchor: view.anchor,
-            history: History::default(),
             panels: Panels::default(),
             query: Default::default(),
             search: None,
@@ -779,6 +776,7 @@ impl Viewer {
             shared,
             generation,
             mut view,
+            history,
             notes,
             cold_checkpoint,
             stand_ins,
@@ -798,6 +796,7 @@ impl Viewer {
         viewer.tab.restore_group = restore_group;
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
+        viewer.tab.history = history;
         viewer.tab.lost_work = lost_work;
         if let Some(group) = picture_open {
             viewer.join_picture(group, cx);
@@ -837,14 +836,11 @@ impl Viewer {
                 && let (Some(view), Some(from)) = (&mut view, generation)
                 && let Ok(Some(map)) = shared.moves_since(from)
             {
-                Self::follow(view, &map);
+                Self::follow(view, &mut viewer.tab.history, &map);
             }
             viewer.tab.joins_at = generation
                 .filter(|_| initial.is_some())
                 .or(Some(shared.generation));
-        }
-        if let Some(view) = &view {
-            viewer.tab.history = view.history.clone();
         }
         if let Some(path) = &path {
             let owner = shared.as_ref().map(|shared| shared.read(cx));
@@ -966,7 +962,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let view = self.capture_view(true, cx);
+        let view = self.capture_view(cx);
         let zoom_scale = self.scale(self.viewport);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
@@ -1036,7 +1032,6 @@ impl Viewer {
         };
         let page = cold.view.page;
         let zoom = cold.zoom_scale;
-        self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
@@ -1472,7 +1467,7 @@ impl Viewer {
     fn blank_insert_anchor(
         intent: Option<(u64, u32)>,
         generation: u64,
-        moved: &Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
+        moved: &Result<Option<PageMap>, document::Forgotten>,
     ) -> Option<Anchor> {
         let (from, after) = intent?;
         let Ok(Some(map)) = moved else {
@@ -1487,18 +1482,17 @@ impl Viewer {
         .then(|| Anchor::page_start(after as usize + 1))
     }
 
-    /// A view's place after the pages moved through `map` (M18): its page, its anchor and its
-    /// navigation history follow their pages; one on a removed page goes to the next surviving page.
-    fn follow(view: &mut ViewState, map: &crate::history::pages::PageMap) {
+    /// The view and its history follow their sheets, or the next surviving sheet after a removal.
+    fn follow(view: &mut ViewState, history: &mut History, map: &PageMap) {
+        history.follow(map);
         let place = |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
         view.page = place(view.page);
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(map);
     }
 
-    pub(super) fn capture_view(&self, history: bool, cx: &gpui::App) -> ViewState {
+    pub(super) fn capture_view(&self, cx: &gpui::App) -> ViewState {
         ViewState {
             page: self.page,
             zoom: self.zoom,
@@ -1508,11 +1502,6 @@ impl Viewer {
             right_to_left: self.right_to_left,
             hide_margins: self.margins.on,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
-            history: if history {
-                self.tab.history.clone()
-            } else {
-                History::default()
-            },
             panels: Panels {
                 sidebar: self.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
                 assistant: crate::assistant::panel::is_open(&self.tab.id, self, cx),
@@ -1544,7 +1533,8 @@ impl Viewer {
             return None;
         }
         if self.document.is_some() {
-            let mut seed = self.document_seed(true, cx)?;
+            let mut seed = self.document_seed(cx)?;
+            seed.history = self.tab.history.clone();
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
             seed.holders = self.tab.holders;
@@ -1569,6 +1559,7 @@ impl Viewer {
             restore_group: self.tab.restore_group.clone(),
             shared,
             generation: Some(self.tab.generation),
+            history: self.tab.history.clone(),
             view,
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
@@ -1596,7 +1587,7 @@ impl Viewer {
         let (path, mut view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
-            (path, self.capture_view(false, cx))
+            (path, self.capture_view(cx))
         } else if let Some(cold) = &self.tab.cold {
             let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
             (path, cold.view.clone())
@@ -1645,20 +1636,20 @@ impl Viewer {
 
     /// A second view of this document for a split (`linkDocumentView`).
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
-        let mut seed = self.document_seed(false, cx)?;
+        let mut seed = self.document_seed(cx)?;
         seed.notes.clear();
         Some(seed)
     }
 
     /// What another view of the shown document starts from.
-    fn document_seed(&self, history: bool, cx: &gpui::App) -> Option<TabSeed> {
+    fn document_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         Some(TabSeed {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
             generation: Some(self.tab.generation),
             view: Some(ViewState {
                 search: self.search_to_repeat(),
-                ..self.capture_view(history, cx)
+                ..self.capture_view(cx)
             }),
             notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
@@ -1702,8 +1693,7 @@ impl Viewer {
             state.picture = true;
         }
         let shared = self.shared().map(|shared| shared.read(cx));
-        let history = (self.tab.cold.as_ref()).map_or(&self.tab.history, |cold| &cold.view.history);
-        state.navigation = history.stored(
+        state.navigation = self.tab.history.stored(
             shared
                 .filter(|shared| !self.shows_older_pages(shared))
                 .and_then(SharedDocument::pages_version),
@@ -1759,7 +1749,7 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
-        let v = self.capture_view(false, cx);
+        let v = self.capture_view(cx);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
@@ -1783,7 +1773,9 @@ impl Viewer {
     /// the view follows as every other view does.
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
         shared.update(cx, |shared, _| shared.attach_tab(&self.tab.id));
-        let current = shared.read(cx).generation;
+        let doc = shared.read(cx);
+        self.tab.history.adopt(doc.key, doc.pages_version());
+        let current = doc.generation;
         self.tab.generation = self.tab.joins_at.take().unwrap_or(current);
         if self.tab.generation != current {
             let tab = cx.weak_entity();
@@ -1953,9 +1945,6 @@ impl Viewer {
                 document.lease = lease;
             }
             document.project(edits);
-        }
-        if let Some(shared) = self.tab.shared.as_ref().map(|shared| shared.read(cx)) {
-            self.tab.history.adopt(shared.key, shared.pages_version());
         }
         self.hide_edited_label();
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
@@ -2165,7 +2154,7 @@ impl Viewer {
                     Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved);
                 match &moved {
                     Ok(Some(map)) => {
-                        Self::follow(&mut cold.view, map);
+                        Self::follow(&mut cold.view, &mut self.tab.history, map);
                         cold.selection.follow(map);
                     }
                     Ok(None) => {}
@@ -2181,7 +2170,7 @@ impl Viewer {
                 self.tab.generation = generation;
                 self.options.file = Some(path);
                 if let (Some(view), Ok(Some(map))) = (&mut self.tab.pending_view, &moved) {
-                    Self::follow(view, map);
+                    Self::follow(view, &mut self.tab.history, map);
                 }
             } else if self.retained_output() {
                 self.tab.generation = generation;
@@ -2269,24 +2258,15 @@ impl Viewer {
         path: PathBuf,
         lease: Option<std::sync::Arc<crate::store::lease::ReadLease>>,
         generation: u64,
-        moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
+        moved: Result<Option<PageMap>, document::Forgotten>,
         cx: &mut Context<Self>,
     ) {
         self.tab.reopening = true;
         self.margins.moved = !matches!(moved, Ok(None));
-        let mut view = self.capture_view(true, cx);
+        let mut view = self.capture_view(cx);
         self.tab.reopen_at = Some(self.scroll)
             .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
-        // M18: then the view follows its pages through the operation that moved them.
-        if let Ok(Some(map)) = &moved {
-            Self::follow(&mut view, map);
-        }
-        if let Some(anchor) =
-            Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved)
-        {
-            view.go_to(anchor);
-            self.tab.reopen_at = None;
-        }
+        let append = Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved);
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
@@ -2320,7 +2300,10 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            viewer.tab.history.follow(map);
+                            Self::follow(&mut view, &mut viewer.tab.history, map);
+                            if let Some(anchor) = append {
+                                view.go_to(anchor);
+                            }
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2515,7 +2498,7 @@ impl Viewer {
         let (Some(path), Some(version)) = (path, version) else {
             return;
         };
-        let v = self.capture_view(false, cx);
+        let v = self.capture_view(cx);
         session::remember_view(
             path,
             &version,
@@ -4198,7 +4181,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         view.update(cx, |viewer, cx| {
             assert_eq!(viewer.shown_title(cx), "opened.pdf");
-            let saved = viewer.capture_view(false, cx);
+            let saved = viewer.capture_view(cx);
             viewer.open_path_with_view(restored.clone(), saved, cx);
         });
         cx.run_until_parked();
@@ -4221,7 +4204,7 @@ pub(super) mod tests {
                 .inert_pdf_pages(next.clone(), vec![PAGE; 4])
         });
         view.update(cx, |viewer, cx| {
-            let mut saved = viewer.capture_view(false, cx);
+            let mut saved = viewer.capture_view(cx);
             saved.page = 3;
             saved.zoom = Zoom::Manual(1.5);
             viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
@@ -5364,11 +5347,15 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.zoom = Zoom::Manual(1.45);
                 viewer.editor.tool = Some(super::super::editor::Tool::Draw);
-                let mut view = viewer.capture_view(true, cx);
+                let mut view = viewer.capture_view(cx);
                 let map = crate::history::pages::PageMap::insert(4, 4, 1).unwrap();
                 let moved = Ok(Some(map));
                 let anchor = Viewer::blank_insert_anchor(Some((7, 4)), 8, &moved).unwrap();
-                Viewer::follow(&mut view, moved.as_ref().unwrap().as_ref().unwrap());
+                Viewer::follow(
+                    &mut view,
+                    &mut viewer.tab.history,
+                    moved.as_ref().unwrap().as_ref().unwrap(),
+                );
                 view.go_to(anchor);
                 assert_eq!(view.page(), 5);
                 assert_eq!(view.zoom, Zoom::Manual(1.45));
@@ -6784,7 +6771,7 @@ pub(super) mod tests {
             let states = view.update(cx, |v, cx| {
                 v.set_view_mode(ViewMode::Facing);
                 v.set_right_to_left(!rtl);
-                let opening = opening_state(&path, None, Some(&v.capture_view(false, cx)));
+                let opening = opening_state(&path, None, Some(&v.capture_view(cx)));
                 let hot = v.checkpoint_tab("hot", "pane", cx);
                 assert!(v.release_cold(cx));
                 [hot, v.checkpoint_tab("cold", "pane", cx), opening]

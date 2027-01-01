@@ -227,9 +227,35 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
     let silent = matches!(case, Case::SilentDrive | Case::SilentReplaced);
     let mut home = restore(&options, vec![stored], silent, cx);
     if case == Case::Restart {
+        let mut view = gpui::VisualTestContext::from_window(home.window(), cx);
+        // Follow links in both tabs, leaving the second tab in the background at restart.
+        for (id, from, to) in [(asleep, 1, 3), (front, 4, 1)] {
+            home.update(cx, |w, window, cx| assert!(w.activate_tab(id, window, cx)))
+                .unwrap();
+            cx.run_until_parked();
+            for page in [from, to] {
+                let tab = cx.read(|cx| home.read(cx).unwrap().tabs[id].clone());
+                tab.update(cx, |v, cx| {
+                    let key = v.shared().unwrap().read(cx).key;
+                    assert!(v.follow_page_reference(key, page, cx));
+                });
+                view.update(|window, cx| window.draw(cx).clear(cx));
+                cx.executor()
+                    .advance_clock(crate::workspace::navigation::SETTLE);
+                cx.run_until_parked();
+            }
+        }
         let bytes = home
             .update(cx, |w, window, cx| {
-                let bytes = w.capture(cx).encode();
+                let checkpoint = w.capture(cx);
+                assert!(
+                    checkpoint
+                        .workspace
+                        .tabs
+                        .iter()
+                        .all(|t| t.navigation.is_some())
+                );
+                let bytes = checkpoint.encode();
                 window.remove_window();
                 bytes
             })
@@ -458,6 +484,20 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             assert_eq!(view.shared() == Some(sibling), linked);
         }
     });
+    if case == Case::Restart {
+        // [4, 1, 2, 3] puts the old pages 1 and 4 at 2 and 1 respectively.
+        for (id, expected) in [(asleep, 2), (front, 1)] {
+            home.update(cx, |w, window, cx| assert!(w.activate_tab(id, window, cx)))
+                .unwrap();
+            cx.run_until_parked();
+            let mut view = gpui::VisualTestContext::from_window(home.window(), cx);
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            view.dispatch_action(crate::shell::commands::NavigateBack);
+            cx.run_until_parked();
+            let page = cx.read(|cx| home.read(cx).unwrap().tabs[id].read(cx).page_for_test());
+            assert_eq!(page, expected, "Back in tab {id}");
+        }
+    }
 }
 
 #[gpui::test]
