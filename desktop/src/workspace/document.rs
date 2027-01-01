@@ -146,11 +146,19 @@ struct CardOwner {
     composing: bool,
 }
 
+type Reopen = futures::future::LocalBoxFuture<
+    'static,
+    Result<std::rc::Rc<std::cell::RefCell<crate::viewport::Opened>>, Error>,
+>;
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
     /// The file as opened, until a save writes another one.
     grant: Option<Grant>,
+    /// Only panes reopening this generation together can join. No pane keeps a
+    /// failed open alive or holds the reader after the last view lets go.
+    pub(crate) reopening: Option<futures::future::WeakShared<Reopen>>,
     // UI projections of the store. Painting a tab, serializing a window
     // and switching views must not wait for a publication's directory lock.
     destination: PathBuf,
@@ -378,6 +386,7 @@ impl SharedDocument {
         Self {
             key: session::next_key(cx),
             grant: None,
+            reopening: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
             picture: projection.picture,
@@ -1200,6 +1209,7 @@ impl SharedDocument {
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
+        self.reopening = None;
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let Some(edits) = &self.edits {
@@ -1933,6 +1943,7 @@ impl SharedDocument {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
+            self.reopening = None;
             self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }

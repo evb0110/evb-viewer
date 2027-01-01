@@ -2284,27 +2284,46 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
+        use futures::FutureExt as _;
         let readers = cx.global::<session::Session>().readers.clone();
-        #[cfg(test)]
-        let gate = readers.take_open_gate();
-        cx.spawn(async move |this, cx| {
+        let executor = cx.background_executor().clone();
+        let linked = self
+            .shared()
+            .filter(|doc| lease.is_none() && matches!(moved, Ok(None)) && doc.read(cx).views() > 1);
+        let start = move || {
             #[cfg(test)]
-            let refused = match gate {
-                Some(gate) => gate.await.ok().and_then(Result::err),
-                None => None,
-            };
-            #[cfg(not(test))]
-            let refused = None;
-            let opened = match refused {
-                Some(error) => Err(error),
-                None => {
-                    let open = {
-                        let path = path.clone();
-                        move || Opened::open(path, None, readers, lease)
-                    };
-                    files::run(path, cx.background_executor(), open).await
+            let gate = readers.take_open_gate();
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.await.unwrap_or(Ok(()))?;
                 }
-            };
+                files::run(path.clone(), &executor, move || {
+                    Opened::open(path, None, readers, lease)
+                })
+                .await
+            }
+        };
+        let open = if let Some(doc) = linked {
+            let common = doc.update(cx, |doc, _| {
+                if let Some(open) = doc.reopening.as_ref().and_then(|weak| weak.upgrade()) {
+                    return open;
+                }
+                let open = start()
+                    .map(|r| r.map(|o| Rc::new(RefCell::new(o))))
+                    .boxed_local()
+                    .shared();
+                doc.reopening = open.downgrade();
+                open
+            });
+            common
+                .map(|r| r.map(|o| o.borrow_mut().for_view()))
+                .left_future()
+        } else {
+            start().right_future()
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = open.await;
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put

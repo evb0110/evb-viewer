@@ -90,6 +90,15 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
                 .unwrap()
         })
     });
+    let readers = cx.read(|cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .clone()
+    });
+    let gate = readers.push_open_gate();
+    let path = dir.join("pages.pdf");
+    fs::write(&path, b"%PDF-1.4\n% saved\n").unwrap();
+    let saved = readers.inert_pdf_pages(path, vec![PAGE; 4]);
     cx.update(|_, cx| {
         for view in [&a, &b] {
             view.update(cx, |viewer, cx| {
@@ -107,6 +116,23 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
             assert!(edits.step(Direction::Undo, false).unwrap());
             assert_eq!(edits.live().count(), 0);
         });
+    });
+    gate.send(Err(crate::engine::Error::new("io", "offline")))
+        .unwrap();
+    cx.run_until_parked();
+    for view in [&a, &b] {
+        view.update(cx, |v, cx| {
+            assert!(v.missed_reopen(cx));
+            assert!(v.editor.detail.as_ref().unwrap().contains("offline"));
+            v.retry_reopen(cx);
+        });
+    }
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let left = a.read(cx).document.as_ref().unwrap();
+        let right = b.read(cx).document.as_ref().unwrap();
+        assert_eq!(&*left.revision, saved.revision);
+        assert!(std::sync::Arc::ptr_eq(&left.reader, &right.reader));
     });
     fs::remove_dir_all(dir).unwrap();
 }
