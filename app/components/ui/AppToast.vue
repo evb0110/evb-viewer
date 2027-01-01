@@ -16,7 +16,10 @@
             :name="icon"
             class="app-toast__icon"
         />
-        <div class="app-toast__wrapper">
+        <div
+            ref="wrapperRef"
+            class="app-toast__wrapper"
+        >
             <ToastTitle
                 v-if="title"
                 class="app-toast__title"
@@ -89,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import { useResizeObserver } from '@vueuse/core';
 import { ToastAction, ToastClose, ToastDescription, ToastRoot, ToastTitle } from 'reka-ui';
 import type { VNode } from 'vue';
 import type { IAppToastAction } from '@app/composables/useToast';
@@ -122,11 +126,18 @@ const emit = defineEmits<{ 'update:open': [value: boolean] }>();
 const { t } = useTypedI18n();
 
 const rootRef = useTemplateRef<{ $el?: Element }>('rootRef');
+const wrapperRef = useTemplateRef<HTMLDivElement>('wrapperRef');
+const toastElement = computed(
+    () => wrapperRef.value?.parentElement ?? (rootRef.value?.$el instanceof HTMLElement ? rootRef.value.$el : null),
+);
 const height = ref(0);
 
-onMounted(() => {
-    height.value = rootRef.value?.$el?.getBoundingClientRect().height ?? 0;
-});
+function measureHeight() {
+    height.value = toastElement.value?.getBoundingClientRect().height ?? 0;
+}
+
+watch(toastElement, measureHeight, { immediate: true });
+useResizeObserver(toastElement, measureHeight);
 
 defineExpose({ height });
 </script>

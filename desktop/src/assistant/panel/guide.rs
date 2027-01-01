@@ -9,6 +9,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::{Dialog, DialogButton, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, FocusHandle, FontWeight, Hsla, Role as A11y, SharedString, Window, div,
     prelude::*, px, relative,
@@ -100,12 +101,12 @@ fn guide_status(
     }
 }
 
-pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
+pub(super) fn guide(window_id: u64, window: &Window, cx: &App) -> Option<AnyElement> {
     let assistant = cx.try_global::<Assistant>()?;
     let open = assistant.guides.get(&window_id)?;
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
-    let scale = active.scale();
+    let scale = Look::of(cx).scale(window);
     let theme = Theme::new(dark);
     let mono = crate::ui::mono_font(cx);
     let warning_color: Hsla = theme.warning;
@@ -564,8 +565,10 @@ mod tests {
     }
 
     impl Render for GuideHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().children(guide(self.window_id, cx))
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(guide(self.window_id, window, cx))
         }
     }
 
