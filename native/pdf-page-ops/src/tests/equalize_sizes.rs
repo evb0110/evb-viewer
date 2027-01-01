@@ -1123,8 +1123,6 @@ mod equalize_sizes_tests {
 
     #[test]
     fn equalize_passes_qpdf_check_and_renders_identically_in_poppler_and_ghostscript() {
-        use std::process::Command;
-
         let mut doc = Document::with_version("1.7");
         let pages_id = doc.new_object_id();
         let font_id = add_helvetica(&mut doc);
@@ -1199,18 +1197,7 @@ mod equalize_sizes_tests {
         );
 
         // 1. Structural verification via qpdf --check.
-        let qpdf = markup_external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
-        let out = Command::new(qpdf)
-            .arg("--check")
-            .arg(&pdf)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "qpdf --check failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_qpdf_check_clean(&pdf, "the equalized pages");
 
         // 2. Render all 4 pages in Poppler at 72 DPI.
         let scratch_dir = temp_pdf_path("equalize-render-dir");
@@ -1390,17 +1377,7 @@ mod equalize_sizes_tests {
         }
 
         // 2. Render all 3 pages in Poppler + qpdf --check.
-        let qpdf = markup_external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
-        let out = Command::new(qpdf)
-            .arg("--check")
-            .arg(&pdf)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "qpdf --check failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_qpdf_check_clean(&pdf, "the equalized graphics states");
         let scratch_dir = temp_pdf_path("equalize-q-balance-render");
         render_with_poppler(&pdf, &scratch_dir);
         for page_no in 1..=3 {
