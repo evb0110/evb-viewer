@@ -339,4 +339,20 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
         });
         expect(openSpy).not.toHaveBeenCalledWith(DJVU_COMPONENT_DB_NAME, 1);
     });
+
+    it('reopens fileHandleStore after browser idle close or InvalidStateError on transaction', async () => {
+        const { fileHandleStore } = await import('@app/platform/browser/browserFileHandleStore');
+        const handle = createFileSystemFileHandle({ name: 'saved.pdf' });
+        await fileHandleStore.put('h1', { handle, name: 'saved.pdf' });
+
+        const openSpy = vi.spyOn(fakeIdb, 'open');
+        const db = fakeIdb.getDatabase('evb-viewer-file-handles')!;
+        db.close();
+        expect((await fileHandleStore.get('h1'))?.handle).toBe(handle);
+        expect(openSpy).toHaveBeenCalledTimes(1);
+
+        db.rejectNextTransaction(new DOMException('The database connection is closing.', 'InvalidStateError'));
+        expect((await fileHandleStore.get('h1'))?.handle).toBe(handle);
+        expect(openSpy).toHaveBeenCalledTimes(2);
+    });
 });

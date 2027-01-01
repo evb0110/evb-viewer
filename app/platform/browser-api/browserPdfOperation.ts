@@ -4,6 +4,7 @@ import { openStoreFileBlob } from '@app/platform/browser/browserStorePort';
 import { takeTransferredEngineBlobBytes } from '@app/platform/browser-api/browserEngineBlobMetadata';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 import type { IEngineOptions } from '@contracts/engine';
@@ -53,13 +54,6 @@ const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78
 const APPEND_CHUNK_BYTES = 4 * 1024 * 1024;
 const INLINE_HASH_MAX_BYTES = 16 * 1024 * 1024;
 
-export function isBrowserQuotaExceededError(error: unknown): boolean {
-    if (error instanceof DOMException) {
-        return error.name === 'QuotaExceededError';
-    }
-    return isRecord(error) && error.name === 'QuotaExceededError';
-}
-
 export function getBrowserEngineErrorCode(error: unknown): string | undefined {
     const envelope = findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA);
     if (envelope) {
@@ -82,7 +76,7 @@ export function createBrowserPageOpsFailure(code: TNativeErrorCode, message: str
 }
 
 export function toBrowserPageOpsFailure(error: unknown): IBrowserPageOpsWasmFailure | null {
-    if (isAbortError(error) || isBrowserQuotaExceededError(error)) {
+    if (isAbortError(error) || isStorageQuotaError(error)) {
         return null;
     }
     const envelope = findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA);
