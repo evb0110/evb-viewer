@@ -1563,25 +1563,29 @@ impl WorkspaceWindow {
         self.show_tab(tab, window, cx);
     }
 
-    /// Asks for the first view of a tab behind the one `pane` shows, and says whether it is there.
+    /// Asks for the first view of a tab behind the one that is shown, and says whether it can come
+    /// to the front. A new file opens beside the tab `source`; any other is in the strip already.
     fn prepare_opening(
         &self,
         tab: &str,
-        pane: Option<&str>,
+        source: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let pane = pane.or_else(|| self.model.pane_of(tab).map(|p| p.id.as_str()));
-        let (Some(viewer), Some((_, source))) = (self.tabs.get(tab), self.pane_viewer(pane)) else {
+        let pane = (self.model.pane_of(source.unwrap_or(tab))).map(|pane| pane.id.as_str());
+        let (Some(viewer), Some((_, shown))) = (self.tabs.get(tab), self.pane_viewer(pane)) else {
             return true;
         };
-        let source = source.read(cx);
-        let mut pane = source.pane();
-        if self.sides.sidebar_open() && !source.sidebar_shown(cx) {
+        let shown = shown.read(cx);
+        let mut pane = shown.pane();
+        if self.sides.sidebar_open() && !shown.sidebar_shown(cx) {
             // The page in front takes the whole window; the document will stand beside the sidebar.
-            pane.width -= source.sidebar_place(pane, 1, window, cx).taken(window);
+            pane.width -= shown.sidebar_place(pane, 1, window, cx).taken(window);
         }
-        viewer.update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
+        viewer.update(cx, |viewer, cx| {
+            viewer.prepare_opening_tab(pane, window, cx)
+                || source.is_none() && viewer.retry_delayed()
+        })
     }
 
     fn show_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -6892,7 +6896,7 @@ impl Render for WorkspaceWindow {
                 break;
             };
             if (opening.hold.is_some() || opening.source.is_none())
-                && !self.prepare_opening(&opening.id, target.as_deref(), window, cx)
+                && !self.prepare_opening(&opening.id, opening.source.as_deref(), window, cx)
             {
                 break;
             }

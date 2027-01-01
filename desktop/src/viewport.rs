@@ -4542,7 +4542,6 @@ impl Viewer {
         self.silent().is_some()
             || !(self.is_cold()
                 || matches!(self.status, Status::Opening)
-                // Until the reader is asked again no picture is on its way.
                 || self.shows_pages() && self.waits_for_page())
     }
 
@@ -4553,7 +4552,6 @@ impl Viewer {
             && !matches!(self.status, Status::Opening)
             && !self.scan_open()
             && !self.is_tool_page()
-            && !self.retry_delayed()
             && self.document.is_some()
     }
 
