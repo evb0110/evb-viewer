@@ -31,7 +31,8 @@ const PASSING: f64 = 15.0;
 /// How long the sheets wait for late pages: those coming next after the fast
 /// motion, and those in view after the view stops.
 const LATE: Duration = Duration::from_millis(400);
-/// The card outlasts the slow part between two swipes of one motion, not slow reading after it.
+/// The card outlasts the slow part between two swipes of one motion, and every moment in which the
+/// fingers are off, not slow reading after it.
 const SLOWED: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -91,7 +92,7 @@ impl Quiet {
             self.hurried = Some(now);
         }
         let slowed = (self.hurried).is_none_or(|at| now.duration_since(at) >= SLOWED);
-        self.card = self.fast || self.card && driven && !slowed;
+        self.card = self.fast || self.card && !slowed;
         self.passing = self.on && step > 0.5 && speed >= PASSING;
     }
 }
@@ -295,6 +296,15 @@ mod tests {
     fn touch(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
         let event = ScrollEvent {
             touch_phase: TouchPhase::Started,
+            ..Default::default()
+        };
+        viewer.hear(&event, cx);
+    }
+
+    /// They leave the touchpad.
+    fn lift(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        let event = ScrollEvent {
+            touch_phase: TouchPhase::Ended,
             ..Default::default()
         };
         viewer.hear(&event, cx);
@@ -640,11 +650,13 @@ mod tests {
     fn the_card_comes_and_goes_with_the_motion_whatever_is_drawn(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-motion", cx);
         let mut generation = 1000;
-        // Two swipes with a slow part between them, then rest.
+        // Two swipes with a slow part between them, in which the fingers lift once, then rest.
         let mut motion = vec![300.0, 500.0, 400.0, 200.0];
-        motion.extend([5.0; 20]);
+        motion.extend([5.0; 10]);
+        motion.push(0.0);
+        motion.extend([5.0; 10]);
         motion.extend([-300.0, -500.0, -400.0]);
-        motion.extend([0.0; 30]);
+        motion.extend([0.0; 90]);
         let [ready, late] = [true, false].map(|ready| {
             view.update(cx, |viewer, cx| {
                 viewer.clear_quiet();
@@ -669,6 +681,9 @@ mod tests {
             });
             let frames: Vec<_> = (motion.iter())
                 .map(|dy| {
+                    if *dy == 0.0 {
+                        view.update(cx, lift);
+                    }
                     let frame = tick(&view, *dy, cx);
                     assert_eq!(frame.waiting, !ready);
                     (frame.strip).map(|strip| (strip.opacity, strip.number, strip.title))
@@ -736,7 +751,6 @@ mod tests {
         let mut waited = TICK;
         loop {
             let frame = tick(&view, 0.0, cx);
-            assert!(frame.strip.is_none(), "the card ends with the motion");
             if !frame.shell_labels.is_empty() {
                 break;
             }
