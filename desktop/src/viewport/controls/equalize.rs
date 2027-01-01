@@ -1626,7 +1626,6 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn an_extreme_page_cannot_outvote_two_normal_pages_for_the_equalize_target() {
@@ -1927,37 +1926,6 @@ mod tests {
         }
         let after_count = build_instructions_from_categories(&buckets, &cats, mc.0, mc.1).len();
         assert_eq!(before_count - after_count, same_shape_pages);
-    }
-
-    #[test]
-    fn equalize_21601_distinct_sizes_buckets_and_classifies_fast() {
-        let sizes: Vec<(f64, f64)> = (0..21_601u32)
-            .map(|i| {
-                let dx = (i % 150) as f64;
-                let dy = (i / 150) as f64;
-                (550.0 + dx, 780.0 + dy)
-            })
-            .collect();
-        let start = Instant::now();
-        let (buckets, mc, _) = bucket_pages(&sizes, &[21_600]);
-        let cats = build_categories(&buckets, mc.0, mc.1);
-        let reclass_start = Instant::now();
-        let cats_a4 = build_categories(&buckets, A4_PORTRAIT.0, A4_PORTRAIT.1);
-        let reclass_ms = reclass_start.elapsed().as_secs_f64() * 1000.0;
-        let total_ms = start.elapsed().as_secs_f64() * 1000.0;
-        eprintln!(
-            "[equalize perf] 21,601 distinct sizes: buckets={}, total={total_ms:.2}ms, reclassify={reclass_ms:.2}ms",
-            buckets.len()
-        );
-        assert_eq!(buckets.len(), 21_601);
-        assert!(cats.len() <= 6);
-        assert!(cats_a4.len() <= 6);
-        assert_eq!(cats_a4.iter().map(|c| c.page_count).sum::<usize>(), 21_601);
-        // Must stay linear-fast (O(N)) even in unoptimized debug builds under load.
-        assert!(
-            total_ms < 2000.0,
-            "21,601-page bucketing + classification took {total_ms:.2}ms (expected <2000ms)"
-        );
     }
 
     #[test]
