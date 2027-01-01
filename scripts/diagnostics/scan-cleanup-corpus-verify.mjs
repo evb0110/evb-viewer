@@ -1535,14 +1535,11 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const outputBytes = (await stat(outputPdfPath)).size;
     const sourceBytes = (await stat(fixture.pdfPath)).size;
     const outputToSourceRatio = outputBytes / sourceBytes;
-    const actualModeDistribution = Object.fromEntries(
-        OUTPUT_MODES.map((mode) => [mode, combinedPages.filter((page) => page.mode === mode).length]),
+    const modeDistribution = compareModeDistribution(
+        combinedPages.map((page) => page.mode),
+        expectedFixture?.expectedModeDistribution ?? {},
     );
     if (expectedFixture?.expectedModeDistribution) {
-        const modeDistribution = compareModeDistribution(
-            combinedPages.map((page) => page.mode),
-            expectedFixture.expectedModeDistribution,
-        );
         const formatDistribution = (distribution) =>
             OUTPUT_MODES.filter((mode) => distribution[mode] > 0)
                 .map((mode) => `${mode}=${String(distribution[mode])}`)
@@ -1595,7 +1592,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     await writeFile(join(fixtureDir, 'page-evidence.json'), `${JSON.stringify(pageEvidence, null, 2)}\n`);
     const fixtureReport = {
         ...report,
-        actualModeDistribution,
+        actualModeDistribution: modeDistribution.actual,
         actualSha256: sourceAdmission.actualSha256,
         admissionStatus: sourceAdmission.admissionStatus,
         fixturePath: fixture.pdfPath,

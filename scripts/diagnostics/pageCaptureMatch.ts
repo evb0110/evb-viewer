@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage, type Image } from '@napi-rs/canvas';
 import * as v from 'valibot';
 import { resolveBenchmarkEvbEngineBinary } from '@scripts/lib/ocrLanguageBenchmarkEngine';
 import { readEngineEvent } from '@contracts/engine';
@@ -90,8 +90,7 @@ async function renderReferencePage(documentPath: string, page: number, cacheDir:
     return png;
 }
 
-async function toLumaGrid(png: Uint8Array, fraction: IPageFraction, aspect: number) {
-    const image = await loadImage(Buffer.from(png));
+function toLumaGrid(image: Image, fraction: IPageFraction, aspect: number) {
     const width = GRID_WIDTH;
     const height = Math.max(8, Math.round(GRID_WIDTH * aspect));
     const canvas = createCanvas(width, height);
@@ -132,11 +131,6 @@ function correlate(a: Float64Array, b: Float64Array) {
     return varianceA === 0 || varianceB === 0 ? 0 : covariance / Math.sqrt(varianceA * varianceB);
 }
 
-async function captureAspect(capture: IPageCapture) {
-    const image = await loadImage(Buffer.from(capture.png));
-    return image.height / image.width;
-}
-
 /**
  * Confirms that a window capture shows `page`: it must correlate with the
  * engine's render of the same page region and beat each neighbouring page by
@@ -149,13 +143,14 @@ export async function matchCaptureToEnginePage(options: {
     pageCount: number;
     referenceCacheDir: string;
 }): Promise<IPageMatchResult> {
-    const aspect = await captureAspect(options.capture);
-    const captured = await toLumaGrid(options.capture.png, { left: 0, top: 0, right: 1, bottom: 1 }, aspect);
+    const capture = await loadImage(Buffer.from(options.capture.png));
+    const aspect = capture.height / capture.width;
+    const captured = toLumaGrid(capture, { left: 0, top: 0, right: 1, bottom: 1 }, aspect);
     const scoreFor = async (page: number) =>
         correlate(
             captured,
-            await toLumaGrid(
-                await renderReferencePage(options.documentPath, page, options.referenceCacheDir),
+            toLumaGrid(
+                await loadImage(await renderReferencePage(options.documentPath, page, options.referenceCacheDir)),
                 options.capture.pageFraction,
                 aspect,
             ),

@@ -253,9 +253,7 @@ def page_count(pdf_path: Path) -> int:
     raise RuntimeError(f"pdfinfo did not report a page count for {pdf_path}")
 
 
-def percentile(histogram: list[int], fraction: float) -> int:
-    count = sum(histogram)
-    rank = round(max(0, count - 1) * fraction)
+def _histogram_rank_value(histogram: list[int], rank: int) -> int:
     cumulative = 0
     for value, frequency in enumerate(histogram):
         cumulative += frequency
@@ -264,112 +262,35 @@ def percentile(histogram: list[int], fraction: float) -> int:
     return 255
 
 
+def percentile(histogram: list[int], fraction: float) -> int:
+    count = sum(histogram)
+    return _histogram_rank_value(histogram, round(max(0, count - 1) * fraction))
+
+
+def _chroma_histogram(rgb: Image.Image) -> list[int]:
+    red, green, blue = rgb.split()
+    return ImageChops.subtract(
+        ImageChops.lighter(ImageChops.lighter(red, green), blue),
+        ImageChops.darker(ImageChops.darker(red, green), blue),
+    ).histogram()
+
+
 def metrics(image: Image.Image) -> ImageMetrics:
     rgb = image.convert("RGB")
-    if np is not None:
-        rgb_array = np.asarray(rgb, dtype=np.uint8)
-        whole_gray_array = np.asarray(ImageOps.grayscale(rgb), dtype=np.uint8)
-        whole_gray_histogram = np.bincount(
-            whole_gray_array.reshape(-1),
-            minlength=256,
-        ).tolist()
-        whole_total = max(1, int(whole_gray_array.size))
-        whole_p50 = percentile(whole_gray_histogram, 0.50)
-        whole_ink_cutoff = max(0, whole_p50 - 24)
-        whole_chroma = rgb_array.max(axis=2) - rgb_array.min(axis=2)
-        width, height = rgb.size
-        inset_x = max(1, round(width * 0.08))
-        inset_y = max(1, round(height * 0.08))
-        central_rgb = rgb_array[
-            inset_y:height - inset_y,
-            inset_x:width - inset_x,
-        ]
-        central_gray = np.asarray(
-            ImageOps.grayscale(
-                rgb.crop(
-                    (
-                        inset_x,
-                        inset_y,
-                        width - inset_x,
-                        height - inset_y,
-                    )
-                )
-            ),
-            dtype=np.uint8,
-        )
-        histogram = np.bincount(
-            central_gray.reshape(-1),
-            minlength=256,
-        ).tolist()
-        total = max(1, int(central_gray.size))
-        central_chroma = central_rgb.max(axis=2) - central_rgb.min(axis=2)
-        chroma_histogram = np.bincount(
-            central_chroma.reshape(-1),
-            minlength=256,
-        ).tolist()
-        p50 = percentile(histogram, 0.50)
-        relative_ink_cutoff = max(0, p50 - 24)
-        return ImageMetrics(
-            p01=percentile(histogram, 0.01),
-            p10=percentile(histogram, 0.10),
-            p50=p50,
-            p75=percentile(histogram, 0.75),
-            p90=percentile(histogram, 0.90),
-            p99=percentile(histogram, 0.99),
-            white_fraction=sum(histogram[250:]) / total,
-            residual_gray_fraction=sum(histogram[140:250]) / total,
-            dark_fraction=sum(histogram[:140]) / total,
-            relative_ink_fraction=(
-                sum(histogram[:relative_ink_cutoff + 1]) / total
-            ),
-            chromatic_fraction=float(np.count_nonzero(central_chroma >= 18))
-            / total,
-            residual_chroma_p99=percentile(chroma_histogram, 0.99),
-            distinct_gray_levels=sum(frequency > 0 for frequency in histogram),
-            whole_dark_fraction=sum(whole_gray_histogram[:140]) / whole_total,
-            whole_relative_ink_fraction=(
-                sum(whole_gray_histogram[:whole_ink_cutoff + 1]) / whole_total
-            ),
-            whole_chromatic_fraction=float(
-                np.count_nonzero(whole_chroma >= 18)
-            )
-            / whole_total,
-        )
-    whole_gray_histogram = ImageOps.grayscale(rgb).histogram()
+    whole_gray = ImageOps.grayscale(rgb)
+    whole_gray_histogram = whole_gray.histogram()
     whole_total = max(1, sum(whole_gray_histogram))
     whole_p50 = percentile(whole_gray_histogram, 0.50)
     whole_ink_cutoff = max(0, whole_p50 - 24)
-    whole_rgb_bytes = rgb.tobytes()
-    whole_chromatic = sum(
-        max(red, green, blue) - min(red, green, blue) >= 18
-        for red, green, blue in zip(
-            whole_rgb_bytes[0::3],
-            whole_rgb_bytes[1::3],
-            whole_rgb_bytes[2::3],
-            strict=True,
-        )
-    )
     width, height = rgb.size
     # Ignore the outer page margin. It is frequently synthetic white canvas and
     # can conceal a gray scanned rectangle in whole-page percentiles.
     inset_x = max(1, round(width * 0.08))
     inset_y = max(1, round(height * 0.08))
-    central = rgb.crop((inset_x, inset_y, width - inset_x, height - inset_y))
-    gray = ImageOps.grayscale(central)
-    histogram = gray.histogram()
+    central = (inset_x, inset_y, width - inset_x, height - inset_y)
+    histogram = whole_gray.crop(central).histogram()
     total = max(1, sum(histogram))
-    rgb_bytes = central.tobytes()
-    chroma_histogram = [0] * 256
-    chromatic = 0
-    for red, green, blue in zip(
-        rgb_bytes[0::3],
-        rgb_bytes[1::3],
-        rgb_bytes[2::3],
-        strict=True,
-    ):
-        chroma = max(red, green, blue) - min(red, green, blue)
-        chroma_histogram[chroma] += 1
-        chromatic += int(chroma >= 18)
+    chroma_histogram = _chroma_histogram(rgb.crop(central))
     p50 = percentile(histogram, 0.50)
     relative_ink_cutoff = max(0, p50 - 24)
     return ImageMetrics(
@@ -385,14 +306,14 @@ def metrics(image: Image.Image) -> ImageMetrics:
         residual_gray_fraction=sum(histogram[140:250]) / total,
         dark_fraction=sum(histogram[:140]) / total,
         relative_ink_fraction=sum(histogram[:relative_ink_cutoff + 1]) / total,
-        chromatic_fraction=chromatic / total,
+        chromatic_fraction=sum(chroma_histogram[18:]) / total,
         residual_chroma_p99=percentile(chroma_histogram, 0.99),
         distinct_gray_levels=sum(frequency > 0 for frequency in histogram),
         whole_dark_fraction=sum(whole_gray_histogram[:140]) / whole_total,
         whole_relative_ink_fraction=(
             sum(whole_gray_histogram[:whole_ink_cutoff + 1]) / whole_total
         ),
-        whole_chromatic_fraction=whole_chromatic / whole_total,
+        whole_chromatic_fraction=sum(_chroma_histogram(rgb)[18:]) / whole_total,
     )
 
 
@@ -474,8 +395,7 @@ def load_metadata(
     )
 
 
-def _registration_ink_mask(image: Image.Image) -> Any:
-    gray = ImageOps.grayscale(image)
+def _registration_ink_mask(gray: Image.Image) -> Any:
     histogram = gray.histogram()
     threshold = max(32, min(160, percentile(histogram, 0.50) - 32))
     if np is not None:
@@ -512,7 +432,7 @@ def _projection_correlation(
 
 
 def _edge_projection(
-    image: Image.Image,
+    edge: Image.Image,
     *,
     axis: str,
     left: int,
@@ -520,7 +440,6 @@ def _edge_projection(
     right: int,
     bottom: int,
 ) -> list[int]:
-    edge = ImageOps.grayscale(image).filter(ImageFilter.FIND_EDGES)
     # The edge projection is used only in the stable frame/header band below;
     # retaining gradient strength gives the correlation a useful tie-breaker
     # when a thin rule spans most of the page width.
@@ -537,8 +456,8 @@ def _edge_projection(
 
 
 def _edge_registration_shift(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     dpi: int,
 ) -> tuple[int, int, float]:
     """Register high-confidence page ink without letting tone dominate.
@@ -550,19 +469,21 @@ def _edge_registration_shift(
     real page-level translation.
     """
 
-    if aligned_source.size != output.size:
+    if source_gray.size != output_gray.size:
         raise RuntimeError("Registration requires aligned source/output dimensions")
-    width, height = output.size
+    width, height = output_gray.size
     left = max(0, round(width * 0.04))
     right = min(width, max(left + 1, round(width * 0.96)))
     band_height = max(round(height * 0.12), round(dpi * 8.0 / 25.4))
     bottom = min(height, max(1, band_height))
     search = max(4, round(dpi * 3.0 / 25.4))
+    source_edges = source_gray.filter(ImageFilter.FIND_EDGES)
+    output_edges = output_gray.filter(ImageFilter.FIND_EDGES)
     shifts: list[int] = []
     correlations: list[float] = []
     for axis in ("x", "y"):
         source_projection = _edge_projection(
-            aligned_source,
+            source_edges,
             axis=axis,
             left=left,
             top=0,
@@ -570,7 +491,7 @@ def _edge_registration_shift(
             bottom=bottom,
         )
         output_projection = _edge_projection(
-            output,
+            output_edges,
             axis=axis,
             left=left,
             top=0,
@@ -629,14 +550,14 @@ def _edge_registration_shift(
 
 
 def registration_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
+    source_mask: Any,
     dpi: int,
 ) -> RegistrationMetrics:
     """Cross-correlate high-confidence source/output ink after alignment."""
 
-    source_mask = _registration_ink_mask(aligned_source)
-    output_mask = _registration_ink_mask(output)
+    output_mask = _registration_ink_mask(output_gray)
     if np is not None:
         source_count = int(np.count_nonzero(source_mask))
         output_count = int(np.count_nonzero(output_mask))
@@ -646,8 +567,8 @@ def registration_metrics(
     if source_count == 0 or output_count == 0:
         return RegistrationMetrics(0, 0, 0.0, 0.0, source_count, output_count)
     shift_x, shift_y, correlation = _edge_registration_shift(
-        aligned_source,
-        output,
+        source_gray,
+        output_gray,
         dpi,
     )
     return RegistrationMetrics(
@@ -661,8 +582,8 @@ def registration_metrics(
 
 
 def text_evenness_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_mask: Any,
+    output_gray: Image.Image,
     diagnostics: dict[str, Any],
     mode: str,
     rule: str,
@@ -695,9 +616,7 @@ def text_evenness_metrics(
     if not text_page:
         return TextEvennessMetrics(False, 0, 0, 0.0, 0.0, 0.0)
 
-    source_mask = _registration_ink_mask(aligned_source)
-    output_gray = ImageOps.grayscale(output)
-    width, height = output.size
+    width, height = output_gray.size
     darkest_means: list[float] = []
     sample_count = 0
     columns = 4
@@ -1902,12 +1821,10 @@ def confirmed_block_seam_metrics(
 
 
 def introduced_edge_artifact_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     dpi: int,
 ) -> EdgeArtifactMetrics:
-    source_gray = ImageOps.grayscale(aligned_source)
-    output_gray = ImageOps.grayscale(output)
     if source_gray.size != output_gray.size:
         raise RuntimeError("Edge-artifact audit requires aligned source/output dimensions")
     width, height = output_gray.size
@@ -1947,27 +1864,6 @@ def introduced_edge_artifact_metrics(
 
 def _binary_mask(mask: Image.Image) -> Image.Image:
     return mask.convert("L").point(lambda value: 255 if value > 0 else 0)
-
-
-def _masked_values(image: Image.Image, mask: Image.Image) -> list[int]:
-    return [
-        value
-        for value, selected in zip(
-            ImageOps.grayscale(image).tobytes(),
-            _binary_mask(mask).tobytes(),
-            strict=True,
-        )
-        if selected
-    ]
-
-
-def _masked_percentile(values: Iterable[int], fraction: float) -> int:
-    histogram = [0] * 256
-    count = 0
-    for value in values:
-        histogram[int(value)] += 1
-        count += 1
-    return percentile(histogram, fraction) if count else 255
 
 
 def _binary_dilation(mask: Image.Image, radius: int) -> Image.Image:
@@ -2342,8 +2238,8 @@ def ownership_artifact_masks(
 
 
 def ownership_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     tone_owned: Image.Image,
     authored_ink: Image.Image,
     ownership_boundary: Image.Image,
@@ -2351,8 +2247,6 @@ def ownership_metrics(
     *,
     blank_page: bool,
 ) -> OwnershipMetrics:
-    source_gray = ImageOps.grayscale(aligned_source)
-    output_gray = ImageOps.grayscale(output)
     if source_gray.size != output_gray.size:
         raise RuntimeError("Ownership audit requires aligned source/output dimensions")
     width, height = source_gray.size
@@ -2401,30 +2295,26 @@ def ownership_metrics(
                 if best_error is None or error < best_error:
                     best_error = error
                     best_shift = (dx, dy)
-    tone_values_source = _masked_values(
-        _shifted(source_gray, best_shift[0], best_shift[1]),
-        tone_measurement,
-    )
-    tone_values_output = _masked_values(output_gray, tone_measurement)
-    if tone_values_source:
-        tone_source_p10 = _masked_percentile(tone_values_source, 0.10)
-        tone_source_p50 = _masked_percentile(tone_values_source, 0.50)
-        tone_source_p90 = _masked_percentile(tone_values_source, 0.90)
-        tone_output_p10 = _masked_percentile(tone_values_output, 0.10)
-        tone_output_p50 = _masked_percentile(tone_values_output, 0.50)
-        tone_output_p90 = _masked_percentile(tone_values_output, 0.90)
+    tone_source_histogram = _shifted(
+        source_gray, best_shift[0], best_shift[1]
+    ).histogram(mask=tone_measurement)
+    tone_output_histogram = output_gray.histogram(mask=tone_measurement)
+    tone_pixels = sum(tone_output_histogram)
+    if tone_pixels:
+        tone_source_p10 = percentile(tone_source_histogram, 0.10)
+        tone_source_p50 = percentile(tone_source_histogram, 0.50)
+        tone_source_p90 = percentile(tone_source_histogram, 0.90)
+        tone_output_p10 = percentile(tone_output_histogram, 0.10)
+        tone_output_p50 = percentile(tone_output_histogram, 0.50)
+        tone_output_p90 = percentile(tone_output_histogram, 0.90)
         tone_range_ratio = (
             (tone_output_p90 - tone_output_p10)
             / max(1, tone_source_p90 - tone_source_p10)
         )
-        tone_endpoint_fraction = sum(
-            value in {0, 255}
-            for value in tone_values_output
-        ) / max(1, len(tone_values_output))
-        tone_black_fraction = sum(
-            value == 0
-            for value in tone_values_output
-        ) / max(1, len(tone_values_output))
+        tone_endpoint_fraction = (
+            tone_output_histogram[0] + tone_output_histogram[255]
+        ) / tone_pixels
+        tone_black_fraction = tone_output_histogram[0] / tone_pixels
     else:
         tone_source_p50 = 255
         tone_output_p50 = 255
@@ -2436,22 +2326,6 @@ def ownership_metrics(
     # Global bbox registration proved hazardous (a mis-registration moved a
     # sparse page's mask completely off) and redundant: the per-component
     # 3mm local search below absorbs the placement-convention drift directly.
-    source_components = [
-        component
-        for component in _component_records(source_ink)
-        if component["area"] >= 2
-    ]
-    filtered_bytes = bytearray(page_pixels)
-    for component in source_components:
-        for y, start, end in component["runs"]:
-            filtered_bytes[y * width + start:y * width + end + 1] = (
-                b"\xff" * (end - start + 1)
-            )
-    source_ink_filtered = Image.frombytes(
-        "L",
-        (width, height),
-        bytes(filtered_bytes),
-    )
     output_ink = Image.frombytes(
         "L",
         (width, height),
@@ -2464,11 +2338,23 @@ def ownership_metrics(
         output_ink,
         max(1, round(dpi * 1.00 / 25.4)),
     )
-    ink_components = _component_records(
-        source_ink_filtered,
-        output_ink_nearby,
+    ink_components = [
+        component
+        for component in _component_records(source_ink, output_ink_nearby)
+        if component["area"] >= 2
+    ]
+    filtered_bytes = bytearray(page_pixels)
+    for component in ink_components:
+        for y, start, end in component["runs"]:
+            filtered_bytes[y * width + start:y * width + end + 1] = (
+                b"\xff" * (end - start + 1)
+            )
+    source_ink_filtered = Image.frombytes(
+        "L",
+        (width, height),
+        bytes(filtered_bytes),
     )
-    source_ink_pixels = sum(bool(value) for value in filtered_bytes)
+    source_ink_pixels = sum(component["area"] for component in ink_components)
     # 3mm at step 1: thin (1-2px) glyph strokes need single-pixel search
     # resolution, and the observed placement-convention drift reaches ~2.4mm
     # on content-normalized sparse pages.
@@ -2575,19 +2461,12 @@ def ownership_metrics(
         ),
     )
     paper = ImageChops.multiply(paper, ImageOps.invert(output_ink_adjacent))
-    paper_values = _masked_values(output_gray, paper)
-    paper_p75 = _masked_percentile(paper_values, 0.75)
-    paper_p90 = _masked_percentile(paper_values, 0.90)
-    zone_bright_fraction = (
-        sum(value >= 240 for value in tone_values_output)
-        / max(1, len(tone_values_output))
-        if tone_values_source
-        else 0.0
-    )
-    paper_residual_gray = sum(
-        140 <= value < 250
-        for value in paper_values
-    ) / max(1, len(paper_values))
+    paper_histogram = output_gray.histogram(mask=paper)
+    paper_pixels = sum(paper_histogram)
+    paper_p75 = percentile(paper_histogram, 0.75)
+    paper_p90 = percentile(paper_histogram, 0.90)
+    zone_bright_fraction = sum(tone_output_histogram[240:]) / max(1, tone_pixels)
+    paper_residual_gray = sum(paper_histogram[140:250]) / max(1, paper_pixels)
     largest_blank_component_mm2 = 0.0
     if blank_page:
         paper_bytes = memoryview(_binary_mask(paper).tobytes())
@@ -2633,7 +2512,7 @@ def ownership_metrics(
         margin_small_component_retention=(
             len(retained_margin_small) / max(1, len(margin_small))
         ),
-        paper_pixel_count=len(paper_values),
+        paper_pixel_count=paper_pixels,
         paper_p75=paper_p75,
         paper_p90=paper_p90,
         zone_bright_fraction=zone_bright_fraction,
@@ -2647,8 +2526,8 @@ def ownership_metrics(
 
 
 def source_fidelity_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     edge_exclusion_mask: Image.Image | None = None,
     edge_debug_path: Path | None = None,
 ) -> SourceFidelityMetrics:
@@ -2662,8 +2541,6 @@ def source_fidelity_metrics(
     bounds runtime.
     """
 
-    source_gray = ImageOps.grayscale(aligned_source)
-    output_gray = ImageOps.grayscale(output)
     if source_gray.size != output_gray.size:
         raise RuntimeError("Source-fidelity audit requires aligned dimensions")
     maximum_dimension = max(source_gray.size)
@@ -2918,13 +2795,11 @@ def numpy_block_seam_runs(
 
 
 def block_seam_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     dpi: int,
 ) -> SeamMetrics:
     """Find connected cleanup-only paper block boundaries."""
-    source_gray = aligned_source.convert("L")
-    output_gray = output.convert("L")
     if source_gray.size != output_gray.size:
         raise RuntimeError("Block-seam audit requires aligned source/output dimensions")
     width, height = source_gray.size
@@ -3033,15 +2908,6 @@ def _analysis_gray_image(image: Image.Image) -> Image.Image:
         target_h = max(16, round(gray.height * target_w / gray.width))
         gray = gray.resize((target_w, target_h), Image.Resampling.BILINEAR)
     return gray
-
-
-def _histogram_rank_value(hist: list[int], rank: int) -> int:
-    seen = 0
-    for level, count in enumerate(hist):
-        seen += count
-        if seen > rank:
-            return level
-    return 255
 
 
 def _low_gradient_midtone_band_from_hist(hist: list[int]) -> tuple[int, int] | None:
@@ -3390,14 +3256,12 @@ def measure_source_tonal_evidence(
 
 
 def continuous_tone_metrics(
-    aligned_source: Image.Image,
-    output: Image.Image,
+    source_gray: Image.Image,
+    output_gray: Image.Image,
     dpi: int,
 ) -> ToneMetrics | None:
     """Compare source-derived continuous-tone regions, independent of engine masks."""
 
-    source_gray = ImageOps.grayscale(aligned_source)
-    output_gray = ImageOps.grayscale(output)
     if output_gray.size != source_gray.size:
         output_gray = output_gray.resize(
             source_gray.size,
@@ -3892,21 +3756,22 @@ def main() -> None:
                 if source_cap is not None:
                     raster_cap_events.append(source_cap)
             else:
-                source_paths = []
-                for index, source_page in enumerate(source_batch):
-                    paths, source_cap = rasterize_range(
+                source_rasters: dict[int, Path] = {}
+                source_caps: dict[int, dict[str, Any] | None] = {}
+                for source_page in dict.fromkeys(source_batch):
+                    paths, source_caps[source_page] = rasterize_range(
                         args.source_pdf,
                         source_page,
                         source_page,
                         args.dpi,
-                        temporary_path / (
-                            f"source-{source_page}-output-{first_page + index}"
-                        ),
+                        temporary_path / f"source-{source_page}",
                         args.max_dimension_px,
                     )
-                    source_paths.append(paths[0])
-                    if source_cap is not None:
-                        raster_cap_events.append(source_cap)
+                    source_rasters[source_page] = paths[0]
+                source_paths = [source_rasters[page] for page in source_batch]
+                raster_cap_events.extend(
+                    source_caps[page] for page in source_batch if source_caps[page]
+                )
             output_paths, output_cap = rasterize_range(
                 args.output_pdf,
                 first_page,
@@ -3973,29 +3838,33 @@ def main() -> None:
                             output_metadata,
                             output_image.size,
                         )
+                    source_gray = ImageOps.grayscale(aligned_source)
+                    output_gray = ImageOps.grayscale(output_image)
+                    source_ink_mask = _registration_ink_mask(source_gray)
                     tone = continuous_tone_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
                         args.dpi,
                     )
                     seams = block_seam_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
                         args.dpi,
                     )
                     edge_artifacts = introduced_edge_artifact_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
                         args.dpi,
                     )
                     registration = registration_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
+                        source_ink_mask,
                         args.dpi,
                     )
                     text_evenness = text_evenness_metrics(
-                        aligned_source,
-                        output_image,
+                        source_ink_mask,
+                        output_gray,
                         diagnostics,
                         mode,
                         rule,
@@ -4022,8 +3891,8 @@ def main() -> None:
                         )
                     )
                     ownership = ownership_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
                         tone_owned,
                         authored_ink,
                         ownership_boundary,
@@ -4031,8 +3900,8 @@ def main() -> None:
                         blank_page=rule == "blank",
                     )
                     fidelity = source_fidelity_metrics(
-                        aligned_source,
-                        output_image,
+                        source_gray,
+                        output_gray,
                         ownership_boundary,
                         args.artifact_dir
                         / f"new-edge-mask-page-{output_page}.png"
@@ -4078,7 +3947,7 @@ def main() -> None:
                     )
                     source_tonal = measure_source_tonal_evidence(
                         source_region,
-                        output_image,
+                        output_gray,
                     )
                     text_cleanup_candidate, acceptance_failures = (
                         page_acceptance_failures(
@@ -4144,7 +4013,7 @@ def main() -> None:
                             f"p50={output_metrics.p50}"
                         ),
                     )
-            for path in [*source_paths, *output_paths]:
+            for path in {*source_paths, *output_paths}:
                 path.unlink()
             print(f"Audited output pages {first_page}-{last_page}/{output_pages}", flush=True)
 

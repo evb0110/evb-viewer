@@ -40,6 +40,7 @@ import { WASM_TARGET, WASM_TARGET_RUSTFLAGS } from './wasm-artifacts.mjs';
  *   stagedPath: string,
  * }} ISimdOracleSpec
  */
+/** @typedef {Awaited<ReturnType<typeof computeSimdOracleIdentity>>} ISimdOracleIdentity */
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -140,9 +141,8 @@ function readRustcVersion(root, env) {
  * @param {ISimdOracleSpec} spec
  * @param {string} [root]
  * @param {NodeJS.ProcessEnv} [env]
- * @param {{normalizeRoot?: boolean}} [options]
  */
-async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env, { normalizeRoot = false } = {}) {
+async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env) {
     const { computeNativeWasmBuildId } = /** @type {INativeBuildIdModule} */ (
         await import(new URL('./native-build-id.mjs', import.meta.url).href)
     );
@@ -154,14 +154,14 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
         projectRoot: root,
     });
     const fingerprintEnv = getCargoFingerprintEnvironment(env);
-    const hash = createHash('sha256').update(
+    const recipe = { cargoArgs: spec.cargoArgs, environment: fingerprintEnv, rustc, rustflags, sourceBuildId, target: WASM_TARGET };
+    const buildHash = createHash('sha256').update(JSON.stringify(recipe));
+    const cacheHash = createHash('sha256').update(
         JSON.stringify({
-            cargoArgs: normalizeRoot ? normalizeProjectRootForCache(spec.cargoArgs, root) : spec.cargoArgs,
-            environment: normalizeRoot ? normalizeProjectRootForCache(fingerprintEnv, root) : fingerprintEnv,
-            rustc,
-            rustflags: normalizeRoot ? normalizeProjectRootForCache(rustflags, root) : rustflags,
-            sourceBuildId,
-            target: WASM_TARGET,
+            ...recipe,
+            cargoArgs: normalizeProjectRootForCache(spec.cargoArgs, root),
+            environment: normalizeProjectRootForCache(fingerprintEnv, root),
+            rustflags: normalizeProjectRootForCache(rustflags, root),
         }),
     );
     for (const input of [
@@ -177,11 +177,20 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
         if (!existsSync(input)) {
             continue;
         }
-        const label = normalizeRoot ? normalizeCacheInputLabel(root, input) : path.relative(root, input);
-        hash.update(`${label}\0`).update(readFileSync(input)).update('\0');
+        const bytes = readFileSync(input);
+        buildHash
+            .update(`${path.relative(root, input)}\0`)
+            .update(bytes)
+            .update('\0');
+        cacheHash
+            .update(`${normalizeCacheInputLabel(root, input)}\0`)
+            .update(bytes)
+            .update('\0');
     }
     return {
-        buildId: hash.digest('hex'),
+        buildId: buildHash.digest('hex'),
+        // Sibling worktrees share this key: it carries no checkout path.
+        cacheKey: cacheHash.digest('hex'),
         cargoArgs: spec.cargoArgs,
         rustc,
         rustflags,
@@ -195,9 +204,9 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
  * WASM digest match.
  * @param {ISimdOracleSpec} spec
  * @param {string} [root]
- * @param {{env?: NodeJS.ProcessEnv}} [options]
+ * @param {{env?: NodeJS.ProcessEnv, identity?: ISimdOracleIdentity}} [options]
  */
-async function readValidSimdOracleStage(spec, root = projectRoot, { env = process.env } = {}) {
+async function readValidSimdOracleStage(spec, root = projectRoot, { env = process.env, identity: known } = {}) {
     const wasmPath = path.join(root, spec.stagedPath);
     const receiptPath = path.join(root, spec.receiptPath);
     if (!existsSync(wasmPath) || !existsSync(receiptPath)) {
@@ -205,7 +214,7 @@ async function readValidSimdOracleStage(spec, root = projectRoot, { env = proces
     }
     try {
         const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-        const identity = await computeSimdOracleIdentity(spec, root, env);
+        const identity = known ?? (await computeSimdOracleIdentity(spec, root, env));
         if (
             receipt?.schemaVersion !== 1 ||
             receipt.buildId !== identity.buildId ||
@@ -237,10 +246,11 @@ async function readValidSimdOracleStage(spec, root = projectRoot, { env = proces
 /**
  * Restores a SIMD oracle from the user-level cross-worktree cache if present and valid.
  * @param {ISimdOracleSpec} spec
+ * @param {ISimdOracleIdentity} identity
  * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-async function restoreCachedSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
-    const existing = await readValidSimdOracleStage(spec, root, { env });
+async function restoreCachedSimdOracle(spec, identity, { env = process.env, root = projectRoot } = {}) {
+    const existing = await readValidSimdOracleStage(spec, root, { env, identity });
     if (existing) {
         console.log(`Reused ${spec.label}: ${spec.stagedPath} (${existing.bytes} bytes, sha256=${existing.sha256.slice(0, 12)})`);
         return existing;
@@ -249,11 +259,7 @@ async function restoreCachedSimdOracle(spec, { env = process.env, root = project
     if (!localCacheDir) {
         return null;
     }
-    const [identity, cacheIdentity] = await Promise.all([
-        computeSimdOracleIdentity(spec, root, env),
-        computeSimdOracleIdentity(spec, root, env, { normalizeRoot: true }),
-    ]);
-    const cacheBase = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName, cacheIdentity.buildId);
+    const cacheBase = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName, identity.cacheKey);
     const cachedPath = `${cacheBase}.wasm`;
     const digestPath = `${cacheBase}.sha256`;
     const bytes = readLocalCacheFile(cachedPath);
@@ -311,14 +317,14 @@ async function restoreCachedSimdOracle(spec, { env = process.env, root = project
  * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
 async function buildSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
-    const restored = await restoreCachedSimdOracle(spec, { env, root });
+    const identity = await computeSimdOracleIdentity(spec, root, env);
+    const restored = await restoreCachedSimdOracle(spec, identity, { env, root });
     if (restored) {
         return restored;
     }
 
     const { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } =
         /** @type {ICargoArtifactsModule} */ (await import(new URL('./cargo-artifacts.mjs', import.meta.url).href));
-    const identity = await computeSimdOracleIdentity(spec, root, env);
     const targetDirectory = resolveCargoTargetDirectory({
         env,
         manifestPath: MANIFEST_PATH,
@@ -376,9 +382,8 @@ async function buildSimdOracle(spec, { env = process.env, root = projectRoot } =
     );
     const localCacheDir = resolveLocalArtifactCacheDir(env);
     if (localCacheDir) {
-        const cacheIdentity = await computeSimdOracleIdentity(spec, root, env, { normalizeRoot: true });
         const oracleCacheDir = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName);
-        const cacheBase = path.join(oracleCacheDir, cacheIdentity.buildId);
+        const cacheBase = path.join(oracleCacheDir, identity.cacheKey);
         // Publish the digest before the payload so concurrent readers never
         // observe a newly written `.wasm` without its companion `.sha256` file.
         if (writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`) && writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes)) {
@@ -432,7 +437,7 @@ if (isDirectRun) {
             }
         } else if (process.argv.includes('--restore-only')) {
             for (const spec of [SCAN_PRIMITIVES_ORACLE_SPEC, EVB_ML_ORACLE_SPEC]) {
-                const restored = await restoreCachedSimdOracle(spec);
+                const restored = await restoreCachedSimdOracle(spec, await computeSimdOracleIdentity(spec));
                 if (!restored) {
                     console.log(`Skipped ${spec.label}: not in local cache (--restore-only).`);
                 }

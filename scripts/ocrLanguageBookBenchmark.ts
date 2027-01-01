@@ -123,38 +123,41 @@ export async function runPrivateBookBenchmark(manifestPath: string, modelDir?: s
         return { verifiedSamples: books.length };
     }
     const rasterize = resolveExternalPdfOracle('pdftoppm');
-    const results = [];
-    for (const model of ['fra', 'eng', 'rus'] as const) {
-        const script = model === 'rus' ? 'cyrillic' : 'latin';
-        let primaryBooks = 0;
-        let primaryMatches = 0;
-        let secondaryBooks = 0;
-        let secondaryObserved = 0;
-        let abstentions = 0;
-        for (const row of books) {
-            const bytes = await readVerifiedSample(directory, row);
-            const croppedPages: Array<{ readonly png: Uint8Array; readonly dpi: number }> = [];
-            for (let page = 1; page <= 6; page++) {
-                const stdout = await runOnSample(
-                    rasterize,
-                    ['-gray', '-cropbox', '-singlefile', '-f', String(page), '-l', String(page), '-r', '200'],
-                    bytes,
-                );
-                const header = parsePnmHeader(stdout);
-                if (!header || header.width * header.height > 6_000_000) {
-                    throw new Error('Expected a bounded PGM page');
-                }
-                const band = cropPgmToPng(stdout, [0, header.height * 0.12, header.width, header.height * 0.88]);
-                if (!band) {
-                    throw new Error('Empty body band');
-                }
-                croppedPages.push({ png: band.png, dpi: 200 });
+    const results = (['fra', 'eng', 'rus'] as const).map((model) => ({
+        model,
+        primaryBooks: 0,
+        primaryMatches: 0,
+        abstentions: 0,
+        secondaryBooks: 0,
+        secondaryObserved: 0,
+    }));
+    for (const row of books) {
+        const bytes = await readVerifiedSample(directory, row);
+        const croppedPages: Array<{ readonly png: Uint8Array; readonly dpi: number }> = [];
+        for (let page = 1; page <= 6; page++) {
+            const stdout = await runOnSample(
+                rasterize,
+                ['-gray', '-cropbox', '-singlefile', '-f', String(page), '-l', String(page), '-r', '200'],
+                bytes,
+            );
+            const header = parsePnmHeader(stdout);
+            if (!header || header.width * header.height > 6_000_000) {
+                throw new Error('Expected a bounded PGM page');
             }
-            const votes = new Map<TOcrLanguageCode, number>();
-            const workDir = await createPrivateBenchmarkTempDir('evb-ocr-book-');
-            try {
-                const pdfPath = join(workDir, 'sample.pdf');
-                await writeLosslessPngPdf(croppedPages, pdfPath);
+            const band = cropPgmToPng(stdout, [0, header.height * 0.12, header.width, header.height * 0.88]);
+            if (!band) {
+                throw new Error('Empty body band');
+            }
+            croppedPages.push({ png: band.png, dpi: 200 });
+        }
+        const workDir = await createPrivateBenchmarkTempDir('evb-ocr-book-');
+        try {
+            const pdfPath = join(workDir, 'sample.pdf');
+            await writeLosslessPngPdf(croppedPages, pdfPath);
+            for (const result of results) {
+                const { model } = result;
+                const script = model === 'rus' ? 'cyrillic' : 'latin';
+                const votes = new Map<TOcrLanguageCode, number>();
                 const recognized = await recognizePdfPagesWithEvbEngine({
                     pdfPath,
                     model,
@@ -179,27 +182,26 @@ export async function runPrivateBookBenchmark(manifestPath: string, modelDir?: s
                         }
                     }
                 }
-            } finally {
-                await rm(workDir, { recursive: true, force: true });
-            }
-            const first = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
-            if (AVAILABLE_OCR_LANGUAGES.some((item) => item.code === row.primary && item.script === script)) {
-                primaryBooks++;
-                if (!first) {
-                    abstentions++;
+                const first = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
+                if (AVAILABLE_OCR_LANGUAGES.some((item) => item.code === row.primary && item.script === script)) {
+                    result.primaryBooks++;
+                    if (!first) {
+                        result.abstentions++;
+                    }
+                    if (first === row.primary) {
+                        result.primaryMatches++;
+                    }
                 }
-                if (first === row.primary) {
-                    primaryMatches++;
-                }
-            }
-            if (row.secondary && AVAILABLE_OCR_LANGUAGES.some((item) => item.code === row.secondary && item.script === script)) {
-                secondaryBooks++;
-                if (votes.has(row.secondary)) {
-                    secondaryObserved++;
+                if (row.secondary && AVAILABLE_OCR_LANGUAGES.some((item) => item.code === row.secondary && item.script === script)) {
+                    result.secondaryBooks++;
+                    if (votes.has(row.secondary)) {
+                        result.secondaryObserved++;
+                    }
                 }
             }
+        } finally {
+            await rm(workDir, { recursive: true, force: true });
         }
-        results.push({ model, primaryBooks, primaryMatches, abstentions, secondaryBooks, secondaryObserved });
     }
     return { verifiedSamples: books.length, probeBaselines: results };
 }

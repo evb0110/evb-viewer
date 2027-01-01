@@ -780,15 +780,7 @@ function summarizeDegradedEntries(entries) {
     });
 }
 
-async function runMeasuredDegradedCase({
-    page,
-    profile,
-    cleanRaster,
-    cleanImageSha256,
-    transformedPage,
-    outputDirectory,
-    selectedLanguage,
-}) {
+async function runMeasuredDegradedCase({ page, profile, cleanRaster, transformedPage, outputDirectory, selectedLanguage }) {
     const { raster, realized } = await realizeOcrQualityProfile({
         cleanRaster,
         profile,
@@ -854,7 +846,6 @@ async function runMeasuredDegradedCase({
         rawActual: result.text,
         viewerActual: viewerText,
         pdfActual: searchablePdfText,
-        cleanImageSha256,
         realized,
         imageSha256: realized.imageSha256,
         evaluation,
@@ -879,10 +870,9 @@ function selectDegradedPages(manifest) {
 }
 
 async function runDegradedLanguageBenchmark({ fixture }) {
-    const profileById = new Map(DEGRADATION_PROFILES.map((profile) => [profile.id, profile]));
-    const cleanProfile = profileById.get('clean-300dpi');
-    if (!cleanProfile) {
-        throw new Error('MLOCR-03 clean control profile is missing');
+    // Every other profile records the hash of the clean control, so it runs first.
+    if (DEGRADATION_PROFILES[0]?.id !== 'clean-300dpi') {
+        throw new Error('MLOCR-03 clean control profile must come first');
     }
     const pageImages = new Map(fixture.pageImages.map((entry) => [entry.page.id, entry.raster]));
     const pages = selectDegradedPages(fixture.manifest);
@@ -891,21 +881,13 @@ async function runDegradedLanguageBenchmark({ fixture }) {
     const entries = [];
     const profiles = DEGRADATION_PROFILES;
     const selectedLanguagesByPage = new Map();
-    for (const page of pages) {
-        const cleanRaster = pageImages.get(page.id);
-        if (!cleanRaster) {
-            throw new Error(`Missing clean counterpart for ${page.id}`);
-        }
-        const clean = await realizeOcrQualityProfile({
-            cleanRaster,
-            profile: cleanProfile,
-        });
-        cleanImageHashes.set(page.id, clean.realized.imageSha256);
-    }
     for (const profile of profiles) {
         for (const page of pages) {
             const cleanRaster = pageImages.get(page.id);
-            if (!cleanRaster || !page.coverage.valid) {
+            if (!cleanRaster) {
+                throw new Error(`Missing clean counterpart for ${page.id}`);
+            }
+            if (!page.coverage.valid) {
                 continue;
             }
             const selectedLanguage = page.control
@@ -920,10 +902,12 @@ async function runDegradedLanguageBenchmark({ fixture }) {
                 page,
                 profile,
                 cleanRaster,
-                cleanImageSha256: cleanImageHashes.get(page.id),
                 outputDirectory,
                 selectedLanguage,
             });
+            if (profile.id === 'clean-300dpi') {
+                cleanImageHashes.set(page.id, entry.imageSha256);
+            }
             entries.push(entry);
             process.stdout.write(
                 `MLOCR-03 ${profile.id} ${page.id}: rawOcr[${SINGLE_PAGE_MEASUREMENT_STAGES.rawOcr}] CER=${entry.evaluation.rawOcr.faithful.cer.toFixed(4)}, WER=${entry.evaluation.rawOcr.faithful.wer.toFixed(4)}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${entry.meanConfidence === null ? 'n/a' : entry.meanConfidence.toFixed(1)}, missingLines=${entry.evaluation.missingLineCount}, duplicateLines=${entry.evaluation.duplicateLineCount}, unmatchedRegions=${entry.evaluation.geometry.unmatchedReferenceRegions}, extraRegions=${entry.evaluation.geometry.extraPredictedRegions}, orderFailures=${entry.evaluation.order.failureCount}, runtimeMs=${entry.runtimeMs.toFixed(1)}\n`,
@@ -947,7 +931,7 @@ async function runDegradedLanguageBenchmark({ fixture }) {
         imageHashes: entries.map((entry) => ({
             pageId: entry.pageId,
             profileId: entry.profileId,
-            cleanImageSha256: entry.cleanImageSha256,
+            cleanImageSha256: cleanImageHashes.get(entry.pageId),
             degradedImageSha256: entry.imageSha256,
             realized: entry.realized,
         })),
@@ -975,12 +959,7 @@ async function runDegradedLanguageBenchmark({ fixture }) {
     };
 }
 
-async function runCleanLanguageBenchmark() {
-    const fixtureDirectory = join(workDirectory, 'ocr-language-quality');
-    const fixture = await generateOcrLanguageQualityFixture({
-        repositoryRoot,
-        outputDirectory: fixtureDirectory,
-    });
+async function runCleanLanguageBenchmark({ fixture, fixtureDirectory }) {
     const engineScratch = join(fixtureDirectory, 'engine-scratch');
     await mkdir(engineScratch, { recursive: true });
     const sourcePdfPath = join(fixtureDirectory, 'source.pdf');
@@ -1826,14 +1805,11 @@ async function main() {
                         });
                     } else {
                         // Asserted after the other corpora so every report is printed.
-                        const cleanLanguageReport = await runCleanLanguageBenchmark();
+                        const fixtureDirectory = join(workDirectory, 'ocr-language-quality');
+                        const fixture = await generateOcrLanguageQualityFixture({ repositoryRoot, outputDirectory: fixtureDirectory });
+                        const cleanLanguageReport = await runCleanLanguageBenchmark({ fixture, fixtureDirectory });
                         let degradedReport = null;
                         if (degradedOptIn) {
-                            const fixtureDirectory = join(workDirectory, 'ocr-language-quality-degraded-fixture');
-                            const fixture = await generateOcrLanguageQualityFixture({
-                                repositoryRoot,
-                                outputDirectory: fixtureDirectory,
-                            });
                             degradedReport = await runDegradedLanguageBenchmark({ fixture });
                             process.stdout.write(`MLOCR-03 degraded raster report: ${JSON.stringify(degradedReport)}\n`);
                         } else {

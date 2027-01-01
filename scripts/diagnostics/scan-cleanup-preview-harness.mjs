@@ -30,7 +30,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { tsImport } from 'tsx/esm/api';
 import { resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
 import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
-import { loadGrayscaleImage } from './load-grayscale-image.mjs';
+import { grayscaleFromContext, loadGrayscaleImage } from './load-grayscale-image.mjs';
 import { composePreviewTransition, measurePreviewPresentationStability } from './scan-cleanup-preview-presentation.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -232,10 +232,6 @@ function quantile(values, fraction) {
 
 function mean(values) {
     return values.reduce((total, value) => total + value, 0) / values.length;
-}
-
-async function readGray(path) {
-    return loadGrayscaleImage(path);
 }
 
 function inkBounds(bitmap, threshold) {
@@ -686,19 +682,6 @@ async function compareIndependentReaderInk(nativeOutputPath, finalRasterPath, me
     };
 }
 
-function grayBitmapFromContext(context, width, height) {
-    const rgba = context.getImageData(0, 0, width, height).data;
-    const data = new Uint8Array(width * height);
-    for (let index = 0, pixel = 0; index < rgba.length; index += 4, pixel += 1) {
-        data[pixel] = Math.round(rgba[index] * 0.2126 + rgba[index + 1] * 0.7152 + rgba[index + 2] * 0.0722);
-    }
-    return {
-        data,
-        height,
-        width,
-    };
-}
-
 function histogramQuantile(histogram, target) {
     let cumulative = 0;
     for (let index = 0; index < histogram.length; index += 1) {
@@ -805,7 +788,7 @@ async function composeLeaf(rasterPath, metadata, outputPath, overlayOptions) {
     const overlayRect = overlayStyle ? pixelRectFromStyle(overlayStyle, canvas.width, canvas.height) : null;
     const overlayContainment = overlayRect
         ? measureOverlayContainment(
-              grayBitmapFromContext(context, canvas.width, canvas.height),
+              grayscaleFromContext(context, canvas.width, canvas.height),
               overlayRect,
               overlayOptions.inkTolerance,
               overlayOptions.edgeTolerance,
@@ -911,9 +894,9 @@ async function renderPreview(engine, args, detection, pageNumber, directory, ver
     const outputs = [];
     for (const { metadata, length } of preview.outputs) {
         const prefix = join(directory, name + '-output-' + outputs.length);
-        const row = { outputPath: prefix + '.png', metadataPath: prefix + '.json', metadata };
+        const row = { outputPath: prefix + '.png', metadata };
         await writeFile(row.outputPath, bytes.subarray(start, start + length));
-        await writeFile(row.metadataPath, JSON.stringify(metadata, null, 2) + '\n');
+        await writeFile(prefix + '.json', JSON.stringify(metadata, null, 2) + '\n');
         outputs.push(row);
         start += length;
     }
@@ -999,22 +982,15 @@ async function main() {
             );
             const provisionalLeaves = [];
             for (const output of provisionalOutputs) {
-                try {
-                    const metadata = JSON.parse(await readFile(output.metadataPath, 'utf8'));
-                    const half = metadata.half;
-                    const path = join(pageDirectory, `provisional-${half}.png`);
-                    provisionalLeaves.push({
-                        half,
-                        ...(await composeLeaf(output.outputPath, metadata, path, {
-                            edgeTolerance: args.overlayEdgeTolerance,
-                            inkTolerance: args.overlayInkTolerance,
-                        })),
-                    });
-                } catch (error) {
-                    if (error?.code !== 'ENOENT') {
-                        throw error;
-                    }
-                }
+                const half = output.metadata.half;
+                const path = join(pageDirectory, `provisional-${half}.png`);
+                provisionalLeaves.push({
+                    half,
+                    ...(await composeLeaf(output.outputPath, output.metadata, path, {
+                        edgeTolerance: args.overlayEdgeTolerance,
+                        inkTolerance: args.overlayInkTolerance,
+                    })),
+                });
             }
             const provisionalComposite = join(pageDirectory, 'provisional-preview-composite.png');
             await composeSpread(provisionalLeaves, provisionalComposite);
@@ -1030,8 +1006,8 @@ async function main() {
                     half: settledLeaf.half,
                     rasterIdentical: sha256(settledBytes) === sha256(provisionalBytes),
                     inkMarginShift: compareMargins(
-                        normalizedMargins(await readGray(settledLeaf.metricsPath)),
-                        normalizedMargins(await readGray(provisionalLeaf.metricsPath)),
+                        normalizedMargins(await loadGrayscaleImage(settledLeaf.metricsPath)),
+                        normalizedMargins(await loadGrayscaleImage(provisionalLeaf.metricsPath)),
                     ),
                     overlayContainment: provisionalLeaf.overlayContainment,
                     sourceContentContainment: provisionalLeaf.sourceContentContainment,
@@ -1119,8 +1095,8 @@ async function main() {
             }
             const leafResults = [];
             for (let index = 0; index < previewLeaves.length; index += 1) {
-                const previewBitmap = await readGray(previewLeaves[index].metricsPath);
-                const finalBitmap = await readGray(finalLeaves[index].path);
+                const previewBitmap = await loadGrayscaleImage(previewLeaves[index].metricsPath);
+                const finalBitmap = await loadGrayscaleImage(finalLeaves[index].path);
                 const previewWeight = weightUniformity(previewBitmap);
                 const finalWeight = weightUniformity(finalBitmap);
                 const previewMargins = normalizedMargins(previewBitmap);

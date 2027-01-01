@@ -102,8 +102,6 @@ const assert = (condition, message) => {
 };
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 const sha256 = (value) => digest('sha256', value);
-const sha512 = (value) => digest('sha512', value);
-const sri = (value) => `sha512-${createHash('sha512').update(value).digest('base64')}`;
 const unsafePath = (value) => {
     const normalized = value.replaceAll('\\', '/');
     return (
@@ -253,14 +251,16 @@ export async function verify(options = {}) {
     );
     assert(receipt.artifact.path === dependencyKey && receipt.artifact.filename === archiveName, 'receipt artifact mismatch');
     assert(archiveStat.size === receipt.archive.byteSize, 'archive byte size mismatch');
+    const archiveSha256 = sha256(archive);
+    const archiveSha512 = createHash('sha512').update(archive).digest();
+    assert(archiveSha256 === receipt.archive.sha256 && archiveSha256 === receipt.build.reproduciblePackSha256, 'archive SHA-256 mismatch');
     assert(
-        sha256(archive) === receipt.archive.sha256 && sha256(archive) === receipt.build.reproduciblePackSha256,
-        'archive SHA-256 mismatch',
+        archiveSha512.toString('hex') === receipt.archive.sha512 && `sha512-${archiveSha512.toString('base64')}` === receipt.archive.sri,
+        'archive SHA-512 or SRI mismatch',
     );
-    assert(sha512(archive) === receipt.archive.sha512 && sri(archive) === receipt.archive.sri, 'archive SHA-512 or SRI mismatch');
     assert(
-        receipt.archive.pack1Sha256 === sha256(archive) &&
-            receipt.archive.pack2Sha256 === sha256(archive) &&
+        receipt.archive.pack1Sha256 === archiveSha256 &&
+            receipt.archive.pack2Sha256 === archiveSha256 &&
             receipt.archive.reproducible === true,
         'pack reproducibility mismatch',
     );

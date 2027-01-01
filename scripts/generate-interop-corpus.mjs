@@ -308,22 +308,15 @@ function aggregateCases(inventories) {
     return Object.fromEntries(REQUIRED_CASES.map((name) => [name, inventories.some((inventory) => inventory.requiredCases[name])]));
 }
 
-async function hashFile(filePath) {
-    const bytes = await readFile(filePath);
-    return {
-        bytes: bytes.length,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-    };
-}
-
 async function makeEntry({ filePath, provenance }) {
-    const inventory = await inspectPdf(filePath);
+    const bytes = await readFile(filePath);
+    const inventory = await inspectPdf(bytes);
     const qpdf = await checkQpdf(filePath);
-    const hash = await hashFile(filePath);
     return {
         file: basename(filePath),
         status: 'ready',
-        ...hash,
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
         pages: inventory.pages,
         kinds: inventory.kinds,
         subtypes: inventory.subtypes,

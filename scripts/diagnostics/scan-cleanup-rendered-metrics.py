@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import shutil
 import subprocess
@@ -217,6 +218,8 @@ def exact_mask_difference(original: Image.Image, candidate: Image.Image) -> int:
     return sum(histogram[1:])
 
 
+# Source, output and reference stay; boxes on one page reuse them.
+@functools.lru_cache(maxsize=3)
 def render_page(pdf: Path, page: int, dpi: int, destination: Path) -> Image.Image:
     destination.mkdir(parents=True, exist_ok=True)
     prefix = destination / f"page-{page}"
@@ -510,8 +513,7 @@ def photo_metrics(args: argparse.Namespace) -> None:
                 page = int(row["page"])
                 raw_box, box_at_box_dpi = parse_box(row)
                 source_box = scaled_box(box_at_box_dpi, scale)
-                page_dir = scratch / f"page-{page}-box-{row_index}"
-                page_dir.mkdir()
+                page_dir = scratch / f"page-{page}"
                 source = render_page(args.source, page, args.render_dpi, page_dir / "source")
                 if (
                     source_box[2] > source.width
