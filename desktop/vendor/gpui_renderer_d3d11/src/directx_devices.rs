@@ -15,8 +15,9 @@ use windows::Win32::{
             D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
         Dxgi::{
-            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
-            DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+            CreateDXGIFactory2, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
+            DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIDevice,
+            IDXGIFactory6,
         },
     },
 };
@@ -34,23 +35,38 @@ pub(crate) fn adapter_driver_version(adapter: &IDXGIAdapter1) -> Result<String> 
     ))
 }
 
-/// Identity (`vendor:device:a.b.c.d`) of the first hardware DXGI adapter, if any.
-pub fn driver_version() -> Option<String> {
-    let factory = get_dxgi_factory(false).ok()?;
+/// Identity (`vendor:device:a.b.c.d`) of a hardware DXGI adapter, if available.
+fn adapter_identity(adapter: &IDXGIAdapter1, desc: &DXGI_ADAPTER_DESC1) -> Option<String> {
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+        return None;
+    }
+    let version = adapter_driver_version(adapter).ok()?;
+    Some(format!(
+        "{:04x}:{:04x}:{version}",
+        desc.VendorId, desc.DeviceId
+    ))
+}
+
+/// Identities (`vendor:device:a.b.c.d`) of all hardware DXGI adapters, without creating a device.
+pub fn driver_versions() -> Vec<String> {
+    let Ok(factory) = get_dxgi_factory(false) else {
+        return Vec::new();
+    };
+    let mut drivers = Vec::new();
     for index in 0.. {
-        let adapter: IDXGIAdapter1 = unsafe { factory.EnumAdapters(index) }.ok()?.cast().ok()?;
-        let desc = unsafe { adapter.GetDesc1() }.ok()?;
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters(index) }) else {
+            break;
+        };
+        let Ok(adapter) = adapter.cast::<IDXGIAdapter1>() else {
             continue;
-        }
-        if let Ok(version) = adapter_driver_version(&adapter) {
-            return Some(format!(
-                "{:04x}:{:04x}:{version}",
-                desc.VendorId, desc.DeviceId
-            ));
+        };
+        if let Ok(desc) = unsafe { adapter.GetDesc1() }
+            && let Some(identity) = adapter_identity(&adapter, &desc)
+        {
+            drivers.push(identity);
         }
     }
-    None
+    drivers
 }
 
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
@@ -170,6 +186,11 @@ fn get_adapter(
                 .trim_matches(char::from(0))
                 .to_string();
             log::info!("Using GPU: {}", gpu_name);
+            if !software {
+                crate::software::note_adapter_driver((!last).then(|| adapter_identity(&adapter, &desc)).flatten());
+            }
+        } else if !software {
+            crate::software::note_adapter_driver(None);
         }
         // Check to see whether the adapter supports Direct3D 11 and create
         // the device if it does.

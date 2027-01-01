@@ -48,7 +48,8 @@ pub use window::{
 #[cfg(feature = "d3d11")]
 pub mod graphics_fallback {
     pub use gpui_renderer_d3d11::{
-        Drill, draw_in_software, draws_in_software, driver_version, on_driver_failure, simulate,
+        Drill, active_driver, draw_in_software, draws_in_software, driver_versions,
+        on_adapter_driver, on_driver_failure, simulate,
     };
 }
 
