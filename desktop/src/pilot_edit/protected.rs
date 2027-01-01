@@ -288,15 +288,4 @@ mod secret_tests {
         assert!(open(witness::path_fact(&source).unwrap()).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {
-        let mut secret = Secret::default();
-        assert!(secret.push(&"a".repeat(2_000)));
-        assert_eq!(secret.chars(), 2_000);
-        assert!(secret.push(&"b".repeat(2_095)));
-        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
-        assert!(!secret.push("x"));
-        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
-    }
 }

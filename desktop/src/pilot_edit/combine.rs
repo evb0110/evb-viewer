@@ -1,7 +1,7 @@
 //! Combine Files to PDF and images-to-PDF import (M18 piece 3b, section 9.3 "Images to PDF and
 //! combine"), after `pdfConversion.ts` and `openCombinedInputPaths`. The engine's `images-to-pdf` job
 //! makes one PDF of PDFs, DjVu documents and images in the order given; the result becomes a new unsaved
-//! document (`generated_in`) that opens in a tab of its own, as BASE opens it. Inserting images as pages
+//! document (`adopt_result`) that opens in a tab of its own, as BASE opens it. Inserting images as pages
 //! converts them the same way first (`prepareInsertionSourcePdf`).
 use super::{
     Error, PilotEdit,
@@ -414,6 +414,7 @@ pub fn combine(
     owner: OwnerId,
     inputs: &[PathBuf],
     match_widths: bool,
+    storage: jobs::Storage,
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
@@ -453,7 +454,7 @@ pub fn combine(
         owner,
         job,
         inputs: effective,
-        storage: crate::jobs::Storage::Scratch,
+        storage,
     };
     let mut done = 0;
     let ran = supervisor.run_with_progress(spec, stop, &mut |event, at| {
@@ -463,8 +464,12 @@ pub fn combine(
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
     progress(Progress::opening(inputs.len()));
-    let pages = checked(&output.path, &report, &|| stop.stopped())
-        .map_err(|error| (!stop.stopped()).then(|| classify_engine_disk_full(error)))?;
+    let pages = checked(&output.path, &report, &|| stop.stopped()).map_err(|error| {
+        if let Some(dir) = output.result_dir() {
+            let _ = jobs::checkpoint::waiting::retire(dir);
+        }
+        (!stop.stopped()).then(|| classify_engine_disk_full(error))
+    })?;
     Ok(Combined {
         output,
         pages,
@@ -538,6 +543,7 @@ pub fn one_pdf_reporting(
 
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
+    #[cfg(test)]
     pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
         Self::generated_as(store, name, bytes, None)
     }
