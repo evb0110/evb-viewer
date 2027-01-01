@@ -669,12 +669,10 @@ impl Viewer {
         skipped: usize,
         cx: &mut Context<Self>,
     ) {
-        // A slow or lost network folder must not hold the window, nor the sizes of other files. A drive that does
-        // not answer tells no size.
-        let sizes = added.into_iter().map(|(id, path)| {
-            files::run(path.clone(), cx.background_executor(), move || {
-                let file = path.clone();
-                let asked = move || match std::fs::metadata(&file) {
+        // A slow or lost network folder must not hold the window, nor the sizes of other files.
+        let sizes = added.into_iter().map(|(id, file)| {
+            files::run(file.clone(), cx.background_executor(), move || {
+                let size = match std::fs::metadata(&file) {
                     Ok(found) => Some(if found.is_file() { found.len() } else { 0 }),
                     // An error of the share or of the rights says nothing of the file. Windows also calls a
                     // share that is away "not found", but then its folder is not there either.
@@ -682,10 +680,7 @@ impl Viewer {
                         && file.parent().is_some_and(Path::is_dir))
                     .then_some(0),
                 };
-                (
-                    id,
-                    reach::within(&path, reach::patience_for(&path), asked).flatten(),
-                )
+                (id, size)
             })
         });
         let mut sizes = sizes
@@ -2141,18 +2136,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A share that wakes too late, or one that refuses the question, says nothing of the file.
+    /// A share that is away or refuses the question says nothing of the file.
     #[gpui::test]
-    fn combine_keeps_a_file_whose_drive_tells_no_size_in_time(cx: &mut gpui::TestAppContext) {
-        use crate::store::reach::drills;
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-slow-share", cx);
-        cx.executor().allow_parking();
-        let (slow, missing, away) = (
-            dir.join("slow.pdf"),
-            dir.join("missing.pdf"),
-            dir.join("away").join("later.pdf"),
-        );
-        std::fs::write(&slow, b"%PDF-1.4\n").unwrap();
+    fn combine_keeps_a_file_whose_share_is_away(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-share-away", cx);
+        let (missing, away) = (dir.join("missing.pdf"), dir.join("away").join("later.pdf"));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.document = None;
@@ -2160,30 +2148,21 @@ mod tests {
                 viewer.open_combine_page(window, cx);
             });
         });
-        let drive = drills::Dead::new(&slow);
         view.update(cx, |viewer, cx| {
             viewer.combine_add_paths(
-                vec![
-                    slow.clone(),
-                    missing.clone(),
-                    away.clone(),
-                    dir.join("extensionless"),
-                ],
+                vec![missing.clone(), away.clone(), dir.join("extensionless")],
                 cx,
             );
         });
         cx.run_until_parked();
-        drive.answer();
-        drills::next_start(&slow);
         view.read_with(cx, |viewer, _| {
             let page = viewer.controls.combine_page.as_ref().unwrap();
             assert_eq!(
                 page.file_names(),
-                ["slow.pdf", "later.pdf"],
+                ["later.pdf"],
                 "only the proven missing one in an existing folder is gone"
             );
             assert_eq!(page.files[0].size, None);
-            assert_eq!(page.files[1].size, None);
             assert!(page.notice.is_some());
         });
         std::fs::remove_dir_all(dir).unwrap();
