@@ -2371,22 +2371,25 @@ pub(crate) fn label_with_note(
     if note.is_empty() {
         return row.child(label);
     }
-    // Flex layout knows no baseline of a text. In lines of one height the smaller text has its
-    // baseline higher by half of what it lacks in ascent less descent. GPUI's descent is negative.
+    // Flex layout knows no baseline of a text, and each text is drawn on a whole pixel. So both get
+    // one line height, and the note the rest. GPUI's descent is negative.
+    let line = window.pixel_snap(px(size * LINE_HEIGHT_TEXT * scale));
     let text = window.text_system();
     let font = text.resolve_font(&window.text_style().font());
-    let lacks = px((size - FONT_SIZE_XS) * scale);
-    let drop = (text.ascent(font, lacks) + text.descent(font, lacks)) / 2.;
+    let baseline = |size: f32| {
+        let size = px(size * scale);
+        window.pixel_snap((line + text.ascent(font, size) + text.descent(font, size)) / 2.)
+    };
     row.flex()
         .items_end()
-        .line_height(px(size * LINE_HEIGHT_TEXT * scale))
+        .line_height(line)
         .gap(px(SPACE_3XL * scale))
         .child(div().min_w_0().overflow_hidden().child(label))
         .child(
             div()
                 .flex_none()
                 .relative()
-                .top(drop)
+                .top(baseline(size) - baseline(FONT_SIZE_XS))
                 .text_size(px(FONT_SIZE_XS * scale))
                 .text_color(muted)
                 .child(note),
