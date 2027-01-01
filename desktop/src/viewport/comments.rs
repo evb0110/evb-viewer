@@ -27,6 +27,7 @@ use crate::{
     },
     ui::{self, TooltipExt as _, tokens},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, MouseDownEvent, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement,
@@ -989,11 +990,12 @@ impl Viewer {
     pub(super) fn notes_element(
         &mut self,
         column: ui::panel::Column,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let theme = Theme::new(dark);
         let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
@@ -1350,6 +1352,8 @@ impl Viewer {
                 div()
                     .id((gpui::ElementId::from("note-delete-slot"), id.clone()))
                     .flex_none()
+                    // Beside the scrollbar. The card keeps its padding, so its text wraps as before.
+                    .mr(px(ui::Scrollbar::width()) - window.rem_size() * 0.5)
                     .size(px(tokens::SIDEBAR_ACTION_SIZE))
                     .when(!reveal_delete, |slot| {
                         slot.opacity(0.0)
@@ -1767,6 +1771,7 @@ impl Viewer {
         summary: Option<String>,
         theme: Theme,
         strings: &Strings,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title_key = match panel {
@@ -1776,7 +1781,7 @@ impl Viewer {
             Panel::Search => "sidebar.search",
             Panel::Attachments => "sidebar.attachments",
         };
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let annotations_more = (panel == Panel::Annotations).then(|| {
             let more_bounds = Rc::new(Cell::new(Bounds::default()));
             let measured = more_bounds.clone();

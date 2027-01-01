@@ -22,6 +22,7 @@ use crate::{
         Select, SelectChanged, SelectOption,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
@@ -706,6 +707,7 @@ impl Viewer {
     pub(in crate::viewport) fn render_sidebar_numbering(
         &self,
         can_number: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, AnyElement)> {
         if !can_number {
@@ -719,7 +721,7 @@ impl Viewer {
         let numbering = self.numbering_snapshot(state, cx)?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let total = numbering.total;
         let selected_empty = self.rail.selection.is_empty();
         let target_valid = numbering.ready().is_some();
@@ -1305,7 +1307,7 @@ mod tests {
                     "typing a range must switch numbering scope to Range"
                 );
                 assert!(
-                    viewer.render_sidebar_numbering(true, cx).is_some(),
+                    viewer.render_sidebar_numbering(true, window, cx).is_some(),
                     "inline numbering controls must render inside the Pages sidebar"
                 );
 

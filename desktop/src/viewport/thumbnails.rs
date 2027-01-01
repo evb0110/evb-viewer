@@ -23,6 +23,7 @@ use crate::{
         scrollbar, tokens,
     },
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window,
@@ -907,7 +908,7 @@ impl Viewer {
             self.sidebar_place(self.pane, 1, window, cx).width - rail_inset(window) * 2.,
         ));
         let height = f64::from(f32::from(self.pane.height));
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = RowLayout::compute(width, height, self.sample_rail_aspect_ratio(), scale);
         let bucket = raster_width_bucket(layout.slot_thumb_w, f64::from(self.scale_factor));
         let rail = Rail {
@@ -965,7 +966,7 @@ impl Viewer {
         let rail_h = f64::from(f32::from(bounds.size.height));
         // The selection footer takes space from the rail without changing row height.
         let full_h = slot_height.unwrap_or(rail_h).max(rail_h);
-        let ui_scale = cx.global::<Settings>().active.scale();
+        let ui_scale = Look::of(cx).scale_at(scale_factor);
         let aspect = self.sample_rail_aspect_ratio();
         let layout = RowLayout::compute(rail_w, full_h, aspect, ui_scale);
         let prev_layout_key = self.rail.layout_key;
@@ -1436,7 +1437,7 @@ impl Viewer {
         }
         let dark = active.dark;
         let theme = Theme::new(dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let focus = self.visual_focus_state(window, cx);
 
         let deselect_label = strings.text("pageOps.deselect").to_owned();
@@ -1654,7 +1655,7 @@ impl Viewer {
         let dark = active.dark;
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
-        let ui_scale = active.scale();
+        let ui_scale = Look::of(cx).scale(window);
         let primary_fg: Hsla = theme.on_primary;
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
@@ -3738,7 +3739,7 @@ mod tests {
                 .find(|index| {
                     cx.update(|_, cx| {
                         Settings::set_preference(PreferenceEdit::UiScale(*index), cx);
-                        cx.global::<Settings>().active.scale() == scale
+                        Look::of(cx).text_scale() == scale
                     })
                 })
                 .unwrap();
@@ -4528,7 +4529,7 @@ mod tests {
             cx.read(|cx| {
                 let first = &view.read(cx).rail.items[0];
                 let second = &view.read(cx).rail.items[1];
-                assert_eq!(cx.global::<Settings>().active.scale(), 1.25);
+                assert_eq!(Look::of(cx).text_scale(), 1.25);
                 assert_eq!(second.row_bounds.left(), first.row_bounds.left());
                 assert!(second.row_bounds.top() > first.row_bounds.bottom());
                 assert!(label.top() >= first.bounds.bottom());

@@ -33,6 +33,7 @@ use crate::{
     },
     workspace::close::{Job, JobKind},
 };
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
     MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, Subscription, Toggled, Window,
@@ -1625,7 +1626,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = active.strings.clone();
         let dark = active.dark;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let theme = Theme::new(dark);
         let s = |v: f32| px(v * scale);
 

@@ -16,6 +16,7 @@ use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
 use crate::workspace::{close::JobKind, recent::Entry, session};
+use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -38,10 +39,15 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 /// The technical reason of a failed update, closed until the user asks.
-pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crate::ui::Disclosure {
+pub(super) fn update_details(
+    id: &'static str,
+    detail: String,
+    window: &Window,
+    cx: &App,
+) -> crate::ui::Disclosure {
     let active = &cx.global::<Settings>().active;
     let theme = Theme::new(active.dark);
-    let scale = active.scale();
+    let scale = Look::of(cx).scale(window);
     crate::ui::Disclosure::new(
         id,
         text(cx, "errors.runtime.details"),
@@ -488,8 +494,14 @@ fn press_group(id: &str) -> SharedString {
 
 /// The toolbar's whole height above and below `button` presses it. The button keeps its size and
 /// place.
-fn full_height_press(button: gpui::Div, id: &'static str, press: &Press, cx: &App) -> gpui::Div {
-    let scale = cx.global::<Settings>().active.scale();
+fn full_height_press(
+    button: gpui::Div,
+    id: &'static str,
+    press: &Press,
+    window: &Window,
+    cx: &App,
+) -> gpui::Div {
+    let scale = Look::of(cx).scale(window);
     // The bar's bottom line takes a pixel.
     let row = (crate::viewport::TOOLBAR * scale).round() - 1.0;
     let gap = (row - (tokens::TOOLBAR_CONTROL_SIZE * scale).round()) / 2.0;
@@ -556,8 +568,7 @@ impl Viewer {
     ) -> AnyElement {
         let state = action.state(focus);
         let live = state.enabled || state.working;
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
         // `Action::Menu` with `Origin::Platform` (`F10`) opens the `≡` application menu,
@@ -649,6 +660,7 @@ impl Viewer {
             track_button(button, diagnostic_id(action), cx),
             id,
             &press,
+            window,
             cx,
         );
         if action == Action::Menu && state.enabled {
@@ -675,8 +687,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let label = text(cx, "tabs.splitView");
         let is_split = self.tab.context.is_split;
@@ -699,7 +710,7 @@ impl Viewer {
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .hover_group(press_group(id))
             .press(press.clone());
-        let button = full_height_press(track_button(button, id, cx), id, &press, cx);
+        let button = full_height_press(track_button(button, id, cx), id, &press, window, cx);
         if !disabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -770,7 +781,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let picture = self
             .shared()
             .is_some_and(|doc| doc.read(cx).clean_picture().is_some());
@@ -833,7 +844,7 @@ impl Viewer {
             "save",
             cx,
         );
-        let primary = full_height_press(primary, "save", &press, cx);
+        let primary = full_height_press(primary, "save", &press, window, cx);
         let open_menu = Press::when(
             trigger_enabled,
             cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -860,6 +871,7 @@ impl Viewer {
             div().flex_none().child(trigger),
             "save-options",
             &open_menu,
+            window,
             cx,
         )
         .when(trigger_enabled, |el| {
@@ -905,7 +917,7 @@ impl Viewer {
         };
         let state = action.state(focus);
         let (id, key, icon) = action.descriptor();
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let press = Press::when(
@@ -930,7 +942,7 @@ impl Viewer {
             id,
             cx,
         );
-        full_height_press(button, id, &press, cx).into_any_element()
+        full_height_press(button, id, &press, window, cx).into_any_element()
     }
 
     /// Computes stable `(minimum, preferred, group_minimum, group_preferred, current_w)`
@@ -1015,7 +1027,7 @@ impl Viewer {
         cx: &App,
     ) -> ToolbarState {
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
         // A cold neighbour already belongs to a book while its reader reopens.
@@ -1134,11 +1146,12 @@ impl Viewer {
         field: gpui::Entity<crate::field::Field>,
         show_total: bool,
         input_width: Option<gpui::Pixels>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
         let padding = 6.0 * scale;
@@ -1205,10 +1218,10 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let layout = ToolbarLayout::for_width(f32::MAX, scale);
         let (_, width, _, _, _) = self.page_control_widths(layout, scale, window);
-        let editor = self.page_editor(field, true, None, cx);
+        let editor = self.page_editor(field, true, None, window, cx);
         Some(
             div()
                 .absolute()
@@ -1249,7 +1262,7 @@ impl Viewer {
     ) -> (AnyElement, gpui::Pixels) {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
 
         let page_action = Action::Reader(Command::PageNavigation);
@@ -1281,7 +1294,7 @@ impl Viewer {
         let label_text = page.clone();
         let display = if let Some(field) = self.controls.page_editor_field().cloned() {
             let input_width = show_total.then(|| px(current_w));
-            let editor = self.page_editor(field, show_total, input_width, cx);
+            let editor = self.page_editor(field, show_total, input_width, window, cx);
             track_button(editor, "page-navigation", cx)
         } else {
             let mut display = div()
@@ -1368,6 +1381,7 @@ impl Viewer {
                 track_button(display.app_tooltip(tip, ""), "page-navigation", cx),
                 "page-navigation",
                 &press,
+                window,
                 cx,
             )
         };
@@ -1413,7 +1427,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
         let label = text(cx, "optimizePdf.preview.zoom");
@@ -1470,6 +1484,7 @@ impl Viewer {
             track_button(display.app_tooltip(tip, ""), "actual-size", cx),
             "actual-size",
             &press,
+            window,
             cx,
         )
         .when(enabled, |button| {
@@ -1522,7 +1537,7 @@ impl Viewer {
         let field = popover.field.clone();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let effective = self.scale(self.viewport);
         let trigger_bounds = self
             .buttons
@@ -1934,7 +1949,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = text(cx, trigger.label_key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let open = self.menu_opened_by(trigger.id, cx);
@@ -2015,6 +2030,7 @@ impl Viewer {
             track_button(btn.app_tooltip(label, ""), id, cx),
             id,
             &press,
+            window,
             cx,
         );
         if !enabled {
@@ -2046,7 +2062,7 @@ impl Viewer {
         let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let toolbar = self.toolbar_state(toolbar_width, focus, window, cx);
         let layout = toolbar.layout;
         let has_document = toolbar.has_document;
@@ -2406,10 +2422,10 @@ impl Viewer {
 
     /// On the Start page the mark takes the place of the hint beside Open File,
     /// in the hint's own bounds, so nothing moves.
-    fn start_hint(&self, hint: String, cx: &App) -> gpui::Div {
+    fn start_hint(&self, hint: String, window: &Window, cx: &App) -> gpui::Div {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let label = self
             .opening_label(cx)
             .filter(|_| self.opening_delay.is_shown());
@@ -2440,6 +2456,7 @@ impl Viewer {
     /// Start has its own inline hint.
     pub(in crate::viewport) fn opening_indicator(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // Combine can cover the Start hint while another picture is still opening.
@@ -2450,7 +2467,7 @@ impl Viewer {
         let label = self.opening_label(cx)?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let scale = active.scale();
+        let scale = Look::of(cx).scale(window);
         let over_page_surface = self.is_tool_page() || self.document.is_some();
         let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
@@ -3895,7 +3912,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         match &self.controls.tool {
             Some(super::Tool::Settings(page)) => {
                 return Some(self.settings_page_element(page, theme, scale, window, cx));
@@ -3956,7 +3973,7 @@ impl Viewer {
                         viewer.dispatch(action, Origin::Toolbar, None, window, cx)
                     })),
             )
-            .child(self.start_hint(subtitle, cx));
+            .child(self.start_hint(subtitle, window, cx));
         let start_main = div()
             .relative()
             .when(idle_empty, |el| {
@@ -4007,7 +4024,7 @@ impl Viewer {
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
+        let scale = Look::of(cx).scale(window);
         let dialog = self.controls.dialog.as_ref()?;
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
@@ -4022,7 +4039,7 @@ impl Viewer {
             return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
-            return Some(self.equalize_overlay(cx));
+            return Some(self.equalize_overlay(window, cx));
         }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
@@ -4511,7 +4528,7 @@ mod tests {
             ChromeViewerHost::new(viewer, window, cx)
         });
         let handle = cx.update(|window, _| window.window_handle());
-        let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
+        let scale = cx.read(|cx| Look::of(cx).text_scale());
         for (width, compact) in [(1920., false), (1280., false), (900., false), (600., true)] {
             cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
