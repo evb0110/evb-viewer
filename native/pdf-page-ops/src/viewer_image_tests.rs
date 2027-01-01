@@ -4,6 +4,25 @@ use crate::types::Result;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 use std::io::Write;
 
+fn finish_page(mut doc: Document, pages_id: lopdf::ObjectId, page_id: lopdf::ObjectId) -> Vec<u8> {
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("save synthetic PDF");
+    bytes
+}
+
 fn make_single_page_pdf(
     content: &[u8],
     xobjects: Dictionary,
@@ -30,22 +49,7 @@ fn make_single_page_pdf(
         }
     }
     let page_id = doc.add_object(page_dict);
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut bytes = Vec::new();
-    doc.save_to(&mut bytes).expect("save synthetic PDF");
-    bytes
+    finish_page(doc, pages_id, page_id)
 }
 
 fn read_list(bytes: &[u8], number: u32) -> Result<Vec<u8>> {
@@ -89,21 +93,7 @@ fn interleaves_image_xobject_with_vector_paths_and_clips_and_decodes_rgba8() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let dl_json = read_list(source, 1).unwrap();
@@ -207,21 +197,7 @@ fn decodes_stencil_image_mask_with_fill_color_sync_and_decode_inversion() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let dl_json = read_list(source, 1).unwrap();
@@ -327,21 +303,7 @@ fn decodes_8bit_smask_and_indexed_palette() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let dl_json = read_list(source, 1).unwrap();
@@ -555,21 +517,7 @@ fn allows_invisible_ocr_text_layer_and_identity_ext_g_state() {
             },
             "Contents" => content_id,
         });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let dl_json = read_list(source, 1).unwrap();
@@ -603,18 +551,7 @@ fn enforces_max_pixels_budget_before_writing_sink() {
         "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let mut sink = Vec::new();
@@ -729,18 +666,7 @@ fn decodes_dct_jpeg_and_2bit_4bit_gray_and_1bit_smask_and_flate_chain() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let source = &pdf_bytes;
     let dl = read_list(source, 1).unwrap();
@@ -968,18 +894,7 @@ fn admits_ordinary_page_transparency_groups_including_indirect_and_declines_unsu
         "Group" => group_id,
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut indirect_bytes = Vec::new();
-    doc.save_to(&mut indirect_bytes).unwrap();
+    let indirect_bytes = finish_page(doc, pages_id, page_id);
     let dl: serde_json::Value =
         serde_json::from_slice(&read_list(&indirect_bytes, 1).unwrap()).unwrap();
     assert_eq!(dl.as_array().unwrap().len(), 2);
@@ -1138,18 +1053,7 @@ fn supports_ext_g_state_alpha_blend_stroke_style_indirect_dash_nested_forms_imag
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf_bytes, 1).unwrap()).unwrap();
     let cmds = dl.as_array().expect("admitted display list");
@@ -1215,18 +1119,7 @@ fn syncs_fill_alpha_and_blend_mode_for_non_mask_images_and_text_glyphs() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf_bytes, 1).unwrap()).unwrap();
     let cmds = dl.as_array().unwrap();
@@ -1408,18 +1301,7 @@ fn lut_1bit_stencil_and_gray_match_bit_by_bit_reference_with_tail_pixels() {
             "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", cat_id);
-        let mut pdf_bytes = Vec::new();
-        doc.save_to(&mut pdf_bytes).unwrap();
+        let pdf_bytes = finish_page(doc, pages_id, page_id);
 
         let mut rgba = Vec::new();
         let report = decode(
@@ -1511,18 +1393,7 @@ fn downsamples_1bit_stencil_and_gray_with_uneven_ratios_preserving_thin_strokes(
             "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", cat_id);
-        let mut pdf_bytes = Vec::new();
-        doc.save_to(&mut pdf_bytes).unwrap();
+        let pdf_bytes = finish_page(doc, pages_id, page_id);
 
         let req = serde_json::to_vec(&serde_json::json!({
             "pageNumber": 1,
@@ -1710,18 +1581,7 @@ fn downsamples_8bit_gray_rgb_indexed_and_soft_mask() {
         },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     // 8-bit Gray
     let mut out = Vec::new();
@@ -1831,19 +1691,7 @@ fn downsamples_soft_masked_images_without_leaking_transparent_rgb() {
             "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
             "Contents" => content_id,
         });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            }),
-        );
-        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", cat_id);
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        bytes
+        finish_page(doc, pages_id, page_id)
     };
 
     let req =
@@ -1906,18 +1754,7 @@ fn downsamples_soft_masked_images_without_leaking_transparent_rgb() {
         "Resources" => dictionary! { "XObject" => dictionary! { "G0" => gray_id } },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut gray_pdf = Vec::new();
-    doc.save_to(&mut gray_pdf).unwrap();
+    let gray_pdf = finish_page(doc, pages_id, page_id);
 
     let mut gray_out = Vec::new();
     decode(
@@ -1948,18 +1785,7 @@ fn validates_target_dimensions_and_never_upscales() {
         "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
         "Contents" => content_id,
     });
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }),
-    );
-    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", cat_id);
-    let mut pdf_bytes = Vec::new();
-    doc.save_to(&mut pdf_bytes).unwrap();
+    let pdf_bytes = finish_page(doc, pages_id, page_id);
 
     // Invalid requests: only one axis, zero, exceeding max dimension, exceeding maxPixels
     for bad_req in [

@@ -1352,6 +1352,37 @@ fn conservatively_refuses_unsupported_or_ambiguous_fonts_and_encodings() {
     );
     let cid_cff = build_cid_cff(b"CidCFF", &[(500, t2_rect_charstring(0, 0, 400, 700))]);
 
+    let opentype_with_table = |name: &str, table: [u8; 4]| {
+        build_font_pdf(
+            dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => name,
+                "FirstChar" => 0x41,
+                "LastChar" => 0x41,
+                "Widths" => vec![600.into()],
+                "Encoding" => "WinAnsiEncoding",
+            },
+            b"BT /F1 12 Tf (A) Tj ET",
+            |doc, font| {
+                let otf = wrap_opentype_cff(
+                    sid_cff.clone(),
+                    2,
+                    1000,
+                    &[(0x0041, 1)],
+                    &[(table, vec![0u8; 16])],
+                );
+                let ff3 = doc.add_object(Stream::new(dictionary! { "Subtype" => "OpenType" }, otf));
+                let desc = doc.add_object(dictionary! {
+                    "Type" => "FontDescriptor",
+                    "FontName" => name,
+                    "Flags" => 32,
+                    "FontFile3" => ff3,
+                });
+                font.set("FontDescriptor", desc);
+            },
+        )
+    };
     let cases: Vec<(&str, Vec<u8>)> = vec![
         // 1. Unembedded symbolic Latin standard font with explicit /Widths but no /Encoding
         (
@@ -1498,73 +1529,9 @@ fn conservatively_refuses_unsupported_or_ambiguous_fonts_and_encodings() {
             ),
         ),
         // 6. Variable OpenType/CFF (fvar table present)
-        (
-            "variable-otf-fvar",
-            build_font_pdf(
-                dictionary! {
-                    "Type" => "Font",
-                    "Subtype" => "Type1",
-                    "BaseFont" => "VarOTF",
-                    "FirstChar" => 0x41,
-                    "LastChar" => 0x41,
-                    "Widths" => vec![600.into()],
-                    "Encoding" => "WinAnsiEncoding",
-                },
-                b"BT /F1 12 Tf (A) Tj ET",
-                |doc, font| {
-                    let otf = wrap_opentype_cff(
-                        sid_cff.clone(),
-                        2,
-                        1000,
-                        &[(0x0041, 1)],
-                        &[(*b"fvar", vec![0u8; 16])],
-                    );
-                    let ff3 =
-                        doc.add_object(Stream::new(dictionary! { "Subtype" => "OpenType" }, otf));
-                    let desc = doc.add_object(dictionary! {
-                        "Type" => "FontDescriptor",
-                        "FontName" => "VarOTF",
-                        "Flags" => 32,
-                        "FontFile3" => ff3,
-                    });
-                    font.set("FontDescriptor", desc);
-                },
-            ),
-        ),
+        ("variable-otf-fvar", opentype_with_table("VarOTF", *b"fvar")),
         // 7. Color OpenType/CFF (COLR table present)
-        (
-            "color-otf-colr",
-            build_font_pdf(
-                dictionary! {
-                    "Type" => "Font",
-                    "Subtype" => "Type1",
-                    "BaseFont" => "ColrOTF",
-                    "FirstChar" => 0x41,
-                    "LastChar" => 0x41,
-                    "Widths" => vec![600.into()],
-                    "Encoding" => "WinAnsiEncoding",
-                },
-                b"BT /F1 12 Tf (A) Tj ET",
-                |doc, font| {
-                    let otf = wrap_opentype_cff(
-                        sid_cff.clone(),
-                        2,
-                        1000,
-                        &[(0x0041, 1)],
-                        &[(*b"COLR", vec![0u8; 16])],
-                    );
-                    let ff3 =
-                        doc.add_object(Stream::new(dictionary! { "Subtype" => "OpenType" }, otf));
-                    let desc = doc.add_object(dictionary! {
-                        "Type" => "FontDescriptor",
-                        "FontName" => "ColrOTF",
-                        "Flags" => 32,
-                        "FontFile3" => ff3,
-                    });
-                    font.set("FontDescriptor", desc);
-                },
-            ),
-        ),
+        ("color-otf-colr", opentype_with_table("ColrOTF", *b"COLR")),
         // 8. Format mismatch: CFF bytes placed in /FontFile instead of /FontFile3
         (
             "cff-in-fontfile-mismatch",
