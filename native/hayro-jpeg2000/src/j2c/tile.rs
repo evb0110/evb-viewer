@@ -786,6 +786,7 @@ mod tests {
             ppm_packets: vec![],
             progression_changes: vec![],
             skipped_resolution_levels: 0,
+            rows: 0..u32::MAX,
             strict: false,
         };
 

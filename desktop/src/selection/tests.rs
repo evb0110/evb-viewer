@@ -1279,12 +1279,29 @@ fn a_mark_covers_the_words_under_it_in_text_order() {
         ("mc1", "Value", 240.0, 660.0),
         ("mc2", "Revenue", 72.0, 635.0),
     ]);
-    assert_eq!(page.words_in(&[[240., 655., 270., 675.]]), "Value");
+    let words = |rects: &[[f64; 4]]| words_under(&page, rects);
+    assert_eq!(words(&[[240., 655., 270., 675.]]), "Value");
     assert_eq!(
-        page.words_in(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
+        words(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
         "Metric Value Revenue"
     );
-    assert_eq!(page.words_in(&[]), "");
+    assert_eq!(words(&[]), "");
+    let broken = marked_inventory(&[("mc0", "of-", 72.0, 660.0), ("mc1", "fice", 72.0, 635.0)]);
+    let both = [[72., 630., 270., 650.], [72., 655., 270., 675.]];
+    assert_eq!(words_under(&broken, &both), "office");
+}
+
+fn words_under(text: &Inventory, rects: &[[f64; 4]]) -> String {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    let marks: Vec<_> = rects
+        .iter()
+        .map(|&rect| crate::pilot_edit::geometry::Rect::from_pdf(page, rect).unwrap())
+        .collect();
+    text.words_under(page, &marks)
 }
 
 struct A11yProbeView {
@@ -2662,7 +2679,7 @@ fn glyphless_marks_fit_narrow_letters_and_stop_halfway_to_the_next_word() {
     assert!(left < 10.);
     assert!((right - 40.5).abs() < 1e-9);
     assert_eq!(page.match_quads(0, 3, true).unwrap(), whole.quads);
-    assert_eq!(page.words_in(&[[left, bottom, right, top]]), "iim");
+    assert_eq!(words_under(&page, &[[left, bottom, right, top]]), "iim");
     assert!((page.select(4, 6).unwrap().quads[0][0] - right).abs() < 1e-9);
 }
 
@@ -3236,8 +3253,6 @@ fn stored_ocr_marks_keep_old_and_new_quotations() {
     }))
     .unwrap();
     let old = [10., 100., 30., 120.];
-    assert_eq!(text.words_in(&[old]), "mi");
-    assert_eq!(text.words_in(&[old, old]), "mi");
     let read = |r| text.words_under(page, &[Rect::from_pdf(page, r).unwrap()]);
     assert_eq!(read(old), "mi");
     // Old m and new A have exactly the same two boundaries.
@@ -3257,7 +3272,6 @@ fn stored_ocr_marks_keep_old_and_new_quotations() {
             .iter()
             .map(|&r| Rect::from_pdf(page, r).unwrap())
             .collect();
-        assert_eq!(text.words_in(&rects), selection.text);
         assert_eq!(text.words_under(page, &marks), selection.text);
     }
 }

@@ -995,14 +995,6 @@ impl Layer {
             .is_some_and(|page| page.painted_contains(position))
     }
 
-    /// The words of a shown page inside PDF rectangles, once its text is read.
-    pub fn words_in(&self, number: usize, rects: &[[f64; 4]]) -> String {
-        match self.pages.get(&number).map(|page| &page.state) {
-            Some(State::Ready(text)) => text.words_in(rects),
-            _ => String::new(),
-        }
-    }
-
     /// Where a placed page is in the window, while it is laid out.
     pub fn placement(&self, number: usize) -> Option<Placement> {
         self.pages.get(&number).map(|page| page.placement)
@@ -1057,6 +1049,27 @@ impl Layer {
             return gpui::CursorStyle::IBeam;
         }
         gpui::CursorStyle::Arrow
+    }
+
+    /// Boxes around the text of the page under `position`, in window coordinates.
+    pub fn text_boxes(&self, position: Point<Pixels>) -> Vec<Bounds<Pixels>> {
+        let Some((number, _)) = self.pdf_point(position) else {
+            return Vec::new();
+        };
+        let page = &self.pages[&number];
+        let State::Ready(text) = &page.state else {
+            return Vec::new();
+        };
+        let at = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+        (text.runs.iter())
+            .filter_map(|run| window_rect(page.placement, &[run.area()]))
+            .map(|[x0, y0, x1, y1]| Bounds::from_corners(at(x0, y0), at(x1, y1)))
+            .filter(|area| {
+                page.painted_slices()
+                    .iter()
+                    .any(|band| band.intersects(area))
+            })
+            .collect()
     }
 
     /// Whether a read still owed can change `cursor(position)`. Beside every page, `current` decides.

@@ -131,6 +131,8 @@ watch(
 </script>
 
 <style scoped>
+/* The hidden tab probe can be wider than the sidebar. Clip it so focusing
+   a thumbnail cannot scroll the shell sideways and dismiss its menu. */
 .app-sidebar-shell {
     position: relative;
     display: flex;
@@ -139,7 +141,7 @@ watch(
     min-width: 0;
     max-width: 100%;
     flex-direction: column;
-    overflow: hidden;
+    overflow: clip;
     background: var(--app-sidebar-bg);
 }
 

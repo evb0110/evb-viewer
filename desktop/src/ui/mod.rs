@@ -171,20 +171,31 @@ pub type Root = gpui_component::Root;
 /// client-decorated Linux window is larger than this by the shadow margin and
 /// the 1 px border the root draws on every side that is not tiled, and
 /// `viewport_size` includes both.
-pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+pub fn content_bounds(window: &Window) -> gpui::Bounds<gpui::Pixels> {
     let margin = gpui_component::window_paddings(window);
     let viewport = window.viewport_size();
     let gpui::Decorations::Client { tiling } = window.window_decorations() else {
-        return viewport;
+        return gpui::Bounds::new(gpui::Point::default(), viewport);
     };
     let snap = |margin, tiled: bool| {
         let border = if tiled { px(0.) } else { px(1.) };
         window.pixel_snap(margin) + window.pixel_snap(border)
     };
-    gpui::size(
-        viewport.width - snap(margin.left, tiling.left) - snap(margin.right, tiling.right),
-        viewport.height - snap(margin.top, tiling.top) - snap(margin.bottom, tiling.bottom),
+    let left = snap(margin.left, tiling.left);
+    let top = snap(margin.top, tiling.top);
+    let right = snap(margin.right, tiling.right);
+    let bottom = snap(margin.bottom, tiling.bottom);
+    gpui::Bounds::new(
+        gpui::point(left, top),
+        gpui::size(
+            viewport.width - left - right,
+            viewport.height - top - bottom,
+        ),
     )
+}
+
+pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+    content_bounds(window).size
 }
 
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by

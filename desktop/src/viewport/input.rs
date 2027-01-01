@@ -632,6 +632,15 @@ impl Viewer {
         doc.text.cursor(position)
     }
 
+    /// The cursor the text boxes of the frame on screen give.
+    fn text_cursor_at(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+        if (self.text_hitboxes.iter()).any(|text| text.bounds.contains(&position)) {
+            gpui::CursorStyle::IBeam
+        } else {
+            gpui::CursorStyle::Arrow
+        }
+    }
+
     /// Page elements only get moves inside their bounds. Watch the window
     /// for text drags, note-marker hover tooltips, cursor changes and pen hover crossing the edge.
     pub(super) fn text_pointer(
@@ -670,9 +679,21 @@ impl Viewer {
         {
             cursor = shown.unwrap_or(cursor);
         }
+        // The text has its own cursor in this frame unless something over it decides here.
+        let text = self.text_cursor_at(position);
+        let over_text = text == cursor;
         if self.drag.is_none() {
-            #[expect(clippy::disallowed_methods, reason = "document: cursor")]
-            window.set_cursor_style(cursor, area);
+            let boxes = self.text_hitboxes.iter().filter(|_| over_text);
+            let under = if over_text {
+                gpui::CursorStyle::Arrow
+            } else {
+                cursor
+            };
+            let areas = std::iter::once((under, area));
+            for (style, area) in areas.chain(boxes.map(|text| (gpui::CursorStyle::IBeam, text))) {
+                #[expect(clippy::disallowed_methods, reason = "document: cursor")]
+                window.set_cursor_style(style, area);
+            }
             self.page_cursor.set(Some(cursor));
         }
         let bounds = area.bounds;
@@ -718,9 +739,17 @@ impl Viewer {
                         }
                     }
                     cx.notify();
-                } else if inside && viewer.page_cursor_at(event.position, cx) != cursor {
-                    viewer.page_cursor.set(None);
-                    cx.notify();
+                } else if inside {
+                    let wanted = viewer.page_cursor_at(event.position, cx);
+                    let shown = if over_text {
+                        viewer.text_cursor_at(event.position)
+                    } else {
+                        cursor
+                    };
+                    viewer.page_cursor.set((wanted == shown).then_some(wanted));
+                    if wanted != shown {
+                        cx.notify();
+                    }
                 }
             });
         });
@@ -774,11 +803,35 @@ mod pointer_tests {
     /// The cursor on screen after a paint. No request means the arrow.
     fn shown(cx: &mut VisualTestContext) -> String {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        on_screen(cx)
+    }
+
+    fn on_screen(cx: &mut VisualTestContext) -> String {
         cx.read(|cx| {
             let state = cx.debug_state();
             let cursor = state["windows"][0]["cursor_style"].as_str();
             cursor.unwrap_or("Arrow").to_owned()
         })
+    }
+
+    #[gpui::test]
+    fn the_cursor_changes_on_and_off_text_without_a_redraw(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("text-cursor", cx);
+        let [text, _] = mount(&view, cx, false);
+        let blank = view.read_with(cx, |viewer, _| {
+            let place = viewer.document.as_ref().unwrap().text.placement(1);
+            let [a, _, _, d, x, y] = place.unwrap().matrix;
+            point(px((a * 300. + x) as f32), px((d * 300. + y) as f32))
+        });
+        cx.simulate_mouse_move(blank, None, Modifiers::none());
+        assert_eq!(shown(cx), "Arrow");
+        let drawn = view.read_with(cx, |viewer, _| viewer.render_count());
+        for (spot, cursor) in [(text, "IBeam"), (blank, "Arrow"), (text, "IBeam")] {
+            cx.simulate_mouse_move(spot, None, Modifiers::none());
+            assert_eq!(on_screen(cx), cursor);
+        }
+        view.read_with(cx, |viewer, _| assert_eq!(viewer.render_count(), drawn));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
