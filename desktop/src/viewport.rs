@@ -3028,6 +3028,9 @@ impl Viewer {
     }
 
     fn hold_zoom_or_wait(&mut self, before: Option<HeldBefore>) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.tiles.forget_rest();
+        }
         match before {
             Some(b) => self.hold_picture(HoldKind::Zoom(b)),
             None => self.zoom_waiting_sharp = true,

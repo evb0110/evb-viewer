@@ -655,6 +655,11 @@ impl<I> Tiles<I> {
         }
     }
 
+    /// The pages take another size: no scroll leads back to the view a motion began at.
+    pub fn forget_rest(&mut self) {
+        self.rested.clear();
+    }
+
     /// None keeps continuous scrolling on leading-edge admission.
     pub fn set_paged_ahead(&mut self, primary: Option<[usize; 2]>) {
         self.paged_ahead = primary.map(Some);
