@@ -37,9 +37,8 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::{path::PathBuf, time::Duration};
 
-/// Row heights in unscaled pixels for the virtualized all-documents list.
+/// Row height in unscaled pixels for a single-line status row in the all-documents list.
 const ERROR_ROW: f32 = 54.;
-const SCAN_HINT_LINES: usize = 4;
 
 /// Maximum number of cold documents whose `search::Pool` index worker and scratch
 /// directory stay retained after an all-documents search completes. Protected cold
@@ -196,8 +195,41 @@ pub(super) enum AllRow {
     },
 }
 
+/// Wrapped line count of the textless-scan hint inside an `all_error_row` of width `list_width`.
+fn scan_hint_lines(strings: &Strings, list_width: f32, scale: f32, window: &Window) -> usize {
+    let hint = strings.text("searchResults.noTextHint");
+    let chrome =
+        (2. * tokens::SIDEBAR_ROW_PADDING_INLINE + tokens::ICON_SIZE_SM + tokens::SPACE_MD) * scale;
+    let wrap_width = (list_width - chrome).max(60. * scale);
+    let style = gpui::TextStyle {
+        font_family: crate::ui::FONT.into(),
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .shape_text(
+            hint.to_owned().into(),
+            px(tokens::TEXT_SIZE_CAPTION * scale),
+            &[style.to_run(hint.len())],
+            Some(px(wrap_width)),
+            None,
+        )
+        .map(|wrapped| {
+            wrapped
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+        })
+        .unwrap_or(2)
+        .clamp(1, 6)
+}
+
 /// The rows of the list: each document with its matches unless folded, then those that are not read.
-pub(super) fn all_rows(entries: &[DocEntry], active: Option<DocKey>) -> Rows<AllRow> {
+pub(super) fn all_rows(
+    entries: &[DocEntry],
+    active: Option<DocKey>,
+    hint_lines: usize,
+) -> Rows<AllRow> {
     let (mut rows, mut top) = (Vec::new(), 0.);
     for (doc_idx, entry) in entries.iter().enumerate() {
         let count = entry.results.len();
@@ -225,7 +257,7 @@ pub(super) fn all_rows(entries: &[DocEntry], active: Option<DocKey>) -> Rows<All
             top += ERROR_ROW;
             if entry.state == DocState::Done {
                 // The scan hint wraps below the title. Only this tab offers recognition.
-                top += (SCAN_HINT_LINES - 1) as f32 * 18.;
+                top += hint_lines.saturating_sub(1) as f32 * 18.;
                 if Some(entry.key) == active {
                     top += tokens::CONTROL_HEIGHT_SM;
                 }
@@ -2144,7 +2176,7 @@ impl Viewer {
             }
             AllRow::DocError { .. } => false,
         };
-        let list = all_rows(&state.entries, self.doc_key(cx));
+        let list = all_rows(&state.entries, self.doc_key(cx), 1);
         let (scale, handle) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
         (state.drawn).reveal(&list, target_hit.is_some(), wanted, scale, handle);
     }
@@ -2504,15 +2536,32 @@ impl Viewer {
         sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
-        let (total_hits, list, shown) = {
+        let (total_hits, hint_lines, list, shown) = {
             let state = all_entity.read(cx);
-            let list = all_rows(&state.entries, self.doc_key(cx));
+            let hint_lines = if state
+                .entries
+                .iter()
+                .any(|entry| entry.state == DocState::Done && entry.show_status())
+            {
+                let list_width = self
+                    .sidebar_bounds
+                    .get("search-results")
+                    .map(|b| f32::from(b.size.width))
+                    .filter(|w| *w > 0.)
+                    .unwrap_or_else(|| {
+                        (cx.global::<Settings>().active.sidebar_width as f32) * scale
+                    });
+                scan_hint_lines(strings, list_width, scale, window)
+            } else {
+                1
+            };
+            let list = all_rows(&state.entries, self.doc_key(cx), hint_lines);
             let current = state.current.and_then(|(key, hit_idx)| {
                 let doc_idx = state.entries.iter().position(|entry| entry.key == key)?;
                 Some(AllRow::Hit { doc_idx, hit_idx })
             });
             let shown = state.drawn.place(&list, current, scale, &handle);
-            (state.total_hits(), list, shown)
+            (state.total_hits(), hint_lines, list, shown)
         };
         let total = list.1;
         let built: Vec<AnyElement> = shown
@@ -2529,7 +2578,7 @@ impl Viewer {
                         all_entity, doc_idx, hit_idx, ring, strings, theme, scale, cx,
                     ),
                     AllRow::DocError { doc_idx } => {
-                        self.all_error_row(all_entity, doc_idx, theme, scale, window, cx)
+                        self.all_error_row(all_entity, doc_idx, hint_lines, theme, window, cx)
                     }
                 };
                 results::slot(&list, at, scale)
@@ -2703,11 +2752,12 @@ impl Viewer {
         &self,
         all_entity: &Entity<AllSearch>,
         doc_idx: usize,
+        hint_lines: usize,
         theme: Theme,
-        scale: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let scale = Look::of(cx).scale(window);
         let state = all_entity.read(cx);
         let entry = &state.entries[doc_idx];
         let offer = if !state.cancelled
@@ -2722,7 +2772,7 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let is_silent = entry.is_silent();
         let lines = if entry.state == DocState::Done {
-            SCAN_HINT_LINES
+            hint_lines
         } else {
             1 + usize::from(is_silent)
         };
@@ -2785,7 +2835,13 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(error),
                     )
-                    .children(offer.map(Button::small)),
+                    .children(offer.map(|button| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .pt(px(tokens::SPACE_XS * scale))
+                            .child(button.small())
+                    })),
             )
             .into_any_element()
     }
@@ -3173,7 +3229,7 @@ mod tests {
                 true,
             ),
         ];
-        let (rows, total) = all_rows(&entries, None);
+        let (rows, total) = all_rows(&entries, None, 2);
         let kinds: Vec<AllRow> = rows.into_iter().map(|(row, _)| row).collect();
         assert_eq!(
             kinds,
@@ -3203,7 +3259,7 @@ mod tests {
         // A match takes the lines its text has.
         let mut entries = entries;
         entries[2].lines = vec![1];
-        let (_, fitted) = all_rows(&entries, None);
+        let (_, fitted) = all_rows(&entries, None, 2);
         let spare = hit_height(&[], 0) - hit_height(&[1], 0);
         assert!(spare > 0. && (total - fitted - spare).abs() < 0.01);
         entries[0].coverage = Some(search::Coverage {
@@ -3213,7 +3269,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            all_rows(&entries, None)
+            all_rows(&entries, None, 2)
                 .0
                 .iter()
                 .any(|(row, _)| *row == AllRow::DocError { doc_idx: 0 }),
