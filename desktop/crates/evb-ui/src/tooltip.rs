@@ -79,7 +79,7 @@ impl Pointed {
         let Some(target) = target.as_mut() else {
             return;
         };
-        if !target.hitbox.is_hovered(window) || !pointer_in(window) || !in_front(window) {
+        if !target.hitbox.is_hovered(window) || !pointer_in(window) {
             target.rest = None;
         } else if !target.spec.hidden(window, cx) {
             let spec = target.spec.clone();
@@ -104,23 +104,18 @@ impl Pointed {
                         .contains(&window.mouse_position())
                     && !window.last_input_was_keyboard()
                     && pointer_in(window)
-                    && in_front(window)
                     && !target.spec.hidden(window, cx)
             })
         })
     }
 }
 
-/// GPUI's test windows never have the pointer and are never in front.
+/// GPUI's test windows never have the pointer.
 const IN_TEST: bool = cfg!(any(test, feature = "test-support"));
 
 /// GPUI keeps the last place of a pointer that has left the window.
 fn pointer_in(window: &Window) -> bool {
     IN_TEST || window.is_window_hovered()
-}
-
-fn in_front(window: &Window) -> bool {
-    IN_TEST || window.is_window_active()
 }
 
 /// One element with a tooltip, in one frame.
@@ -165,9 +160,8 @@ impl TooltipAnchor {
         let mut slot = pointed.0.borrow_mut();
         let showed = slot.as_ref().is_some_and(|target| target.shown.is_some());
         let ours = slot.as_ref().is_some_and(|target| self.is(target, window));
-        // The press that brings the window to the front counts.
         let hovered = self.hitbox.is_hovered(window) && pointer_in(window);
-        if !hovered || !pressed && !in_front(window) {
+        if !hovered {
             if !ours {
                 return;
             }
