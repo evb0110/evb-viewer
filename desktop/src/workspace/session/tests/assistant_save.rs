@@ -14,7 +14,11 @@ use crate::{
 };
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{TestAppContext, VisualTestContext};
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
 
 const PAGE: crate::layout::PageBox = crate::layout::PageBox {
     view_box: [0., 0., 612., 792.],
@@ -44,24 +48,43 @@ struct Call {
     answer: mpsc::Receiver<Answer>,
 }
 
-/// A window on a three-page PDF. Its Save settles without the engine.
-fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
+fn make_inert_seed(path: &Path, cx: &mut App) -> (Entity<SharedDocument>, Seed) {
+    let opened = cx
+        .global::<Session>()
+        .readers
+        .inert_pdf_pages(path.to_path_buf(), vec![PAGE; 3]);
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_path_buf(), None);
+    edits.set_fake_publish_for_test();
+    edits.import(vec![], &revision).unwrap();
+    let shared = cx.new(|cx| SharedDocument::new(path.to_path_buf(), revision, Some(edits), cx));
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared.clone());
+    (shared, seed)
+}
+
+/// A window on one or more three-page PDFs. Its Save settles without the engine.
+fn open_with<'a>(
+    name: &str,
+    extra: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Case<'a>, Vec<Entity<SharedDocument>>) {
     // The server thread that waits for the answer closes the question from outside this scheduler.
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch(name);
     let path = root.join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let shared = cx.update(|cx| {
+    let extra_paths: Vec<PathBuf> = extra
+        .iter()
+        .map(|file| {
+            let extra_path = root.join(file);
+            std::fs::write(&extra_path, b"%PDF-1.4\n").unwrap();
+            extra_path
+        })
+        .collect();
+    let (shared, extras) = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx
-            .global::<Session>()
-            .readers
-            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.set_fake_publish_for_test();
-        edits.import(vec![], &revision).unwrap();
-        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let (shared, seed) = make_inert_seed(&path, cx);
         // Each new state of the bytes gets an inert reader before the tab opens it.
         let mut kept = Vec::new();
         cx.observe(&shared, move |shared, cx| {
@@ -72,10 +95,15 @@ fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
             }
         })
         .detach();
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
-        window::open(options, vec![seed], None, cx);
-        shared
+        let mut seeds = vec![seed];
+        let mut extras = Vec::new();
+        for extra_path in &extra_paths {
+            let (extra_shared, extra_seed) = make_inert_seed(extra_path, cx);
+            extras.push(extra_shared);
+            seeds.push(extra_seed);
+        }
+        window::open(options, seeds, None, cx);
+        (shared, extras)
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -85,14 +113,21 @@ fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
     let cx = VisualTestContext::from_window(handle.window(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    Case {
-        root,
-        path,
-        handle,
-        viewer,
-        shared,
-        cx,
-    }
+    (
+        Case {
+            root,
+            path,
+            handle,
+            viewer,
+            shared,
+            cx,
+        },
+        extras,
+    )
+}
+
+fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
+    open_with(name, &[], cx).0
 }
 
 impl Case<'_> {
@@ -108,10 +143,20 @@ impl Case<'_> {
     }
 
     fn call(&mut self, command: Command, turn: Turn) -> Call {
+        self.call_with(None, command, None, turn)
+    }
+
+    fn call_with(
+        &mut self,
+        window: Option<u64>,
+        command: Command,
+        guard: Option<Guard>,
+        turn: Turn,
+    ) -> Call {
         let (send, jobs) = unbounded();
         let (answered, answer) = mpsc::channel();
         std::thread::spawn(move || {
-            let ran = Bridge::new(send).run(None, command, None, &turn, &Cancel::default());
+            let ran = Bridge::new(send).run(window, command, guard, &turn, &Cancel::default());
             let _ = answered.send(ran);
         });
         Call { jobs, answer }
@@ -703,4 +748,108 @@ fn stop_save_preset_refuses_a_model_save_before_publication(cx: &mut TestAppCont
         assert_eq!(std::fs::read(&case.path).unwrap(), b"%PDF-1.4\n");
         assert_eq!(case.dialog(), None);
     }
+}
+
+#[gpui::test]
+fn hidden_scoped_text_markup_edits_bound_tab_without_changing_focus_while_visual_actions_stay_guarded(
+    cx: &mut TestAppContext,
+) {
+    let (mut case, extras) = open_with("assistant-hidden-markup", &["other.pdf"], cx);
+    let shared_b = extras[0].clone();
+    let (tab_a, tab_b) = case.cx.read(|cx| {
+        let tabs = case.handle.read(cx).unwrap().agent_tabs().1;
+        (tabs[0].0.clone(), tabs[1].0.clone())
+    });
+    case.handle
+        .update(case.cx, |w, window, cx| w.activate_tab(&tab_b, window, cx))
+        .unwrap();
+    case.cx.run_until_parked();
+    let active_tab = |case: &mut Case| {
+        case.cx
+            .read(|cx| case.handle.read(cx).unwrap().agent_tabs().0.cloned())
+    };
+    assert_eq!(active_tab(&mut case).as_deref(), Some(tab_b.as_str()));
+    let focused_before = case.cx.update(|window, cx| window.focused(cx));
+    assert!(focused_before.is_some());
+
+    let state_a = case.cx.read(|cx| case.viewer.read(cx).agent_tab(cx));
+    let scopes = Scopes::default();
+    let window_id = case.handle.window_id().as_u64();
+    let binding = Binding {
+        session: "chat".into(),
+        leave_unsaved: false,
+        turn: scopes.next_turn(),
+        window: window_id,
+        guard: Guard {
+            tab_id: tab_a.clone(),
+            instance: state_a.instance,
+            content: state_a.content,
+        },
+    };
+    scopes.bind(binding.clone());
+
+    let mut call = case.call_with(
+        Some(window_id),
+        Command::Action {
+            tab_id: Some(tab_a.clone()),
+            id: "annotation.create_text_markup".into(),
+            input: serde_json::json!({
+                "text": "Alpha",
+                "matchedText": "Alpha",
+                "page": 1,
+                "markup": "highlight",
+                "quads": [[72.0, 720.0, 120.0, 720.0, 72.0, 708.0, 120.0, 708.0]]
+            }),
+            dry_run: false,
+            scoped: true,
+            edits: true,
+        },
+        Some(binding.guard.clone()),
+        Turn::of(&scopes, &binding),
+    );
+    let markup = case
+        .answer(&mut call)
+        .expect("hidden scoped text markup should succeed");
+    assert_eq!(markup.result["created"], true);
+    assert_eq!(markup.result["targetTabId"], tab_a);
+    assert_eq!(active_tab(&mut case).as_deref(), Some(tab_b.as_str()));
+    assert_eq!(
+        case.cx.update(|window, cx| window.focused(cx)),
+        focused_before
+    );
+    assert!(case.dirty());
+    assert_eq!(
+        case.cx
+            .read(|cx| case.shared.read(cx).edits.as_ref().unwrap().live().count()),
+        1
+    );
+    assert!(!case.cx.read(|cx| shared_b.read(cx).dirty()));
+
+    let next_guard = markup.successor.expect("markup must advance guard");
+    for guarded in ["annotation.create_note", "page_ops.insert_pages"] {
+        let mut call = case.call_with(
+            Some(window_id),
+            Command::Action {
+                tab_id: Some(tab_a.clone()),
+                id: guarded.into(),
+                input: serde_json::json!({}),
+                dry_run: false,
+                scoped: true,
+                edits: true,
+            },
+            Some(next_guard.clone()),
+            Turn::of(&scopes, &binding),
+        );
+        let error = case.answer(&mut call).unwrap_err();
+        assert!(
+            error.message.contains("to be visible"),
+            "{guarded} must still require a visible tab, got: {}",
+            error.message
+        );
+    }
+    assert_eq!(active_tab(&mut case).as_deref(), Some(tab_b.as_str()));
+    assert_eq!(
+        case.cx.update(|window, cx| window.focused(cx)),
+        focused_before
+    );
 }

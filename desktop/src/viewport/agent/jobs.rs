@@ -439,7 +439,10 @@ impl Viewer {
         let tab = self.agent_tab(cx);
         let path = tab.path.map(|p| p.to_string_lossy().into_owned());
         json!({kind: true, "canSave": tab.dirty,
-            "workingCopyPath": tab.read.map(|(p, _)| p.to_string_lossy().into_owned()),
+            "workingCopyPath": tab.read.and_then(|read| match read {
+                super::AgentRead::Pdf { path, .. } => Some(path.to_string_lossy().into_owned()),
+                super::AgentRead::Djvu { .. } => None,
+            }),
             "originalPath": path})
     }
 
