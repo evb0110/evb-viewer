@@ -1093,17 +1093,24 @@ export function coalescePdfTextLayerItems<TItem extends TPdfTextLayerContentItem
     return output.length === rtlCoalesced.length ? rtlCoalesced : (output as TItem[]);
 }
 
-const sameLayerTransform = (a?: readonly number[], b?: readonly number[]) =>
+const sameLayerTransform = (a?: readonly number[] | undefined, b?: readonly number[] | undefined) =>
     a?.length === 6 && b?.length === 6 && a.every((v, i) => Number.isFinite(v) && v === b[i]);
 
-type TCoincidentLayerItem = Partial<Omit<IPdfTextLayerRawItem, 'str'>> & { readonly str: string };
-interface ICoincidentEntry<T extends TCoincidentLayerItem> {
+interface ICoincidentLayerItem {
+    readonly str: string;
+    readonly dir?: string | undefined;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly transform?: readonly number[] | undefined;
+    readonly hasEOL?: boolean | undefined;
+}
+interface ICoincidentEntry<T extends ICoincidentLayerItem> {
     item: T;
     rawIndex: number;
     lineAfter: boolean;
 }
 
-const sameCoincidentEntry = <T extends TCoincidentLayerItem>(a: ICoincidentEntry<T>, b: ICoincidentEntry<T>) =>
+const sameCoincidentEntry = <T extends ICoincidentLayerItem>(a: ICoincidentEntry<T>, b: ICoincidentEntry<T>) =>
     a.lineAfter === b.lineAfter &&
     a.item.str === b.item.str &&
     (a.item.dir ?? 'ltr') === (b.item.dir ?? 'ltr') &&
@@ -1112,11 +1119,12 @@ const sameCoincidentEntry = <T extends TCoincidentLayerItem>(a: ICoincidentEntry
     sameLayerTransform(a.item.transform, b.item.transform);
 
 /** Matches native `keep_one_layer`: returns the raw index where a coincident duplicate starts, or `null`. */
-export function findCoincidentLayerEndIndex<T extends TCoincidentLayerItem>(
+export function findCoincidentLayerEndIndex<T extends ICoincidentLayerItem>(
     items: ReadonlyArray<T | IPdfTextLayerMarkedContentItem>,
     isAccepted?: (item: T) => boolean,
 ): number | null {
     let first: T | null = null;
+    let firstTransform: readonly number[] | null = null;
     let firstIndex = -1;
     let hasRepeat = false;
     for (let i = 0; i < items.length; i += 1) {
@@ -1132,10 +1140,12 @@ export function findCoincidentLayerEndIndex<T extends TCoincidentLayerItem>(
                 return null;
             }
             first = item;
+            firstTransform = item.transform!;
             firstIndex = i;
         } else if (
-            item.transform?.[4] === first.transform![4] &&
-            item.transform[5] === first.transform![5] &&
+            item.transform !== undefined &&
+            item.transform[4] === firstTransform![4] &&
+            item.transform[5] === firstTransform![5] &&
             item.str === first.str &&
             (!isAccepted || isAccepted(item))
         ) {
