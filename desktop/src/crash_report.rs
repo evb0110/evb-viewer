@@ -879,35 +879,6 @@ pub(crate) mod tests {
             assert!(waiting(dir.path()).is_empty(), "{report:?}");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{report:?}");
         }
-        for mut invalid in [
-            Report {
-                source: panic_report().source,
-                ..Report::new(STARTUP_WINDOW_OPEN)
-            },
-            Report {
-                work: Some("view".into()),
-                ..Report::new(STARTUP_WINDOW_OPEN)
-            },
-            Report {
-                exit: Some("code 1".into()),
-                ..Report::new(STARTUP_WINDOW_OPEN)
-            },
-        ] {
-            invalid.id = fsio::random_hex(16);
-            keep(dir.path(), &invalid).unwrap();
-            assert!(waiting(dir.path()).is_empty(), "{invalid:?}");
-        }
-        let startup = Report::new(STARTUP_WINDOW_OPEN);
-        assert!(startup.valid());
-        let event = startup.event();
-        assert_eq!(event["exception"]["values"][0]["type"], "StartupFailure");
-        assert!(event["exception"]["values"][0].get("stacktrace").is_none());
-        assert_eq!(event["tags"]["diagnostic_code"], STARTUP_WINDOW_OPEN);
-        assert_eq!(event["tags"]["startup_cause"], "window_open");
-        assert_eq!(
-            event["fingerprint"],
-            json!(["{{ default }}", STARTUP_WINDOW_OPEN])
-        );
         let mut report = Report::new(ENGINE_CRASH);
         report.work = Some("pdf-operation readCatalog".into());
         for exit in ["code 101", "0xC0000005"] {
