@@ -1568,7 +1568,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Could not render this page',
-        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
+        pageImageIncomplete: 'Part of this page could not be displayed.',
         selectionUnavailable: 'Could not select that text.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
@@ -2267,6 +2267,7 @@ export default {
         newBookmark: 'New Bookmark',
     },
     status: {
+        earlierVersion: 'Earlier version',
         saved: 'Saved',
         noFileOpen: 'No file open',
         unsavedChanges: 'Unsaved changes – click to save',

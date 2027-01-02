@@ -10,13 +10,11 @@ pub mod dialog;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
-pub mod number_field;
 pub mod popover;
 #[cfg(test)]
 mod press_tests;
 #[cfg(test)]
 mod sash_tests;
-pub mod search_field;
 pub mod select;
 pub mod slider;
 #[cfg(test)]
@@ -25,8 +23,8 @@ pub mod toast;
 
 pub use evb_ui::{
     Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
-    WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
-    swatch, tokens, tooltip,
+    WindowOverlays, drag, handle, motion, number_field, panel, press, radio, scrollbar,
+    search_field, state, stop_place, swatch, tokens, tooltip,
 };
 
 pub use color_picker::{

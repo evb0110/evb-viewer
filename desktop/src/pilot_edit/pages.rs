@@ -792,6 +792,8 @@ impl PageTicket {
             }
             attempted = true;
             going()?;
+            // Save or a moved original can give the selected base a different revision from the tab.
+            let revision = engine::file_revision(&input.path)?;
             let (scratch, repaired) = super::optimize::repaired(&input.path, &revision, &stopped)?;
             let (edited, base) = edit(&repaired)?;
             Ok((edited.or(Some(scratch)), base))

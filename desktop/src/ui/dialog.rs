@@ -372,17 +372,8 @@ fn step(buttons: &[DialogButton], selected: Option<usize>, back: bool) -> Option
     let enabled: Vec<usize> = (0..buttons.len())
         .filter(|i| !buttons[*i].press.refused())
         .collect();
-    if enabled.is_empty() {
-        return None;
-    }
     let at = selected.and_then(|s| enabled.iter().position(|i| *i == s));
-    let next = match (at, back) {
-        (None, false) => 0,
-        (None, true) => enabled.len() - 1,
-        (Some(at), false) => (at + 1) % enabled.len(),
-        (Some(at), true) => (at + enabled.len() - 1) % enabled.len(),
-    };
-    Some(enabled[next])
+    evb_ui::step(at, enabled.len(), if back { -1 } else { 1 }).map(|next| enabled[next])
 }
 
 fn shadows(list: &[tokens::Shadow]) -> Vec<BoxShadow> {

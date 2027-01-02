@@ -125,7 +125,6 @@ impl ParagraphModel {
 /// tesseract::RowInfo
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowInfo {
-    pub text: String,
     pub ltr: bool,
     pub has_leaders: bool,
     pub has_drop_cap: bool,
@@ -136,8 +135,6 @@ pub struct RowInfo {
     pub num_words: i32,
     pub lword_box: TBox,
     pub rword_box: TBox,
-    pub lword_text: String,
-    pub rword_text: String,
     pub lword_indicates_list_item: bool,
     pub lword_likely_starts_idea: bool,
     pub lword_likely_ends_idea: bool,
@@ -449,26 +446,15 @@ pub fn initialize_row_info(row: &ParaRow) -> RowInfo {
         rword_box: TBox::NULL,
         ..Default::default()
     };
-    // GetUTF8Text(RIL_TEXTLINE): word texts (the trailing ASCII space is dropped); only emptiness matters
-    let words: Vec<&ParaWord> = row.words.iter().filter(|w| !w.text.is_empty()).collect();
-    let line: String = words
-        .iter()
-        .map(|w| w.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let trimmed = line.trim_end_matches(|c: char| c.is_ascii_whitespace());
-    if !trimmed.is_empty() {
-        let lspaces = info.pix_ldistance / info.average_interword_space;
-        for _ in 0..lspaces {
-            info.text.push(' ');
-        }
-        info.text.push_str(trimmed);
-    }
-    if info.text.is_empty() {
+    // Joining with spaces then trimming ASCII whitespace gives an empty
+    // line exactly when every word contains only ASCII whitespace.
+    let mut words = row.words.iter().filter(|word| !word.text.is_empty());
+    if !words.clone().any(|word| !word.text.trim_ascii().is_empty()) {
         return info;
     }
     let (mut ltr, mut rtl, mut num_leaders) = (0, 0, 0);
-    for w in &words {
+    for w in words.clone() {
+        info.num_words += 1;
         ltr += any_ltr(w) as i32;
         rtl += any_rtl(w) as i32;
         if w.rep_char {
@@ -477,17 +463,14 @@ pub fn initialize_row_info(row: &ParaRow) -> RowInfo {
     }
     info.ltr = ltr >= rtl;
     info.has_leaders = num_leaders > 3;
-    info.num_words = words.len() as i32;
-    if let (Some(l), Some(r)) = (words.first(), words.last()) {
-        info.lword_text = l.text.clone();
-        info.rword_text = r.text.clone();
+    if let (Some(l), Some(r)) = (words.clone().next(), words.next_back()) {
         info.lword_box = l.bbox;
         info.rword_box = r.bbox;
-        let (a, b, c) = left_word_attributes(Some(&l.chars), &info.lword_text);
+        let (a, b, c) = left_word_attributes(Some(&l.chars), &l.text);
         info.lword_indicates_list_item = a;
         info.lword_likely_starts_idea = b;
         info.lword_likely_ends_idea = c;
-        let (a, b, c) = right_word_attributes(Some(&r.chars), &info.rword_text);
+        let (a, b, c) = right_word_attributes(Some(&r.chars), &r.text);
         info.rword_indicates_list_item = a;
         info.rword_likely_starts_idea = b;
         info.rword_likely_ends_idea = c;

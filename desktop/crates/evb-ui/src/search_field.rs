@@ -9,8 +9,9 @@
 //!   `Field::range(...).with_inline_style()` or an author-name field) and want
 //!   the same 32 px bordered frame, optional leading icon, placeholder, and
 //!   focus ring while keeping direct `Field` ownership.
-use super::{
-    Access,
+use crate::{
+    Access, ControlStates as _, Look, Theme, contrast,
+    field::Field,
     tokens::{
         COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
         CONTROL_LINE_HEIGHT_SM, CONTROL_LINE_HEIGHT_XS, CONTROL_RADIUS, FOCUS_RING_WIDTH,
@@ -19,9 +20,6 @@ use super::{
     },
     tooltip::TooltipExt as _,
 };
-use crate::ui::ControlStates as _;
-use crate::{field::Field, shell::theme::Theme};
-use evb_ui::Look;
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
@@ -320,7 +318,7 @@ impl RenderOnce for FieldFrame {
         let focus_ink = if self.invalid {
             theme.error
         } else if self.neutral {
-            let palette = crate::ui::contrast::palette(dark);
+            let palette = contrast::palette(dark);
             gpui::rgba(palette.border_inverted).into()
         } else {
             theme.primary
@@ -482,7 +480,7 @@ impl RenderOnce for FieldFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::settings::Settings;
+    use crate::look::Size;
     use gpui::{Render, TestAppContext, VisualTestContext, size};
     use std::cell::RefCell;
 
@@ -517,9 +515,8 @@ mod tests {
     #[gpui::test]
     fn search_field_updates_and_clears_and_plain_text_field_renders(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let changes = Rc::new(RefCell::new(Vec::new()));
         let clears = Rc::new(RefCell::new(0usize));
@@ -603,7 +600,7 @@ mod tests {
 
     #[gpui::test]
     fn single_line_fields_never_clip_descenders_or_umlauts_across_scales(cx: &mut TestAppContext) {
-        use crate::ui::{NumberField, NumberFieldConfig, number_field};
+        use crate::number_field::{NumberField, NumberFieldConfig, number_field};
 
         struct ClipHarness {
             search: Entity<SearchField>,
@@ -666,9 +663,8 @@ mod tests {
         }
 
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            cx.set_global(Look::default());
             crate::field::install(cx);
-            crate::ui::install(cx);
         });
         let (search, normal, compact, num_normal, num_compact) = cx.update(|cx| {
             let search = SearchField::new("", "Search", cx);
@@ -714,9 +710,10 @@ mod tests {
         for &scale in &[1.0_f32, 1.25_f32, 1.5_f32] {
             // 1. Check empty placeholder clip bounds cover the full inner height inside borders.
             cx.update(|window, cx| {
-                cx.global_mut::<Settings>()
-                    .active
-                    .set_scale_override_for_test(Some(scale));
+                cx.set_global(Look {
+                    size: Size::Fixed(scale),
+                    ..Look::default()
+                });
                 search.update(cx, |s, cx| s.clear(window, cx));
                 normal.update(cx, |f, cx| f.sync_text("", false, Some(window), cx));
                 compact.update(cx, |f, cx| f.sync_text("", false, Some(window), cx));
@@ -830,11 +827,5 @@ mod tests {
                 );
             }
         }
-
-        cx.update(|_, cx| {
-            cx.global_mut::<Settings>()
-                .active
-                .set_scale_override_for_test(None);
-        });
     }
 }

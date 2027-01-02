@@ -16,11 +16,6 @@ impl Secret {
         &self.0
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn chars(&self) -> usize {
-        self.0.chars().count()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
