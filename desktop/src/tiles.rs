@@ -2160,7 +2160,6 @@ impl<I> Tiles<I> {
             let _ = self.retire(&key, ledger);
             return Delivery::Stale;
         }
-        self.rail_failures.remove(&key);
         if !wanted {
             self.counts.stale += 1;
             let _ = self.retire(&key, ledger);
@@ -2207,12 +2206,16 @@ impl<I> Tiles<I> {
             && matches!(entry.state, State::CpuReady)
         {
             let base = entry.base;
+            let thumbnail = entry.thumbnail;
             entry.state = if base {
                 State::Retained(image)
             } else {
                 State::UploadPending(image)
             };
             let _ = self.retire_disk_thumbnail(key, ledger);
+            if thumbnail {
+                self.rail_failures.remove(key);
+            }
             if base {
                 // The current optional picture is ready. Superseded optional
                 // pictures for this visible page no longer need their lease.
@@ -2253,6 +2256,45 @@ impl<I> Tiles<I> {
             self.base_failures.insert(key.clone());
         }
         self.retire(key, ledger);
+        true
+    }
+
+    /// Whether the in-flight request for `generation` belongs to a tile in the
+    /// current visible viewport plan.
+    pub fn pending_in_viewport(&self, generation: u64) -> bool {
+        self.in_flight
+            .iter()
+            .find(|slot| slot.generation == generation)
+            .is_some_and(|slot| {
+                slot.abandoned_lease.is_none()
+                    && !slot.base
+                    && self.viewport_plan().contains(&slot.key)
+            })
+    }
+
+    /// Image preparation failed for a picture outside the visible viewport plan
+    /// (base underlay, sidebar thumbnail, or offscreen read-ahead). Retires its
+    /// CPU charge and charges thumbnail failures so retries stay bounded.
+    pub fn discard_optional_ready(&mut self, key: &TileKey, ledger: &mut Ledger) -> bool {
+        let Some((base, thumbnail)) = self
+            .entries
+            .get(key)
+            .filter(|entry| matches!(entry.state, State::CpuReady))
+            .map(|entry| (entry.base, entry.thumbnail))
+        else {
+            return false;
+        };
+        if base {
+            return self.discard_base_ready(key, ledger);
+        }
+        if self.viewport_plan().contains(key) {
+            return false;
+        }
+        if thumbnail {
+            let attempts = self.rail_failures.entry(key.clone()).or_insert(0);
+            *attempts = attempts.saturating_add(1);
+        }
+        let _ = self.retire(key, ledger);
         true
     }
 
