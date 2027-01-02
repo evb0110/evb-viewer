@@ -15,7 +15,9 @@ pub(in crate::viewport) enum Property {
     Fill,
 }
 
-fn color_name_words(labels: &crate::shell::catalog::Strings) -> ui::ColorNameWords {
+pub(in crate::viewport) fn color_name_words(
+    labels: &crate::shell::catalog::Strings,
+) -> ui::ColorNameWords {
     let t = |key: &'static str| -> gpui::SharedString { labels.text(key).to_owned().into() };
     ui::ColorNameWords {
         black: t("annotationProperties.picker.colors.black"),
