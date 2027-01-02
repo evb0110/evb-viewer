@@ -4909,23 +4909,22 @@ fn publish(
 /// Runs one engine job of a write. A copy for output can be stopped, a Save cannot.
 fn run_engine(
     inputs: &[&Path],
-    scratch: &Scratch,
+    scratch: &mut Scratch,
     job: Value,
     stop: Option<&Stop>,
-    limit: Option<u64>,
+    budget: Option<&mut u64>,
 ) -> Result<engine::Outcome, Error> {
-    match stop {
-        Some(stop) => engine::run_cancellable_typed(
-            &engine::engine_path()?,
-            inputs,
-            scratch,
-            job,
-            limit,
-            &|| stop.stopped(),
-            |_| (),
-        ),
+    scratch.limit = budget.as_deref().copied();
+    let result = match stop {
+        Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
         None => engine::run(inputs, scratch, job),
+    }?;
+    if let (Some(left), Some(path)) = (budget, &result.output) {
+        *left = left
+            .checked_sub(path.metadata()?.len())
+            .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
     }
+    Ok(result)
 }
 
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
@@ -4943,40 +4942,33 @@ fn write(
     let (stop, budget) = job.map_or((None, None), |(stop, budget)| (Some(stop), budget));
     let stopped = || stop.is_some_and(Stop::stopped);
     let speculative = budget.is_some();
-    write_all(
-        input,
-        deletes,
-        written,
-        metadata,
-        pages,
-        slot,
-        (stop, budget),
-    )
-    .or_else(|error| {
-        // A stopped or quota-limited copy says nothing about its pictures.
-        if speculative || stopped() {
-            return Err(error);
-        }
-        let error = match with_own_pictures(written) {
-            Some(copies) => {
-                match write_all(input, deletes, &copies, metadata, pages, slot, (stop, None)) {
-                    Ok(saved) => return Ok(saved),
-                    Err(cancelled) if stopped() => return Err(cancelled),
-                    Err(_) => error,
-                }
+    let control = (stop, budget);
+    write_all(input, deletes, written, metadata, pages, slot, control)
+        .or_else(|error| {
+            // A stopped or quota-limited copy says nothing about its pictures.
+            if speculative || stopped() {
+                return Err(error);
             }
-            None => error,
-        };
-        Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
-    })
-    .map_err(|error| match slot {
-        // A copy needs scratch space, but the engine also reads the original.
-        Some(_) if error.user_reason.is_none() && !stopped() => {
-            let needed = std::fs::metadata(input).map_or(0, |file| file.len());
-            name_full_disk(error, &std::env::temp_dir(), needed)
-        }
-        _ => error,
-    })
+            let error = match with_own_pictures(written) {
+                Some(copies) => {
+                    match write_all(input, deletes, &copies, metadata, pages, slot, (stop, None)) {
+                        Ok(saved) => return Ok(saved),
+                        Err(cancelled) if stopped() => return Err(cancelled),
+                        Err(_) => error,
+                    }
+                }
+                None => error,
+            };
+            Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+        })
+        .map_err(|error| match slot {
+            // A copy needs scratch space, but the engine also reads the original.
+            Some(_) if error.user_reason.is_none() && !stopped() => {
+                let needed = std::fs::metadata(input).map_or(0, |file| file.len());
+                name_full_disk(error, &std::env::temp_dir(), needed)
+            }
+            _ => error,
+        })
 }
 
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
@@ -5110,7 +5102,7 @@ fn write_all(
         Some(stop) if stop.stopped() => error,
         _ => unwritable_picture(written).unwrap_or(error),
     };
-    let targets = resolve_targets(input, deletes, stop)?;
+    let targets = resolve_targets(input, deletes, stop, budget.as_deref_mut())?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
         .next()
@@ -5120,15 +5112,9 @@ fn write_all(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        write_batch(
-            base,
-            batch.written,
-            payload,
-            pages,
-            slot,
-            (stop, budget.as_deref_mut()),
-        )
-        .map_err(|error| named(error, batch.written))
+        let control = (stop, budget.as_deref_mut());
+        write_batch(base, batch.written, payload, pages, slot, control)
+            .map_err(|error| named(error, batch.written))
     };
     let (mut scratch, mut output, mut bindings) = append(input, first)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
@@ -5183,7 +5169,7 @@ fn write_batch(
     slot: Option<(&Slot, &DocumentHistory)>,
     (stop, mut budget): (Option<&Stop>, Option<&mut u64>),
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let scratch = Scratch::create()?;
+    let mut scratch = Scratch::create()?;
     let source = match (
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
@@ -5205,18 +5191,13 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = run_engine(&inputs, &scratch, job, stop, budget.as_deref().copied())?;
+    let result = run_engine(&inputs, &mut scratch, job, stop, budget)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
     let bytes = File::open(&output)?.metadata()?.len();
     if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
         return Err(Error::new("protocol", "Incomplete PDF save result"));
-    }
-    if let Some(left) = budget {
-        *left = left
-            .checked_sub(bytes)
-            .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
     }
     let bindings = bindings(&result.report["data"], written)?;
     Ok((scratch, output, bindings))
@@ -5414,13 +5395,14 @@ fn resolve_targets(
     source: &Path,
     removals: &[Removal],
     stop: Option<&Stop>,
+    budget: Option<&mut u64>,
 ) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
-    let scratch = Scratch::create()?;
-    let result = run_engine(&[source], &scratch, job, stop, None)?;
+    let mut scratch = Scratch::create()?;
+    let result = run_engine(&[source], &mut scratch, job, stop, budget)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;

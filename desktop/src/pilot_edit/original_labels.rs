@@ -79,7 +79,9 @@ impl Slot {
             *left = left
                 .checked_sub(len)
                 .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
-            std::io::copy(&mut (&mut *file).take(len), &mut File::create_new(&path)?)?;
+            if std::io::copy(&mut (&mut *file).take(len), &mut File::create_new(&path)?)? != len {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
         } else {
             std::io::copy(&mut *file, &mut File::create_new(&path)?)?;
         }

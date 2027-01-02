@@ -169,7 +169,6 @@ pub fn read_page_sizes_cancellable(
         &[pdf],
         &scratch,
         job,
-        None,
         stopped,
         |_| {},
     )?
@@ -299,15 +298,7 @@ pub fn run_reporting(
     stopped: &dyn Fn() -> bool,
     on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
-    run_cancellable_typed(
-        &engine_path()?,
-        inputs,
-        scratch,
-        job,
-        None,
-        stopped,
-        on_progress,
-    )
+    run_cancellable_typed(&engine_path()?, inputs, scratch, job, stopped, on_progress)
 }
 
 /// The same cancellable process, with a typed report decoded directly from its pipe.
@@ -316,7 +307,6 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-    scratch_limit: Option<u64>,
     stopped: &dyn Fn() -> bool,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<Outcome<R>, Error> {
@@ -330,7 +320,7 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         scratch,
         &job,
         run_budget(1),
-        scratch_limit,
+        scratch.limit,
         move |event| {
             let _ = sender.send(event);
         },
@@ -1593,24 +1583,24 @@ impl ViewProcess {
 }
 
 /// Private scratch. A job without a confirmed exit leaves it to the startup sweep.
-pub struct Scratch(
-    PathBuf,
-    // Held for its lock.
-    Option<OwnedScratch>,
-    // Whether dropping it leaves the files.
-    AtomicBool,
-);
+pub struct Scratch {
+    path: PathBuf,
+    owner: Option<OwnedScratch>,
+    retain: AtomicBool,
+    pub(crate) limit: Option<u64>,
+}
 
 impl Scratch {
     /// A folder the next start's sweep also removes if this process dies first: it can hold pages
     /// of the document.
     pub fn create() -> io::Result<Self> {
         match OwnedScratch::create(&crate::jobs::root()) {
-            Ok(owned) => Ok(Self(
-                owned.path().to_owned(),
-                Some(owned),
-                AtomicBool::new(false),
-            )),
+            Ok(owned) => Ok(Self {
+                path: owned.path().to_owned(),
+                owner: Some(owned),
+                retain: AtomicBool::new(false),
+                limit: None,
+            }),
             // Documents still open where the shared root cannot be used or locked.
             Err(_) => Self::unlocked(),
         }
@@ -1639,7 +1629,14 @@ impl Scratch {
                 crate::jobs::scratch::UNLOCKED_PREFIX
             ));
             match builder.create(&path) {
-                Ok(()) => return Ok(Self(path, None, AtomicBool::new(false))),
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        owner: None,
+                        retain: AtomicBool::new(false),
+                        limit: None,
+                    });
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
@@ -1647,31 +1644,31 @@ impl Scratch {
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl RunScratch for &Scratch {
     fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 
     fn retain(self) {
-        self.2.store(true, Ordering::Relaxed);
+        self.retain.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if *self.2.get_mut() {
-            if let Some(owned) = self.1.take() {
+        if *self.retain.get_mut() {
+            if let Some(owned) = self.owner.take() {
                 owned.retain();
             }
             return;
         }
         // The owner of a locked folder removes it.
-        if self.1.is_none() {
-            let _ = fs::remove_dir_all(&self.0);
+        if self.owner.is_none() {
+            let _ = fs::remove_dir_all(&self.path);
         }
     }
 }
@@ -1796,7 +1793,6 @@ mod tests {
                     &[],
                     &Scratch::create().unwrap(),
                     json!({"kind":"search", "options":options}),
-                    None,
                     &|| false,
                     |_| {},
                 )

@@ -524,15 +524,8 @@ fn with_edits(
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(
-        input,
-        deletes,
-        written,
-        metadata,
-        pages,
-        Some(slot),
-        Some(job),
-    )?;
+    let (slot, job) = (Some(slot), Some(job));
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, job)?;
     Ok((Some(scratch), output))
 }
 

@@ -1684,6 +1684,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     assert!(edits.apply(&basis.input, &stop, Some(&mut 0)).is_err());
     // The 17th picture needs a second append. Enough room for the final PDF
     // alone must not let both private copies consume the same allowance.
+    let mut edit = PilotEdit::new(basis.input.clone(), None);
     let png = crate::pilot_edit::recovery::tests::tiny_png();
     for _ in 0..17 {
         edit.accept_image(PilotEdit::image_draft(0, page, &png).unwrap())

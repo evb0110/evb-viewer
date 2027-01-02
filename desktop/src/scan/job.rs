@@ -828,40 +828,34 @@ pub fn convert(
         return Err(None);
     }
     let unless_stopped = |error| (!stop.stopped()).then_some(error);
-    let mut charge = |path: &Path| {
-        if let jobs::Storage::Browsing(_, left) = &mut storage {
-            let deferred = || {
-                Some(engine::Error::new(
-                    "deferred",
-                    "Private copy exceeds scan budget",
-                ))
-            };
-            let len = path.metadata().map_err(|_| deferred())?.len();
-            *left = left.checked_sub(len).ok_or_else(deferred)?;
-        }
-        Ok::<_, Option<engine::Error>>(())
-    };
     let local = PreparedInput::new();
     let staged = prepared.unwrap_or(&local);
-    if let Some((_, path)) = staged.get() {
-        charge(path)?;
-    } else {
-        if basis.file_revision.is_some() {
-            charge(&basis.input)?;
-        }
+    let mut budget = match &mut storage {
+        jobs::Storage::Browsing(_, left) => Some(left),
+        _ => None,
+    };
+    let private = staged
+        .get()
+        .map(|(_, path)| path)
+        .or_else(|| basis.file_revision.as_ref().map(|_| &basis.input));
+    if let (Some(left), Some(path)) = (budget.as_deref_mut(), private) {
+        let deferred = || {
+            Some(engine::Error::new(
+                "deferred",
+                "Private copy exceeds scan budget",
+            ))
+        };
+        let len = path.metadata().map_err(|_| deferred())?.len();
+        *left = left.checked_sub(len).ok_or_else(deferred)?;
+    }
+    if staged.get().is_none() {
         let (source, input) = basis
             .conversion_input(stop, progress)
             .map_err(unless_stopped)?;
         #[cfg(test)]
         crate::store::drill::point("scan-input-checked").unwrap();
         let (edited, input) = match output_edits {
-            Some(edits) => {
-                let budget = match &mut storage {
-                    jobs::Storage::Browsing(_, left) => Some(left),
-                    _ => None,
-                };
-                edits.apply(&input, stop, budget).map_err(unless_stopped)?
-            }
+            Some(edits) => edits.apply(&input, stop, budget).map_err(unless_stopped)?,
             None => (None, input),
         };
         if let Some(copy) = edited.or(source) {
