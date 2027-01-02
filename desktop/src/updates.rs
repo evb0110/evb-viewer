@@ -964,23 +964,32 @@ impl Updates {
         Some(staging)
     }
 
+    /// The check that nobody asked for. An offer or a download stays as it is until
+    /// there is an answer, and without one.
+    pub fn check_quietly(&mut self) -> Option<Job> {
+        let ready = match &self.state {
+            State::Ready(tag) => Some(tag.clone()),
+            State::Available(..) => None,
+            _ => return self.check(),
+        };
+        let attempt = self.new_attempt();
+        let engine = self.engine.clone()?;
+        Some(Job {
+            attempt,
+            staging: None,
+            gate: None,
+            work: Box::new(move |_| {
+                Ok(match engine.ask() {
+                    Ok(selection) if !ready.is_some_and(|tag| selection.selects(&tag)) => {
+                        engine.checked(selection)
+                    }
+                    _ => Done::Cancelled,
+                })
+            }),
+        })
+    }
+
     pub fn check(&mut self) -> Option<Job> {
-        if let State::Ready(tag) = &self.state {
-            let tag = tag.clone();
-            let attempt = self.new_attempt();
-            let engine = self.engine.clone()?;
-            return Some(Job {
-                attempt,
-                staging: None,
-                gate: None,
-                work: Box::new(move |_| {
-                    Ok(match engine.ask() {
-                        Ok(selection) if !selection.selects(&tag) => engine.checked(selection),
-                        _ => Done::Cancelled,
-                    })
-                }),
-            });
-        }
         if self.stopping()
             || !matches!(
                 self.state,
@@ -1462,7 +1471,11 @@ impl Updates {
                     {
                         return Ok(engine.offer_again());
                     }
-                    Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
+                    Err(
+                        refusal @ (Refusal::Unavailable(_)
+                        | Refusal::RateLimited(_)
+                        | Refusal::Busy),
+                    ) => {
                         return Ok(Done::Kept(refusal));
                     }
                     Err(refusal) => return Err(refusal),

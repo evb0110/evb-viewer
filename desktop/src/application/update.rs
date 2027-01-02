@@ -48,6 +48,13 @@ pub(crate) enum StateSummary {
     Suppressed,
 }
 
+impl StateSummary {
+    /// Whether the server may be asked for a newer version now, by the button or by the timer.
+    fn may_check(&self) -> bool {
+        matches!(self, Self::Idle | Self::Available { .. } | Self::Suppressed)
+    }
+}
+
 impl From<&State> for StateSummary {
     fn from(state: &State) -> Self {
         match state {
@@ -742,7 +749,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     if !supported(cx) {
         return;
     }
-    // Match the two-minute startup delay and six-hour poll with ±12% jitter.
+    // The first look comes two minutes after the start, then one about every hour.
+    // One that finds nothing newer asks only the website. GitHub answers 60
+    // anonymous questions an hour for all computers behind one address.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -758,9 +767,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                 let owner = cx.global::<Owner>();
                 if !owner.changing
                     && match owner.summary() {
-                        StateSummary::Idle | StateSummary::Suppressed => true,
                         StateSummary::Ready { .. } => owner.automatic(),
-                        _ => false,
+                        state => state.may_check(),
                     }
                 {
                     check(Origin::Auto, cx);
@@ -771,7 +779,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
             }
             let mut seed = [128];
             let _ = getrandom::fill(&mut seed);
-            delay = Duration::from_secs_f64(21_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
+            delay = Duration::from_secs_f64(3_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
         }
     })
     .detach();
@@ -1529,7 +1537,17 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
-    if matches!(event, Event::Available | Event::Ready) {
+    // Without an answer from the server nothing was tried, so the same wait goes on. A version that
+    // failed in any other way is not tried again by itself.
+    let kept = matches!(
+        (&event, &state),
+        (Event::Refused(_), StateSummary::Ready { .. })
+    );
+    let tried = installing && failure.is_some() && !kept;
+    if tried {
+        owner.attempted = version.as_deref().and_then(ReleaseTag::parse_version);
+    }
+    if tried || matches!(event, Event::Available | Event::Ready) {
         owner.waiting = None;
         owner.waits_for = None;
     }
@@ -1586,14 +1604,7 @@ fn handle_event(
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
-                let wait = cx.spawn(async move |cx| {
-                    loop {
-                        let asked = cx.update(restart_when_quiet);
-                        // A restart that could not keep everything is not tried each second.
-                        let pause = Duration::from_secs(if asked { 60 } else { 1 });
-                        cx.background_executor().timer(pause).await;
-                    }
-                });
+                let wait = wait_for_quiet(Duration::ZERO, cx);
                 cx.global_mut::<Owner>().waiting = Some(wait);
             }
         }
@@ -1713,7 +1724,7 @@ impl Command {
     fn admitted_summary(self, state: &StateSummary) -> bool {
         use StateSummary::*;
         match self {
-            Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
+            Self::Check => state.may_check(),
             Self::Download | Self::DownloadForMe | Self::DownloadForAdministrator => {
                 matches!(state, Available { .. })
             }
@@ -1937,7 +1948,11 @@ fn check(origin: Origin, cx: &mut App) {
         Source::Live(updates) => {
             updates.set_native_nightly(nightly);
             updates.set_skipped(skipped);
-            let job = updates.check();
+            let job = if origin == Origin::Auto {
+                updates.check_quietly()
+            } else {
+                updates.check()
+            };
             (job.is_some(), job)
         }
         #[cfg(test)]
@@ -2095,9 +2110,40 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
+/// Looks for the moment to restart each second, the first time after `delay`.
+fn wait_for_quiet(delay: Duration, cx: &mut App) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        // A restart that got no answer from the server is asked for again after five minutes.
+        // What it waits for is told meanwhile.
+        const PAUSE: u32 = 5 * 60;
+        let mut pause = 0;
+        loop {
+            let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
+            pause = if asked {
+                PAUSE
+            } else {
+                pause.saturating_sub(1)
+            };
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+/// An automatic restart could not keep everything. It says why for a minute, then tries again.
+fn wait_after_hold(reason: Option<&'static str>, cx: &mut App) {
+    let wait = wait_for_quiet(Duration::from_secs(60), cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.waiting = Some(wait);
+    owner.waits_for = reason;
+    if owner.notice == Notice::Off {
+        owner.notice = Notice::Pending;
+    }
+}
+
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. Returns whether it asked for the restart.
-fn restart_when_quiet(cx: &mut App) -> bool {
+/// then says what it waits for. Returns whether it asked for the restart, which it does only if it `may`.
+fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
     const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
@@ -2114,7 +2160,7 @@ fn restart_when_quiet(cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
+    let restart = may && waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
     if restart {
         perform(Command::Install, cx);
         cx.global_mut::<Owner>().check_origin = Origin::Auto;
@@ -2175,19 +2221,11 @@ fn finish_preservation(
             if !automatic {
                 session::present_restart_held(cx);
             } else {
-                let owner = cx.global_mut::<Owner>();
-                owner.waits_for = result.err();
-                if owner.notice == Notice::Off {
-                    owner.notice = Notice::Pending;
-                }
+                wait_after_hold(result.err(), cx);
             }
         }
         InstallStep::Recheck(job) => {
-            owner.waiting = None;
             owner.waits_for = None;
-            if let State::Rechecking(tag) = updates.state() {
-                owner.attempted = Some(tag.clone());
-            }
             session::seal_for_update_restart(cx);
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {
@@ -2272,7 +2310,6 @@ fn run(job: Job, cx: &mut App) {
             };
             let event = updates.finish(completion);
             let cohort = updates.cohort().map(str::to_owned);
-            let state_summary = StateSummary::from(updates.state());
             let offer_tag = match updates.state() {
                 State::Available(offer, _) => Some(offer.tag.clone()),
                 State::Ready(tag) => Some(tag.clone()),
@@ -2349,7 +2386,7 @@ fn run(job: Job, cx: &mut App) {
                 download,
                 installing,
                 skipped,
-                if installing && matches!(state_summary, StateSummary::Available { .. }) {
+                if installing {
                     prior_version
                 } else {
                     offered_version
@@ -2402,6 +2439,11 @@ pub(crate) mod test_support {
             mock.idle = Some(seconds);
         }
         owner.attempted = ReleaseTag::parse_version(tried);
+    }
+
+    pub(crate) fn hold(reason: &'static str, cx: &mut App) {
+        wait_after_hold(Some(reason), cx);
+        cx.refresh_windows();
     }
 
     pub(crate) fn background(cx: &mut App) -> Option<bool> {
