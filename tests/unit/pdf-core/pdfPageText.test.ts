@@ -5,7 +5,7 @@ import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import { resolve } from 'node:path';
 import { readPdfPageText, type IPdfPageTextSource, type IPdfRawTextItem } from '@pdf-core/pdfPageText';
-import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { asPdfjsOracleTextSource, createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 
 function buildSyntheticPdf({
     pagesExtra = '',
@@ -55,10 +55,11 @@ describe('shared pdfPageText owner', () => {
             const viewBefore = page.view.slice();
             const viewportBefore = page.getViewport({ scale: 1 });
 
+            const oraclePage = asPdfjsOracleTextSource(page);
             const [ocrProbe, catalog, visibleSearch] = await Promise.all([
-                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
-                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' }),
-                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
+                readPdfPageText(oraclePage, { purpose: 'ocr-probe' }),
+                readPdfPageText(oraclePage, { purpose: 'catalog' }),
+                readPdfPageText(oraclePage, { purpose: 'visible-search' }),
             ]);
 
             expect(ocrProbe).toEqual({ status: 'available', text: 'HIDDEN NATIVE' });
@@ -92,9 +93,10 @@ describe('shared pdfPageText owner', () => {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
 
+            const oraclePage = asPdfjsOracleTextSource(page);
             const [ocrProbe, visibleSearch] = await Promise.all([
-                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
-                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
+                readPdfPageText(oraclePage, { purpose: 'ocr-probe' }),
+                readPdfPageText(oraclePage, { purpose: 'visible-search' }),
             ]);
 
             expect(ocrProbe.status).toBe('available');
@@ -248,10 +250,11 @@ describe('shared pdfPageText owner', () => {
             try {
                 const doc = await loadingTask.promise;
                 const page = await doc.getPage(1);
+                const oraclePage = asPdfjsOracleTextSource(page);
                 const [ocrProbe, catalog, visibleSearch] = await Promise.all([
-                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
-                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' }),
-                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
+                    readPdfPageText(oraclePage, { purpose: 'ocr-probe' }),
+                    readPdfPageText(oraclePage, { purpose: 'catalog' }),
+                    readPdfPageText(oraclePage, { purpose: 'visible-search' }),
                 ]);
                 expect(ocrProbe, fixture.name).toEqual({ status: 'available', text: 'Author note' });
                 expect(catalog, fixture.name).toEqual({ status: 'available', text: 'Author note' });

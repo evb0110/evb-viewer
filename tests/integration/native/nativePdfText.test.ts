@@ -9,11 +9,10 @@ import type { OcrSupersessionPolicy } from '@contracts/engine.generated';
 import { runEngine } from '@scripts/lib/runEngine';
 import { readNativeTextPages, extractPdfDocumentText, type TPdfTextPurpose } from '@tests/helpers/enginePdf';
 import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/helpers/nonEmbeddedCjkSearchFixture';
-import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { asPdfjsOracleTextSource, createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 import {
     readPdfPageText,
     UnsupportedPdfPageTextError,
-    type IPdfPageTextSource,
     type IPdfRawTextItem,
     type TPdfPageTextResult,
 } from '@pdf-core/pdfPageText';
@@ -91,7 +90,7 @@ async function readReferencePdfjsPageTexts(
         for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
             const page = await doc.getPage(pageNumber);
             try {
-                const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose });
+                const result = await readPdfPageText(asPdfjsOracleTextSource(page), { purpose });
                 if (result.status !== 'available') {
                     throw new Error(`Reference PDF.js failed on page ${pageNumber}: ${result.message}`);
                 }

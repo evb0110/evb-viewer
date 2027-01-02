@@ -2,7 +2,7 @@ import '@tests/helpers/pdfjsNodeOracleDomPolyfill';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { asPdfjsOracleTextSource, createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 import { readPdfPageText, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
 import { canAttachWordsToCanonicalText } from '@pdf-core/pdfTextGeometry';
 import { assembleSearchablePageTextItems } from '@pdf-core/pdfSearchAlgorithms';
@@ -209,9 +209,10 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const generated = await openFixtureDocument('tests/fixtures/electron/generated-text.pdf');
         try {
             const page = await generated.doc.getPage(1);
-            const catalog = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
-            const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
-            const visibleWithBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {
+            const oraclePage = asPdfjsOracleTextSource(page);
+            const catalog = await readPdfPageText(oraclePage, { purpose: 'catalog' });
+            const visibleWithoutBoxes = await readPdfPageText(oraclePage, { purpose: 'visible-search' });
+            const visibleWithBoxes = await readPdfPageText(oraclePage, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
             });
@@ -247,8 +248,9 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             expect(forms.doc.numPages).toBe(2);
             for (const pageNumber of [1, 2]) {
                 const page = await forms.doc.getPage(pageNumber);
-                const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
-                const visibleWithBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {
+                const oraclePage = asPdfjsOracleTextSource(page);
+                const visibleWithoutBoxes = await readPdfPageText(oraclePage, { purpose: 'visible-search' });
+                const visibleWithBoxes = await readPdfPageText(oraclePage, {
                     purpose: 'visible-search',
                     includeWordBoxes: true,
                 });
@@ -271,8 +273,9 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const s2 = await openFixtureDocument('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
         try {
             const p1 = await s2.doc.getPage(1);
-            const p1WithoutBoxes = await readPdfPageText(p1 as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
-            const p1WithBoxes = await readPdfPageText(p1 as unknown as IPdfPageTextSource, {
+            const oracleP1 = asPdfjsOracleTextSource(p1);
+            const p1WithoutBoxes = await readPdfPageText(oracleP1, { purpose: 'visible-search' });
+            const p1WithBoxes = await readPdfPageText(oracleP1, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
             });
@@ -287,8 +290,9 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             p1.cleanup();
 
             const p2 = await s2.doc.getPage(2);
-            const p2WithoutBoxes = await readPdfPageText(p2 as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
-            const p2WithBoxes = await readPdfPageText(p2 as unknown as IPdfPageTextSource, {
+            const oracleP2 = asPdfjsOracleTextSource(p2);
+            const p2WithoutBoxes = await readPdfPageText(oracleP2, { purpose: 'visible-search' });
+            const p2WithBoxes = await readPdfPageText(oracleP2, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
             });
