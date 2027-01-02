@@ -1254,6 +1254,8 @@ pub fn run(
         crate::app_log::init_default();
         profile = Some(dir);
         owner = Some(instance);
+    } else if options.pilot {
+        crate::app_log::init_interactions_default();
     }
     // Only now is there a log: an app started from the desktop has no console.
     for name in unknown_switches {
