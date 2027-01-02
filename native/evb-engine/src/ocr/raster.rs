@@ -241,8 +241,9 @@ impl OcrRaster {
 
     /// Copy with straight rules, bars and dark scan margins painted over:
     /// every dark run longer than half an inch along a row or a column.
+    /// Cover the heading too, leaving page coordinates unchanged.
     /// `None` when the page has no dark pixel.
-    pub(crate) fn without_rules(&self, dpi: f64) -> Option<Self> {
+    pub(crate) fn without_rules(&self, dpi: f64, top: usize) -> Option<Self> {
         let (width, height) = (self.width, self.height);
         let channels = self.pixels.channels();
         let source = self.pixels.as_slice();
@@ -299,6 +300,7 @@ impl OcrRaster {
                 }
             }
         }
+        out[..top * width * channels].fill(paper);
         any.then(|| Self {
             width,
             height,
@@ -478,11 +480,11 @@ fn rules_are_erased_and_characters_stay() {
     }
     let mut raster = OcrRaster::from_rgb(width, height, vec![]);
     raster.pixels = Pixels::Gray(data);
-    let clean = raster.without_rules(150.).unwrap();
+    let clean = raster.without_rules(150., 0).unwrap();
     let left = clean.pixels.as_slice();
     assert!(stem(left));
     assert_eq!(left.iter().filter(|&&v| v != 240).count(), 30);
 
     raster.pixels = Pixels::Gray(vec![240; width * height]);
-    assert!(raster.without_rules(150.).is_none());
+    assert!(raster.without_rules(150., 0).is_none());
 }

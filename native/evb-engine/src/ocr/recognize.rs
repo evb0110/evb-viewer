@@ -648,13 +648,26 @@ fn finalize_page_checkpoint(
         page_diagnostics.push(diagnostic.clone());
     }
 
-    let lone = pages.iter().flat_map(Page::words).next().is_none();
-    if lone {
-        // An optional reading: if it fails, the page is as empty as it was.
+    let empty = pages.iter().flat_map(Page::words).next().is_none();
+    let mut isolated = empty;
+    let top = if empty {
+        Some(0)
+    } else if edits.is_empty() && request.painted_text_boxes.is_empty() && !request.partly_readable
+    {
+        below_heading(&pages, active_raster.height)
+    } else {
+        None
+    };
+    if let Some(top) = top {
+        // This reading can only add text below the words already found.
         if let Ok(Some(found)) =
-            read_lone_characters(active_raster, plan, dpi, config, models, page_threads)
+            read_lone_characters(active_raster, top, plan, dpi, config, models, page_threads)
         {
-            pages = found;
+            if empty {
+                pages.clear();
+            }
+            pages.push(found);
+            isolated = true;
         } else if models.is_cancelled() {
             return Err("the job was cancelled".into());
         }
@@ -662,7 +675,7 @@ fn finalize_page_checkpoint(
 
     // Keep the single-block reading in row order. On isolated characters the
     // layout model can invent figures or spanning cells across those rows.
-    let layout_analysis = (!lone).then(|| active_raster.analyze_layout());
+    let layout_analysis = (!isolated).then(|| active_raster.analyze_layout());
 
     let layout = layout_analysis.as_ref().and_then(|analysis| {
         Layout::new(
@@ -933,18 +946,95 @@ fn read_early_print(
     Ok(Some((vec![base.page], edits)))
 }
 
-/// Second reading of a page on which no pass found a word. Automatic page layout
+/// Only one or two lines at the top, followed by room for a clear gap.
+fn below_heading(pages: &[Page], height: usize) -> Option<usize> {
+    let mut bottom = 0.;
+    let mut gap = 0.;
+    for (i, line) in pages.iter().flat_map(Page::lines).enumerate() {
+        if i >= 2
+            || line.bbox[3] > height as f64 / 4.
+            || !line
+                .words
+                .iter()
+                .any(|w| w.text.chars().any(char::is_alphabetic))
+        {
+            return None;
+        }
+        bottom = f64::max(bottom, line.bbox[3]);
+        gap = f64::max(gap, line.bbox[3] - line.bbox[1]);
+    }
+    let top = (bottom + gap).ceil() as usize;
+    (0 < top && top < height).then_some(top)
+}
+
+/// For a headed page demand equally spaced bands of ink on both axes before
+/// reading, then exactly one sure digit per intersection, in reading order.
+fn digit_grid(raster: &OcrRaster) -> Option<[Vec<(usize, usize)>; 2]> {
+    fn bands(ink: &[bool]) -> Option<Vec<(usize, usize)>> {
+        let mut ranges = Vec::new();
+        let mut start = None;
+        for (i, &dark) in ink.iter().chain([&false]).enumerate() {
+            if dark {
+                start.get_or_insert(i);
+            } else if let Some(left) = start.take() {
+                ranges.push((left, i));
+            }
+        }
+        if ranges.len() < 3 {
+            return None;
+        }
+        let center = |(l, r)| (l + r) as f64 / 2.;
+        let step = (center(*ranges.last()?) - center(ranges[0])) / (ranges.len() - 1) as f64;
+        ranges
+            .iter()
+            .enumerate()
+            .all(|(i, &band)| {
+                band.1 - band.0 >= 3
+                    && (band.1 - band.0) as f64 <= step / 2.
+                    && (center(band) - center(ranges[0]) - i as f64 * step).abs() <= step / 8.
+            })
+            .then_some(ranges)
+    }
+    let mut x = vec![false; raster.width];
+    let mut y = vec![false; raster.height];
+    let channels = raster.pixels.channels();
+    let pixels = raster.pixels.as_slice();
+    for (i, pixel) in pixels.chunks_exact(channels).enumerate() {
+        if pixel.iter().all(|&v| v < 128) {
+            x[i % raster.width] = true;
+            y[i / raster.width] = true;
+        }
+    }
+    let cols = bands(&x)?;
+    let rows = bands(&y)?;
+    for &(t, b) in &rows {
+        for &(l, r) in &cols {
+            if !(t..b).any(|y| {
+                let row = y * raster.width;
+                pixels[(row + l) * channels..(row + r) * channels]
+                    .chunks_exact(channels)
+                    .any(|p| p.iter().all(|&v| v < 128))
+            }) {
+                return None;
+            }
+        }
+    }
+    Some([rows, cols])
+}
+
+/// Second reading of an otherwise empty page. Automatic page layout
 /// needs neighbouring characters to see a line of text, so a table of single
 /// digits looks empty to it. Reading the page as one block finds them, but also
 /// finds "text" in specks and pictures, so the reading counts only as a whole.
 fn read_lone_characters(
     raster: &OcrRaster,
+    top: usize,
     plan: &recognition::Plan,
     dpi: f64,
     config: &PageRecognizeConfig,
     models: &ModelStore,
     page_threads: usize,
-) -> Result<Option<Vec<Page>>, String> {
+) -> Result<Option<Page>, String> {
     const SINGLE_BLOCK: u8 = 6;
     if config.policy_options.page_segmentation_mode.is_some() {
         return Ok(None);
@@ -954,7 +1044,14 @@ fn read_lone_characters(
         ..config.policy_options.clone()
     };
     // In one block the rules of a table join its cells.
-    let Some(raster) = raster.without_rules(dpi) else {
+    let Some(raster) = raster.without_rules(dpi, top) else {
+        return Ok(None);
+    };
+    let grid = if top == 0 {
+        None
+    } else if let Some(grid) = digit_grid(&raster) {
+        Some(grid)
+    } else {
         return Ok(None);
     };
     for pass in &plan.passes {
@@ -969,8 +1066,24 @@ fn read_lone_characters(
         let page = recognizer
             .recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?
             .page;
-        if certain(&page) {
-            return Ok(Some(vec![page]));
+        let complete = match &grid {
+            None => certain(&page),
+            Some([rows, cols]) => {
+                let cells = rows
+                    .iter()
+                    .flat_map(|&row| cols.iter().map(move |&col| (row, col)));
+                page.words().count() == rows.len() * cols.len()
+                    && page.words().zip(cells).all(|(word, ((t, b), (l, r)))| {
+                        let [left, top, right, bottom] = word.bbox;
+                        word.confidence >= SURE
+                            && matches!(word.text.as_bytes(), [b'0'..=b'9'])
+                            && (l as f64..r as f64).contains(&((left + right) / 2.))
+                            && (t as f64..b as f64).contains(&((top + bottom) / 2.))
+                    })
+            }
+        };
+        if complete {
+            return Ok(Some(page));
         }
     }
     Ok(None)
