@@ -966,6 +966,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
+            || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening

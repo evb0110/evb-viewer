@@ -61,6 +61,11 @@ impl Capture {
         )
     }
 
+    /// The chosen area is being read or copied.
+    pub(super) fn works(&self) -> bool {
+        matches!(self, Self::Reading { .. } | Self::Copying)
+    }
+
     pub(super) fn area(&self) -> Option<Rect> {
         match self {
             Self::Select { area, .. } => *area,
