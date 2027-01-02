@@ -14311,9 +14311,10 @@ mod tests {
             };
             arrive(viewer, row[0], cx);
             viewer.restart("a request could not be sent");
-            // The reader has a process again.
+            // The reader has a process again. The text of the page would go before read-ahead.
             viewer.health.start_refused = None;
             viewer.prepare(area, 1., false, cx);
+            viewer.document.as_mut().unwrap().text = Default::default();
             viewer.send_requests(cx);
             let asked = tiles_of(viewer).in_flight_entries();
             assert!(asked.iter().any(|(key, _)| *key == row[1].0), "{asked:?}");
