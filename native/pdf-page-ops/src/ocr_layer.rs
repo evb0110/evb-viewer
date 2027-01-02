@@ -1524,6 +1524,21 @@ fn resolve_ocr_layer_font_decoder(
     }
 }
 
+fn marked_word(operation: &ContentOperation) -> Option<&Object> {
+    let [Object::Name(tag), Object::Dictionary(properties)] = operation.operands.as_slice() else {
+        return None;
+    };
+    (operation.operator == "BDC"
+        && tag == b"Span"
+        && properties
+            .get(OCR_WORD_SPAN_PROPERTY)
+            .and_then(Object::as_bool)
+            .ok()
+            == Some(true))
+    .then(|| properties.get(b"ActualText").ok())
+    .flatten()
+}
+
 fn has_legacy_actual_text(
     operations: &[ContentOperation],
     decoders: &mut OcrPageFontDecoders<'_>,
@@ -1555,19 +1570,7 @@ fn has_legacy_actual_text(
                     spans.push(MarkedSpan::Other);
                     continue;
                 }
-                let is_evb_word_span = operation
-                    .operands
-                    .first()
-                    .and_then(|tag| tag.as_name().ok())
-                    == Some(b"Span".as_slice())
-                    && operation.operands.get(1).is_some_and(|properties| {
-                        properties.as_dict().is_ok_and(|dict| {
-                            dict.get(OCR_WORD_SPAN_PROPERTY)
-                                .and_then(Object::as_bool)
-                                .ok()
-                                == Some(true)
-                        })
-                    })
+                let is_evb_word_span = marked_word(operation).is_some()
                     && !spans
                         .iter()
                         .any(|span| matches!(span, MarkedSpan::CompanionWord { .. }));
@@ -3878,6 +3881,44 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             },
         )
         .map(|_| saved)
+    }
+
+    #[test]
+    fn correcting_text_after_a_background_was_added_preserves_the_artwork() {
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        let mut doc = Document::load_mem(&base).unwrap();
+        let page = doc.get_pages()[&1];
+        let mut contents = doc.get_page_contents(page);
+        let ink = b"q 0 1 0 rg 2 2 4 4 re f Q";
+        let art = doc.add_object(Stream::new(Dictionary::new(), ink.to_vec()));
+        contents.insert(0, art);
+        let mut save = |ids: &[ObjectId]| {
+            let entries = ids.iter().copied().map(Object::Reference).collect();
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Contents", Object::Array(entries));
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+        let saved = correct_word(&save(&contents), 0, "12", "13").unwrap();
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "13");
+        let edited = Document::load_mem(&saved).unwrap();
+        assert_eq!(edited.get_page_contents(page)[0], art);
+        assert_eq!(
+            edited.get_object(art).unwrap().as_stream().unwrap().content,
+            ink
+        );
+        contents.push(contents[1]);
+        assert!(correct_word(&save(&contents), 0, "12", "13").is_err());
+    }
+
+    #[test]
+    fn a_phoenician_label_counts_as_one_word_before_two_equal_numbers() {
+        let layer = make_line_layer(&[("𐤀𐤁", 20., true), ("12", 90., true), ("12", 160., false)]);
+        let base = write_layers(&blank_target_pdf(1), &[(1, layer)]);
+        let saved = correct_word(&base, 2, "12", "13").unwrap();
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "𐤀𐤁 12 13");
     }
 
     #[test]

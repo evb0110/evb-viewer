@@ -3,10 +3,11 @@
 use super::*;
 use crate::split_pages::PdfMatrix;
 
-pub(crate) fn target(
+pub(crate) fn target<T>(
     document: &impl PdfObjectSource,
     edit: &OcrCorrection,
-) -> Result<(ObjectId, ObjectId)> {
+    mut layer: impl FnMut(ObjectId) -> Result<Option<T>>,
+) -> Result<(ObjectId, usize, T)> {
     let pages = PageLookup::new(document, document.located_pages())?;
     let page = pages.page_id(
         document,
@@ -15,21 +16,30 @@ pub(crate) fn target(
     let contents = document
         .resolved(document.dictionary(page)?.get(b"Contents")?)?
         .as_array()?;
-    let first = contents
-        .first()
-        .ok_or("Missing OCR stream")?
-        .as_reference()?;
-    Ok((page, first))
+    let mut found = None;
+    for (slot, reference) in contents.iter().enumerate() {
+        if let Some(value) = layer(reference.as_reference()?)? {
+            // The reader joins all layers. A word index cannot pick one of them.
+            if found.is_some() {
+                return Err("Multiple dedicated EVB OCR layers".into());
+            }
+            found = Some((page, slot, value));
+        }
+    }
+    found.ok_or_else(|| "Missing dedicated EVB OCR layer".into())
 }
 
 pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) -> Result<()> {
-    let (page, first) = target(document, edit)?;
-    let bytes = plain_stream_with_limit(
-        document.object(first)?.as_stream()?,
-        MAX_OCR_CONTENT_STREAM_BYTES,
-    )?;
-    if !is_evb_ocr_layer_stream(&bytes) || edit.words.is_empty() {
-        return Err("Expected a dedicated EVB OCR layer and corrections".into());
+    let (page, slot, bytes) = target(document, edit, |id| {
+        let stream = document.object(id)?.as_stream()?;
+        Ok(
+            plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES)
+                .ok()
+                .filter(|bytes| is_evb_ocr_layer_stream(bytes)),
+        )
+    })?;
+    if edit.words.is_empty() {
+        return Err("Expected OCR corrections".into());
     }
     let content = parse_complete_content_with_inline_images(&bytes)?.0?;
     let ops = &content.operations;
@@ -40,7 +50,8 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
     let mut hidden = false;
     let mut font_size = 1.0f64;
     let mut prev_word_unspaced = false;
-    for (pos, op) in ops.iter().enumerate() {
+    let mut operations = ops.iter().enumerate();
+    while let Some((pos, op)) = operations.next() {
         match op.operator.as_str() {
             "BT" => {
                 hidden = false;
@@ -73,6 +84,46 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
                         "OCR layer contains adjacent unspaced words that cannot be indexed safely"
                             .into(),
                     );
+                }
+                // A mirrored companion word has a Tz per letter, then an optional
+                // space and a reset to its original Tf Tz. Keep the whole span intact.
+                if let Some(actual) = ops.get(pos + 1).and_then(marked_word) {
+                    let text = lopdf::decode_text_string(actual)?;
+                    if !word_has_astral(&text)
+                        || text
+                            .chars()
+                            .any(|ch| ch.is_whitespace() || ch == '\u{FEFF}')
+                        || changes.peek().is_some_and(|change| change.index == index)
+                    {
+                        return Err("Unsupported OCR companion word".into());
+                    }
+                    operations.next();
+                    let mut shows = 0;
+                    let mut ended = false;
+                    loop {
+                        let (at, part) = operations.next().ok_or("Incomplete OCR word")?;
+                        match part.operator.as_str() {
+                            "Tf" if ended
+                                && part.operands == ops[pos - 1].operands
+                                && ops.get(at + 1).is_some_and(|scale| {
+                                    scale.operator == "Tz" && scale.operands == op.operands
+                                }) =>
+                            {
+                                operations.next();
+                                break;
+                            }
+                            "EMC" if !ended && shows == text.chars().count() => {
+                                ended = true;
+                                shows = 0;
+                            }
+                            "TJ" => shows += 1,
+                            "Tf" | "Tz" | "Tm" => {}
+                            _ => return Err("Invalid OCR companion word".into()),
+                        }
+                    }
+                    prev_word_unspaced = shows == 0;
+                    index += 1;
+                    continue;
                 }
                 let word = read_word(ops, pos)?;
                 let trimmed = word.text.trim_end();
@@ -120,7 +171,7 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
         .resolved(document.dictionary(page)?.get(b"Contents")?)?
         .as_array()?
         .clone();
-    contents[0] = Object::Reference(id);
+    contents[slot] = Object::Reference(id);
     document
         .dictionary_mut(page)?
         .set("Contents", Object::Array(contents));
