@@ -1083,6 +1083,7 @@ impl Client {
         self.submit(Work::Measure(page, picture), None, generation)
     }
 
+    #[cfg(test)]
     pub fn release(&self) -> Result<(), Error> {
         self.submit(Work::Release, None, 0)
     }

@@ -43,7 +43,6 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    time::Instant,
 };
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
@@ -664,7 +663,6 @@ pub(super) struct Tab {
     holders: u64,
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
-    page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
@@ -2613,10 +2611,6 @@ impl Viewer {
             let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
-        if self.page != self.tab.page_seen {
-            self.tab.page_seen = self.page;
-            self.last_input = Instant::now();
-        }
         let mark = (
             key,
             self.page,
@@ -4130,6 +4124,10 @@ pub(super) mod tests {
         assert_eq!(page_bounds(&view, cx), None, "page 1 is not laid out");
         draw(&view, cx, &[gpui::point(x(0.5), y), gpui::point(x(0.6), y)]);
         scroll(100. - away, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.run_until_parked();
         let back = page_bounds(&view, cx).expect("page 1 laid out again");
         assert!(back.origin.y < page.origin.y, "the page came back higher");
         draw(&view, cx, &[gpui::point(x(0.7), y), gpui::point(x(0.8), y)]);
