@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { runShareSmoke } from './shareSmoke.mjs';
 
@@ -27,20 +28,53 @@ async function openDocument(page, serial, action) {
         return (await result).stdout;
     };
     const shell = async (command, input) => (await adb(['shell', command], input)).toString();
-    await shell(
-        'content insert --uri ' +
-            files +
-            ' --bind _display_name:s:' +
-            name +
-            ' --bind mime_type:s:application/pdf --bind relative_path:s:Download/',
-    );
-    const row = await shell('content query --uri ' + files + ' --projection _id --where "_display_name=\'' + name + '\'"');
-    const id = /\b_id=(\d+)\b/u.exec(row)?.[1];
+    const queryId = async () => {
+        const row = await shell('content query --uri ' + files + ' --projection _id --where "_display_name=\'' + name + '\'"');
+        return /\b_id=(\d+)\b/u.exec(row)?.[1];
+    };
+    // Boot's REASON_MOUNTED scan of external_primary deletes MediaStore rows that have no file on disk yet.
+    const deadline = Date.now() + 30_000;
+    let id;
+    let lastError;
+    let rounds = 0;
+    do {
+        if (rounds > 0) {
+            await delay(250);
+        }
+        rounds += 1;
+        id = await queryId();
+        if (!id) {
+            await shell(
+                'content insert --uri ' +
+                    files +
+                    ' --bind _display_name:s:' +
+                    name +
+                    ' --bind mime_type:s:application/pdf --bind relative_path:s:Download/',
+            );
+            id = await queryId();
+        }
+        if (id) {
+            try {
+                const candidate = files + '/' + id;
+                await shell('content write --uri ' + candidate, fixture);
+                assert.deepEqual(await adb(['exec-out', 'content', 'read', '--uri', candidate]), fixture);
+                lastError = undefined;
+                break;
+            } catch (error) {
+                lastError = error;
+            }
+        }
+    } while (Date.now() < deadline);
     assert.ok(id, 'Cannot stage the emulator MediaStore PDF fixture');
     const uri = files + '/' + id;
+    if (lastError) {
+        await shell('content delete --uri ' + uri).catch(() => {});
+        throw lastError;
+    }
+    console.log(
+        'Android ' + action + ' staged the emulator MediaStore fixture in ' + rounds + ' ' + (rounds === 1 ? 'round' : 'rounds') + '.',
+    );
     try {
-        await shell('content write --uri ' + uri, fixture);
-        assert.deepEqual(await adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
         // Unlike Activity.startActivity, adb shell am doesn't copy EXTRA_STREAM to
         // ClipData. Also pass the same data URI so the system grants read access.
         const stream = action === 'SEND' ? ' --eu android.intent.extra.STREAM ' + uri : '';
