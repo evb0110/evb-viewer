@@ -1108,15 +1108,21 @@ impl<I> Tiles<I> {
             let ahead_cap_cpu = headroom_cpu
                 .saturating_mul(ledger.policy().read_ahead_views() as u64)
                 .clamp(16 << 20, 48 << 20);
-            let mut ahead_bytes: u64 = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.ahead && !entry.thumbnail)
-                .map(|(key, _)| key.bytes())
+            // The limit is a distance. A view kept further on the way takes
+            // nothing from the next rows.
+            let underlays = self.base_plan.iter();
+            let mut way: u64 = underlays
+                .filter(|key| self.entries.contains_key(*key))
+                .map(TileKey::bytes)
                 .sum();
+            let within = |key: &&TileKey| {
+                way = way.saturating_add(key.bytes());
+                way <= ahead_cap_cpu
+            };
+            let next = &ahead[..ahead.iter().take_while(within).count()];
             // Views left behind give way to the rows to come. Without this they
             // fill the share up to the headroom, and nothing is read ahead.
-            let missing: u64 = ahead
+            let missing: u64 = next
                 .iter()
                 .filter(|key| !self.entries.contains_key(*key))
                 .map(TileKey::bytes)
@@ -1128,17 +1134,14 @@ impl<I> Tiles<I> {
                 .map(|entry| lease_bytes(&entry.lease))
                 .sum();
             let room = missing
-                .min(ahead_cap_cpu.saturating_sub(ahead_bytes))
                 .saturating_mul(2)
                 .saturating_add(base_gpu)
                 .min(left_behind);
             if missing > 0 && room > 0 {
                 self.shed(headroom_combined + room, &viewport_plan, true, ledger);
             }
-            for key in &ahead {
-                if self.entries.contains_key(key)
-                    || ahead_bytes.saturating_add(key.bytes()) > ahead_cap_cpu
-                {
+            for key in next {
+                if self.entries.contains_key(key) {
                     continue;
                 }
                 if ledger
@@ -1154,7 +1157,6 @@ impl<I> Tiles<I> {
                 let Some(lease) = ledger.reserve(key.bytes()) else {
                     break;
                 };
-                ahead_bytes += key.bytes();
                 self.entries.insert(
                     key.clone(),
                     Entry {
@@ -8072,6 +8074,26 @@ mod tests {
         let ((gone, before), (stays, after)) = (run(200, false), run(200, true));
         assert!(!gone && stays && after <= before, "{before} {after}");
         assert!(!run(48, true).0, "the rows ahead need its room here");
+    }
+
+    #[test]
+    fn a_view_kept_on_the_way_leaves_the_next_rows_their_room() {
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let mut ledger = limited(200 * PADDED_512_BYTES, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        for page in [5, 4] {
+            tiles.plan(view(page), &mut ledger);
+            settle(&mut tiles, &mut ledger, u64::from(page));
+        }
+        // Pages 4 and 5 alone are as much as is read ahead.
+        let way = (2..=5).flat_map(view).collect();
+        tiles.plan_ahead(view(1), way, &mut ledger);
+        settle(&mut tiles, &mut ledger, 6);
+        assert!(tiles.all_ready(&view(2)), "the next view waits");
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
