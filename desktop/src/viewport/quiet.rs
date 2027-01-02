@@ -860,26 +860,32 @@ mod tests {
         let (dir, view, cx) = editable_tab("quiet-images", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
-        let first = {
-            let image = &tick(&view, 0.0, cx).images[0].1;
-            (image.id, Arc::downgrade(image))
-        };
-        let mut dropped = 0;
+        let first = tick(&view, 0.0, cx).images[0].1.id;
+        let mut left = 0;
         for dy in fling() {
             let frame = tick(&view, dy, cx);
+            let shown = frame.images.iter().any(|(_, image, _)| image.id == first);
             let keys = (frame.images.into_iter())
                 .filter_map(|(_, _, key)| key)
                 .collect();
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let gone = viewer.painted(keys, false, window, cx);
-                    dropped += gone.iter().filter(|image| image.id == first.0).count();
+                    let gone = gone.iter().filter(|image| image.id == first).count();
+                    assert!(gone == 0 || !shown, "handed back while the frame shows it");
+                    left += gone;
                     deliver_tiles(viewer, &mut generation);
                 });
             });
         }
-        // The page cache may still keep it. Nothing else does.
-        assert_eq!(dropped, usize::from(first.1.upgrade().is_none()));
+        // The test window draws frames of its own between these, and none of them takes it.
+        assert_eq!(left, 1);
+        // The page cache may keep copies in memory. The window has what it shows.
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let shown: u64 = viewer.planned.iter().map(TileKey::bytes).sum();
+            assert_eq!(viewer.ledger.gpu(), shown);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2891,6 +2897,184 @@ mod tests {
                     .all(|mask| f32::from(mask.bottom()) <= painted_bottom_y + 1.0),
             "committed ink must remain clipped to the painted strip seam ({painted_bottom_y}), got {committed_masks:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Eight views on and eight back in one motion, as fast as their tiles come.
+    #[gpui::test]
+    fn a_motion_back_to_its_start_finds_that_view_whole(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("rested-view", cx);
+        let mut generation = 1000;
+        let draw = |viewer: &mut Viewer, generation: &mut u64, cx: &mut Context<Viewer>| {
+            next(viewer, cx);
+            deliver_tiles(viewer, generation);
+            let doc = viewer.document.as_mut().unwrap();
+            for key in &viewer.planned {
+                doc.tiles.painted(key, &mut viewer.ledger);
+            }
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            next(viewer, cx);
+        };
+        let (began, height) = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(36 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(3);
+            draw(viewer, &mut generation, cx);
+            (viewer.planned.clone(), viewer.viewport.1)
+        });
+        for way in [[1.0; 8], [-1.0; 8]].concat() {
+            view.update(cx, |viewer, cx| draw(viewer, &mut generation, cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            view.update(cx, |viewer, cx| {
+                viewer.scroll_by(0.0, way * height);
+                next(viewer, cx);
+            });
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.planned, began);
+            assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&began));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A book in a large window on a computer with 8 GB, at the top of page 4.
+    fn large_window(viewer: &mut Viewer, cx: &mut Context<Viewer>) -> gpui::Bounds<Pixels> {
+        let area = gpui::Bounds::new(Default::default(), gpui::size(px(1513.0), px(920.0)));
+        let doc = viewer.document.as_mut().unwrap();
+        doc.tiles.close(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        doc.pages = vec![page; 30];
+        doc.pages_generation += 1;
+        viewer.continuous = true;
+        viewer.zoom = super::super::Zoom::Manual(4.04);
+        viewer.clear_quiet();
+        viewer.prepare(area, 2.0, false, cx);
+        viewer.jump(4);
+        viewer.clear_page_turn_hold();
+        viewer.clear_quiet();
+        area
+    }
+
+    /// What left the glass keeps one copy, so a large window has room for two old views: the
+    /// page just passed and the view the motion began at. Four tiles come in each frame. The
+    /// last time the view is whole at the turn and none come after it: what had come was kept.
+    #[gpui::test]
+    fn a_large_window_keeps_the_page_just_passed_and_the_start(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("two-old-views", cx);
+        let mut generation = 1000;
+        let area = view.update(cx, large_window);
+        let mut frame = |way: f64, tiles: usize, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_micros(16_667));
+            view.update(cx, |viewer, cx| {
+                if way != 0.0 {
+                    viewer.scroll_by(0.0, way * 920.0 / 6.0);
+                }
+                viewer.prepare(area, 2.0, false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let gone = |key: &&TileKey| doc.tiles.image(key).is_none();
+                let missing: Vec<_> = viewer.planned.iter().filter(gone).cloned().collect();
+                for key in &viewer.planned {
+                    doc.tiles.painted(key, &mut viewer.ledger);
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                let mut drawn = Vec::new();
+                while drawn.len() < tiles
+                    && let Some(key) = doc.tiles.next_visible_request(generation, &viewer.ledger)
+                {
+                    doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                    let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                    drawn.push(key);
+                    generation += 1;
+                }
+                (missing, drawn)
+            })
+        };
+        for (on, back, tiles) in [(3, 1, 4), (8, 8, 4), (3, 3, 0)] {
+            view.update(cx, large_window);
+            for _ in 0..40 {
+                frame(0.0, usize::MAX, cx);
+            }
+            let (mut missing, mut lost, mut drawn) = (0, Vec::new(), Vec::new());
+            let mut steps = [vec![(1.0, 4); on * 6], vec![(-1.0, tiles); back * 6]].concat();
+            if tiles == 0 {
+                steps[on * 6 - 1].1 = usize::MAX;
+            }
+            for (way, tiles) in steps {
+                let (gone, came) = frame(way, tiles, cx);
+                missing = gone.len();
+                lost.push(gone.iter().filter(|key| drawn.contains(*key)).count());
+                drawn.extend(came);
+            }
+            assert_eq!(missing, 0, "missing at the end of {on} on, {back} back");
+            if tiles == 0 {
+                let passed = &lost[on * 6..][..8];
+                assert_eq!(
+                    passed, [0; 8],
+                    "had come and is gone from the views just passed"
+                );
+            }
+            if back == 1 {
+                let once: std::collections::HashSet<_> = drawn.iter().collect();
+                assert_eq!(drawn.len(), once.len(), "drawn twice");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A zoom leaves the old size behind, and no scroll leads back to the view the motion began
+    /// at. It has no room of its own then and goes first, in the first frame of the new size.
+    #[gpui::test]
+    fn a_zoom_gives_up_the_view_a_motion_began_at(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("zoomed-away", cx);
+        let mut generation = 1000;
+        let area = view.update(cx, large_window);
+        let mut frame = |down: f64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_micros(16_667));
+            view.update(cx, |viewer, cx| {
+                if down != 0.0 {
+                    viewer.scroll_by(0.0, down);
+                }
+                viewer.prepare(area, 2.0, false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                for key in &viewer.planned {
+                    doc.tiles.painted(key, &mut viewer.ledger);
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                deliver_tiles(viewer, &mut generation);
+                viewer.planned.clone()
+            })
+        };
+        let began = (0..40).map(|_| frame(0.0, cx)).last().unwrap();
+        for _ in 0..8 * 6 {
+            frame(920.0 / 6.0, cx);
+        }
+        let kept = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let tiles = &view.read(cx).document.as_ref().unwrap().tiles;
+                let there = |key: &&TileKey| tiles.image(key).is_some();
+                began.iter().filter(there).count()
+            })
+        };
+        assert_eq!(kept(cx), began.len());
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_by(0.25, area.center(), Duration::ZERO, cx)
+        });
+        frame(0.0, cx);
+        assert_eq!(kept(cx), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
