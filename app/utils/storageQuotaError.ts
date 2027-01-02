@@ -14,3 +14,14 @@ export function isStorageQuotaError(error: unknown) {
     }
     return error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED';
 }
+
+export function hasStorageQuotaCause(error: unknown): boolean {
+    let current: unknown = error;
+    for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth += 1) {
+        if (isStorageQuotaError(current)) {
+            return true;
+        }
+        current = isRecord(current) && 'cause' in current ? current.cause : undefined;
+    }
+    return false;
+}

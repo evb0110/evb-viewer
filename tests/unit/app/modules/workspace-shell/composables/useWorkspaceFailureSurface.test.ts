@@ -331,6 +331,63 @@ describe('useWorkspaceFailureSurface', () => {
             }),
         );
     });
+
+    it.each([
+        [
+            'structured save quota message',
+            'persist-rejected' as const,
+            undefined,
+            "Stored 0 of 100 bytes: the browser's storage is full",
+            undefined,
+        ],
+        [
+            'save-as raw detail with QuotaExceededError cause',
+            'unexpected-error' as const,
+            'The quota has been exceeded.',
+            'The quota has been exceeded.',
+            new Error('wrapped', { cause: new DOMException('The quota has been exceeded.', 'QuotaExceededError') }),
+        ],
+    ])('reports browser storage full copy for %s', (_label, reason, detail, message, cause) => {
+        const surface = useWorkspaceFailureSurface();
+        surface.reportSaveFailure(`storage-full-${reason}`, reason, detail, undefined, {
+            channel: 'save',
+            operation: 'persist',
+            phase: 'publish-original',
+            reason: 'write-failed',
+            message,
+            ...(cause ? { cause } : {}),
+        });
+
+        expect(surface.saveFailurePresentation.value?.description).toBe('errors.browser.storageFull');
+    });
+
+    it.each([
+        ['structured save', 'persist-rejected' as const, undefined],
+        ['save error with raw detail', 'unexpected-error' as const, 'The original file cannot be read: NotFoundError'],
+    ])('offers Save As when the original file is gone (%s)', (_label, reason, detail) => {
+        const surface = useWorkspaceFailureSurface();
+        const saveAs = vi.fn();
+        surface.reportSaveFailure(
+            `missing-original-${reason}`,
+            reason,
+            detail,
+            undefined,
+            {
+                channel: 'file:saveStructured',
+                operation: 'saveFileStructured',
+                phase: 'publish-original',
+                reason: 'write-failed',
+                message: 'The original file cannot be read: NotFoundError',
+            },
+            saveAs,
+        );
+
+        expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.originalUnreadable');
+        const toast = toastAddMock.mock.calls[0]?.[0];
+        expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
+        toast.actions[0].onClick();
+        expect(saveAs).toHaveBeenCalledOnce();
+    });
 });
 
 describe('useWorkspaceFailureSurface describing a failed open', () => {

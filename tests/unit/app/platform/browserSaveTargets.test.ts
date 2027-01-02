@@ -853,4 +853,129 @@ describe('browser save target publication facts', () => {
         expect(writtenText).toContain('/CustomArchiveKey (keep-intact)');
         expect(writtenBytes.byteLength).toBe(privateBytes.byteLength);
     });
+
+    it('does not auto-optimize large (>= 64 MiB) PDFs on Save As unless optimizeLossless is requested', async () => {
+        const largeBlob = buildMinimalPdfBlob({ padCommentBytes: 64 });
+        Object.defineProperty(largeBlob, 'size', { value: 70 * 1024 * 1024 });
+        const adoptedRef = requireDocumentRef('browser://documents/large-saved/book.pdf');
+        const writtenChunks: unknown[] = [];
+        const saveHandle = cast<FileSystemFileHandle>({
+            name: 'book-copy.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            createWritable: vi.fn(async () => ({
+                write: vi.fn(async (chunk: unknown) => {
+                    writtenChunks.push(chunk);
+                }),
+                close: vi.fn(async () => undefined),
+                abort: vi.fn(async () => undefined),
+            })),
+        });
+        vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => saveHandle) });
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({
+            saveName: 'book.pdf',
+            saveKind: 'pdf',
+            saveHandle: null,
+        });
+        vi.spyOn(browserDocumentStore, 'getDocumentRevision').mockResolvedValue(revision);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValue({
+            blob: largeBlob,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('large-instance'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'book.pdf',
+                saveHandle: null,
+                doc: { state: () => ({ current: { id: 1 }, destination: null, baseline: null }) },
+            }),
+        );
+        vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+
+        engineRun.mockReset().mockResolvedValue({ output: null, report: { pageCount: 1, warnings: [] } });
+
+        const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, { expectedDocumentRevisionToken: revision.token })).resolves.toBe(
+            adoptedRef,
+        );
+
+        expect(engineRun.mock.calls.map(([job]) => job)).toEqual([{ kind: 'pdf-structure', options: { kind: 'check' } }]);
+        expect(writtenChunks).toEqual([largeBlob]);
+    });
+
+    it('reports missing original and storage quota errors clearly from saveWorkingBytesToSourceStructured', async () => {
+        const missingHandle = cast<FileSystemFileHandle>({
+            name: 'deleted.pdf',
+            queryPermission: vi.fn(async () => {
+                throw new DOMException('A requested file or directory could not be found.', 'NotFoundError');
+            }),
+        });
+        const { rememberFileHandle } = await import('@app/platform/browser/browserPublication');
+        const { browserPublication } = await import('@app/platform/browser/browserPublication');
+        const vanishedHandle = cast<FileSystemFileHandle>({
+            name: 'vanished.pdf',
+            getFile: vi.fn(async () => {
+                throw new DOMException('A requested file or directory could not be found.', 'NotFoundError');
+            }),
+        });
+        rememberFileHandle('vanished-publish-key', vanishedHandle);
+        await expect(
+            browserPublication.publish(
+                'handle:vanished-publish-key',
+                cast({ file: {}, length: 10, witness: 'content-v2:abc' }),
+                'file-v1:10:1 content-v2:abc',
+                async () => undefined,
+            ),
+        ).rejects.toThrow('The original file cannot be read:');
+
+        rememberFileHandle('missing-handle-key', missingHandle);
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'deleted.pdf',
+                saveHandle: missingHandle,
+                doc: { state: () => ({ current: { id: 1 }, destination: 'handle:missing-handle-key', baseline: 'file-v1:1:1' }) },
+            }),
+        );
+
+        const { saveWorkingBytesToSourceStructured } = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(
+            saveWorkingBytesToSourceStructured(workingRef, { expectedDocumentRevisionToken: revision.token }),
+        ).resolves.toMatchObject({
+            ok: false,
+            reason: 'write-failed',
+            externalWriteCommitted: false,
+            message: expect.stringContaining('The original file cannot be read:'),
+        });
+
+        const writableHandle = cast<FileSystemFileHandle>({
+            name: 'quota.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+        });
+        rememberFileHandle('quota-handle-key', writableHandle);
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'quota.pdf',
+                saveHandle: writableHandle,
+                doc: { state: () => ({ current: { id: 1 }, destination: 'handle:quota-handle-key', baseline: 'file-v1:1:1' }) },
+            }),
+        );
+        vi.spyOn(browserDocumentStore, 'save').mockRejectedValue(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+
+        await expect(
+            saveWorkingBytesToSourceStructured(workingRef, { expectedDocumentRevisionToken: revision.token }),
+        ).resolves.toMatchObject({
+            ok: false,
+            reason: 'write-failed',
+            externalWriteCommitted: false,
+            message: expect.stringContaining('QuotaExceededError'),
+        });
+    });
 });

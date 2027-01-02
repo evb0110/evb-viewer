@@ -34,11 +34,7 @@ import {
     writeBytesToHandle,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import {
-    getPdfLosslessOptimizationSkipReason,
-    hasOnlyStandardPdfTrailerKeys,
-    PDF_LOSSLESS_OPTIMIZE_MIN_BYTES,
-} from '@pdf-core/pdfConformanceHelpers';
+import { getPdfLosslessOptimizationSkipReason, hasOnlyStandardPdfTrailerKeys } from '@pdf-core/pdfConformanceHelpers';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { runBrowserFingerprint } from '@app/platform/browser-api/browserPdfOperation';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
@@ -50,7 +46,7 @@ import {
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
 import { getErrorMessage } from '@app/utils/error';
-import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import { hasStorageQuotaCause, isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
@@ -164,7 +160,14 @@ async function saveWorkingBytesToSourceWithOutcome(
     const externalHost = getExternalDocuments();
     if (handle) {
         await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
-        await ensureFileHandleWritePermission(handle);
+        try {
+            await ensureFileHandleWritePermission(handle);
+        } catch (error) {
+            if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
+                throw new Error(`The original file cannot be read: ${getErrorMessage(error)}`, { cause: error });
+            }
+            throw error;
+        }
     } else if (externalHost?.newDirectDestination && !externalHost.isWritableDestination?.(destination)) {
         // First Save on Android writes once to Downloads/EVB Viewer/; later Saves update that file in place.
         saveAs = externalHost.newDirectDestination(ensurePdfExtension(entry.saveName));
@@ -329,9 +332,12 @@ export async function saveWorkingBytesToSourceStructured(
     } catch (error) {
         const externalWriteCommitted =
             error instanceof SavePublicationError || error instanceof BrowserFileWriteOutcomeError ? error.externalWriteCommitted : false;
+        const rawMessage = getErrorMessage(error);
+        const message =
+            hasStorageQuotaCause(error) && !/QuotaExceededError/iu.test(rawMessage) ? `QuotaExceededError: ${rawMessage}` : rawMessage;
         return {
             ok: false,
-            message: getErrorMessage(error),
+            message,
             validation: null,
             reason:
                 error instanceof BrowserDocumentSourceChangedError
@@ -587,7 +593,7 @@ export async function savePdfAsFromWorkingCopy(
         }
         const candidate =
             optimizationSource &&
-            (saveOptions?.optimizeLossless === true || size >= PDF_LOSSLESS_OPTIMIZE_MIN_BYTES) &&
+            saveOptions?.optimizeLossless === true &&
             (await isEligibleForSaveAsOptimization(optimizationSource, signal))
                 ? await finishBrowserPdfCandidate(optimizationSource, { fileName, ...(signal ? { signal } : {}) })
                 : null;

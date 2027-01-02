@@ -6,6 +6,7 @@ import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
+import { hasStorageQuotaCause } from '@app/utils/storageQuotaError';
 import {
     classifyDocumentOpenError,
     describeBrowserEngineLimit,
@@ -29,6 +30,13 @@ type TWorkspaceFailureDomain = 'save' | 'annotation';
 
 // Another program holds the file, or its folder cannot be written: Save As can still keep the changes elsewhere.
 const HELD_OR_DENIED_MESSAGE = /EACCES|EPERM|EBUSY|permission denied|access (?:is )?denied|os error (?:5|13)/iu;
+const ORIGINAL_UNREADABLE_MESSAGE = /The original file cannot be read:/u;
+const STORAGE_QUOTA_MESSAGE =
+    /QuotaExceededError|NS_ERROR_DOM_QUOTA_REACHED|quota (?:has been )?exceeded|browser(?:'|’)s storage is full|document store is full|document store did not retain the complete file|durable browser storage is unavailable/iu;
+
+function isBrowserStorageQuotaFailure(persistence?: IPdfPersistFailure) {
+    return hasStorageQuotaCause(persistence?.cause) || STORAGE_QUOTA_MESSAGE.test(persistence?.message ?? '');
+}
 
 export type TWorkspaceSaveFailureReason =
     | 'validation-rejected'
@@ -86,6 +94,9 @@ export const useWorkspaceFailureSurface = () => {
         if (persistence?.reason === 'source-unavailable') {
             return t('errors.save.openedVersionUnavailable');
         }
+        if (isBrowserStorageQuotaFailure(persistence)) {
+            return t('errors.browser.storageFull');
+        }
         const message = persistence?.message ?? '';
         if (HELD_OR_DENIED_MESSAGE.test(message)) {
             return t(
@@ -96,7 +107,7 @@ export const useWorkspaceFailureSurface = () => {
                       : 'errors.save.permissionDenied',
             );
         }
-        if (/The original file cannot be read:/u.test(message)) {
+        if (ORIGINAL_UNREADABLE_MESSAGE.test(message)) {
             return t('errors.save.originalUnreadable');
         }
         if (/ENOSPC|EDQUOT|no space left|not enough space|disk (?:is )?full|os error (?:28|112)/iu.test(message)) {
@@ -141,8 +152,13 @@ export const useWorkspaceFailureSurface = () => {
             return false;
         }
         const priorPresentation = isFailurePresentation(existingReceipt) ? existingReceipt : undefined;
+        const browserStorageFull = isBrowserStorageQuotaFailure(diagnostics);
+        const originalUnreadable = ORIGINAL_UNREADABLE_MESSAGE.test(diagnostics?.message ?? '');
         // These say what happened better than any raw detail.
-        const toldByReason = diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null;
+        const toldByReason =
+            browserStorageFull ||
+            originalUnreadable ||
+            (diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null);
         const description = toldByReason
             ? describeSaveFailure(reason, diagnostics)
             : (detail ?? priorPresentation?.description ?? describeSaveFailure(reason, diagnostics));
@@ -166,7 +182,8 @@ export const useWorkspaceFailureSurface = () => {
             failure: receipt,
             title: t('errors.file.save'),
             description,
-            ...(saveAs && (diagnostics?.reason === 'original-changed' || HELD_OR_DENIED_MESSAGE.test(diagnostics?.message ?? ''))
+            ...(saveAs &&
+            (diagnostics?.reason === 'original-changed' || originalUnreadable || HELD_OR_DENIED_MESSAGE.test(diagnostics?.message ?? ''))
                 ? {
                       actions: [
                           {

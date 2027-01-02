@@ -272,6 +272,15 @@ export function downloadBlob(blob: Blob, fileName: string) {
  * dispatch is the receipt, so the dispatched bytes become the baseline. The caller asked for write permission
  * before taking the document's lock; nothing here prompts.
  */
+function readOriginalFileHandle(handle: FileSystemFileHandle): Promise<File> {
+    return handle.getFile().catch((error: unknown) => {
+        if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
+            throw new Error(`The original file cannot be read: ${getErrorMessage(error)}`, { cause: error });
+        }
+        throw error;
+    });
+}
+
 export const browserPublication: IPublicationPort = {
     async witness(destination, content) {
         if (handleKeyOf(destination) === null) {
@@ -298,7 +307,7 @@ export const browserPublication: IPublicationPort = {
         // Two documents can name one file (it was opened twice). Every publication to a file takes one lock, so
         // the check sees what another document's save wrote.
         return runBrowserPublishLock(async () => {
-            const before = await handle.getFile();
+            const before = await readOriginalFileHandle(handle);
             if (expected !== null && !fileMatchesExpectedMetadata(before, expected)) {
                 return { status: 'conflict' } as const;
             }
@@ -344,7 +353,7 @@ export const browserPublication: IPublicationPort = {
             }
             try {
                 if (expectedContent !== null) {
-                    const currentFile = await handle.getFile();
+                    const currentFile = await readOriginalFileHandle(handle);
                     if (!fileMatchesExpectedMetadata(currentFile, expected) || fileFact(currentFile) !== beforeMeta) {
                         await writable.abort().catch(() => undefined);
                         return { status: 'conflict' } as const;
@@ -369,7 +378,7 @@ export const browserPublication: IPublicationPort = {
                     }
                     // Recheck fresh destination metadata right before `close()` so an external edit arriving
                     // while the final content hash ran is caught before replacement.
-                    const rightBeforeClose = await handle.getFile();
+                    const rightBeforeClose = await readOriginalFileHandle(handle);
                     if (!fileMatchesExpectedMetadata(rightBeforeClose, expected) || fileFact(rightBeforeClose) !== beforeMeta) {
                         await writable.abort().catch(() => undefined);
                         return { status: 'conflict' } as const;
