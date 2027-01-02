@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, effectScope, ref, shallowRef } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 import type { IEditorPaneState, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
 import { requirePaneId } from '@contracts/editorPanes';
@@ -12,6 +12,9 @@ import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpos
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { buildWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
 import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
+import { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
+import { collectDirtyState } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveState';
+import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
@@ -22,6 +25,7 @@ import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerType
 import {
     asAnnotationId,
     type INoteEntity,
+    type ITextBoxEntity,
     type ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
@@ -545,5 +549,124 @@ describe('createWorkspaceDocumentRecovery', () => {
         await recovery.commitDrafts();
         expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
         setDocumentDrafts.mockRestore();
+    });
+
+    it('reports unsaved annotations, deletions, and recovery drafts from documentAnnotations when no PdfViewer is mounted', async () => {
+        const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
+        const scope = effectScope();
+        try {
+            const workingCopyPath = ref<string | null>('/managed/unmounted.pdf');
+            const source = shallowRef<Blob | null>(new Blob(['%PDF-1.7']));
+            const revisionToken = ref(requireDocumentRevisionToken('1'));
+            const documentAnnotations = scope.run(() =>
+                createPdfDocumentAnnotations({
+                    workingCopyPath,
+                    source,
+                    documentRevisionToken: revisionToken,
+                }),
+            )!;
+            const persistedHighlight: ITextMarkupEntity = {
+                ...highlight,
+                identity: {
+                    ...highlight.identity,
+                    pdfRef: '12 0 R',
+                },
+            };
+            documentAnnotations.application.value.store.replaceFromDocument(
+                [persistedHighlight],
+                [],
+                undefined,
+                [],
+                [],
+                false,
+                revisionToken.value,
+            );
+            const textBox: ITextBoxEntity = {
+                kind: 'text-box',
+                identity: { id: asAnnotationId('text-box-1') },
+                pageIndex: requirePageIndex(0),
+                revision: 0,
+                persistedRevision: -1,
+                deleted: false,
+                createdAt: null,
+                modifiedAt: null,
+                author: null,
+                rect: { left: 0.1, top: 0.1, width: 0.2, height: 0.1 },
+                rotation: 0,
+                text: 'Saved label',
+                fontSize: 12,
+                color: '#000000',
+            };
+            documentAnnotations.application.value.store.createTextBox(textBox);
+            documentAnnotations.application.value.acknowledgeSave(documentAnnotations.application.value.beginSave());
+            documentAnnotations.setTextBoxDraft(textBox.identity.id, 'Uncommitted draft');
+            documentAnnotations.application.value.store.delete(persistedHighlight.identity.id);
+
+            const session = scope.run(() =>
+                useWorkspaceAnnotationSession({
+                    views: { pdfViewer: ref(null) },
+                    pdfDocument: shallowRef(null),
+                    documentAnnotations,
+                    reportNoteFailure: vi.fn(),
+                }),
+            )!;
+            const snapshot = ref<IRecoveryControllerSnapshot>({
+                phase: 'presented',
+                identity: {
+                    documentInstanceId: 'instance-unmounted',
+                    workingCopyPath: '/managed/unmounted.pdf',
+                    revisionInfo: { token: '1' },
+                },
+            });
+            const recovery = scope.run(() =>
+                createWorkspaceDocumentRecovery({
+                    controller: cast({ snapshot }),
+                    pdfViewer: () => null,
+                    pdfDocumentAnnotations: documentAnnotations,
+                    annotations: session,
+                    metadata: cast({
+                        bookmarkState: { bookmarkItems: ref([]) },
+                        pageLabelState: { pageLabelRanges: ref([]) },
+                        captureRecovery: () => ({}),
+                    }),
+                    reportFailure: vi.fn(),
+                }),
+            )!;
+
+            expect(session.hasAnnotationChanges()).toBe(true);
+            expect(session.hasUnsavedAnnotationChanges.value).toBe(true);
+            expect(session.pendingEmbeddedAnnotationDeleteCount.value).toBe(1);
+            expect(session.thumbnailHiddenAnnotationIds.value).toContain('12 0 R');
+            expect(
+                collectDirtyState({
+                    pdf: { viewer: ref(null) },
+                    annotations: {
+                        dirty: ref(false),
+                        getDirtyEntityCount: documentAnnotations.dirtyEntityCount,
+                        hasChanges: session.hasAnnotationChanges,
+                    },
+                    metadata: {
+                        pageLabelsDirty: ref(false),
+                        bookmarksDirty: ref(false),
+                    },
+                    shapes: { hasChanges: documentAnnotations.hasCanonicalShapeChanges },
+                }).annotationDirty,
+            ).toBe(true);
+
+            const captured = recovery.capture();
+            expect(captured?.drafts).toEqual([expect.objectContaining({ annotationId: textBox.identity.id, text: 'Uncommitted draft' })]);
+            await recovery.commitDrafts();
+            expect(setDocumentDrafts).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    workingCopyRef: '/managed/unmounted.pdf',
+                    payload: expect.objectContaining({
+                        drafts: [expect.objectContaining({ annotationId: textBox.identity.id, text: 'Uncommitted draft' })],
+                    }),
+                }),
+            );
+        } finally {
+            scope.stop();
+            setDocumentDrafts.mockRestore();
+        }
     });
 });

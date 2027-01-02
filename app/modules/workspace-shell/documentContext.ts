@@ -9,7 +9,6 @@ import { createPdfSourceDataReader, createPdfDocumentSessionSlot } from '@app/mo
 import { usePdfHistory } from '@app/modules/pdf-viewer/public/viewerState';
 import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import { useWorkspaceSaveService } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import { hasViewerShapeChanges } from '@app/modules/workspace-shell/annotations/hasViewerShapeChanges';
 import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
 import { useShutdownSaveFlushReporting } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
 import { useWorkspaceDocumentLifecycleEffects } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
@@ -227,7 +226,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
     });
     const hasPendingUnsavedChanges = computed(
         () =>
-            pdfViewerRef.value?.hasCanonicalAnnotationChanges?.() === true ||
+            pdfDocumentAnnotations.hasCanonicalChanges() ||
             annotations.annotationNoteWindows.value.some((note) => note.dirty) ||
             file.isDirty.value ||
             // Set with the working copy, before history reports a restored document dirty.
@@ -286,6 +285,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 dirty: annotations.annotationDirty,
                 markSaved: annotations.markAnnotationSaved,
                 getSaveStateToken: annotations.getAnnotationSaveStateToken,
+                getDirtyEntityCount: pdfDocumentAnnotations.dirtyEntityCount,
                 hasChanges: annotations.hasAnnotationChanges,
                 hasPendingDeletes: () => annotations.pendingEmbeddedAnnotationDeleteCount.value > 0,
                 openNoteCount: computed(() => annotations.annotationNoteWindows.value.length),
@@ -338,8 +338,8 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 getWorkingCopySize: async (path) => (await getDocumentFilesCapability().statFile(path)).size,
             },
             shapes: {
-                hasChanges: () => hasViewerShapeChanges(pdfViewerRef.value),
-                hasManagedShapes: () => (pdfViewerRef.value?.getAllShapes().length ?? 0) > 0,
+                hasChanges: pdfDocumentAnnotations.hasCanonicalShapeChanges,
+                hasManagedShapes: pdfDocumentAnnotations.hasManagedShapes,
             },
             lifecycle: {
                 loadRecentFiles: () => void file.loadRecentFiles(),

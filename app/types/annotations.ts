@@ -134,8 +134,6 @@ export interface IAnnotationEditorState {
     hasSomethingToUndo: boolean;
     hasSomethingToRedo: boolean;
     hasSelectedEditor: boolean;
-    /** True while a newly created FreeText editor still needs save-time commit. */
-    hasPendingFreeTextDraft?: boolean;
     // Availability of the app-owned annotation history, which owns
     // annotation undo and redo.
     hasAppAnnotationUndoHistory?: boolean;

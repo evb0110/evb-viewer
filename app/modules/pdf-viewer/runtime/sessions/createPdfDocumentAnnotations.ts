@@ -20,7 +20,12 @@ import type {
     IAnnotationMarkerRect,
     TAnnotationCommentsStatus,
 } from '@app/types/annotations';
-import type { AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { asAnnotationId, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {
+    captureCanonicalAnnotationRecovery,
+    type ICanonicalAnnotationRecovery,
+    type TAnnotationRecoveryDraftInput,
+} from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
 import { compareAnnotationCommentSummaries } from '@app/utils/pdfAnnotationComments';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
@@ -539,6 +544,60 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         });
     }
 
+    function getTextBoxDraftRect(annotationId: string) {
+        return (
+            [...views].map((view) => view.getTextBoxDraftRect(annotationId)).find((rect) => rect !== null) ??
+            textBoxDraftRects.get(annotationId) ??
+            null
+        );
+    }
+
+    function dirtyEntityCount() {
+        void entities.value;
+        return application.value.store.dirtyEntities().length;
+    }
+
+    function hasCanonicalChanges() {
+        void entities.value;
+        return application.value.store.hasChangesSinceSavedBaseline() || textBoxDrafts.size > 0;
+    }
+
+    function hasCanonicalShapeChanges() {
+        void entities.value;
+        return application.value.store.hasChangesSinceSavedBaseline('shape');
+    }
+
+    function hasManagedShapes() {
+        return entities.value.some((entity) => !entity.deleted && entity.kind === 'shape');
+    }
+
+    function deletedPersistedCount() {
+        void entities.value;
+        return application.value.store.countDirtyPersistedDeletions();
+    }
+
+    function captureCanonicalRecovery(additionalDrafts: TAnnotationRecoveryDraftInput = []): ICanonicalAnnotationRecovery {
+        const drafts = Array.from(textBoxDrafts, ([annotationId, text]) => {
+            const entity = application.value.store.get(asAnnotationId(annotationId));
+            if (entity?.kind !== 'text-box') {
+                return null;
+            }
+            const geometry = getTextBoxDraftRect(entity.identity.id);
+            return {
+                annotationId: entity.identity.id,
+                kind: 'text-box' as const,
+                canonicalRevision: entity.revision,
+                text,
+                ...(geometry ? { geometry } : {}),
+                generation: textBoxDraftGenerations.get(annotationId) ?? 0,
+            };
+        }).filter((draft) => draft !== null);
+        return captureCanonicalAnnotationRecovery(application.value.store, (storeEntities) => [
+            ...drafts,
+            ...(typeof additionalDrafts === 'function' ? additionalDrafts(storeEntities) : additionalDrafts),
+        ]);
+    }
+
     // Viewers receive the owner as a prop; it must stay a plain object whose
     // refs are its own, never a deep reactive proxy.
     return markRaw({
@@ -552,6 +611,12 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         commentsStatus,
         parseFailed,
         deletedAnnotationIds,
+        dirtyEntityCount,
+        hasCanonicalChanges,
+        hasCanonicalShapeChanges,
+        hasManagedShapes,
+        deletedPersistedCount,
+        captureCanonicalRecovery,
         paintsPage,
         textBoxDrafts,
         textBoxDraftGenerations,
@@ -568,13 +633,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
             return view ? feedStoreFromWriterParse(view.document, view.originalPath) : null;
         },
         /** The rectangle of a draft in the viewer whose editor holds it open. */
-        getTextBoxDraftRect(annotationId: string) {
-            return (
-                [...views].map((view) => view.getTextBoxDraftRect(annotationId)).find((rect) => rect !== null) ??
-                textBoxDraftRects.get(annotationId) ??
-                null
-            );
-        },
+        getTextBoxDraftRect,
         // One editor per annotation: editing it in one viewer first commits the
         // editor another viewer holds open, as clicking elsewhere does in one.
         commitDraftIfOpen(annotationId: string, except: IPdfDocumentAnnotationsView) {

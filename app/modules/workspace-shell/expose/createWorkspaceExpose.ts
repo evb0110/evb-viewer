@@ -197,7 +197,7 @@ export function createWorkspaceExpose(
                 fileDirty: file.isDirty.value,
                 recoveryDirtyBaseline: file.recoveryDirtyBaseline.value,
                 hasAnnotationChanges: annotations.hasAnnotationChanges(),
-                annotationDirtyEntityCount: pdfViewer()?.getAnnotationDirtyEntityCount?.() ?? 0,
+                annotationDirtyEntityCount: document.pdfDocumentAnnotations.dirtyEntityCount(),
                 hasPendingUnsavedChanges: save.hasPendingUnsavedChanges.value,
                 pageLabelsDirty: pageLabelState.pageLabelsDirty.value,
                 openingPageDirty: openingPageState.openingPageDirty.value,

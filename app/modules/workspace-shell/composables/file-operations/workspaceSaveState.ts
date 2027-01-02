@@ -10,6 +10,7 @@ export interface IWorkspaceSaveStateDependencies {
     pdf?: { viewer: Readonly<Ref<{ getAnnotationDirtyEntityCount?: (() => number) | undefined } | null>> };
     annotations: {
         dirty: Ref<boolean>;
+        getDirtyEntityCount?: () => number;
         hasChanges: () => boolean;
         hasPendingDeletes?: () => boolean;
         getSaveStateToken?: () => unknown;
@@ -29,8 +30,9 @@ export interface IWorkspaceSaveStateDependencies {
 }
 
 export function collectDirtyState(deps: IWorkspaceSaveStateDependencies): IWorkspaceSaveDirtyState {
+    const dirtyEntityCount = deps.annotations.getDirtyEntityCount?.() ?? deps.pdf?.viewer.value?.getAnnotationDirtyEntityCount?.() ?? 0;
     return {
-        annotationDirty: deps.annotations.dirty.value || (deps.pdf?.viewer.value?.getAnnotationDirtyEntityCount?.() ?? 0) > 0,
+        annotationDirty: deps.annotations.dirty.value || dirtyEntityCount > 0,
         annotationChanges: deps.annotations.hasChanges(),
         bookmarks: deps.metadata.bookmarksDirty.value,
         pageLabels: deps.metadata.pageLabelsDirty.value,

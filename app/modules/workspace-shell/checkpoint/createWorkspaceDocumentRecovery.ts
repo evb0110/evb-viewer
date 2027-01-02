@@ -23,7 +23,8 @@ interface IDraftHold {
 interface IWorkspaceDocumentRecoveryOptions {
     controller: Pick<IWorkspaceDocumentController, 'snapshot'>;
     pdfViewer: () => IPdfViewerExpose | null;
-    pdfDocumentAnnotations: Pick<TPdfDocumentAnnotations, 'application' | 'textBoxDrafts' | 'joinRead' | 'commentsStatus'>;
+    pdfDocumentAnnotations: Pick<TPdfDocumentAnnotations, 'application' | 'textBoxDrafts' | 'joinRead' | 'commentsStatus'> &
+        Partial<Pick<TPdfDocumentAnnotations, 'captureCanonicalRecovery'>>;
     annotations: Pick<
         ReturnType<typeof useWorkspaceAnnotationSession>,
         'captureAnnotationNoteDrafts' | 'getAnnotationNoteDraftsChangeSignature' | 'restoreAnnotationNoteDraft'
@@ -45,12 +46,12 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
 
     /** `null`: the edit state is unavailable; `undefined`: the working bytes hold all of it. */
     function capture(): IWorkspaceDocumentRecovery | null | undefined {
-        const viewer = pdfViewer();
-        if (controller.snapshot.value.phase !== 'presented' || !viewer?.captureCanonicalAnnotationRecovery) {
+        const captureCanonical = pdfDocumentAnnotations.captureCanonicalRecovery ?? pdfViewer()?.captureCanonicalAnnotationRecovery;
+        if (controller.snapshot.value.phase !== 'presented' || !captureCanonical) {
             return null;
         }
         const recovery: IWorkspaceDocumentRecovery = {
-            ...viewer.captureCanonicalAnnotationRecovery((revisionOf) => annotations.captureAnnotationNoteDrafts(revisionOf)),
+            ...captureCanonical((revisionOf) => annotations.captureAnnotationNoteDrafts(revisionOf)),
             metadata: structuredClone(metadata.captureRecovery()),
         };
         const unwritten =

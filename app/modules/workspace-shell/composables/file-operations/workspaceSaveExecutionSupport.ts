@@ -239,6 +239,7 @@ export interface IWorkspaceSaveDependencies {
         dirty: Ref<boolean>;
         markSaved: () => void;
         getSaveStateToken?: () => unknown;
+        getDirtyEntityCount?: () => number;
         hasChanges: () => boolean;
         hasPendingDeletes?: () => boolean;
         openNoteCount: Ref<number>;

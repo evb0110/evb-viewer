@@ -31,6 +31,7 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
 
     function hasAnnotationChanges() {
         return detectAnnotationChanges({
+            documentAnnotations,
             pdfViewerRef,
             pdfDocument,
         });
@@ -147,24 +148,17 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
     // A minimized window is still open.
     const hasOpenAnnotationNotes = computed(() => annotationNoteWindows.value.length > 0);
 
-    // Canonical annotation storage is framework-agnostic. The document's
-    // store snapshot is the reactive invalidation edge; the viewer stays the
-    // source of truth.
-    const pendingEmbeddedAnnotationDeleteCount = computed(() => {
-        void documentAnnotations.entities.value;
-        return pdfViewerRef.value?.getDeletedPersistedCanonicalAnnotationCount?.() ?? 0;
-    });
+    const pendingEmbeddedAnnotationDeleteCount = computed(() => documentAnnotations.deletedPersistedCount());
     // Thumbnails filter deleted annotations by their durable PDF identities.
     const thumbnailHiddenAnnotationIds = computed<string[]>(() => {
         void documentAnnotations.entities.value;
-        return pdfViewerRef.value?.getDeletedCanonicalAnnotationIds?.() ?? [];
+        return pdfViewerRef.value?.getDeletedCanonicalAnnotationIds?.() ?? [...documentAnnotations.deletedAnnotationIds.value];
     });
     const hasUnsavedAnnotationChanges = computed(() => {
         void documentAnnotations.entities.value;
         return (
             annotationDirty.value ||
             annotationNoteWindows.value.some((note) => note.dirty) ||
-            annotationEditorState.value.hasPendingFreeTextDraft === true ||
             hasAnnotationChanges() ||
             pendingEmbeddedAnnotationDeleteCount.value > 0
         );

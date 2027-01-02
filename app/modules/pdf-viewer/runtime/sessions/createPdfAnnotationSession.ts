@@ -81,12 +81,7 @@ import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacemen
 import { unrotateAnnotationPlacementRect } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import { preparePdfAnnotationRaster } from '@app/modules/pdf-viewer/runtime/annotations/preparePdfAnnotationRaster';
 import { createAnnotationSelectionInteractionController } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
-import {
-    captureCanonicalAnnotationRecovery,
-    restoreCanonicalAnnotationRecovery,
-    type ICanonicalAnnotationRecovery,
-    type TAnnotationRecoveryDraftInput,
-} from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
+import { restoreCanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
 export interface ICreatePdfAnnotationSessionOptions {
     document: TPdfDocumentView;
     viewport: TPdfViewportSession;
@@ -183,7 +178,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             ]),
     );
     const resolveStampImage = createPdfAnnotationStampImageResolver(documentSession);
-    const { textBoxDrafts, textBoxDraftGenerations } = documentAnnotations;
     watch(
         documentAnnotations.entities,
         (snapshotIncludingDeleted) => {
@@ -255,7 +249,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         ...(options.penPressure ? { penPressure: options.penPressure } : {}),
         onCreationCompleted: options.emitAnnotationToolAutoReset,
         onTextBoxDraftChanged: documentAnnotations.setTextBoxDraft,
-        getTextBoxDraftText: (annotationId) => textBoxDrafts.get(annotationId) ?? null,
+        getTextBoxDraftText: (annotationId) => documentAnnotations.textBoxDrafts.get(annotationId) ?? null,
         isOriginalAppearance: (entity) =>
             isReadOnlyAnnotation(entity) ||
             rendering.isOriginalAppearance(
@@ -904,28 +898,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
     });
     return {
         annotationApplication,
-        captureCanonicalAnnotationRecovery: (additionalDrafts: TAnnotationRecoveryDraftInput = []): ICanonicalAnnotationRecovery => {
-            const drafts = Array.from(textBoxDrafts, ([annotationId, text]) => {
-                const entity = annotationApplication.value.store.get(asAnnotationId(annotationId));
-                if (entity?.kind !== 'text-box') {
-                    return null;
-                }
-                // The draft's rectangle comes from the viewer whose editor holds it.
-                const geometry = documentAnnotations.getTextBoxDraftRect(entity.identity.id);
-                return {
-                    annotationId: entity.identity.id,
-                    kind: 'text-box' as const,
-                    canonicalRevision: entity.revision,
-                    text,
-                    ...(geometry ? { geometry } : {}),
-                    generation: textBoxDraftGenerations.get(annotationId) ?? 0,
-                };
-            }).filter((draft) => draft !== null);
-            return captureCanonicalAnnotationRecovery(annotationApplication.value.store, (entities) => [
-                ...drafts,
-                ...(typeof additionalDrafts === 'function' ? additionalDrafts(entities) : additionalDrafts),
-            ]);
-        },
+        captureCanonicalAnnotationRecovery: documentAnnotations.captureCanonicalRecovery,
         restoreCanonicalAnnotationRecovery: (value: unknown) => {
             const recovery = restoreCanonicalAnnotationRecovery(annotationApplication.value.store, value);
             const textBoxDraftRecovery = recovery.drafts.filter((draft) => draft.kind === 'text-box');
@@ -935,17 +908,10 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             });
             return recovery;
         },
-        // The store is not reactive: its snapshot is the framework dependency.
-        hasCanonicalAnnotationChanges: () => {
-            void documentAnnotations.entities.value;
-            return annotationApplication.value.store.hasChangesSinceSavedBaseline() || textBoxDrafts.size > 0;
-        },
-        hasCanonicalShapeChanges: () => {
-            void documentAnnotations.entities.value;
-            return annotationApplication.value.store.hasChangesSinceSavedBaseline('shape');
-        },
+        hasCanonicalAnnotationChanges: documentAnnotations.hasCanonicalChanges,
+        hasCanonicalShapeChanges: documentAnnotations.hasCanonicalShapeChanges,
         getDeletedCanonicalAnnotationIds,
-        getDeletedPersistedCanonicalAnnotationCount: () => annotationApplication.value.store.countDirtyPersistedDeletions(),
+        getDeletedPersistedCanonicalAnnotationCount: documentAnnotations.deletedPersistedCount,
         shapeTool,
         annotationSettings: options.annotationSettings,
         highlightComposable: highlight,
