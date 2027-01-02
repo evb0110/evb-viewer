@@ -217,10 +217,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn validate_accepts_existing_absolute_file() {
+    #[gpui::test]
+    fn validate_accepts_existing_absolute_file(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = crate::store::testing::scratch("reveal-valid");
         let file = dir.join("sample.pdf");
+        let missing = dir.join("absent.pdf");
+        let delayed = dir.join("created-after-queue.pdf");
         std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         let resolved = validate_target(&file, false).expect("existing absolute file must validate");
         assert!(resolved.is_absolute());
@@ -228,35 +231,36 @@ mod tests {
         assert!(resolved.exists());
         assert_eq!(validate_target(&file, true), Err(RevealError::Missing));
         assert!(validate_target(&dir, true).is_ok());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[gpui::test]
-    async fn reveal_in_folder_validates_off_window_thread_for_existing_and_missing_files(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = crate::store::testing::scratch("reveal-gpui");
-        let file = dir.join("ok.pdf");
-        let missing = dir.join("absent.pdf");
-        let delayed = dir.join("created-after-queue.pdf");
-        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
-
-        let mut lanes = files::testing::Guard::new(1, std::time::Duration::from_secs(60));
+        let mut lanes = files::testing::Guard::new(2, std::time::Duration::from_secs(60));
         lanes.hold(dir.join("blocker.pdf"));
-
-        let task = cx.spawn(async move |mut cx| {
+        let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
+        let slot = outcome.clone();
+        let delayed_in_task = delayed.clone();
+        cx.spawn(async move |mut cx| {
             let ok = reveal_in_folder_async(&file, &mut cx).await;
             let absent = reveal_in_folder_async(&missing, &mut cx).await;
-            let created = reveal_in_folder_async(&delayed, &mut cx).await;
-            (ok, absent, created)
-        });
+            let created = reveal_in_folder_async(&delayed_in_task, &mut cx).await;
+            slot.set(Some((ok, absent, created)));
+        })
+        .detach();
         cx.run_until_parked();
         // While the folder lane is held, validation stays queued off the window thread.
         assert_eq!(lanes.waiting_count(), 1);
         std::fs::write(&delayed, b"%PDF-1.4\n").unwrap();
         lanes.release();
 
-        assert_eq!(task.await, (Ok(()), Err(RevealError::Missing), Ok(())));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while outcome.get().is_none() {
+            assert!(std::time::Instant::now() < deadline, "reveal task settled");
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            outcome.get(),
+            Some((Ok(()), Err(RevealError::Missing), Ok(())))
+        );
+        drop(lanes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
