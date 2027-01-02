@@ -267,11 +267,20 @@ fn saved_announcement_does_not_repeat_on_return_and_still_speaks_after_hidden_sa
         });
     });
 
+    let edit = |y: f64, viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
+        let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+        let quads = [[20., y, 100., y, 20., y - 14., 100., y - 14.]];
+        edits.highlight(0, doc.pages[0], &quads).unwrap();
+        assert!(viewer.commit_edits(edits, cx));
+        assert!(viewer.unsaved(cx), "edit at y={y} leaves unsaved work");
+    };
+
     // 1. A Save spoken while visible is cleared when the tab is hidden, so returning stays quiet.
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
+            edit(180., viewer, cx);
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "first Save runs");
         });
     });
     cx.run_until_parked();
@@ -284,13 +293,18 @@ fn saved_announcement_does_not_repeat_on_return_and_still_speaks_after_hidden_sa
     //    even if the window loses activity while that tab is hidden.
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
+            edit(140., viewer, cx);
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
             assert!(viewer.editor.busy(), "the Save is still running");
             viewer.set_pane_visible(false);
         });
     });
     cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.editor.busy(), "the hidden Save finished");
+        assert!(!viewer.unsaved(cx), "the hidden Save published");
+    });
     cx.deactivate_window();
     cx.update(|window, _| window.activate_window());
     cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
@@ -306,8 +320,9 @@ fn saved_announcement_does_not_repeat_on_return_and_still_speaks_after_hidden_sa
     // 3. Leaving the window while the tab is visible also clears the old Save message.
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
+            edit(100., viewer, cx);
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "third Save runs");
         });
     });
     cx.run_until_parked();
