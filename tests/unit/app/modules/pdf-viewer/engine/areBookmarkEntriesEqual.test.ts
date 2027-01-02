@@ -1,4 +1,4 @@
-import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfBookmarkAction, IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { describe, expect, it } from 'vitest';
 import { areBookmarkEntriesEqual } from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
@@ -65,6 +65,58 @@ describe('areBookmarkEntriesEqual', () => {
             false,
         );
         expectSymmetricEquality(left, [createEntry('Source')], false);
+    });
+
+    it('distinguishes original actions and original named destinations on equal-title bookmarks', () => {
+        const uriAction = (url: string): IPdfBookmarkAction => ({
+            dict: [
+                ['S', { name: 'URI' }],
+                ['URI', { literal: Array.from(new TextEncoder().encode(url)) }],
+            ],
+        });
+        const first = createEntry('Link', {
+            pageIndex: null,
+            pageYRatio: null,
+            namedDest: null,
+            color: null,
+            originalAction: uriAction('https://example.org/first'),
+        });
+        const second = createEntry('Link', {
+            pageIndex: null,
+            pageYRatio: null,
+            namedDest: null,
+            color: null,
+            originalAction: uriAction('https://example.org/second'),
+        });
+
+        expectSymmetricEquality([first, second], [second, first], false);
+        expectSymmetricEquality(
+            [first],
+            [
+                cast<IPdfBookmarkEntry>({
+                    originalAction: uriAction('https://example.org/first'),
+                    title: 'Link',
+                    pageIndex: null,
+                    namedDest: null,
+                    bold: false,
+                    italic: false,
+                    color: null,
+                    items: [],
+                    extra: 'ignored',
+                }),
+            ],
+            true,
+        );
+        expectSymmetricEquality(
+            [createEntry('Named', { originalNamedDest: { literal: [65] } })],
+            [createEntry('Named', { originalNamedDest: { hex: [65] } })],
+            false,
+        );
+        expectSymmetricEquality(
+            [createEntry('Named', { originalNamedDest: { literal: [65] } })],
+            [createEntry('Named', { originalNamedDest: { literal: [65] } })],
+            true,
+        );
     });
 
     it('ignores key order, untrimmed titles, and equivalent color spellings', () => {

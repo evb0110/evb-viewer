@@ -19,7 +19,7 @@ use crate::workspace::{close::JobKind, recent::Entry, session};
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
-    Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
+    Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -4056,20 +4056,6 @@ impl Viewer {
             .child(self.start_hint(subtitle, window, cx));
         let start_main = div()
             .relative()
-            .when(idle_empty, |el| {
-                el.child(
-                    canvas(
-                        |_, _, _| (),
-                        |bounds, (), _, cx| {
-                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                                update::empty_start_painted(cx);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            })
             .flex()
             .flex_col()
             .flex_1()

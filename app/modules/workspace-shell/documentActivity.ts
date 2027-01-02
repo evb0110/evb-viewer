@@ -72,14 +72,19 @@ export function isTabSessionBusy(
     return hasRunningDocumentActivity(activity ?? []) || session.getView?.(tabId)?.isMountHeld.value === true;
 }
 
-const CLOSE_BLOCKING_EXPORT_KINDS: ReadonlySet<TDocumentActivityKind> = new Set<TDocumentActivityKind>(['raster-export', 'docx-export']);
+const CLOSE_BLOCKING_ACTIVITY_KINDS: ReadonlySet<TDocumentActivityKind> = new Set<TDocumentActivityKind>([
+    'raster-export',
+    'docx-export',
+    'ocr',
+    'print-prep',
+]);
 
 /**
- * Whether the document has a running export that tab/window close must wait for,
- * even when the export renders from a pinned revision without holding the lease.
+ * Whether the document has a running job (export, OCR, or print preparation) that
+ * tab/window close must wait for, even when it runs without holding the lease.
  */
-export function hasBlockingExportActivity(activity: readonly IDocumentActivity[]) {
-    return activity.some((item) => !item.settled && CLOSE_BLOCKING_EXPORT_KINDS.has(item.kind));
+export function hasBlockingCloseActivity(activity: readonly IDocumentActivity[]) {
+    return activity.some((item) => !item.settled && CLOSE_BLOCKING_ACTIVITY_KINDS.has(item.kind));
 }
 
 export interface IDocumentActivityHolder {
@@ -138,7 +143,8 @@ function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateF
  * Describes what is currently holding close on a document: only actual close
  * blockers qualify — the activity row matching the held operation lease (or a
  * localized lease label when no row matches), or an active close-blocking
- * export (`raster-export` / `docx-export`) when the lease is idle.
+ * activity (`raster-export` / `docx-export` / `ocr` / `print-prep`) when the
+ * lease is idle.
  */
 export function describeBlockingActivity(
     session: Pick<IWorkspaceDocumentController, 'operationLease'> | null | undefined,
@@ -157,9 +163,9 @@ export function describeBlockingActivity(
             label: describeOperationLeaseKind(activeKind, t),
         };
     }
-    const blockingExport = activeItems.find((item) => CLOSE_BLOCKING_EXPORT_KINDS.has(item.kind));
-    if (blockingExport) {
-        return blockingExport;
+    const blockingActivity = activeItems.find((item) => CLOSE_BLOCKING_ACTIVITY_KINDS.has(item.kind));
+    if (blockingActivity) {
+        return blockingActivity;
     }
     return null;
 }
@@ -414,7 +420,12 @@ export function describeSharePdfActivity(
 }
 
 /** Print preparation, until the system print dialog takes over; Cancel aborts the preparation. */
-export function describePrintPreparationActivity(isPreparing: boolean, cancel: () => void, t: TTranslateFn): IDocumentActivity | null {
+export function describePrintPreparationActivity(
+    isPreparing: boolean,
+    cancel: () => void,
+    t: TTranslateFn,
+    surface: IDocumentActivity['surface'] = 'chip',
+): IDocumentActivity | null {
     if (!isPreparing) {
         return null;
     }
@@ -424,7 +435,7 @@ export function describePrintPreparationActivity(isPreparing: boolean, cancel: (
         label: t('print.preparing'),
         percent: null,
         cancel,
-        surface: 'chip',
+        surface,
     };
 }
 

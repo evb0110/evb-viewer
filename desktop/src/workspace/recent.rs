@@ -786,17 +786,17 @@ pub(crate) fn is_gone(path: &Path) -> bool {
     false
 }
 
-/// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
+/// Filters recent entries case- and diacritic-insensitively across filename and full path (`StartRecentFiles.vue`).
 pub fn filter_entries<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
-    let q = query.trim().to_lowercase();
+    let q = evb_ui::fold(query.trim());
     if q.is_empty() {
         return entries.iter().collect();
     }
     entries
         .iter()
         .filter(|entry| {
-            entry.file_name.to_lowercase().contains(&q)
-                || entry.original_path.to_lowercase().contains(&q)
+            evb_ui::fold(&entry.file_name).contains(&q)
+                || evb_ui::fold(&entry.original_path).contains(&q)
         })
         .collect()
 }
@@ -1741,17 +1741,23 @@ pub(super) mod tests {
         let dir = crate::store::testing::scratch("recent-filter-time");
         let a = dir.join("sub-a").join("Notes.pdf");
         let b = dir.join("sub-b").join("Report.pdf");
+        let c = dir.join("sub-c").join("Cafe\u{0301}-\u{0438}\u{0306}.pdf");
         fs::create_dir(a.parent().unwrap()).unwrap();
         fs::create_dir(b.parent().unwrap()).unwrap();
+        fs::create_dir(c.parent().unwrap()).unwrap();
         fs::write(&a, b"%PDF-1.4\n").unwrap();
         fs::write(&b, b"%PDF-1.4\n").unwrap();
+        fs::write(&c, b"%PDF-1.4\n").unwrap();
         let mut recent = Recent::load(Some(&dir), false).unwrap();
         recent.opened(&a).unwrap();
         recent.opened(&b).unwrap();
+        recent.opened(&c).unwrap();
 
-        assert_eq!(filter_entries(recent.entries(), "").len(), 2);
+        assert_eq!(filter_entries(recent.entries(), "").len(), 3);
         assert_eq!(filter_entries(recent.entries(), "notes").len(), 1);
         assert_eq!(filter_entries(recent.entries(), "sub-b").len(), 1);
+        assert_eq!(filter_entries(recent.entries(), "café").len(), 1);
+        assert_eq!(filter_entries(recent.entries(), "й").len(), 1);
         assert!(filter_entries(recent.entries(), "missing").is_empty());
 
         let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));

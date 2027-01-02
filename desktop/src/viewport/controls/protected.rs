@@ -332,7 +332,7 @@ impl Viewer {
                 } else {
                     let dialog = PasswordDialog::new(path, window, cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
-                    crate::application::update::card_shown(cx);
+                    crate::application::update::page_ready(cx);
                 }
             }
             Ok(Unlock::Unsupported) => {

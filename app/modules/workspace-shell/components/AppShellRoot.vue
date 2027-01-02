@@ -326,7 +326,7 @@ import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { useDocumentVisibility } from '@vueuse/core';
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
-import { isTabSessionBusy } from '@app/modules/workspace-shell/documentActivity';
+import { hasBlockingCloseActivity, isTabSessionBusy } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
 traceRendererStartup('index.vue script setup start');
@@ -642,10 +642,15 @@ const changeWorkspaceLayout = createWorkspaceLayoutChange({
     documentSessionsByTabId,
 });
 const documentContexts = provideDocumentContextRegistry();
-useBrowserDirtyUnloadGuard(() => Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty));
-const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
-    () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
-);
+const hasUnloadBlockingSession = () =>
+    Object.values(documentSessionsByTabId.value).some(
+        (session) =>
+            session.snapshot.value.dirty ||
+            session.operationLease.isBusy.value ||
+            hasBlockingCloseActivity(documentContexts.get(session)?.documentActivity.value ?? []),
+    );
+useBrowserDirtyUnloadGuard(hasUnloadBlockingSession);
+const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(() => tabs.value.length <= 1 && !hasUnloadBlockingSession());
 const activeTabDocument = computed(() => {
     const session = activeDocumentSession.value;
     return session ? describeTabDocument(session.snapshot.value) : null;
