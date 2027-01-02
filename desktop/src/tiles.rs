@@ -347,6 +347,12 @@ enum State<I> {
     Retained(I),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static FORM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub static RETIRED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[derive(Debug)]
 struct Entry<I> {
     state: State<I>,
@@ -538,6 +544,40 @@ impl<I> Tiles<I> {
     /// (combined CPU + GPU), capped at `4×` that view (at least 64 MiB) and
     /// never past `ledger.share()`. The view a motion began at lies beside the cap
     /// if the share has room for both. If not, it is an old view like any other.
+    #[cfg(test)]
+    pub fn present(&self) -> std::collections::HashSet<TileKey> {
+        self.entries.keys().filter(|key| self.image(key).is_some()).cloned().collect()
+    }
+
+    /// Throwaway: the store by kind, in MiB, and the rows of pages 4 and 5 that are whole.
+    #[cfg(test)]
+    pub fn kinds(&self, view: &[TileKey], start: &[TileKey], ledger: &Ledger) -> String {
+        let mut sums = [0u64; 6];
+        let mut rows = std::collections::BTreeMap::<(u32, u32), u32>::new();
+        for (key, entry) in &self.entries {
+            let kind = if view.contains(key) {
+                0
+            } else if entry.wanted {
+                1
+            } else if start.contains(key) {
+                2
+            } else if entry.lease.gpu() > 0 {
+                3
+            } else {
+                4
+            };
+            sums[kind] += lease_bytes(&entry.lease);
+            if matches!(entry.state, State::UploadPending(_) | State::Visible(_) | State::Retained(_)) {
+                *rows.entry((key.page, key.rect[1] / 512)).or_default() += 1;
+            }
+        }
+        sums[5] = self.draining.iter().map(|(_, lease, _)| lease_bytes(lease)).sum();
+        let (.., target) = self.reserve_budget(ledger);
+        let rows: Vec<String> = rows.iter().map(|((p, r), n)| format!("{p}.{r}:{n}")).collect();
+        let [v, a, s, two, one, d] = sums.map(|b| b >> 20);
+        format!("view {v} ahead {a} start {s} passed-two {two} passed-one {one} draining {d} used {} target {}|{}", ledger.used() >> 20, target >> 20, rows.join(" "))
+    }
+
     fn reserve_budget(&self, ledger: &Ledger) -> (bool, u64, u64, u64) {
         let headroom_cpu: u64 = self.plan.iter().map(TileKey::bytes).sum();
         let headroom_combined = headroom_cpu.saturating_mul(2);
@@ -1624,7 +1664,13 @@ impl<I> Tiles<I> {
         }
     }
 
+    #[cfg_attr(test, track_caller)]
     fn retire(&mut self, key: &TileKey, ledger: &mut Ledger) -> Option<I> {
+        #[cfg(test)]
+        if self.entries.contains_key(key) {
+            let line = std::panic::Location::caller().line();
+            RETIRED.with_borrow_mut(|log| log.push(format!("{}.{}.{}@{line}", key.page, key.rect[1] / 512, key.rect[0] / 512)));
+        }
         let entry = self.entries.remove(key)?;
         match entry.state {
             State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
