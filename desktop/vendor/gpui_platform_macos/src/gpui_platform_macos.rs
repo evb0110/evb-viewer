@@ -51,7 +51,8 @@ pub use platform::{
     on_termination_request, request_critical_attention, set_system_menus, show_about_panel,
 };
 pub use window::{
-    is_window_in_front, place_window, present_window, restore_in_background, window_above,
+    is_window_in_front, is_window_in_front_app, place_window, present_window,
+    restore_in_background, window_above,
 };
 
 trait BoolExt {

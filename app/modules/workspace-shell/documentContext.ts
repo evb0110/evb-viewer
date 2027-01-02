@@ -547,6 +547,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         // Page operations already own the lease. Preparing their input must
         // leave the original and the user's Save/Discard decision untouched.
         ensureWorkingCopyFreshForRead: preparePageOperationWorkingCopy,
+        confirmUnencryptedExtract: saveService.confirmUnencryptedSave,
         resetSearchCache: resetSearchCaches,
         runWithDocumentOperationLease: (kind, operation) => runAfterDrafts(kind, () => metadata.runWithPreservedMetadataReload(operation)),
     });
@@ -650,7 +651,12 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             pageOperationActivity.value,
             describeRasterExportActivity(exportWorkflow.runningExport.value, exportWorkflow.cancelExport, t),
             describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
-            describePrintPreparationActivity(print.isPrintPreparationShown.value, print.cancelPrintPreparation, t),
+            describePrintPreparationActivity(
+                print.isPrintPreparationActive.value,
+                print.cancelPrintPreparation,
+                t,
+                print.isPrintPreparationShown.value ? 'chip' : 'overlay',
+            ),
             describeSharePdfActivity(save.isSharingPdf.value, save.canCancelSharePdf.value ? save.cancelSharePdf : undefined, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
             describeOptimizeActivity(save.optimizeDialog, t),

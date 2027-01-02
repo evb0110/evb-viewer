@@ -3867,7 +3867,7 @@ fn restore_split_picture(retry: bool, cx: &mut TestAppContext) {
     cx.read(|cx| {
         let doc = owners[1].read(cx);
         assert_eq!(doc.note("first").unwrap().text, "linked");
-        assert_eq!(doc.save_as_name().as_deref(), Some("photo.pdf"));
+        assert_eq!(doc.save_as_name_plan(), Some((None, "photo.pdf".into())));
     });
     disk.settle(cx);
     end(cx);

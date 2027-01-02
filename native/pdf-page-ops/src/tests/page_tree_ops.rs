@@ -2435,6 +2435,36 @@ fn a_file_with_a_damaged_index_opens_through_its_repair() {
 }
 
 #[test]
+fn a_lost_header_opens_only_as_a_repaired_copy() {
+    use crate::structure::{execute, Operation};
+    let sound = page_tree_pdf(2, &["3 0 R", "4 0 R"], &[(3, WIDE_71), (4, WIDE_72)]);
+    assert!(crate::read_page_geometry_table(sound.as_slice(), sound.len() as u64, false).is_ok());
+    let repair =
+        |input: &[u8], copy: &mut Vec<u8>| execute(&Operation::ConformanceRepair, &[input], copy);
+    // Both a stripped first line and a surviving binary comment (leaving
+    // offsets six bytes short once a header is prepended) open through repair.
+    for (name, input) in [
+        ("lost first line", replaced(&sound, "%PDF-1.4\n", "")),
+        (
+            "surviving binary comment",
+            replaced(&sound, "%PDF-1.4\n", "%abcd\n"),
+        ),
+    ] {
+        assert_eq!(open_widths(name, &input), [71.5, 72.5], "{name}");
+        let mut copy = Vec::new();
+        let report = repair(&input, &mut copy).unwrap();
+        assert!(report.pages_missing, "{name}");
+        execute(&Operation::Check, &[&copy], &mut Vec::new()).unwrap();
+    }
+    let refused = |text: &[u8]| repair(text, &mut Vec::new()).unwrap_err().to_string();
+    assert_eq!(
+        refused(b"1 0 obj\nordinary text"),
+        refused(b"ordinary text")
+    );
+    assert!(repair(b"%!PS-Adobe-3.0\nshowpage\n%%EOF\n", &mut Vec::new()).is_err());
+}
+
+#[test]
 fn a_file_with_a_damaged_page_tree_opens_with_the_pages_it_has() {
     let both = [(3, WIDE_71), (4, WIDE_72)];
     let untyped = WIDE_72.replace("/Type /Page ", "");

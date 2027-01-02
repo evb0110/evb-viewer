@@ -957,6 +957,38 @@ fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
     probe.uncharged();
 }
 
+/// Each try closes the app, so only the reader or a newer version starts another one.
+#[test]
+fn a_version_that_failed_after_the_quit_is_ready_but_known_as_tried() {
+    let (probe, server) = (Probe::new(), feed());
+    for problem in [
+        Problem::StillRunning,
+        Problem::NoSpace,
+        Problem::Busy,
+        Problem::Network,
+        Problem::NotAuthorized,
+        Problem::Changed,
+    ] {
+        let _commit = probe.store().commit_install(VERSION).unwrap();
+        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Windows {
+            outcome: "deferred".into(),
+            problem: Some(problem),
+            relaunched: Some(true),
+            raw: String::new(),
+        });
+        let mut app = probe.start(&server, "0.1.630");
+        probe.uncharged();
+        ready(&mut app);
+        assert_eq!(app.state(), &State::Ready(release(VERSION)));
+        let attempted = app.startup_report().unwrap().attempted.clone();
+        assert_eq!(attempted, Some(release(VERSION)), "{problem:?}");
+        assert!(Some(release(NEWER)) > attempted);
+        assert!(app.begin_install().is_some(), "a click tries it again");
+    }
+    let app = probe.start(&server, VERSION);
+    assert_eq!(app.startup_report().unwrap().attempted, None, "it runs");
+}
+
 #[test]
 fn an_installation_that_cannot_take_the_update_offers_but_never_downloads() {
     let (probe, server) = (Probe::new(), feed());
@@ -2663,6 +2695,7 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
     let report = app.settle_handoff(settled).unwrap();
     let previous = report.previous_handoff.as_ref().unwrap();
     assert_eq!(previous.problem(), Some(Problem::NoSpace));
+    assert_eq!(report.attempted, Some(release("0.1.632")));
     assert!(!path.exists());
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);

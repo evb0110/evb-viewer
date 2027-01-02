@@ -721,8 +721,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         waits_for: None,
         attempted: updates
             .startup_report()
-            .and_then(|r| r.legacy.as_ref())
-            .and_then(|l| ReleaseTag::parse_version(&l.marker.pending_version)),
+            .and_then(|report| report.attempted.clone()),
         source: Source::Live(updates),
         check_origin: Origin::Auto,
         check_result: None,
@@ -958,6 +957,7 @@ fn look_again(look: updates::Look, cx: &mut App) {
             if let Some(detail) = report.previous_handoff.as_ref().and_then(handoff_detail) {
                 crate::app_log::record_update_handoff(&detail);
             }
+            owner.attempted = report.attempted.clone();
             let (kind, check_now) = (startup_report_error(report), wants_check(report));
             if let Some(kind) = kind {
                 owner.failed(kind);
@@ -2888,6 +2888,7 @@ mod tests {
             }),
             candidate: CandidateStatus::NotTracked,
             previous_handoff: None,
+            attempted: None,
             outdated_marker: None,
         }
     }
@@ -3095,6 +3096,7 @@ mod tests {
                 "updates.waitsForDraft",
                 "updates.waitsForFullscreen",
                 "updates.waitsForCombine",
+                "updates.waitsForOptimize",
                 "updates.waitsForPause",
                 "updates.restartHeldDescription",
                 "updates.draftPending",

@@ -229,11 +229,9 @@ pub(crate) fn job_ended(asked: Instant, cx: &mut App) {
     // Defer until any active window update releases its borrow so checking and
     // signalling windows work equally from `update` and `update_in` callbacks.
     cx.defer(move |cx| {
-        let in_front = cx.windows().into_iter().any(|handle| {
-            let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
-            front.unwrap_or(false)
-        });
-        if !in_front && let Some(front) = super::session::front(cx) {
+        if !app_in_front(cx)
+            && let Some(front) = super::session::front(cx)
+        {
             let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
         }
     });
@@ -439,6 +437,7 @@ fn native_target(window: &Window) -> Option<NativeTarget> {
     }
 }
 
+/// Whether `window` itself has the keys in front of everything else.
 pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
     #[cfg(test)]
     {
@@ -464,6 +463,24 @@ pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
         let _ = cx;
         window.is_window_active()
     }
+}
+
+/// Whether the reader works in this app, whichever of its windows has the keys. On the Mac
+/// another app can hold them meanwhile, as a screenshot tool does. Call it outside of an update
+/// of a window.
+pub(super) fn app_in_front(cx: &mut App) -> bool {
+    cx.windows().into_iter().any(|handle| {
+        let front = handle.update(cx, |_, window, cx| {
+            #[cfg(all(not(test), target_os = "macos"))]
+            {
+                let _ = cx;
+                gpui_platform_macos::is_window_in_front_app(window)
+            }
+            #[cfg(not(all(not(test), target_os = "macos")))]
+            is_front_window(window, cx)
+        });
+        front.unwrap_or(false)
+    })
 }
 
 /// After an update restart on macOS the windows lie among those of other apps as before it. Which

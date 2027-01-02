@@ -328,7 +328,7 @@ pub fn reveal(cx: &mut gpui::App) {
     let target = file_path()
         .or_else(|| default_log_dir().map(|dir| dir.join(LOG_FILE_NAME)))
         .unwrap_or_default();
-    let _ = crate::shell::reveal::reveal_in_folder(&target, cx);
+    crate::shell::reveal::reveal_in_folder(&target, cx);
 }
 
 const LOG_EXPORT_LIMIT: usize = 20 * 1024 * 1024;

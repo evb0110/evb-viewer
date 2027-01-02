@@ -2577,6 +2577,7 @@ export default {
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
         waitsForFullscreen: 'Restarts when you leave full screen.',
         waitsForCombine: 'Restarts when the Combine list is empty.',
+        waitsForOptimize: 'Restarts once the optimized copy is saved or discarded.',
         waitsForPause: 'Restarts after a short pause.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',

@@ -6,6 +6,10 @@ import {
 } from '@app/modules/workspace-shell/composables/file-operations/unencryptedSaveNoticeGate';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import {
+    createDeps,
+    useWorkspaceSaveServiceForTest,
+} from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
 
 function createNoticeDeps(overrides: Partial<IUnencryptedSaveNoticeDependencies> = {}): IUnencryptedSaveNoticeDependencies {
     return {
@@ -106,5 +110,44 @@ describe('unencryptedSaveNoticeGate', () => {
                 reason: 'capability-unavailable',
             }),
         );
+    });
+
+    it('asks again on Save after confirming an extracted copy, leaves the original untouched on cancel, and lets an earlier Save count for Extract', async () => {
+        const requestUnencryptedSaveNotice = vi
+            .fn<IUnencryptedSaveNoticeDependencies['request']>()
+            .mockResolvedValueOnce({ confirmed: true, dontShowAgain: false })
+            .mockResolvedValueOnce({ confirmed: false, dontShowAgain: false })
+            .mockResolvedValueOnce({ confirmed: true, dontShowAgain: false });
+        const { deps } = createDeps({
+            wasEncrypted: ref(true),
+            requestUnencryptedSaveNotice,
+            pageLabelsDirty: ref(true),
+            pageLabelRanges: ref([
+                {
+                    startPage: 1,
+                    style: 'D',
+                    prefix: 'p-',
+                    startNumber: 1,
+                },
+            ]),
+        });
+        const service = useWorkspaceSaveServiceForTest(deps);
+
+        // Confirming Extract uses a copy of the acknowledged set.
+        expect(await service.confirmUnencryptedSave()).toBe(true);
+        expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(1);
+
+        // A later Save still asks; canceling writes nothing and leaves the original protected.
+        expect(await service.handleSave()).toBe(false);
+        expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(2);
+        expect(deps.saveWorkingCopy).not.toHaveBeenCalled();
+        expect(deps.trySavePdfNativeMutations).not.toHaveBeenCalled();
+
+        // Once Save itself is confirmed, a later Extract does not ask again in the same session.
+        expect(await service.handleSave()).toBe(true);
+        expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(3);
+        expect(deps.trySavePdfNativeMutations).toHaveBeenCalledTimes(1);
+        expect(await service.confirmUnencryptedSave()).toBe(true);
+        expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(3);
     });
 });

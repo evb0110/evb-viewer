@@ -894,7 +894,7 @@ impl SharedDocument {
             Reopen::Same
         } else if view.shows_unsaved(cx) {
             Reopen::Conflict
-        } else if view.is_eviction_protected(cx) {
+        } else if view.is_busy_for_reload(cx) {
             Reopen::Busy {
                 saving: self.saving,
             }

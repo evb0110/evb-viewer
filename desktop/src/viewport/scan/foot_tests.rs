@@ -582,6 +582,7 @@ pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                 .edits
                 .get_or_insert_with(|| crate::pilot_edit::PilotEdit::new(path, None));
             document.scan.preparation = Some(Preparation {
+                input: Default::default(),
                 generation,
                 records,
                 content: edits.content(),
@@ -1100,11 +1101,33 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     for tool in ["scan-fix-picture", "scan-fix-erase"] {
         click(cx, "scan-fix-page");
         assert!(shown(cx, "scan-original"));
+        for id in ["scan-fix-single", "scan-fix-spread", "scan-fix-delete"] {
+            assert!(shown(cx, id), "{id} missing");
+        }
         click(cx, tool);
         assert!(shown(cx, "scan-original"));
         click(cx, "scan-fix-done");
         assert!(shown(cx, "scan-cleaned"));
     }
+    click(cx, "scan-fix-page");
+    let row = |cx: &mut VisualTestContext| {
+        ["scan-fix-crop", "scan-fix-done"].map(|id| cx.debug_bounds(id).unwrap())
+    };
+    let before = row(cx);
+    click(cx, "scan-fix-result");
+    assert!(shown(cx, "scan-cleaned"));
+    assert_eq!(row(cx), before);
+    click(cx, "scan-fix-result");
+    scan(&view, cx, |review, _| {
+        review.options.preserve_original_quality = true
+    });
+    for tool in ["scan-fix-picture", "scan-fix-erase", "scan-fix-result"] {
+        click(cx, tool);
+        assert!(shown(cx, "scan-original"));
+    }
+    click(cx, "scan-fix-done");
+    click(cx, "scan-compare");
+    assert!(cx.read(|cx| view.read(cx).scan.preview_view_mode) == PreviewViewMode::Cleaned);
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -1080,7 +1080,7 @@ impl Viewer {
                 if let Some(Ran::Done(result)) = event
                     && let Ok(unopened) = *result
                 {
-                    let _ = unopened.edits.retire(true);
+                    cx.update(|cx| session::discard_picture(unopened.edits, cx));
                 }
                 if done {
                     return;
