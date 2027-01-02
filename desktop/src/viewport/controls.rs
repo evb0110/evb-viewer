@@ -619,6 +619,10 @@ pub(crate) enum ViewSlot {
 }
 
 impl ViewSlot {
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Combine(_))
+    }
+
     fn running(self) -> Option<RunningJob> {
         match self {
             Self::Running(job) | Self::Combine(job) => job,

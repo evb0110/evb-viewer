@@ -961,14 +961,14 @@ impl Viewer {
         self.document.is_some() || self.tab.cold.is_some()
     }
 
-    /// Whether this tab must stay warm and cannot be released to cold (W22).
-    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+    /// Whether this tab has active work or unsaved state that blocks reloading its file.
+    pub(crate) fn is_busy_for_reload(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
             || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.view_jobs().next().is_some()
+            || self.view_jobs().any(|(_, slot)| slot.is_running())
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -976,6 +976,14 @@ impl Viewer {
                 doc.runs_a_job() || doc.review.pending().is_some()
             })
             || crate::assistant::runtime::working(&self.tab.id, self, cx)
+    }
+
+    /// Whether this tab must stay warm and cannot be released to cold (W22).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.is_busy_for_reload(cx)
+            || self
+                .view_jobs()
+                .any(|(_, slot)| matches!(slot, super::controls::ViewSlot::OptimizeReady))
     }
 
     /// Releases this inactive tab's engine session and tile cache under W22,
@@ -1136,7 +1144,7 @@ impl Viewer {
         self.silent_file().or_else(|| {
             let lost = self.tab.lost_work.as_ref()?;
             let path = std::path::Path::new(lost.source_ref.as_deref()?);
-            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+            (self.options.file.as_deref() == Some(path) && !self.is_busy_for_reload(cx))
                 .then_some(path)
         })
     }

@@ -540,8 +540,8 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
                 "finished copy must not pretend to be a running job"
             );
         });
-        assert_eq!(restart_hold_key(cx), "updates.waitsForOptimize");
     });
+    assert_eq!(view.read(restart_hold_key), "updates.waitsForOptimize");
     ready("0.2.6", &mut view);
     says("updates.waitsForOptimize", &mut view);
     assert!(quiet(900., &mut view).is_empty());
@@ -589,13 +589,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
         viewer.update(cx, |v, cx| v.trigger_optimize_save_copy_for_test(cx));
     });
     view.simulate_new_path_selection(|_| Some(saved.clone()));
-    for _ in 0..200 {
-        view.run_until_parked();
-        if saved.exists() && view.read(can_restart) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    view.run_until_parked();
     assert_eq!(
         std::fs::read(&saved).unwrap(),
         std::fs::read(&source).unwrap()
