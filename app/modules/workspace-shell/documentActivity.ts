@@ -287,25 +287,39 @@ function describePageOperationTitle(operation: IPageOperationPresentation, t: TT
 }
 
 /**
- * The page operation's row. A batch without a count shows its elapsed time
+ * The page operation's row. Its cancel is told once the operation ends with
+ * the document unchanged, and a batch without a count shows its elapsed time
  * so long work keeps visibly moving (behavior contract I4).
  */
 export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
+    const toast = useToast();
     const {
         isPageOperationInProgress: inProgress,
         pageOpBatchProgress: progress,
         pageOperationPresentation: operation,
         canCancelPageOperation: canCancel,
         pageOperationCancelState: cancelState,
+        lastPageOperationOutcome: lastOutcome,
         cancelActivePageOperation,
     } = pageOps;
     const elapsed = useStageElapsedClock(
         () => (inProgress.value ? (progress.value ? 'counted' : 'uncounted') : null),
         new Set(['uncounted'] as const),
     );
+    let cancelRequested = false;
     function cancel() {
+        cancelRequested = true;
         void cancelActivePageOperation();
     }
+    watch(inProgress, (running) => {
+        if (!running && cancelRequested && lastOutcome.value?.status === 'canceled') {
+            toast.add({
+                color: 'neutral',
+                title: t('pageOps.canceled'),
+            });
+        }
+        cancelRequested = false;
+    });
 
     function describeDetail() {
         if (cancelState.value === 'canceling') {

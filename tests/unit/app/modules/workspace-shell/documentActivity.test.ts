@@ -234,14 +234,21 @@ describe('the document activity projection', () => {
         expect(context.documentActivity.value[0]!.detail).toBe('scanCleanup.activity.elapsed:{"time":"0:03"}');
     });
 
-    it('does not show a standalone Cancelled toast when a canceled page operation ends', async () => {
+    it('tells a canceled page operation once it ends, only when the person canceled it', async () => {
         pageOperation.inProgress.value = true;
         await nextTick();
         context.documentActivity.value[0]!.cancel!();
         pageOperation.lastOutcome.value = { status: 'canceled' } as TPageOps['lastPageOperationOutcome']['value'];
         pageOperation.inProgress.value = false;
         await nextTick();
-        expect(toastAdd).not.toHaveBeenCalled();
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({ color: 'neutral', title: 'pageOps.canceled' });
+
+        // An operation canceled by something other than the person's Cancel is not announced.
+        pageOperation.inProgress.value = true;
+        await nextTick();
+        pageOperation.inProgress.value = false;
+        await nextTick();
+        expect(toastAdd).toHaveBeenCalledOnce();
     });
 
     it('describes a raster export saving first with disabled Cancel, then rendering with Cancel', () => {
