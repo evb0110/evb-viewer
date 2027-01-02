@@ -29,7 +29,6 @@ import {
 import { normalizeSelectedPageNumbers } from '@app/utils/pdfPageSelection';
 import { collectPageIdentityDeltaInvalidatedPages } from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
 import type { TTranslationKey } from '@i18n-app';
-import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import { getDocumentOpenCapability, getPageOpsCapability } from '@app/utils/platformDocuments';
@@ -148,7 +147,6 @@ export const usePageOperations = (deps: {
 }) => {
     const { t } = useTypedI18n();
     const { reportRuntimeError } = useRuntimeErrorReports();
-    const { presentNoticeToast } = useFailureToast();
     const {
         workingCopyPath,
         documentRevisionInfo,
@@ -528,13 +526,6 @@ export const usePageOperations = (deps: {
                     });
                 }
                 await options.onSuccess?.(result);
-                if ('losses' in committed && committed.losses?.length) {
-                    const extract = options.operationName === 'extractPages';
-                    const [title = '', ...rest] = committed.losses.map((k) =>
-                        t(extract && k === 'pageOps.signatureRemoved' ? 'pageOps.rewrittenSignatures' : k),
-                    );
-                    presentNoticeToast({ tone: 'warning', title, ...(rest.length ? { description: rest.join(' ') } : {}) });
-                }
 
                 return recordOutcome({
                     status: 'succeeded',

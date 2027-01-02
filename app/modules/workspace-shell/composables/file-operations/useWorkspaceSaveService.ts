@@ -1280,7 +1280,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 expectedWorkingPath: workingCopyPath.value,
                 expectedRevisionToken: revisionToken.value,
             };
-            return (await unencryptedSaveNoticeGate(deps, { target }, acknowledgedUnencryptedSaveSessions)) === null;
+            return (await unencryptedSaveNoticeGate(deps, { target }, new Set(acknowledgedUnencryptedSaveSessions))) === null;
         },
         getNativeSaveTransactionOptions: nativeSaveTransactionOptions,
         createPageMutationWriterSave: (options: Omit<Parameters<typeof createPageMutationWriterSave>[0], 'save'>) =>

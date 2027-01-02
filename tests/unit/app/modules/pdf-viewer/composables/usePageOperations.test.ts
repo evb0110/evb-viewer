@@ -6,7 +6,6 @@ import { requireEpochMs } from '@contracts/timestamps';
 import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const platformApi = createPlatformApiFixture();
-const presentNoticeToast = vi.fn();
 vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentOpenCapability: () => platformApi.documentOpen,
     getPageOpsCapability: () => platformApi.pageOps,
@@ -16,9 +15,6 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 }));
 vi.mock('@app/composables/useRuntimeErrorReports', () => ({
     useRuntimeErrorReports: () => ({ reportRuntimeError: vi.fn() }),
-}));
-vi.mock('@app/composables/useFailureToast', () => ({
-    useFailureToast: () => ({ presentNoticeToast, presentFailureToast: vi.fn() }),
 }));
 
 const { usePageOperations } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/usePageOperations');
@@ -52,7 +48,6 @@ function createHarness(overrides?: {
 
 describe('usePageOperations selection normalization', () => {
     beforeEach(() => {
-        presentNoticeToast.mockReset();
         vi.mocked(platformApi.pageOps.delete)
             .mockReset()
             .mockResolvedValue({ success: true, pageCount: 2, documentRevision: createRevision(2) });
@@ -117,33 +112,5 @@ describe('usePageOperations selection normalization', () => {
         expect(await ops.extractPages([1], onExtracted)).toBe(true);
         expect(order).toEqual(['confirm', 'fresh', 'extract', 'opened']);
         expect(onExtracted).toHaveBeenCalledWith('doc://extracted');
-    });
-
-    it('surfaces page-structure loss warnings through the notice toast', async () => {
-        vi.mocked(platformApi.pageOps.extract).mockResolvedValueOnce({
-            success: true,
-            destPath: 'doc://extracted' as TDocumentRef,
-            losses: ['pageOps.signatureRemoved', 'pageOps.attachmentsDamaged'],
-        });
-        vi.mocked(platformApi.pageOps.delete).mockResolvedValueOnce({
-            success: true,
-            pageCount: 1,
-            documentRevision: createRevision(4),
-            losses: ['pageOps.signatureRemoved'],
-        });
-        const ops = createHarness();
-
-        expect(await ops.extractPages([1])).toBe(true);
-        expect(presentNoticeToast).toHaveBeenNthCalledWith(1, {
-            tone: 'warning',
-            title: 'pageOps.rewrittenSignatures',
-            description: 'pageOps.attachmentsDamaged',
-        });
-
-        expect(await ops.deletePages([1], 2)).toBe(true);
-        expect(presentNoticeToast).toHaveBeenNthCalledWith(2, {
-            tone: 'warning',
-            title: 'pageOps.signatureRemoved',
-        });
     });
 });

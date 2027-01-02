@@ -704,6 +704,16 @@ describe('browser document lifecycle UI', () => {
             const extracted = await PDFDocument.load(extractedBytes);
             expect(extracted.getPageCount()).toBe(1);
             await expect.poll(() => tabs.count()).toBe(2);
+
+            // Confirming Extract must not skip the prompt when later saving the original.
+            await tabs.first().click();
+            await addNote(page, 'Edit after extract', { x: 180, y: 200 });
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
+            await cancelButton.waitFor({ state: 'visible', timeout: 15_000 });
+            await cancelButton.click();
+            await cancelButton.waitFor({ state: 'hidden', timeout: 15_000 });
+            expect(downloadCount).toBe(1);
             expect(problems).toEqual([]);
         } finally {
             await context.close();
