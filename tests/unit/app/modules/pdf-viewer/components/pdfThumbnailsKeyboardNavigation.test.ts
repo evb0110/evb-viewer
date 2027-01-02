@@ -72,7 +72,10 @@ afterEach(() => {
     restoreDocumentThumbnailListEnvironment();
 });
 
-async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) {
+async function mountThumbnails(
+    overrides: Partial<IThumbnailHarnessState> = {},
+    setupHarness?: (harness: ReturnType<typeof createDocumentThumbnailSourceHarness>) => void,
+) {
     const state = shallowReactive<IThumbnailHarnessState>({
         currentPage: 3,
         isResizing: false,
@@ -81,6 +84,7 @@ async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) 
         ...overrides,
     });
     const harness = createDocumentThumbnailSourceHarness(state.totalPages);
+    setupHarness?.(harness);
     const { source } = harness;
     const goToPage: Array<{
         page: number;
@@ -302,5 +306,24 @@ describe('PdfThumbnails keyboard navigation', () => {
 
         expect(tabStopPages(host)).toEqual([300]);
         expect(document.activeElement).toBe(row(host, 300));
+    });
+
+    it('retries a failed thumbnail when activated with Enter or Space', async () => {
+        const { goToPage, harness, host } = await mountThumbnails({}, (created) => {
+            created.behaviors.set(4, 'fail');
+        });
+        expect(row(host, 4).hasAttribute('data-thumbnail-render-error')).toBe(true);
+        const attemptsBefore = harness.renderCalls.filter((page) => page === 4).length;
+
+        harness.behaviors.set(4, 'succeed');
+        row(host, 3).focus();
+        pressKey(row(host, 3), 'ArrowDown');
+        await settleDocumentThumbnailList();
+        pressKey(row(host, 4), 'Enter');
+        await settleDocumentThumbnailList();
+
+        expect(goToPage).toEqual([{ page: 4, options: { navigationSource: 'thumbnail' } }]);
+        expect(harness.renderCalls.filter((page) => page === 4).length).toBeGreaterThan(attemptsBefore);
+        expect(row(host, 4).hasAttribute('data-thumbnail-render-error')).toBe(false);
     });
 });

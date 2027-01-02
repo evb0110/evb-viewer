@@ -465,11 +465,11 @@ fn decode_sub_band_bitplanes(
                        top: u32|
      -> Result<()> {
         for code_block in blocks {
-            cancel.check()?;
             let cb_rect = code_block.rect;
             if cb_rect.y1 <= rows.start || cb_rect.y0 >= rows.end {
                 continue;
             }
+            cancel.check()?;
             let x_offset = (cb_rect.x0 - sb_rect.x0) as usize;
             let y_offset = (cb_rect.y0 - top) as usize;
             let cb_w = cb_rect.width() as usize;

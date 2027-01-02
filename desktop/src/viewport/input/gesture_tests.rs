@@ -1435,6 +1435,271 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
 }
 
 #[gpui::test]
+fn resizing_a_corner_handle_at_the_edge_scrolls_both_ways_and_stops_on_release(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::Duration;
+    let (dir, view, cx) = editable_tab("resize-corner-edge-scroll", cx);
+    let anchor = saved_square(&view, cx);
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(anchor.x) - viewer.origin.0),
+                f64::from(f32::from(anchor.y) - viewer.origin.1),
+            ),
+        );
+        viewer.editor.select(Some(ID.into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.3, 0.3);
+    let (edge, before, no_scroll_w, no_scroll_h) = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let doc = viewer.document.as_ref().unwrap();
+        let bounds = doc.text.placement(1).unwrap().bounds;
+        let edge = point(
+            px(viewer.origin.0 + viewer.viewport.0 as f32 - 6.),
+            px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.),
+        );
+        assert!(bounds.bottom_right().x > edge.x + px(64.));
+        assert!(bounds.bottom_right().y > edge.y + px(64.));
+        let marker = |p| {
+            crate::pilot_edit::geometry::marker_point(
+                doc.pages[0],
+                doc.text.pdf_point_on(1, p).unwrap(),
+            )
+        };
+        (
+            edge,
+            viewer.scroll,
+            0.2 + marker(edge)[0] - marker(start)[0],
+            0.2 + marker(edge)[1] - marker(start)[1],
+        )
+    });
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.scroll.left > before.left + 24.,
+            "corner handle drag at bottom-right did not scroll horizontally"
+        );
+        assert!(
+            viewer.scroll.top > before.top + 24.,
+            "corner handle drag at bottom-right did not scroll vertically"
+        );
+        assert_eq!(viewer.page, 1);
+    });
+    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    let settled = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let rect = &edits.get(ID).unwrap().fields["rect"];
+        assert!(
+            rect["width"].as_f64().unwrap() > no_scroll_w,
+            "corner drop must include horizontally revealed space"
+        );
+        assert!(
+            rect["height"].as_f64().unwrap() > no_scroll_h,
+            "corner drop must include vertically revealed space"
+        );
+        viewer.scroll
+    });
+    for _ in 0..4 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        assert_eq!(view.read(cx).scroll, settled, "release stops autoscroll");
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn resizing_a_side_handle_at_the_edge_scrolls_only_its_own_axis(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+    let (dir, view, cx) = editable_tab("resize-side-edge-scroll", cx);
+    let anchor = saved_square(&view, cx);
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(anchor.x) - viewer.origin.0),
+                f64::from(f32::from(anchor.y) - viewer.origin.1),
+            ),
+        );
+        viewer.editor.select(Some(ID.into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let edge = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let doc = viewer.document.as_ref().unwrap();
+        let bounds = doc.text.placement(1).unwrap().bounds;
+        let edge = point(
+            px(viewer.origin.0 + viewer.viewport.0 as f32 - 6.),
+            px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.),
+        );
+        assert!(bounds.bottom_right().x > edge.x + px(64.));
+        assert!(bounds.bottom_right().y > edge.y + px(64.));
+        edge
+    });
+
+    // Right side handle [1, 0] dragged into the bottom-right corner must scroll
+    // horizontally only, never downwards.
+    let right_handle = at(&view, cx, 0.3, 0.2);
+    let before = cx.read(|cx| view.read(cx).scroll);
+    cx.simulate_mouse_down(right_handle, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.scroll.left > before.left + 24.,
+            "right side handle did not scroll horizontally"
+        );
+        assert_eq!(
+            viewer.scroll.top, before.top,
+            "right side handle must not scroll vertically near the bottom edge"
+        );
+    });
+    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+
+    // Reset scroll back to the annotation and test bottom side handle [0, 1]
+    // on a fresh square so its bottom midpoint stays at (0.2, 0.3).
+    let _ = fs::remove_dir_all(dir);
+    let (dir, view, cx) = editable_tab("resize-bottom-edge-scroll", cx);
+    let anchor = saved_square(&view, cx);
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(anchor.x) - viewer.origin.0),
+                f64::from(f32::from(anchor.y) - viewer.origin.1),
+            ),
+        );
+        viewer.editor.select(Some(ID.into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let edge = cx.read(|cx| {
+        let viewer = view.read(cx);
+        point(
+            px(viewer.origin.0 + viewer.viewport.0 as f32 - 6.),
+            px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.),
+        )
+    });
+    let before = cx.read(|cx| view.read(cx).scroll);
+    let bottom_handle = at(&view, cx, 0.2, 0.3);
+    cx.simulate_mouse_down(bottom_handle, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.scroll.top > before.top + 24.,
+            "bottom side handle did not scroll vertically"
+        );
+        assert_eq!(
+            viewer.scroll.left, before.left,
+            "bottom side handle must not scroll horizontally near the right edge"
+        );
+    });
+    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn rotating_a_placed_image_at_the_edge_never_scrolls(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+    let (dir, view, cx) = editable_tab("rotate-no-edge-scroll", cx);
+    let mut png = Vec::new();
+    image::RgbaImage::new(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.place_image(png, cx);
+        let draft = viewer.editor.image.as_mut().unwrap();
+        draft.fields["rect"] = json!({"left": 0.15, "top": 0.15, "width": 0.2, "height": 0.1});
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let anchor = at(&view, cx, 0.15, 0.15);
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(anchor.x) - viewer.origin.0),
+                f64::from(f32::from(anchor.y) - viewer.origin.1),
+            ),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let top_center = at(&view, cx, 0.25, 0.15);
+    let rotate_grip = top_center - point(px(0.), px(38.4));
+    let (edge, before) = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let doc = viewer.document.as_ref().unwrap();
+        let bounds = doc.text.placement(1).unwrap().bounds;
+        let edge = point(
+            px(viewer.origin.0 + viewer.viewport.0 as f32 - 6.),
+            px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.),
+        );
+        assert!(bounds.bottom_right().x > edge.x + px(64.));
+        assert!(bounds.bottom_right().y > edge.y + px(64.));
+        (edge, viewer.scroll)
+    });
+    cx.simulate_mouse_down(rotate_grip, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(
+            viewer.scroll, before,
+            "rotating an annotation at the window edge must never scroll"
+        );
+    });
+    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let draft = view.read(cx).editor.image.as_ref().unwrap();
+        let angle = draft.fields["rotation"].as_f64().unwrap_or(0.);
+        assert!(
+            angle.abs() > 1.,
+            "expected rotate handle drag to rotate placed image, got {angle}"
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn only_the_mouse_and_button_that_started_the_stroke_can_draw_it(cx: &mut gpui::TestAppContext) {
     use evb_pointer::{PointerSample, Source};
     use gpui::MouseButton::Right;

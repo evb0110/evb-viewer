@@ -695,7 +695,6 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
 /// Explorer starts for a selected picture ends here, so the list grows with them.
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) -> bool {
-    update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     if !update::accepting(cx) {
         crate::app_log::info(&format!(
@@ -738,7 +737,6 @@ fn submit_with(
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
-    update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     if !update::accepting(cx) {
         crate::app_log::info(&format!(
@@ -1213,7 +1211,6 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
         Activation::Open(paths) => paths,
         Activation::Combine { combine } => return submit_to_combine(combine, cx),
         Activation::OverLimit { attempted } => {
-            update::set_empty_start(false, cx);
             report_limit(attempted as usize, true, cx);
             return true;
         }
@@ -1406,7 +1403,6 @@ pub fn run(
                 })
                 .detach();
         }
-        update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
             (!diagnostic).then(profile_root).and_then(Result::ok),
@@ -1501,6 +1497,7 @@ pub fn run(
             }
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
+            shutdown::queue_read();
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
                     if handle_activation(event, cx) {
@@ -1515,8 +1512,7 @@ pub fn run(
                     update::activation_ready(startup, cx);
                 }
                 if empty_start {
-                    update::set_empty_start(true, cx);
-                    cx.refresh_windows();
+                    update::page_ready(cx);
                 }
             });
             while let Some(event) = rx.next().await {

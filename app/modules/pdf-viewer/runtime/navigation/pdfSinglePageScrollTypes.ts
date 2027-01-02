@@ -1,7 +1,7 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { Ref, ShallowRef } from 'vue';
-import type { TPdfViewMode } from '@contracts/shared';
+import type { TPdfViewMode, TPdfViewRotation } from '@contracts/shared';
 import type { IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
 import type { IPdfPageLayoutMetrics } from '@app/modules/document-viewer/public';
@@ -14,6 +14,7 @@ export interface IUsePdfSinglePageScrollOptions {
     currentPage: Readonly<Ref<number>>;
     scaledMargin: Ref<number>;
     viewMode: Ref<TPdfViewMode>;
+    viewRotation?: Readonly<Ref<TPdfViewRotation>> | undefined;
     continuousScroll: Ref<boolean>;
     isLoading: Ref<boolean>;
     pdfDocument: ShallowRef<IPdfDocument | null>;

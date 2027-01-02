@@ -439,7 +439,10 @@ impl Viewer {
         let tab = self.agent_tab(cx);
         let path = tab.path.map(|p| p.to_string_lossy().into_owned());
         json!({kind: true, "canSave": tab.dirty,
-            "workingCopyPath": tab.read.map(|(p, _)| p.to_string_lossy().into_owned()),
+            "workingCopyPath": tab.read.and_then(|read| match read {
+                super::AgentRead::Pdf { path, .. } => Some(path.to_string_lossy().into_owned()),
+                super::AgentRead::Djvu { .. } => None,
+            }),
             "originalPath": path})
     }
 
@@ -1387,6 +1390,7 @@ mod tests {
             if n > 0 {
                 wait = start_save_as(&view, cx);
             }
+            cx.run_until_parked();
             assert!(cx.did_prompt_for_new_path());
             cx.simulate_new_path_selection(|_| Some(picked));
             cx.run_until_parked();
@@ -1407,6 +1411,8 @@ mod tests {
         // The reader may still decide to write over it.
         let _gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
         let mut wait = start_save_as(&view, cx);
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(source.clone()));
         cx.run_until_parked();
         view.update_in(cx, |viewer, window, cx| viewer.activate_row(3, window, cx));
@@ -1473,6 +1479,7 @@ mod tests {
             assert_eq!(viewer.dialog_json_kind(), Some("unprotected"));
             viewer.activate_row(2, window, cx)
         });
+        cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(renamed.clone()));
         cx.run_until_parked();
@@ -1509,6 +1516,7 @@ mod tests {
         });
         let mut wait = start_save_as(&view, cx);
         view.update_in(cx, |viewer, window, cx| viewer.activate_row(2, window, cx));
+        cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();

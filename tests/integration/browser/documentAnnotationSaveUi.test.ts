@@ -499,4 +499,148 @@ describe('browser document lifecycle UI', () => {
             await context.close();
         }
     });
+
+    it('keeps highlight replies when highlighting across existing highlights, across Save As, reopen, and Undo', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        const pdfPage = pdf.addPage([612, 792]);
+        const fontSize = 16;
+        const firstPhrase = 'First highlighted';
+        const middlePhrase = ' word middle ';
+        const secondPhrase = 'Second highlighted';
+        pdfPage.drawText(`${firstPhrase}${middlePhrase}${secondPhrase}`, {
+            x: 40,
+            y: 720,
+            font,
+            size: fontSize,
+        });
+        const x1Start = 40;
+        const x1End = x1Start + font.widthOfTextAtSize(firstPhrase, fontSize);
+        const x2Start = x1Start + font.widthOfTextAtSize(`${firstPhrase}${middlePhrase}`, fontSize);
+        const x2End = x2Start + font.widthOfTextAtSize(secondPhrase, fontSize);
+        const defaultHighlightRgb = [1, 212 / 255, 0];
+        const olderHighlight = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Highlight',
+                P: pdfPage.ref,
+                NM: PDFString.of('older-hl'),
+                CreationDate: PDFString.of('D:20210101000000Z'),
+                Rect: [x1Start, 716, x1End, 738],
+                QuadPoints: [x1Start, 738, x1End, 738, x1Start, 716, x1End, 716],
+                C: defaultHighlightRgb,
+                Contents: PDFString.of('First note'),
+                F: 4,
+            }),
+        );
+        const newerHighlight = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Highlight',
+                P: pdfPage.ref,
+                NM: PDFString.of('newer-hl'),
+                CreationDate: PDFString.of('D:20220101000000Z'),
+                Rect: [x2Start, 716, x2End, 738],
+                QuadPoints: [x2Start, 738, x2End, 738, x2Start, 716, x2End, 716],
+                C: defaultHighlightRgb,
+                Contents: PDFString.of('Second note'),
+                F: 4,
+            }),
+        );
+        const replyText = 'Reply on newer highlight';
+        const replyAnnot = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Text',
+                P: pdfPage.ref,
+                IRT: newerHighlight,
+                Rect: [x2Start, 716, x2Start + 20, 736],
+                Contents: PDFString.of(replyText),
+                T: PDFString.of('Reviewer'),
+            }),
+        );
+        pdfPage.node.set(PDFName.of('Annots'), pdf.context.obj([olderHighlight, newerHighlight, replyAnnot]));
+        const source = Buffer.from(await pdf.save({ useObjectStreams: false }));
+
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        let reopened: Awaited<ReturnType<typeof context.newPage>> | undefined;
+        try {
+            await openPdfFromChooser(page, {
+                name: 'highlight-across-replies.pdf',
+                mimeType: 'application/pdf',
+                buffer: source,
+            });
+            await settleActiveOpen(page);
+            const renderedPage = page.locator('.page_container[data-page="1"]');
+            await renderedPage.locator('.text-layer span').first().waitFor({ state: 'visible' });
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
+            await expect.poll(() => renderedPage.locator('[data-annotation-kind="text-markup"]').count()).toBe(2);
+            await expect
+                .poll(() => page.locator('[data-testid="annotation-note-reply"]').allTextContents())
+                .toEqual([expect.stringContaining(replyText)]);
+
+            await page.locator('.notes-panel [data-tool="highlight"]').click();
+            await page.locator('.notes-panel [data-tool="highlight"][aria-pressed="true"]').waitFor();
+            const bounds = (await renderedPage.boundingBox())!;
+            const y = bounds.y + ((792 - 727) * bounds.height) / 792;
+            await page.mouse.move(bounds.x + ((x1Start + 4) * bounds.width) / 612, y);
+            await page.mouse.down();
+            await page.mouse.move(bounds.x + ((x2End - 4) * bounds.width) / 612, y, { steps: 15 });
+            await page.mouse.up();
+
+            await expect.poll(() => renderedPage.locator('[data-annotation-kind="text-markup"]').count()).toBe(1);
+            await expect
+                .poll(() => page.locator('[data-testid="annotation-note-reply"]').allTextContents())
+                .toEqual([expect.stringContaining(replyText)]);
+
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            const [mergedDownload] = await Promise.all([
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
+            const mergedBytes = await readDownloadBytes(mergedDownload);
+            const mergedPdf = await PDFDocument.load(mergedBytes);
+            const mergedAnnots = mergedPdf
+                .getPage(0)
+                .node.lookup(PDFName.of('Annots'), PDFArray)
+                .asArray()
+                .map((ref) => mergedPdf.context.lookup(ref, PDFDict));
+            expect(
+                mergedAnnots.filter((dict) => dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.asString() === '/Highlight'),
+            ).toHaveLength(1);
+            expect(
+                mergedAnnots.some(
+                    (dict) =>
+                        dict.has(PDFName.of('IRT')) &&
+                        dict.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText() === replyText,
+                ),
+            ).toBe(true);
+
+            reopened = await context.newPage();
+            await openPdfFromChooser(reopened, {
+                name: 'highlight-across-replies-reopened.pdf',
+                mimeType: 'application/pdf',
+                buffer: mergedBytes,
+            });
+            await settleActiveOpen(reopened);
+            await reopened.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await reopened.getByRole('tab', { name: /Annotations/u }).click();
+            await expect
+                .poll(() => reopened!.locator('[data-testid="annotation-note-reply"]').allTextContents())
+                .toEqual([expect.stringContaining(replyText)]);
+
+            await page.locator('#editor-global-toolbar-host button[aria-label^="Undo"]:not([disabled])').first().click();
+            await expect.poll(() => renderedPage.locator('[data-annotation-kind="text-markup"]').count()).toBe(2);
+            await expect
+                .poll(() => page.locator('[data-testid="annotation-note-reply"]').allTextContents())
+                .toEqual([expect.stringContaining(replyText)]);
+            expect(problems).toEqual([]);
+        } finally {
+            await reopened?.close();
+            await context.close();
+        }
+    });
 });

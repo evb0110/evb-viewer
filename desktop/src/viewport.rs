@@ -46,7 +46,9 @@ mod search_all;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{AboutFrom, AgentSaveAnswer, ChoiceRow, RestartState};
+pub(crate) use controls::{
+    AboutFrom, AgentSaveAnswer, ChoiceRow, Numbering, RestartState, ViewSlot,
+};
 pub(crate) use export::losses_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -117,6 +119,12 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
 }
 
 const LINE: f32 = 20.0;
+
+/// Chromium's step of one screen: it keeps the last lines in sight.
+fn screen_step(length: f64) -> f64 {
+    (length * 0.875).max(length - 40.0)
+}
+
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
 const ARROW_STEP: f64 = 40.0;
@@ -455,7 +463,8 @@ impl Document {
                         Ok(Some(key))
                     }
                     Err(error) => {
-                        if error.code == "memory" && self.tiles.discard_base_ready(&key, ledger) {
+                        if error.code == "memory" && self.tiles.discard_optional_ready(&key, ledger)
+                        {
                             return Ok(None);
                         }
                         self.tiles.discard_ready(&key, ledger);
@@ -1442,6 +1451,10 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
+                if viewer.pane_visible && viewer.editor.announce_saved {
+                    viewer.editor.announce_saved = false;
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -1563,6 +1576,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.editor.announce_saved = false;
             self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
@@ -2474,6 +2488,7 @@ impl Viewer {
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
                 let mut delay = false;
+                let mut in_viewport = false;
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
@@ -2484,7 +2499,10 @@ impl Viewer {
                             }
                         }
                         reader::RequestKind::Tile => {
+                            in_viewport = document.tiles.pending_in_viewport(generation);
+                            let mut is_thumbnail = false;
                             if let Some(key) = document.tiles.pending(generation) {
+                                is_thumbnail = document.tiles.is_thumbnail(key);
                                 match &mut document.source {
                                     Source::Djvu(view) if error.code != "cancelled" => {
                                         view.refuse(key.page);
@@ -2495,14 +2513,15 @@ impl Viewer {
                                         replan = true;
                                     }
                                     // A withdrawal is not a failure: no retry waits for it.
-                                    Source::Pdf(_) if error.code != "cancelled" => {
+                                    Source::Pdf(_) if error.code != "cancelled" && in_viewport => {
                                         delay = document.tiles.still_wanted(key)
                                     }
                                     _ => {}
                                 }
                             }
                             if replan
-                                || matches!(error.code.as_str(), "cancelled" | "out-of-budget")
+                                || error.code == "cancelled"
+                                || (error.code == "out-of-budget" && !is_thumbnail)
                             {
                                 document.tiles.cancelled(generation, &mut self.ledger);
                             } else {
@@ -2515,16 +2534,19 @@ impl Viewer {
                     }
                 }
                 if error.code != "cancelled" {
-                    if error.code == "out-of-budget" && self.restore_zoom_hold(true, Some(cx)) {
+                    let memory_limited = error.code == "out-of-budget";
+                    if in_viewport && memory_limited && self.restore_zoom_hold(true, Some(cx)) {
                         self.record(json!({"event": "engine-error", "error": error.to_string()}));
                         return;
                     }
-                    // A failing page must not hide behind the previous one.
-                    self.clear_page_turn_hold();
+                    if in_viewport {
+                        // A failing page must not hide behind the previous one.
+                        self.clear_page_turn_hold();
+                    }
                     cx.notify();
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
-                        self.note_tile_error(error.to_string());
+                        self.note_tile_error(memory_limited, error.to_string());
                         self.sync_rest_watch(cx);
                     }
                 }
@@ -2544,7 +2566,18 @@ impl Viewer {
             Err(error) => Err(error),
         };
         let errored = if let Err(error) = result {
-            self.fault(&error.to_string(), cx);
+            if error.code == "memory" {
+                self.record(json!({"event": "tile-memory-error", "error": error.to_string()}));
+                if self.restore_zoom_hold(true, Some(cx)) {
+                    return;
+                }
+                self.clear_page_turn_hold();
+                self.note_tile_error(true, error.to_string());
+                self.sync_rest_watch(cx);
+                self.delay_retry(cx);
+            } else {
+                self.fault(&error.to_string(), cx);
+            }
             true
         } else {
             false
@@ -3327,10 +3360,14 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        let before = self.page;
         self.clear_quiet();
         self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
+        if self.page != before {
+            self.quiet.turn();
+        }
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
@@ -3560,6 +3597,7 @@ impl Viewer {
         if let Some(page) = if forward { next } else { previous } {
             self.entry.clear();
             self.position_page(page);
+            self.quiet.turn();
         }
     }
 
@@ -3703,8 +3741,7 @@ impl Viewer {
             }
             return;
         }
-        // Chromium's step for the same key.
-        let screen = (height * 0.875).max(height - 40.0);
+        let screen = screen_step(height);
         self.scroll_by(0.0, if forward { screen } else { -screen });
         self.quiet.scrolled = false;
     }
@@ -3835,6 +3872,12 @@ impl Viewer {
                     (-dy, 0.0)
                 } else {
                     (-dx, -dy)
+                };
+                // The system measures the screen of such a notch by the whole window.
+                let (dx, dy) = match wheel::screen_notches(event.delta) {
+                    Some(screens) if dy == 0.0 => (-screens * screen_step(self.viewport.0), 0.0),
+                    Some(screens) => (0.0, -screens * screen_step(self.viewport.1)),
+                    None => (dx, dy),
                 };
                 let notches = wheel::notches(event.delta);
                 let shown = self.scroll;
@@ -6107,8 +6150,6 @@ impl Viewer {
             self.rested_unavailable = true;
             self.rested = true;
             self.health.clear_rest_watch();
-            // The engine answered and its card is painted, so this app works.
-            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;
@@ -6126,7 +6167,7 @@ impl Viewer {
         }
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, and wait for that clean frame before
-        // logging rest or update readiness. `check_rest` runs during paint,
+        // logging rest. `check_rest` runs during paint,
         // where GPUI ignores `cx.notify()`, so returning while `rested` stays
         // false keeps `busy()` true and triggers the dismissal repaint via
         // `request_animation_frame()`.
@@ -6136,7 +6177,6 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
-        crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.log.is_some() {
             let document = self.document.as_ref().expect("checked");
@@ -6549,9 +6589,19 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::viewport) static FAIL_PAGE_PICTURE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// Upload a page raster with a repeated edge texel. Tiles and their keys
 /// still name the original unpadded logical rectangle.
 fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
+    #[cfg(test)]
+    if FAIL_PAGE_PICTURE.with(std::cell::Cell::take) {
+        return None;
+    }
     let (width, height) = buffer.dimensions();
     let (w, h, bytes) = page_raster::pad_bgra(width, height, buffer.into_raw())?;
     let image = image::RgbaImage::from_raw(w, h, bytes)?;
@@ -6899,6 +6949,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.quiet.fullscreen = crate::shell::fullscreen(window);
                                 let mut frame = viewer.prepare(
                                     bounds,
                                     scale_factor,

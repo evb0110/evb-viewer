@@ -9,7 +9,9 @@ import PdfCropDialog from '@app/modules/pdf-viewer/components/PdfCropDialog.vue'
 import PdfExportScopeDialog from '@app/modules/pdf-viewer/components/PdfExportScopeDialog.vue';
 import PdfPrintDialog from '@app/modules/pdf-viewer/components/PdfPrintDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
+import AppButton from '@app/components/ui/AppButton.vue';
 import AppInput from '@app/components/ui/AppInput.vue';
+import AppModal from '@app/components/ui/AppModal.vue';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
 vi.mock('@app/utils/appLocaleRuntime', async (importOriginal) => importOriginal());
@@ -210,4 +212,148 @@ it('tracks nested modal open counts and clears html[data-modal-open] on close or
     expect(hasOpenModal.value).toBe(false);
     expect(openModalCount.value).toBe(0);
     expect(document.documentElement.hasAttribute('data-modal-open')).toBe(false);
+});
+
+async function mountRealModal(slots: { body?: () => unknown; footer?: () => unknown }, options: { coarsePointer?: boolean } = {}) {
+    if (options.coarsePointer !== undefined) {
+        vi.spyOn(window, 'matchMedia').mockImplementation(
+            (query: string) =>
+                ({
+                    matches: query === '(pointer: coarse)' ? options.coarsePointer : false,
+                    media: query,
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                }) as unknown as MediaQueryList,
+        );
+    }
+    const open = ref(false);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(
+        defineComponent({
+            setup: () => () =>
+                h(
+                    AppModal,
+                    {
+                        open: open.value,
+                        title: 'Dialog',
+                        transition: false,
+                        'onUpdate:open': (next: boolean) => {
+                            open.value = next;
+                        },
+                    },
+                    slots,
+                ),
+        }),
+    );
+    app.component('AppButton', AppButton);
+    app.component('AppIcon', defineComponent({ setup: () => () => null }));
+    app.mount(host);
+    onTestFinished(() => {
+        app.unmount();
+        host.remove();
+        vi.restoreAllMocks();
+    });
+    open.value = true;
+    await nextTick();
+    await nextTick();
+    return { open };
+}
+
+it('focuses the first usable form control when a modal body has a form', async () => {
+    await mountRealModal({
+        body: () =>
+            h('form', [
+                h('button', { type: 'button', role: 'radio', tabindex: '-1', id: 'unchecked' }, 'Unchecked'),
+                h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'checked' }, 'Checked'),
+            ]),
+        footer: () => h(AppButton, { label: 'Apply' }),
+    });
+    expect(document.activeElement?.id).toBe('checked');
+});
+
+it('starts in the footer and skips destructive buttons for a question without a form', async () => {
+    await mountRealModal({
+        body: () => [
+            h('p', 'Save without password protection?'),
+            h('button', { type: 'button', role: 'checkbox', id: 'dont-ask' }, 'Do not show again'),
+        ],
+        footer: () => [
+            h(AppButton, { color: 'error', label: 'Discard changes' }),
+            h(AppButton, { color: 'neutral', variant: 'ghost', label: 'Cancel' }),
+            h(AppButton, { color: 'primary', label: 'Continue' }),
+        ],
+    });
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+});
+
+it('leaves default focus untouched on coarse pointers', async () => {
+    await mountRealModal(
+        {
+            body: () => h('form', [h('input', { type: 'text', id: 'margin' })]),
+            footer: () => h(AppButton, { label: 'Apply' }),
+        },
+        { coarsePointer: true },
+    );
+    expect(document.activeElement?.id).not.toBe('margin');
+});
+
+it('submits a modal form on Enter from a radio', async () => {
+    const submitted = vi.fn();
+    await mountRealModal({
+        body: () =>
+            h(
+                'form',
+                {
+                    id: 'modal-enter-test',
+                    onSubmit: (event: Event) => {
+                        event.preventDefault();
+                        submitted();
+                    },
+                },
+                [h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'scope' }, 'All')],
+            ),
+        footer: () => h('button', { type: 'submit', form: 'modal-enter-test' }, 'Go'),
+    });
+    const radio = document.getElementById('scope')!;
+    radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(submitted).toHaveBeenCalledOnce();
+});
+
+it.each([
+    ['isComposing', { isComposing: true, keyCode: 13 }],
+    ['Safari composition end keyCode 229', { isComposing: false, keyCode: 229 }],
+] as const)('blocks modal form Enter submission during IME composition (%s)', async (_label, init) => {
+    const submitted = vi.fn();
+    await mountRealModal({
+        body: () =>
+            h(
+                'form',
+                {
+                    id: 'modal-ime-test',
+                    onSubmit: (event: Event) => {
+                        event.preventDefault();
+                        submitted();
+                    },
+                },
+                [
+                    h('input', { type: 'text', id: 'ime-field' }),
+                    h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'ime-radio' }, 'All'),
+                ],
+            ),
+        footer: () => h('button', { type: 'submit', form: 'modal-ime-test' }, 'Go'),
+    });
+
+    for (const id of ['ime-field', 'ime-radio']) {
+        const event = new KeyboardEvent('keydown', {
+            key: 'Enter',
+            isComposing: init.isComposing,
+            keyCode: init.keyCode,
+            bubbles: true,
+            cancelable: true,
+        });
+        document.getElementById(id)!.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+    }
+    expect(submitted).not.toHaveBeenCalled();
 });

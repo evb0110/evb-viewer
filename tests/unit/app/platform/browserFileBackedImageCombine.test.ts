@@ -106,6 +106,22 @@ describe('browser image combine into a stored document', () => {
             { processed: 1, total: 3, percent: (1 / 3) * 95 },
             { processed: 3, total: 3, percent: 95 },
         ]);
+
+        await createCombinedPdfFromPaths(['browser://documents/b/scan-1.jpg'], undefined, {
+            fileName: 'scan-1.pdf',
+            kind: 'source',
+            retention: 'durable',
+            unsaved: false,
+        });
+        expect(storeMock.rewrite).toHaveBeenLastCalledWith(
+            'browser://documents/created-2/scan-1.pdf',
+            'token-of-browser://documents/created-2/scan-1.pdf',
+            expect.any(Function),
+            {
+                combineScratch: true,
+                imported: true,
+            },
+        );
     });
 
     it('writes buffered PDF bytes when the document store has no OPFS scratch stage', async () => {
@@ -189,5 +205,27 @@ describe('browser image combine into a stored document', () => {
 
         await expect(createCombinedPdfFromPaths(['browser://documents/a/bad.bin'])).rejects.toBe(engineFailure);
         expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-2/combined.pdf');
+    });
+
+    it('reports deduplicated disabledActions and damagedAttachments via onLosses once committed', async () => {
+        engineMock.run.mockResolvedValueOnce({
+            output: null,
+            report: {
+                pageCount: 2,
+                damagedAttachments: [0],
+                disabledActions: [
+                    { input: 0, action: 'signature' },
+                    { input: 1, action: 'script' },
+                    { input: 1, action: 'signature' },
+                ],
+            },
+        });
+        const onLosses = vi.fn();
+        await createCombinedPdfFromPaths(['browser://documents/a/signed.pdf', 'browser://documents/b/form.pdf'], { onLosses });
+        expect(onLosses).toHaveBeenCalledExactlyOnceWith([
+            'pageOps.attachmentsDamaged',
+            'pageOps.rewrittenSignatures',
+            'pageOps.scriptDisabled',
+        ]);
     });
 });

@@ -1071,6 +1071,8 @@ export default {
         closeStopsCombine: 'La fermeture arrête la combinaison.',
         keepJobRunning: 'Laisser continuer',
         closeAndStopJob: 'Fermer et arrêter',
+        closeDiscardsOptimize: 'La copie optimisée de « {name} » n’est pas encore enregistrée et sera supprimée.',
+        closeDiscardsNumbering: 'Les numéros de page saisis dans « Numéroter les pages » ne sont pas encore appliqués et seront ignorés.',
         transferErrors: {
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',
@@ -2627,6 +2629,7 @@ export default {
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
         waitsForFullscreen: 'Redémarrage dès que vous quitterez le plein écran.',
         waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
+        waitsForOptimize: 'Redémarrage dès que la copie optimisée sera enregistrée ou supprimée.',
         waitsForPause: 'Redémarrage après une courte pause.',
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',

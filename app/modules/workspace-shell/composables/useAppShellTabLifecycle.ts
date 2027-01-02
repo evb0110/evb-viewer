@@ -19,7 +19,7 @@ import { useOptionalDocumentContextRegistry } from '@app/modules/workspace-shell
 import {
     createBlockingCloseToastOptions,
     describeBlockingActivity,
-    hasBlockingExportActivity,
+    hasBlockingCloseActivity,
     syncBlockingCloseToast,
     type IDocumentActivityHolder,
 } from '@app/modules/workspace-shell/documentActivity';
@@ -189,7 +189,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         const toolbarSnapshot = view?.mountedWorkspace.value ? view.toolbarSnapshot.value : null;
         return (
             session?.operationLease.isBusy.value === true ||
-            hasBlockingExportActivity(getDocumentActivity(session)) ||
+            hasBlockingCloseActivity(getDocumentActivity(session)) ||
             Boolean(
                 toolbarSnapshot &&
                 (toolbarSnapshot.isAnySaving ||

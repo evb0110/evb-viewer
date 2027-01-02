@@ -1066,6 +1066,8 @@ export default {
         closeStopsCombine: 'Sluiten stopt het samenvoegen.',
         keepJobRunning: 'Laten doorgaan',
         closeAndStopJob: 'Sluiten en stoppen',
+        closeDiscardsOptimize: 'De geoptimaliseerde kopie van ‘{name}’ is nog niet opgeslagen en wordt verworpen.',
+        closeDiscardsNumbering: 'De paginanummers die bij ‘Pagina’s nummeren’ zijn ingevoerd, zijn nog niet toegepast en worden verworpen.',
         transferErrors: {
             targetWindowsUnavailable: 'De andere vensters konden niet worden weergegeven.',
             sourceChanged: 'Het document is gewijzigd tijdens het verplaatsen van het tabblad.',
@@ -2615,6 +2617,7 @@ export default {
         waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
         waitsForFullscreen: 'Start opnieuw op zodra u het volledige scherm verlaat.',
         waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
+        waitsForOptimize: 'Start opnieuw op zodra de geoptimaliseerde kopie is opgeslagen of verwijderd.',
         waitsForPause: 'Start opnieuw op na een korte pauze.',
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',

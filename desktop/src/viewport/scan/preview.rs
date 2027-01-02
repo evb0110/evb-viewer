@@ -1238,7 +1238,7 @@ impl Viewer {
                     ),
             );
 
-        let button = |id: &'static str, key: &'static str, selected: bool| {
+        let button = |id: &'static str, key: &'static str, selected: bool, disabled: bool| {
             let label = strings.text(key).to_owned();
             div()
                 .id(id)
@@ -1253,9 +1253,15 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
-                .keyboard_control(Role::Button, theme_copy)
-                .control_states(theme_copy.raised, selected)
+                .keyboard_control_when(Role::Button, !disabled, theme_copy)
                 .child(label)
+                .when(disabled, |el| {
+                    el.opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                })
+                .when(!disabled, |el| {
+                    el.control_states(theme_copy.raised, selected)
+                })
         };
         let divider = || {
             div()
@@ -1286,7 +1292,7 @@ impl Viewer {
             .bg(theme.chrome)
             .shadow_sm()
             .child(
-                button("scan-fit", "optimizePdf.preview.fit", at_fit).on_click(
+                button("scan-fit", "optimizePdf.preview.fit", at_fit, false).on_click(
                     cx.listener(|v, _: &ClickEvent, _, cx| v.scan_set_zoom(PREVIEW_ZOOM_FIT, cx)),
                 ),
             )
@@ -1295,28 +1301,34 @@ impl Viewer {
             .when(
                 self.scan.settings_tab == super::SettingsTab::Document,
                 |el| {
-                    el.when(!options.preserve_original_quality, |el| {
-                        let original = self.scan.preview_view_mode == PreviewViewMode::Original;
-                        el.child(divider()).child(
-                            button("scan-compare", "scanCleanup.preview.original", original)
-                                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                    let original = self.scan.preview_view_mode == PreviewViewMode::Original;
+                    let kept = options.preserve_original_quality;
+                    el.child(divider())
+                        .child(
+                            button(
+                                "scan-compare",
+                                "scanCleanup.preview.original",
+                                original,
+                                kept,
+                            )
+                            .when(!kept, |el| {
+                                el.on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                     let mode = if original {
                                         PreviewViewMode::Cleaned
                                     } else {
                                         PreviewViewMode::Original
                                     };
                                     v.scan_set_preview_view_mode(mode, cx);
+                                }))
+                            }),
+                        )
+                        .child(divider())
+                        .child(
+                            button("scan-fix-page", "scanCleanup.pages.fix", false, false)
+                                .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                    v.scan_fix_page(v.scan.page, cx)
                                 })),
                         )
-                    })
-                    .child(divider())
-                    .child(
-                        button("scan-fix-page", "scanCleanup.pages.fix", false).on_click(
-                            cx.listener(|v, _: &ClickEvent, _, cx| {
-                                v.scan_fix_page(v.scan.page, cx)
-                            }),
-                        ),
-                    )
                 },
             );
 

@@ -25,6 +25,7 @@ interface IPageStatusBarDeps {
     knownFileSizeBytes?: TReadableRef<number | null> | undefined;
     isDocumentVisualPending?: TReadableRef<boolean> | undefined;
     canSave: Ref<boolean>;
+    hasUnsavedChanges?: TReadableRef<boolean> | undefined;
     isAnySaving: Ref<boolean>;
     isWaitingForOriginalCheck?: TReadableRef<boolean> | undefined;
     isHistoryBusy: Ref<boolean>;
@@ -44,6 +45,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         knownFileSizeBytes,
         isDocumentVisualPending,
         canSave,
+        hasUnsavedChanges,
         isAnySaving,
         isWaitingForOriginalCheck,
         isHistoryBusy,
@@ -151,7 +153,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         if (hasSaveFailure.value) {
             return 'failed';
         }
-        if (canSave.value) {
+        if (canSave.value || hasUnsavedChanges?.value === true) {
             return 'dirty';
         }
         return 'clean';
@@ -175,7 +177,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.saveFailed');
         }
         if (statusSaveDotState.value === 'dirty') {
-            return t('status.unsavedChanges');
+            return canSave.value ? t('status.unsavedChanges') : t('tabs.unsavedChanges');
         }
         return t('status.allSaved');
     });
@@ -184,7 +186,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.saveFailed');
         }
         if (statusSaveDotState.value === 'dirty') {
-            return t('status.saveChanges');
+            return canSave.value ? t('status.saveChanges') : t('tabs.unsavedChanges');
         }
         if (statusSaveDotState.value === 'saving') {
             return isWaitingForOriginalCheck?.value ? t('status.checkingOriginalFile') : t('status.savingChanges');

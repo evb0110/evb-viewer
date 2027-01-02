@@ -157,6 +157,15 @@ async function migrateAndroidModel(code: TOcrModelCode, signal: AbortSignal) {
     return valid;
 }
 
+export async function hasInstalledOcrModel(code: TOcrModelCode) {
+    if (isInstalledAndroidApp()) {
+        // Presence check for the OCR panel; full SHA-256 verification still runs on GET and before OCR starts.
+        const response = await fetch(nativeModelUrl(code), { method: 'HEAD', cache: 'no-store' });
+        return response.status === 200;
+    }
+    return hasCachedOcrModel(code);
+}
+
 export async function hasCachedOcrModel(code: TOcrModelCode) {
     if (isInstalledAndroidApp()) {
         // The native route verifies the complete digest before serving a range.
@@ -196,6 +205,34 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
             repairs.delete(code);
         }
     }
+}
+
+/**
+ * Repairs one native Android OCR model once under the model's repair lock.
+ * Re-checks the verified native route first so a slower caller reuses a repair
+ * another caller already stored, then re-downloads through the shared download
+ * and verifies the installed file again before returning.
+ */
+export async function repairAndroidOcrModel(
+    code: TOcrModelCode,
+    options: {
+        signal?: AbortSignal;
+        onProgress?: TProgressListener;
+    } = {},
+) {
+    const { signal, onProgress } = options;
+    return underRepairLock(code, signal, async () => {
+        if (await awaitWithAbort(hasCachedOcrModel(code), signal)) {
+            return;
+        }
+        await ensureBrowserOcrModel(code, {
+            ...(signal !== undefined ? { signal } : {}),
+            ...(onProgress !== undefined ? { onProgress } : {}),
+        });
+        if (!(await awaitWithAbort(hasCachedOcrModel(code), signal))) {
+            throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
+        }
+    });
 }
 
 /**

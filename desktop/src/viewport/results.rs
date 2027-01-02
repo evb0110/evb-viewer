@@ -7,7 +7,6 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
-    page_labels::PageLabels,
     search::{self, Hit},
     shell::{
         catalog::{Command, Strings},
@@ -658,15 +657,6 @@ fn empty_state(
         .into_any_element()
 }
 
-/// The printed label of a page with its number, or the number alone where they are the same.
-pub(super) fn printed_page(labels: &PageLabels, page: u32) -> String {
-    let number = page.to_string();
-    match labels.label(page as usize) {
-        Some(label) if label != number => format!("{label} ({number})"),
-        _ => number,
-    }
-}
-
 /// The query at the end of a summary. Isolated, so that its direction leaves the count alone.
 pub(super) fn for_query(strings: &Strings, query: &str) -> String {
     strings
@@ -1106,7 +1096,7 @@ impl Viewer {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let printed = printed_page(&self.page_labels(), page);
+        let printed = self.page_labels().printed_page(page as usize);
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
@@ -1156,9 +1146,10 @@ impl Viewer {
         let title = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
-        let page = strings
-            .text("searchResults.page")
-            .replace("{page}", &hit.page_number.to_string());
+        let page = strings.text("searchResults.page").replace(
+            "{page}",
+            &self.page_labels().printed_page(hit.page_number as usize),
+        );
         let excerpt = preview(&hit.excerpt);
         let label = format!("{page}, {title}: {}", excerpt.0);
         let ordinal = hit.match_index;
@@ -1775,6 +1766,68 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("search-hit-0").unwrap(), before_0);
         assert_eq!(cx.debug_bounds("search-hit-1").unwrap(), before_1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn spoken_search_hit_names_printed_and_pdf_page_and_typed_jump_lands_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-printed", cx);
+        cx.simulate_accessibility_activation();
+        let a4 = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        panel(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 25];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.labels = crate::page_labels::PageLabels::from_report(
+                    serde_json::json!([
+                        {"pageIndex": 0, "style": "r"},
+                        {"pageIndex": 12, "style": "D"}
+                    ]),
+                    25,
+                );
+                let found = viewer.found_mut().unwrap();
+                found.results = vec![hit(13, 0)];
+                viewer.select_match(0, cx);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let spoken = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Page 1 (13), "))
+                .map(str::to_owned)
+        });
+        let spoken = spoken.expect("spoken search hit should name printed and PDF page");
+        let printed = spoken
+            .strip_prefix("Page ")
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        assert_eq!(printed, "1");
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        cx.simulate_keystrokes(&format!("{printed} enter"));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 13);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

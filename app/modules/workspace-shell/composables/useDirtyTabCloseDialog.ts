@@ -6,8 +6,14 @@ import {
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
+interface IDirtyCloseKind {
+    canSave: boolean;
+    hasReviewDrafts: boolean;
+}
+
 interface IUseDirtyTabCloseDialogDeps {
     getSession: (tabId: string) => IWorkspaceDocumentController | null;
+    getDirtyCloseKind?: (session: IWorkspaceDocumentController) => IDirtyCloseKind;
 }
 
 export type TDirtyCloseDecision = 'save' | 'discard' | 'cancel';
@@ -19,6 +25,8 @@ interface IDirtyTabCloseTarget {
     id: string;
     documentInstanceId: TDocumentInstanceId | null;
     name: string | null;
+    canSave: boolean;
+    hasReviewDrafts: boolean;
 }
 
 export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
@@ -28,6 +36,8 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     let dirtyTabCloseDialogResolver: ((decision: TDirtyCloseDecision) => void) | null = null;
 
     const dirtyTabCloseTargetName = computed(() => dirtyTabCloseTarget.value?.name ?? t('tabs.newTab'));
+    const dirtyTabCloseCanSave = computed(() => dirtyTabCloseTarget.value?.canSave ?? true);
+    const dirtyTabCloseHasReviewDrafts = computed(() => dirtyTabCloseTarget.value?.hasReviewDrafts ?? false);
 
     function readTargetInstanceId(tabId: string) {
         return deps.getSession(tabId)?.snapshot.value.identity.documentInstanceId ?? null;
@@ -50,14 +60,17 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
         if (!session) {
             return Promise.resolve<TDirtyCloseDecision>('cancel');
         }
-        // A whiteboard keeps its strokes without asking.
-        if (isWhiteboardDocument(session.snapshot.value.identity)) {
+        const { canSave, hasReviewDrafts } = deps.getDirtyCloseKind?.(session) ?? { canSave: true, hasReviewDrafts: false };
+        // A whiteboard keeps its strokes without asking, unless it also holds unapplied Text Review edits.
+        if (isWhiteboardDocument(session.snapshot.value.identity) && !hasReviewDrafts) {
             return Promise.resolve<TDirtyCloseDecision>('save');
         }
         dirtyTabCloseTarget.value = {
             id: tabId,
             documentInstanceId: session.snapshot.value.identity.documentInstanceId,
             name: describeTabDocument(session.snapshot.value).fileName,
+            canSave,
+            hasReviewDrafts,
         };
         const confirmation = new Promise<TDirtyCloseDecision>((resolve) => {
             dirtyTabCloseDialogResolver = resolve;
@@ -93,6 +106,8 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     return {
         dirtyTabCloseDialogOpen,
         dirtyTabCloseTargetName,
+        dirtyTabCloseCanSave,
+        dirtyTabCloseHasReviewDrafts,
         requestDirtyTabCloseConfirmation,
         resolveDirtyTabCloseDialog,
     };

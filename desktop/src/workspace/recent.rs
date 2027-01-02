@@ -190,10 +190,14 @@ impl Entry {
         self.availability != Availability::Present
     }
 
-    /// The page a reader past the first one stopped at, and how many there were.
+    /// The page a reader past the first one stopped at, and how many there were, unless this list
+    /// knows a newer version of the file. Never asks the drive, so a row can show it.
     pub fn stopped_at(&self) -> Option<(usize, usize)> {
-        let view = &self.reading_view.as_ref()?.view;
-        (view.current_page > 1).then_some((view.current_page, view.page_count))
+        let stored = self.reading_view.as_ref()?;
+        let version = (stored.source_size, stored.source_modified_at_ms);
+        let view = &stored.view;
+        (view.current_page > 1 && (self.file_size, self.modified_at) == listed(version))
+            .then_some((view.current_page, view.page_count))
     }
 
     /// Show the last two directories, extending the suffix for equal
@@ -247,6 +251,11 @@ fn now_ms() -> i64 {
 
 /// The source version a view belongs to: size, and modification time in fractional milliseconds.
 type Version = (u64, f64);
+
+/// A version as an entry keeps it. Electron drops a whole entry with a time before 1970.
+fn listed((size, modified): Version) -> (u64, Option<i64>) {
+    (size, (modified >= 0.).then_some(modified as i64))
+}
 
 /// The version a store witness names.
 fn version_of(witness: &str) -> Option<Version> {
@@ -604,7 +613,7 @@ impl Recent {
 
     /// An open moves the file to the front, keeping its stored view.
     pub(super) fn opened_at(&mut self, path: &Path, now: Option<Version>) -> io::Result<bool> {
-        let Some((size, modified)) = now else {
+        let Some((file_size, modified_at)) = now.map(listed) else {
             return Ok(false);
         };
         let original = path.to_string_lossy().into_owned();
@@ -625,9 +634,8 @@ impl Recent {
                 availability: Availability::Present,
                 backend: backend(),
                 timestamp: now_ms(),
-                file_size: size,
-                // Electron drops a whole entry with a time before 1970 here.
-                modified_at: (modified >= 0.).then_some(modified as i64),
+                file_size,
+                modified_at,
                 last_session: previous.as_ref().and_then(|entry| entry.last_session),
                 reading_view: previous
                     .as_mut()
@@ -685,9 +693,12 @@ impl Recent {
         if entry.reading_view == stored {
             return Ok(false);
         }
-        let previous = std::mem::replace(&mut entry.reading_view, stored);
+        let previous = entry.clone();
+        entry.reading_view = stored;
+        // A Save since the open made this version.
+        (entry.file_size, entry.modified_at) = listed(version);
         if let Err(error) = self.save() {
-            self.entries[index].reading_view = previous;
+            self.entries[index] = previous;
             return Err(error);
         }
         Ok(true)
@@ -814,17 +825,17 @@ pub(crate) fn is_gone(path: &Path) -> bool {
     false
 }
 
-/// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
+/// Filters recent entries case- and diacritic-insensitively across filename and full path (`StartRecentFiles.vue`).
 pub fn filter_entries<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
-    let q = query.trim().to_lowercase();
+    let q = evb_ui::fold(query.trim());
     if q.is_empty() {
         return entries.iter().collect();
     }
     entries
         .iter()
         .filter(|entry| {
-            entry.file_name.to_lowercase().contains(&q)
-                || entry.original_path.to_lowercase().contains(&q)
+            evb_ui::fold(&entry.file_name).contains(&q)
+                || evb_ui::fold(&entry.original_path).contains(&q)
         })
         .collect()
 }
@@ -936,6 +947,30 @@ pub(super) mod tests {
 
     fn left(path: &Path) -> String {
         witness::path_fact(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_row_names_the_page_its_file_opens_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "as opened").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+
+        // A Save writes a new version, then the tab closes on page 7.
+        fs::write(&file, "as opened, then saved").unwrap();
+        assert!(recent.remember(&file, &left(&file), view(7)).unwrap());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        for recent in [&recent, &reloaded] {
+            let opens = Recent::view(recent.entries(), &file).unwrap().current_page;
+            assert_eq!(recent.entries()[0].stopped_at(), Some((opens, 80)));
+        }
+
+        // Another program writes the file, and it is opened again.
+        fs::write(&file, "another book with other pages").unwrap();
+        recent.opened(&file).unwrap();
+        assert!(Recent::view(recent.entries(), &file).is_none());
+        assert_eq!(recent.entries()[0].stopped_at(), None);
     }
 
     #[test]
@@ -1769,17 +1804,23 @@ pub(super) mod tests {
         let dir = crate::store::testing::scratch("recent-filter-time");
         let a = dir.join("sub-a").join("Notes.pdf");
         let b = dir.join("sub-b").join("Report.pdf");
+        let c = dir.join("sub-c").join("Cafe\u{0301}-\u{0438}\u{0306}.pdf");
         fs::create_dir(a.parent().unwrap()).unwrap();
         fs::create_dir(b.parent().unwrap()).unwrap();
+        fs::create_dir(c.parent().unwrap()).unwrap();
         fs::write(&a, b"%PDF-1.4\n").unwrap();
         fs::write(&b, b"%PDF-1.4\n").unwrap();
+        fs::write(&c, b"%PDF-1.4\n").unwrap();
         let mut recent = Recent::load(Some(&dir), false).unwrap();
         recent.opened(&a).unwrap();
         recent.opened(&b).unwrap();
+        recent.opened(&c).unwrap();
 
-        assert_eq!(filter_entries(recent.entries(), "").len(), 2);
+        assert_eq!(filter_entries(recent.entries(), "").len(), 3);
         assert_eq!(filter_entries(recent.entries(), "notes").len(), 1);
         assert_eq!(filter_entries(recent.entries(), "sub-b").len(), 1);
+        assert_eq!(filter_entries(recent.entries(), "café").len(), 1);
+        assert_eq!(filter_entries(recent.entries(), "й").len(), 1);
         assert!(filter_entries(recent.entries(), "missing").is_empty());
 
         let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));

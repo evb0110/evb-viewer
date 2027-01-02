@@ -92,6 +92,7 @@ function onUpdateOpen(open: boolean, id: string | number) {
         right: var(--app-space-12xl);
         bottom: var(--app-space-12xl);
         z-index: var(--app-z-toast);
+        isolation: isolate;
         display: flex;
         flex-direction: column;
         width: calc(100% - var(--app-overlay-viewport-gutter));

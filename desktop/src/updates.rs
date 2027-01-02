@@ -81,6 +81,9 @@ pub struct StartupReport {
     pub legacy: Option<LegacyStartup>,
     pub candidate: CandidateStatus,
     pub previous_handoff: Option<PreviousHandoff>,
+    /// The newest version that the app has quit for and that is not in place. It is not
+    /// installed again by itself, whatever the reason was, because each try closes the app.
+    pub attempted: Option<ReleaseTag>,
     /// For the log: what became of a marker older than this version.
     pub outdated_marker: Option<String>,
 }
@@ -344,7 +347,7 @@ trait Installer: Send + Sync {
     fn setup_runs(&self) -> bool {
         false
     }
-    /// Whether an open handoff ends without a usable page. Then nothing is
+    /// Whether an open handoff ends without a usable start. Then nothing is
     /// confirmed, and only [`Updates::look_again`] reads it after the start.
     fn ends_by_itself(&self) -> bool {
         false
@@ -814,8 +817,16 @@ impl Updates {
             Ok(startup) => startup,
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
+        let mut attempted = (startup.legacy.as_ref())
+            .and_then(|legacy| ReleaseTag::parse_version(&legacy.marker.pending_version));
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(Settled { previous, told, .. }, installer)| {
+        let handoff = recovery.map(|(settled, installer)| {
+            let Settled {
+                previous,
+                attempted: asked_for,
+                told,
+            } = settled;
+            attempted = attempted.take().max(asked_for);
             if told && let Err(error) = installer.acknowledge() {
                 log::warn!("the last update will be reported again: {error}");
             }
@@ -834,6 +845,7 @@ impl Updates {
             previous_handoff = previous;
             installer
         });
+        let attempted = attempted.filter(|version| *version > running);
         let (engine, state) = match (updater(), handoff) {
             (Err(reason), _) => (None, State::Disabled(Disabled::Unsupported(reason))),
             (_, Err(error)) => (None, State::Disabled(Disabled::Handoff(error))),
@@ -854,6 +866,7 @@ impl Updates {
             legacy: startup.legacy,
             candidate: startup.candidate,
             previous_handoff,
+            attempted,
             outdated_marker,
         };
         Launch::Run(Box::new(Self {
@@ -964,23 +977,32 @@ impl Updates {
         Some(staging)
     }
 
+    /// The check that nobody asked for. An offer or a download stays as it is until
+    /// there is an answer, and without one.
+    pub fn check_quietly(&mut self) -> Option<Job> {
+        let ready = match &self.state {
+            State::Ready(tag) => Some(tag.clone()),
+            State::Available(..) => None,
+            _ => return self.check(),
+        };
+        let attempt = self.new_attempt();
+        let engine = self.engine.clone()?;
+        Some(Job {
+            attempt,
+            staging: None,
+            gate: None,
+            work: Box::new(move |_| {
+                Ok(match engine.ask() {
+                    Ok(selection) if !ready.is_some_and(|tag| selection.selects(&tag)) => {
+                        engine.checked(selection)
+                    }
+                    _ => Done::Cancelled,
+                })
+            }),
+        })
+    }
+
     pub fn check(&mut self) -> Option<Job> {
-        if let State::Ready(tag) = &self.state {
-            let tag = tag.clone();
-            let attempt = self.new_attempt();
-            let engine = self.engine.clone()?;
-            return Some(Job {
-                attempt,
-                staging: None,
-                gate: None,
-                work: Box::new(move |_| {
-                    Ok(match engine.ask() {
-                        Ok(selection) if !selection.selects(&tag) => engine.checked(selection),
-                        _ => Done::Cancelled,
-                    })
-                }),
-            });
-        }
         if self.stopping()
             || !matches!(
                 self.state,
@@ -1462,7 +1484,11 @@ impl Updates {
                     {
                         return Ok(engine.offer_again());
                     }
-                    Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
+                    Err(
+                        refusal @ (Refusal::Unavailable(_)
+                        | Refusal::RateLimited(_)
+                        | Refusal::Busy),
+                    ) => {
                         return Ok(Done::Kept(refusal));
                     }
                     Err(refusal) => return Err(refusal),
@@ -1493,7 +1519,7 @@ impl Updates {
         })
     }
 
-    /// Work for a background thread at the first drawn page or Start page. Only
+    /// Work for a background thread once the app shows that it is usable. Only
     /// after it does an update give up the version it replaced.
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
@@ -1524,29 +1550,37 @@ impl Updates {
     /// Does at the end of the wait what a start does with a result that is there.
     pub fn settle_handoff(&mut self, settled: Settled) -> Option<&StartupReport> {
         let health = self.health.as_mut()?;
-        let (installer, _) = self.unconfirmed.take()?;
+        let (installer, running) = self.unconfirmed.take()?;
         let report = &mut health.report;
+        let Settled {
+            previous,
+            attempted,
+            told,
+        } = settled;
         let mut applied = Ok(());
-        if (settled.previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
-            && let Some(attempted) = settled.attempted
+        if (previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = &attempted
         {
             applied = (health.store.withdraw_install(attempted.version()))
                 .map_err(|error| error.to_string());
             report.legacy = report.legacy.take().filter(|legacy| {
-                ReleaseTag::parse_version(&legacy.marker.pending_version) != Some(attempted)
+                ReleaseTag::parse_version(&legacy.marker.pending_version).as_ref()
+                    != Some(attempted)
             });
         }
-        if settled.told {
+        let attempted = attempted.filter(|version| *version > running);
+        report.attempted = report.attempted.take().max(attempted);
+        if told {
             applied = applied.and_then(|()| installer.acknowledge());
         }
         if let Err(error) = applied {
             log::warn!("the last update will be reported again: {error}");
         }
-        report.previous_handoff = settled.previous;
+        report.previous_handoff = previous;
         Some(report)
     }
 
-    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    /// Instead of [`Self::confirm_start`] in an app that quits before it is usable.
     pub fn report_start(&self) -> Result<(), String> {
         match &self.unconfirmed {
             Some((installer, running)) => installer.report(running),
@@ -1558,22 +1592,6 @@ impl Updates {
         self.health
             .as_ref()
             .map(|h| h.store.record_launch(&h.ticket))
-    }
-
-    pub fn record_session_inspected(
-        &self,
-        documents: u32,
-    ) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_session_inspected(&h.ticket, documents))
-    }
-
-    /// Ordinary quit or Event::Exit, only once exit is irrevocable.
-    pub fn record_clean_shutdown(&self) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_clean_shutdown(&h.ticket))
     }
 }
 

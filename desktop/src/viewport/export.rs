@@ -110,7 +110,7 @@ enum Running {
     /// Only the read-only destination check can be abandoned immediately.
     Choosing(Stop, Option<output::Format>, futures::future::AbortHandle),
     Engine(Stop, output::Format),
-    PreparingPrint(Stop, files::Cancel),
+    PreparingPrint(Stop, files::Cancel, Option<Stop>),
     SystemPrint(Option<Stop>),
     /// The printer driver is closing the job and Cancel can no longer stop it.
     FinishingPrint,
@@ -155,7 +155,7 @@ impl Running {
             | Self::Attachments(stop)
             | Self::Choosing(stop, ..)
             | Self::Engine(stop, _)
-            | Self::PreparingPrint(stop, _) => Some(stop),
+            | Self::PreparingPrint(stop, ..) => Some(stop),
             Self::SystemPrint(stop) => stop.as_ref(),
             Self::FinishingPrint => None,
         }
@@ -167,8 +167,11 @@ impl Running {
         }
         match self {
             Self::Choosing(_, _, check) => check.abort(),
-            Self::PreparingPrint(_, queued) => {
+            Self::PreparingPrint(_, queued, probe) => {
                 queued.cancel();
+                if let Some(probe) = probe {
+                    probe.stop();
+                }
             }
             _ => {}
         }
@@ -814,7 +817,7 @@ impl Viewer {
                         "export-open",
                         strings.text("textReview.open").to_owned(),
                         move |_, cx| {
-                            let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
+                            crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
                     .icon("ph:arrow-square-out"),
@@ -823,7 +826,7 @@ impl Viewer {
             let reveal_label = strings.text("status.showInFolder").to_owned();
             item = item.action(
                 ToastAction::new("export-reveal-in-folder", reveal_label, move |_, cx| {
-                    let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                    crate::shell::reveal::reveal_in_folder(&path, cx);
                 })
                 .icon("ph:folder-open"),
             );
@@ -1611,6 +1614,64 @@ impl Viewer {
     }
 }
 
+/// One in-flight Linux `print::queues` probe. Dropping it before completion
+/// stops its `Stop` handle without marking `prepare_print`'s own cancel flag.
+pub(super) struct PrintProbe {
+    stop: Stop,
+    done: bool,
+    task: Option<Task<Result<Vec<String>, Error>>>,
+}
+
+impl PrintProbe {
+    pub(super) fn new(stop: Stop, task: Task<Result<Vec<String>, Error>>) -> Self {
+        Self {
+            stop,
+            done: false,
+            task: Some(task),
+        }
+    }
+
+    pub(super) fn same_stop(&self, other: &Stop) -> bool {
+        self.stop.same(other)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        self.stop.clone()
+    }
+
+    async fn wait(mut self) -> Result<Vec<String>, Error> {
+        let result = match self.task.take() {
+            Some(task) => task.await,
+            None => Err(Error::new("cancelled", "Print cancelled")),
+        };
+        self.done = true;
+        result
+    }
+}
+
+impl Drop for PrintProbe {
+    fn drop(&mut self) {
+        if !self.done {
+            self.stop.stop();
+        }
+    }
+}
+
+/// Single-owner queue-availability state for one print flow.
+///
+/// On Linux, `OutputDialog` starts one `print::queues` probe when Print opens
+/// and hands off either its still-running probe (`Pending`) or its completed
+/// result (`Decided`) to `prepare_print`, so UI and execution share one probe.
+pub(super) enum PrintQueues {
+    /// No dialog probe was started (non-Linux, PrintCurrentPage, or PrintLayout).
+    Probe,
+    /// A Linux dialog probe is already running; moving it into `prepare_print`
+    /// keeps it alive across dialog dismissal without starting a second probe.
+    Pending(PrintProbe),
+    /// The dialog probe already completed.
+    Decided(Vec<String>),
+}
+
 impl Viewer {
     /// Prints one-based `pages`, chosen on the bytes of `generation`.
     pub(super) fn start_print(
@@ -1618,12 +1679,18 @@ impl Viewer {
         print: output::Print,
         pages: Vec<u32>,
         generation: u64,
+        print_queues: PrintQueues,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        {
+            self.controls.started_print_scale = Some(print.actual_size);
+        }
         self.prepare_print(
             pages,
             generation,
+            print_queues,
             window,
             cx,
             move |source, pages, stop, progress| print.prepare(source, pages, stop, progress),
@@ -1634,6 +1701,7 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         generation: u64,
+        print_queues: PrintQueues,
         window: &mut Window,
         cx: &mut Context<Self>,
         prepare: impl FnOnce(
@@ -1656,6 +1724,10 @@ impl Viewer {
         let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
+        let probe_stop = match &print_queues {
+            PrintQueues::Pending(probe) => Some(probe.stop_handle()),
+            PrintQueues::Probe | PrintQueues::Decided(_) => None,
+        };
         self.export.outcome = None;
         self.export.print_warning = None;
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
@@ -1667,18 +1739,37 @@ impl Viewer {
             move || prepare(source, pages, &worker_stop, &mut tell),
         )
         .cancellable();
-        self.export.running = Some((Running::PreparingPrint(stop.clone(), queued), 0, count));
+        self.export.running = Some((
+            Running::PreparingPrint(stop.clone(), queued, probe_stop),
+            0,
+            count,
+        ));
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
-            let work = executor.clone().spawn(async move {
+            let work = async move {
                 let prepared = preparing
                     .await
                     .ok_or_else(|| Error::new("cancelled", "Print cancelled"))??;
-                crate::print::queues(&cancel, &executor)
-                    .await
-                    .map(|queues| (prepared, queues))
-            });
+                match print_queues {
+                    PrintQueues::Decided(_) if cancel.stopped() => {
+                        Err(Error::new("cancelled", "Print cancelled"))
+                    }
+                    PrintQueues::Decided(queues) => Ok((prepared, queues)),
+                    PrintQueues::Pending(probe) => {
+                        if cancel.stopped() {
+                            Err(Error::new("cancelled", "Print cancelled"))
+                        } else {
+                            probe.wait().await.map(|queues| (prepared, queues))
+                        }
+                    }
+                    PrintQueues::Probe => executor
+                        .clone()
+                        .spawn(async move { crate::print::queues(&cancel, &executor).await })
+                        .await
+                        .map(|queues| (prepared, queues)),
+                }
+            };
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
@@ -2182,7 +2273,11 @@ mod tests {
             assert!(viewer.export_job().is_none());
             let (queued, _work) =
                 files::run(PathBuf::new(), cx.background_executor(), || ()).cancellable();
-            viewer.export.running = Some((Running::PreparingPrint(Stop::default(), queued), 3, 21));
+            viewer.export.running = Some((
+                Running::PreparingPrint(Stop::default(), queued, None),
+                3,
+                21,
+            ));
             let (job, pages) = viewer.export_job().unwrap();
             assert_eq!((job.kind, pages), (JobKind::Print, None));
         });
@@ -2843,6 +2938,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
+                    PrintQueues::Probe,
                     window,
                     cx,
                     move |source, _, stop, _| {
@@ -2887,6 +2983,7 @@ mod tests {
                 viewer.prepare_print(
                     vec![1],
                     viewer.shown_generation(),
+                    PrintQueues::Probe,
                     window,
                     cx,
                     |_, _, _, _| Err(Error::new("print", "source became available")),
@@ -2972,7 +3069,14 @@ mod tests {
                     let generation = viewer.shown_generation();
                     // An empty selection is refused before any engine work, so
                     // only a print that was not called off reports the failure.
-                    viewer.start_print(output::Print::default(), vec![], generation, window, cx);
+                    viewer.start_print(
+                        output::Print::default(),
+                        vec![],
+                        generation,
+                        PrintQueues::Probe,
+                        window,
+                        cx,
+                    );
                     assert!(viewer.export.running.is_some());
                     if moves_away {
                         let elsewhere = cx.focus_handle();

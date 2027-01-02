@@ -851,6 +851,9 @@ function buildViewItems(): TToolbarAppMenuItem[] {
     const state = menuState.value;
     const hasDocument = state?.hasDocument ?? false;
     const disabled = !(state?.interactive ?? hasDocument);
+    const viewMode = state?.viewMode ?? 'single';
+    const viewModeDisabled = disabled || !(state?.supportsViewMode ?? hasDocument);
+    const viewRotationDisabled = disabled || !(state?.supportsViewRotation ?? hasDocument);
     const items: TToolbarAppMenuItem[] = [
         createMenuEventItem('onMenuZoomIn', t('zoom.zoomIn'), 'i-ph-plus', {
             disabled,
@@ -864,56 +867,45 @@ function buildViewItems(): TToolbarAppMenuItem[] {
         createMenuEventItem('onMenuActualSize', t('zoom.actualSize'), 'i-ph-frame-corners', {
             disabled,
             shortcut: shortcutLabels.value.actualSize,
-            checked: state?.isActualSizeActive === true,
+            checked: hasDocument && state?.isActualSizeActive === true,
         }),
         createMenuEventItem('onMenuFitWidth', t('zoom.fitWidth'), getReaderCommandMenuIcon('fit-width'), {
             disabled,
             shortcut: shortcutLabels.value.fitWidth,
-            checked: state?.isFitWidthActive === true,
+            checked: hasDocument && state?.isFitWidthActive === true,
         }),
         createMenuEventItem('onMenuFitHeight', t('zoom.fitHeight'), getReaderCommandMenuIcon('fit-height'), {
             disabled,
             shortcut: shortcutLabels.value.fitHeight,
-            checked: state?.isFitHeightActive === true,
+            checked: hasDocument && state?.isFitHeightActive === true,
+        }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuToggleContinuousScroll', t('zoom.continuousScroll'), getReaderCommandMenuIcon('continuous-scroll'), {
+            disabled: disabled || state?.canContinuousScroll !== true,
+            checked: hasDocument && state?.continuousScroll === true,
+        }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuViewModeSingle', t('zoom.singlePage'), 'i-ph-file', {
+            disabled: viewModeDisabled,
+            checked: hasDocument && viewMode === 'single',
+        }),
+        createMenuEventItem('onMenuViewModeFacing', t('zoom.facingPages'), 'i-ph-book-open', {
+            disabled: viewModeDisabled,
+            checked: hasDocument && viewMode === 'facing',
+        }),
+        createMenuEventItem('onMenuViewModeFacingFirstSingle', t('zoom.facingWithFirstSingle'), undefined, {
+            disabled: viewModeDisabled,
+            checked: hasDocument && viewMode === 'facing-first-single',
+            slot: 'facing-first-single',
+        }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuViewRotationCw', t('menu.rotateViewClockwise'), 'i-ph-arrow-clockwise', {
+            disabled: viewRotationDisabled,
+        }),
+        createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
+            disabled: viewRotationDisabled,
         }),
     ];
-    if (state?.supportsContinuousScroll ?? state?.canContinuousScroll) {
-        items.push(
-            { type: 'separator' },
-            createMenuEventItem('onMenuToggleContinuousScroll', t('zoom.continuousScroll'), getReaderCommandMenuIcon('continuous-scroll'), {
-                disabled: disabled || state?.canContinuousScroll !== true,
-                checked: state?.continuousScroll === true,
-            }),
-        );
-    }
-    if (state?.supportsViewMode ?? hasDocument) {
-        const viewMode = state?.viewMode ?? 'single';
-        items.push(
-            { type: 'separator' },
-            createMenuEventItem('onMenuViewModeSingle', t('zoom.singlePage'), 'i-ph-file', {
-                disabled,
-                checked: viewMode === 'single',
-            }),
-            createMenuEventItem('onMenuViewModeFacing', t('zoom.facingPages'), 'i-ph-book-open', {
-                disabled,
-                checked: viewMode === 'facing',
-            }),
-            createMenuEventItem('onMenuViewModeFacingFirstSingle', t('zoom.facingWithFirstSingle'), undefined, {
-                disabled,
-                checked: viewMode === 'facing-first-single',
-                slot: 'facing-first-single',
-            }),
-        );
-    }
-    if (state?.supportsViewRotation ?? hasDocument) {
-        items.push(
-            { type: 'separator' },
-            createMenuEventItem('onMenuViewRotationCw', t('menu.rotateViewClockwise'), 'i-ph-arrow-clockwise', { disabled }),
-            createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
-                disabled,
-            }),
-        );
-    }
     items.push(
         { type: 'separator' },
         createMenuEventItem('onMenuNavigateBack', t('toolbar.navigateBack'), getReaderCommandMenuIcon('navigate-back'), {

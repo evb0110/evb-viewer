@@ -29,6 +29,7 @@ import {
 import { normalizeSelectedPageNumbers } from '@app/utils/pdfPageSelection';
 import { collectPageIdentityDeltaInvalidatedPages } from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
 import type { TTranslationKey } from '@i18n-app';
+import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import { getDocumentOpenCapability, getPageOpsCapability } from '@app/utils/platformDocuments';
@@ -141,11 +142,13 @@ export const usePageOperations = (deps: {
     reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
+    confirmUnencryptedExtract?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
     preparePageMutationRevisionSwap?: (input: { result: IPageOpsCommittedResult; invalidatedPages: number[] }) => void | Promise<void>;
 }) => {
     const { t } = useTypedI18n();
     const { reportRuntimeError } = useRuntimeErrorReports();
+    const { presentNoticeToast } = useFailureToast();
     const {
         workingCopyPath,
         documentRevisionInfo,
@@ -525,6 +528,10 @@ export const usePageOperations = (deps: {
                     });
                 }
                 await options.onSuccess?.(result);
+                if ('losses' in committed && committed.losses?.length) {
+                    const [title = '', ...rest] = committed.losses.map((key) => t(key));
+                    presentNoticeToast({ id: `page-ops-losses:${path}`, tone: 'warning', title, description: rest.join(' ') });
+                }
 
                 return recordOutcome({
                     status: 'succeeded',
@@ -647,7 +654,7 @@ export const usePageOperations = (deps: {
             await runOperationDetailed({
                 operationName: 'extractPages',
                 errorKey: 'errors.pageOps.extract',
-                beforeRun: ensurePageLabelsAndWorkingCopyFresh,
+                beforeRun: async () => ((await deps.confirmUnencryptedExtract?.()) ?? true) && ensurePageLabelsAndWorkingCopyFresh(),
                 run: (path) => getPageOpsCapability().extract(path, toPageOpsSelection(normalizedPages)),
                 isSuccessful: (result) => result.success && !result.canceled,
                 onSuccess: async (result) => {

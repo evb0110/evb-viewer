@@ -903,4 +903,35 @@ describe('Android document handoffs that cannot finish', () => {
         await expect(sharePromise).rejects.toMatchObject({ name: 'AbortError' });
         expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'stalled-share', abort: true });
     });
+
+    it('persists Android share/open-with image imports as unsaved while leaving intent PDFs and SAF picker images clean', async () => {
+        shell.takeDocumentIntent
+            .mockResolvedValueOnce({
+                files: [intentFile('i1', 'shared.jpg', 'image/jpeg'), intentFile('i2', 'shared.pdf', 'application/pdf')],
+            })
+            .mockResolvedValue({ files: [] });
+        shell.pickDocuments.mockResolvedValueOnce({ files: [intentFile('s1', 'picked.jpg', 'image/jpeg')] });
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(new Uint8Array([0xff, 0xd8, 0xff]))),
+        );
+        const createSpy = vi
+            .spyOn(browserDocumentStore, 'createStoredDocument')
+            .mockImplementation(async (name) => createBrowserDocumentRef(name));
+        installAndroidDocuments();
+        const received: TDocumentRef[][] = [];
+        const stop = getExternalDocuments()!.subscribe((refs) => received.push(refs));
+        try {
+            await vi.waitFor(() => expect(received).toHaveLength(1));
+            expect(createSpy).toHaveBeenNthCalledWith(1, 'shared.jpg', expect.anything(), expect.objectContaining({ unsaved: true }));
+            expect(createSpy).toHaveBeenNthCalledWith(2, 'shared.pdf', expect.anything(), expect.objectContaining({ unsaved: false }));
+
+            await getExternalDocuments()!.pickSources('image/*');
+            expect(createSpy).toHaveBeenNthCalledWith(3, 'picked.jpg', expect.anything(), expect.objectContaining({ unsaved: false }));
+        } finally {
+            stop();
+            createSpy.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -289,7 +289,7 @@ impl Viewer {
                 .control_states(theme.bar.lifting(theme.text), false)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
-                    let _ = reveal::reveal_in_folder(&path, cx);
+                    reveal::reveal_in_folder(&path, cx);
                 });
         } else {
             folder_btn =

@@ -161,3 +161,68 @@ it('rejects rotate on an externally replaced handle-backed PDF without committin
     expect(reopened.state().current).toBeNull();
     await reopened.close();
 });
+
+it('surfaces page-structure disabledActions and damagedAttachments as losses on delete and extract', async () => {
+    vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+    vi.stubGlobal('document', { cookie: '' });
+    const store = (state.store = new BrowserDocumentStore());
+    const sourcePdf = await PDFDocument.create();
+    sourcePdf.addPage([200, 300]);
+    sourcePdf.addPage([200, 300]);
+    const sourceBytes = new Uint8Array(await sourcePdf.save());
+    const singlePagePdf = await PDFDocument.create();
+    singlePagePdf.addPage([200, 300]);
+    const singleBytes = new Uint8Array(await singlePagePdf.save());
+    const ref = await store.createStoredDocument('signed.pdf', sourceBytes, {
+        mimeType: 'application/pdf',
+        kind: 'working',
+        saveKind: 'pdf',
+    });
+    onTestFinished(() => store.release(ref));
+
+    const engineData = {
+        damagedAttachments: [2],
+        disabledActions: [{ action: 'signature' }, { action: 'script' }, { action: 'signature' }, { action: 'unknown' }],
+    };
+    state.engine.mockResolvedValueOnce({
+        output: new Blob([singleBytes], { type: 'application/pdf' }),
+        report: { pageCount: 1, bytes: singleBytes.byteLength, appended: false, data: engineData },
+    });
+    state.engine.mockResolvedValueOnce({
+        output: new Blob([singleBytes], { type: 'application/pdf' }),
+        report: { pageCount: 1, bytes: singleBytes.byteLength, appended: false, data: engineData },
+    });
+
+    const unused = async () => {
+        throw new Error('Unexpected picker');
+    };
+    const api = createBrowserPageOpsCapability({
+        clearSearchCaches: () => {},
+        openInputAccept: '.pdf',
+        pickFiles: unused,
+        buildOpenPdfPickerTypes: () => [],
+        createCombinedPdfFromPaths: unused,
+        pickSaveTarget: async ({ suggestedName }) => ({ canceled: false, fileName: suggestedName, handle: null }),
+        saveBytesToPickerOrDownload: async (_bytes, { suggestedName }) => ({ canceled: false, fileName: suggestedName, handle: null }),
+        writeBytesToHandle: unused,
+        repairWorkingCopy: async () => false,
+    });
+
+    const extracted = await api.extract(ref, [1]);
+    expect(extracted).toMatchObject({
+        success: true,
+        losses: ['pageOps.attachmentsDamaged', 'pageOps.rewrittenSignatures', 'pageOps.scriptDisabled'],
+    });
+    const extractedPath = extracted.destPath;
+    if (extractedPath) {
+        onTestFinished(() => store.release(extractedPath));
+    }
+
+    const before = await store.getDocumentRevision(ref);
+    const deleted = await api.delete(ref, [1], 2, { expectedDocumentRevisionToken: before.token });
+    expect(deleted).toMatchObject({
+        success: true,
+        pageCount: 1,
+        losses: ['pageOps.attachmentsDamaged', 'pageOps.signatureRemoved', 'pageOps.scriptDisabled'],
+    });
+});

@@ -175,8 +175,6 @@ pub struct PageTicket {
     revision: String,
     document: Arc<Slot>,
     history: Arc<super::DocumentHistory>,
-    /// The page count the view showed: a different document refuses the operation.
-    count: u32,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
     metadata: serde_json::Map<String, Value>,
@@ -324,7 +322,6 @@ impl PilotEdit {
             plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(PageTicket {
             review: Default::default(),
-            count: pages.len() as u32,
             op,
             source: self.source.clone(),
             revision: revision.to_owned(),
@@ -492,11 +489,12 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
-    pub(crate) fn needs_write(&self) -> bool {
-        !self.deletes.is_empty() || !self.written.is_empty() || !self.metadata.is_empty()
-    }
-
-    pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
+    pub fn apply(
+        &self,
+        input: &Path,
+        stop: &Stop,
+        budget: Option<&mut u64>,
+    ) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             (&self.document, &self.history),
             input,
@@ -504,7 +502,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
-            stop,
+            (stop, budget),
         )
     }
 }
@@ -518,13 +516,13 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    stop: &Stop,
+    job: (&Stop, Option<&mut u64>),
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (slot, stop) = (Some(slot), Some(stop));
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, stop)?;
+    let (slot, job) = (Some(slot), Some(job));
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, job)?;
     Ok((Some(scratch), output))
 }
 
@@ -751,7 +749,6 @@ impl PageTicket {
             revision,
             document,
             history,
-            count,
             deletes,
             written,
             metadata,
@@ -780,7 +777,7 @@ impl PageTicket {
                 &written,
                 &metadata,
                 &pages,
-                stop,
+                (stop, None),
             )
         };
         // An append can succeed and leave the bad index for the first page operation.
@@ -799,12 +796,6 @@ impl PageTicket {
             Ok((edited.or(Some(scratch)), base))
         };
         let (_edited, base) = edit(&input.path).or_else(&mut repair)?;
-        if page_count(&base, stop)? != count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was changed.",
-            ));
-        }
         // Keep PDFs separate through the final insert. A temporary combined
         // form loses the source identity of a button disabled by the last rename.
         going()?;
@@ -919,7 +910,7 @@ impl PageTicket {
             let skipped = data["skippedPages"]
                 .as_u64()
                 .map(|v| v as u32)
-                .unwrap_or_else(|| count.saturating_sub(resized));
+                .unwrap_or_else(|| (pages.len() as u32).saturating_sub(resized));
             let skipped_pattern = data["skippedPatternPages"].as_u64().unwrap_or(0) as u32;
             EqualizeOutcome {
                 resized,

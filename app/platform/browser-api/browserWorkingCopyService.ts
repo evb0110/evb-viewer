@@ -3,6 +3,7 @@ import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentDirectOpenRequest, TOpenFileResult } from '@contracts/electronApiDocuments';
 import { normalizeNonEmptyStringPaths } from '@contracts/shared';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
 import {
     ensurePdfExtension,
     isDjvuFileName,
@@ -82,6 +83,7 @@ export async function createBrowserWorkingCopyFromBytes(options: {
           });
     try {
         assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, options.password));
+        await inheritBrowserProtectedOriginal(workingPath, null, options.sourceRef ?? null);
         return workingPath;
     } catch (error) {
         await browserDocumentStore.remove(workingPath).catch(() => undefined);
@@ -176,6 +178,7 @@ export async function openDocumentPaths(
                 originalPath: sourcePath,
                 ...(isGenerated ? { isGenerated: true as const } : {}),
                 ...(decryption.requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+                ...(decryption.pagesMissing ? { pagesMissing: true as const } : {}),
                 ...(decryption.wasEncrypted ? { wasEncrypted: true as const } : {}),
             } satisfies TOpenFileResult;
         } finally {
@@ -194,24 +197,42 @@ export async function openDocumentPaths(
     }
 
     const { createCombinedPdfFromPaths } = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
-    const generatedName =
-        normalizedPaths.length === 1
-            ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))
-            : ensurePdfExtension(`combined-${Date.now()}`);
+    const isSingleImage = normalizedPaths.length === 1;
+    const singleSource = isSingleImage ? await browserDocumentStore.ensureEntry(firstPath).catch(() => null) : null;
+    const keepUnsaved = !isSingleImage || singleSource?.doc?.state().dirty === true;
+    const generatedName = isSingleImage
+        ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))
+        : ensurePdfExtension(`combined-${Date.now()}`);
     const originalPath = await createCombinedPdfFromPaths(normalizedPaths, progressOptions, {
         fileName: generatedName,
         kind: 'source',
         retention: 'durable',
+        ...(keepUnsaved ? {} : { unsaved: false }),
     });
-    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(originalPath, undefined, undefined, undefined, { unsaved: true });
-    await browserDocumentStore.handOver(originalPath);
+    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(
+        originalPath,
+        undefined,
+        undefined,
+        undefined,
+        keepUnsaved ? { unsaved: true } : undefined,
+    );
+    if (keepUnsaved) {
+        await browserDocumentStore.handOver(originalPath);
+    }
     await touchRecentFileForOpen(originalPath, request);
     browserDocumentStore.unload(originalPath);
+    for (const inputPath of normalizedPaths) {
+        const inputName = getBrowserDocumentFileName(inputPath);
+        if (!isPdfFileName(inputName) && !isDjvuFileName(inputName)) {
+            await browserDocumentStore.handOver(inputPath);
+        }
+        browserDocumentStore.unload(inputPath);
+    }
 
     return {
         kind: 'pdf',
         workingPath,
         originalPath,
-        isGenerated: true,
+        ...(keepUnsaved ? { isGenerated: true } : { requiresSaveAsOnFirstSave: true as const }),
     } satisfies TOpenFileResult;
 }

@@ -24,18 +24,25 @@ vi.mock('@app/composables/useFailureToast', () => ({
     useFailureToast: () => ({ presentNoticeToast: vi.fn() }),
 }));
 
-async function mountNumberingPanel() {
-    const selected = shallowRef<TPageSelection>(createEmptyPageSelection(20));
+async function mountNumberingPanel(options: { isDjvuMode?: boolean; openingPage?: number | null; totalPages?: number } = {}) {
+    const totalPages = options.totalPages ?? 20;
+    const selected = shallowRef<TPageSelection>(createEmptyPageSelection(totalPages));
+    const openingUpdates: Array<number | null> = [];
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp({
         setup: () => () =>
             h('div', [
                 h(PdfSidebarPageNumbering, {
-                    totalPages: 20,
+                    totalPages,
                     selectedPageSelection: selected.value,
+                    isDjvuMode: options.isDjvuMode ?? false,
+                    openingPage: options.openingPage ?? null,
                     'onUpdate:selectedPageSelection': (selection: TPageSelection) => {
                         selected.value = selection;
+                    },
+                    'onUpdate:openingPage': (page: number | null) => {
+                        openingUpdates.push(page);
                     },
                 }),
                 h('output', { class: 'selection-count' }, String(pageSelectionCount(selected.value))),
@@ -44,14 +51,16 @@ async function mountNumberingPanel() {
     app.component(
         'AppCollapsible',
         defineComponent({
+            props: { open: { type: Boolean, default: false } },
+            emits: ['update:open'],
             setup:
-                (_props, { slots }) =>
+                (props, { slots }) =>
                 () =>
-                    h('div', slots.content?.()),
+                    h('div', [slots.default?.({ open: props.open }), slots.content?.()]),
         }),
     );
     app.component('AppIcon', { render: () => h('span') });
-    for (const name of ['AppFormField', 'AppRadioGroup', 'AppSelect', 'AppInputNumber']) {
+    for (const name of ['AppFormField', 'AppRadioGroup', 'AppSelect']) {
         app.component(
             name,
             defineComponent({
@@ -63,12 +72,33 @@ async function mountNumberingPanel() {
         );
     }
     app.component(
+        'AppInputNumber',
+        defineComponent({
+            inheritAttrs: false,
+            props: {
+                disabled: { type: Boolean, default: false },
+                modelValue: { type: Number, default: 1 },
+            },
+            setup:
+                (props, { attrs }) =>
+                () =>
+                    h('input', {
+                        ...attrs,
+                        type: 'number',
+                        disabled: props.disabled,
+                        value: props.modelValue,
+                    }),
+        }),
+    );
+    app.component(
         'AppButton',
         defineComponent({
+            inheritAttrs: false,
+            props: { disabled: { type: Boolean, default: false } },
             setup:
-                (_props, { attrs, slots }) =>
+                (props, { attrs, slots }) =>
                 () =>
-                    h('button', attrs, slots.default?.()),
+                    h('button', { ...attrs, disabled: props.disabled }, slots.default?.()),
         }),
     );
     app.component(
@@ -98,7 +128,7 @@ async function mountNumberingPanel() {
         input.dispatchEvent(new Event('input', { bubbles: true }));
         await nextTick();
     }
-    return { host, input, selected, type };
+    return { host, input, openingUpdates, selected, type };
 }
 
 describe('page numbering selection input', () => {
@@ -116,6 +146,27 @@ describe('page numbering selection input', () => {
         expect(input.value).toBe('2-4');
         expect(host.querySelector('output')?.textContent).toBe('3');
         expect(host.querySelector('#page-label-target-summary')?.textContent).toContain('2-4');
+    });
+
+    it('keeps Opening Page and Reset visible and disabled when unset or on DjVu', async () => {
+        const pdfPanel = await mountNumberingPanel({ openingPage: null });
+        const pdfReset = pdfPanel.host.querySelector<HTMLButtonElement>('[data-testid="opening-page-reset-button"]');
+        const pdfOpeningInput = pdfPanel.host.querySelector<HTMLInputElement>('#pdf-opening-page-input');
+        expect(pdfReset).not.toBeNull();
+        expect(pdfReset?.disabled).toBe(true);
+        expect(pdfOpeningInput?.disabled).toBe(false);
+        pdfReset?.click();
+        expect(pdfPanel.openingUpdates).toEqual([]);
+
+        const djvuPanel = await mountNumberingPanel({ isDjvuMode: true, openingPage: 3 });
+        const disclosure = djvuPanel.host.querySelector<HTMLButtonElement>('.pdf-sidebar-pages-disclosure');
+        const djvuReset = djvuPanel.host.querySelector<HTMLButtonElement>('[data-testid="opening-page-reset-button"]');
+        const djvuOpeningInput = djvuPanel.host.querySelector<HTMLInputElement>('#pdf-opening-page-input');
+        expect(disclosure?.disabled).toBe(true);
+        expect(djvuOpeningInput).not.toBeNull();
+        expect(djvuOpeningInput?.disabled).toBe(true);
+        expect(djvuReset).not.toBeNull();
+        expect(djvuReset?.disabled).toBe(true);
     });
 });
 

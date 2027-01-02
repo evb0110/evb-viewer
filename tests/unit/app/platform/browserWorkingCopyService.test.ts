@@ -8,7 +8,9 @@ import { collectDocuments } from '@document-store/collectDocuments';
 import { decodeManifest, type IManifest, isDirty } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints } from '@document-store/workspaceCheckpoint';
-import { browserDocumentStore as windowDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { collectOrInspectBrowserDocuments } from '@app/platform/browser/browserRecentSourceRoots';
+import { browserDocumentLockName, browserDocumentStore as windowDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import { browserPublication } from '@app/platform/browser/browserPublication';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { nameBrowserWorkspaceDirectory } from '@app/platform/browser/browserWorkspaceRecovery';
@@ -47,29 +49,23 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine:
 // Node runs no engine worker; tests that open a PDF see the input its append admission was given.
 const normalizeAppendBaseRun = vi.hoisted(() => vi.fn());
 const probeSignedOverride = vi.hoisted(() => ({
-    run: null as ((input: Uint8Array | Blob, options?: { signal?: AbortSignal }) => Promise<boolean>) | null,
+    run: null as
+        ((input: Uint8Array | Blob, options?: { signal?: AbortSignal; repairedFallback?: Blob | null }) => Promise<boolean>) | null,
 }));
 vi.mock('@app/platform/browser-api/browserPdfAppendBase', async (importOriginal) => {
     const original = await importOriginal<typeof TAppendBase>();
     return {
         ...original,
         normalizeBrowserPdfAppendBase: normalizeAppendBaseRun,
-        probeBrowserPdfSignedOrInconclusive: (input: Uint8Array | Blob, options?: { signal?: AbortSignal }) =>
+        probeBrowserPdfSignedOrInconclusive: (
+            input: Uint8Array | Blob,
+            options?: { signal?: AbortSignal; repairedFallback?: Blob | null },
+        ) =>
             probeSignedOverride.run
                 ? probeSignedOverride.run(input, options)
                 : original.probeBrowserPdfSignedOrInconclusive(input, options),
     };
 });
-const combinedPdfRun = vi.hoisted(() => vi.fn());
-// The combine stores its output as the document the caller names; here its bytes come from `combinedPdfRun`.
-vi.mock('@app/platform/browser-api/createCombinedPdfFromPaths', () => ({
-    createCombinedPdfFromPaths: async (paths: string[], progress: unknown, output: { fileName: string }) =>
-        serviceState.store!.createStoredDocument(output.fileName, await combinedPdfRun(paths, progress), {
-            ...output,
-            mimeType: 'application/pdf',
-            saveKind: 'pdf',
-        }),
-}));
 const PDF_SOURCE_OPTIONS = {
     mimeType: 'application/pdf',
     kind: 'source',
@@ -123,6 +119,9 @@ async function defaultEngineImpl(job: { kind: string; options?: { operation?: st
     if (job.kind === 'pdf-structure') {
         return { output: null, report: { pageCount: 1, warnings: [] } };
     }
+    if (job.kind === 'images-to-pdf') {
+        return { output: new Blob([DECRYPTED_PDF], { type: 'application/pdf' }), report: { pageCount: inputs.length } };
+    }
     throw new Error(`Unexpected engine job in test: ${JSON.stringify(job)}`);
 }
 
@@ -154,7 +153,6 @@ describe('browser working-copy decryption', () => {
         normalizeAppendBaseRun.mockResolvedValue({ output: null });
         engineRun.mockReset();
         engineRun.mockImplementation(defaultEngineImpl);
-        combinedPdfRun.mockReset();
     });
 
     afterEach(async () => {
@@ -321,6 +319,143 @@ describe('browser working-copy decryption', () => {
         await browserDocumentStore.release(opened.workingPath);
         expect((await collectDocuments(durable, async () => () => {})).unsaved).toEqual([workingId]);
         await expect(browserDocumentStore.read(opened.workingPath)).resolves.toEqual(DECRYPTED_PDF);
+    });
+
+    it('opens a single file-backed picture clean, recovers edits, cleans up stored copies once Recent forgets it, and keeps sole-copy or multi-image opens unsaved', async () => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-single-image-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
+        const stores = { durable, memory: { port: createMemoryStorePort(), publication: browserPublication } };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue(stores);
+        vi.spyOn(windowDocumentStore, 'stores').mockResolvedValue(stores);
+        const windowId = 'single-image-window';
+        browserDocumentStore.onDirectoryEdited = (id) => nameBrowserWorkspaceDirectory(windowId, id);
+
+        // 1. Single picture from a real file opens clean, requires Save As on first save, and leaves no open lock on the source or raw image.
+        const rawImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' }),
+        );
+        const rawImageId = browserDocumentRefId(rawImageRef);
+        const opened = await openDocumentPaths([rawImageRef]);
+        if (opened?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        expect(opened).toMatchObject({ kind: 'pdf', requiresSaveAsOnFirstSave: true });
+        expect(opened).not.toHaveProperty('isGenerated');
+        const originalId = browserDocumentRefId(opened.originalPath);
+        const workingDoc = (await browserDocumentStore.requireEntry(opened.workingPath)).doc!;
+        expect(workingDoc.state()).toMatchObject({ dirty: false, destination: null });
+        expect(workingDoc.state().baseline).toMatch(/^content-v2:/u);
+        expect(browserDocumentStore.openEntries().map((entry) => entry.ref)).toEqual([opened.workingPath]);
+        expect(browserDocumentStore.getRecentFiles().map((item) => item.originalPath)).toEqual([opened.originalPath]);
+
+        // Unedited close deletes the working copy immediately; while Recent holds originalPath, collection keeps only originalPath and drops the raw image directory.
+        await browserDocumentStore.cleanupDetachedDocument(opened.workingPath);
+        const whileRecent = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(whileRecent.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([originalId]);
+
+        // Once the Recent entry is removed, startup collection deletes the made PDF source too (nothing left on disk).
+        await browserDocumentStore.removeRecentFile(opened.originalPath);
+        const afterRecentRemoved = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterRecentRemoved.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([]);
+        expect(rawImageId).not.toBe(originalId);
+
+        // 1b. After a crash before touchRecentFile (recordRecent: false), the clean made PDF is removed on next startup.
+        const crashImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'crash-before-recent.jpg', { type: 'image/jpeg' }),
+        );
+        const openedWithoutRecent = await openDocumentPaths([crashImageRef], undefined, { recordRecent: false });
+        if (openedWithoutRecent?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        await browserDocumentStore.release(openedWithoutRecent.workingPath);
+        const afterCrash = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterCrash.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([]);
+
+        // 2. Editing an opened single picture still marks it dirty and keeps it for recovery across restart.
+        const secondImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'edited.jpg', { type: 'image/jpeg' }),
+        );
+        const openedEdited = await openDocumentPaths([secondImageRef]);
+        if (openedEdited?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        const editedBytes = new TextEncoder().encode('%PDF-1.7\nedited picture\n');
+        const { token } = await browserDocumentStore.getDocumentRevision(openedEdited.workingPath);
+        await browserDocumentStore.write(openedEdited.workingPath, editedBytes, { expectedDocumentRevisionToken: token });
+        const editedWorkingId = browserDocumentRefId(openedEdited.workingPath);
+        const editedOriginalId = browserDocumentRefId(openedEdited.originalPath);
+        await browserDocumentStore.release(openedEdited.workingPath);
+        await browserDocumentStore.removeRecentFile(openedEdited.originalPath);
+        const afterRestart = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterRestart.unsaved).toEqual([editedWorkingId]);
+        expect(await durable.port.list('documents')).toEqual([editedWorkingId]);
+        expect(editedOriginalId).not.toBe(editedWorkingId);
+        await expect(browserDocumentStore.read(openedEdited.workingPath)).resolves.toEqual(editedBytes);
+        await browserDocumentStore.remove(openedEdited.workingPath);
+
+        // 3. A sole-copy single picture (web-page drop, Android share or "open with") persists unsaved across reload and still opens unsaved and recoverable.
+        const soleCopyRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shared.png', { type: 'image/png' }),
+            { unsaved: true },
+        );
+        const soleCopySourceId = browserDocumentRefId(soleCopyRef);
+        // Simulate a reload between registering the sole-copy image and opening it: ensureEntry must hydrate unsaved from disk.
+        await browserDocumentStore.release(soleCopyRef);
+        const openedSoleCopy = await openDocumentPaths([soleCopyRef]);
+        if (openedSoleCopy?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        expect(openedSoleCopy).toMatchObject({ kind: 'pdf', isGenerated: true });
+        expect((await browserDocumentStore.requireEntry(openedSoleCopy.workingPath)).doc!.state()).toMatchObject({
+            dirty: true,
+            baseline: null,
+            destination: null,
+        });
+        const soleWorkingId = browserDocumentRefId(openedSoleCopy.workingPath);
+        await browserDocumentStore.release(openedSoleCopy.workingPath);
+        const soleCollected = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(soleCollected.unsaved).toEqual([soleWorkingId]);
+        expect(soleCollected.unsaved).not.toContain(soleCopySourceId);
+        await browserDocumentStore.remove(openedSoleCopy.workingPath);
+
+        // 4. Two drops of the same File: file first then web page becomes unsaved; web page first then file stays unsaved.
+        const sameFileA = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'same-a.jpg', { type: 'image/jpeg' });
+        const fileFirst = await browserDocumentStore.registerFileWithOwnership(sameFileA);
+        const webSecond = await browserDocumentStore.registerFileWithOwnership(sameFileA, { unsaved: true });
+        expect(webSecond.created).toBe(true);
+        expect(webSecond.ref).not.toBe(fileFirst.ref);
+        expect((await browserDocumentStore.requireEntry(webSecond.ref)).doc?.state().dirty).toBe(true);
+        const openedFileThenWeb = await openDocumentPaths([webSecond.ref]);
+        expect(openedFileThenWeb).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedFileThenWeb?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedFileThenWeb.workingPath);
+        }
+        await browserDocumentStore.remove(fileFirst.ref);
+
+        const sameFileB = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'same-b.jpg', { type: 'image/jpeg' });
+        const webFirst = await browserDocumentStore.registerFileWithOwnership(sameFileB, { unsaved: true });
+        const fileSecond = await browserDocumentStore.registerFileWithOwnership(sameFileB);
+        expect(fileSecond).toEqual({ ref: webFirst.ref, created: false });
+        expect((await browserDocumentStore.requireEntry(fileSecond.ref)).doc?.state().dirty).toBe(true);
+        const openedWebThenFile = await openDocumentPaths([fileSecond.ref]);
+        expect(openedWebThenFile).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedWebThenFile?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedWebThenFile.workingPath);
+        }
+
+        // 5. Opening multiple pictures together stays generated/unsaved.
+        const multiA = await browserDocumentStore.registerFile(new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' }));
+        const multiB = await browserDocumentStore.registerFile(new File([new Uint8Array([2])], 'b.jpg', { type: 'image/jpeg' }));
+        const openedMulti = await openDocumentPaths([multiA, multiB]);
+        expect(openedMulti).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedMulti?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedMulti.workingPath);
+        }
     });
 
     it('returns a typed wrong-password result without changing the encrypted working copy', async () => {
@@ -1095,6 +1230,295 @@ describe('browser working-copy decryption', () => {
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { signal: controller.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
+
+        // 6. When repairedFallback is supplied, probe reuses it instead of running conformance-repair a second time.
+        attempt = 0;
+        engineRun.mockReset().mockImplementation(async (job: { kind: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                attempt += 1;
+                if (attempt === 1) {
+                    throw new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' });
+                }
+                return factsResult(false);
+            }
+            throw new Error('conformance-repair must not run twice when repairedFallback is provided');
+        });
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { repairedFallback: new Blob([repairedBytes]) })).resolves.toBe(false);
+        expect(structureRepairCalls()).toEqual([]);
+    });
+
+    it('checks conformance-repair pagesMissing only after repair succeeds and leaves healthy or refused files untouched', async () => {
+        const actualAppendBase = await vi.importActual<typeof TAppendBase>('@app/platform/browser-api/browserPdfAppendBase');
+        const originalBlob = new Blob([new TextEncoder().encode('%PDF-1.4\ndamaged\n%%EOF\n')], { type: 'application/pdf' });
+        const rewrittenBlob = new Blob([new TextEncoder().encode('%PDF-1.4\nrewritten\n%%EOF\n')], { type: 'application/pdf' });
+        const conformanceBlob = new Blob([new TextEncoder().encode('%PDF-1.4\nconformance\n%%EOF\n')], { type: 'application/pdf' });
+        const admission = (verdict: 'appendable' | 'repairable', repairKind?: 'xref' | 'page-tree') => ({
+            output: null,
+            report: {
+                pageCount: 1,
+                bytes: 0,
+                appended: false,
+                data:
+                    verdict === 'appendable'
+                        ? {
+                              format: 'evb-pdf-append-admission',
+                              schemaVersion: 1,
+                              verdict: 'appendable',
+                              reason: null,
+                          }
+                        : {
+                              format: 'evb-pdf-append-admission',
+                              schemaVersion: 1,
+                              verdict: 'repairable',
+                              repairKind: repairKind ?? 'xref',
+                              reason: 'damaged',
+                          },
+            },
+        });
+
+        // 1. Healthy file: zero rewrite and zero conformance-repair calls.
+        engineRun.mockReset().mockResolvedValueOnce(admission('appendable'));
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: null,
+            pagesMissing: false,
+            conformanceRepaired: null,
+        });
+        expect(engineRun).toHaveBeenCalledTimes(1);
+
+        // 2. Lossless xref repair: conformance-repair runs once on original and reports pagesMissing: false.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'xref'))
+            .mockResolvedValueOnce({ output: rewrittenBlob, report: { pageCount: 2, warnings: [] } })
+            .mockResolvedValueOnce(admission('appendable'))
+            .mockResolvedValueOnce({ output: conformanceBlob, report: { pageCount: 2, warnings: ['rebuilt'], pagesMissing: false } });
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: rewrittenBlob,
+            pagesMissing: false,
+            conformanceRepaired: conformanceBlob,
+        });
+        expect(engineRun.mock.calls[3]).toEqual([{ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [originalBlob]]);
+
+        // 3. Incomplete page-tree repair: conformance-repair runs after repairPageTreeFile and reports pagesMissing: true.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'page-tree'))
+            .mockResolvedValueOnce({ output: rewrittenBlob, report: { pageCount: 1, bytes: 0, appended: false, data: {} } })
+            .mockResolvedValueOnce(admission('appendable'))
+            .mockResolvedValueOnce({ output: conformanceBlob, report: { pageCount: 1, warnings: ['mended'], pagesMissing: true } });
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: rewrittenBlob,
+            pagesMissing: true,
+            conformanceRepaired: conformanceBlob,
+        });
+
+        // 4. Refused damaged file (no-pages): throws refusal without invoking conformance-repair.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'page-tree'))
+            .mockRejectedValueOnce(engineError('no-pages', 'No pages left'));
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).rejects.toMatchObject({ code: 'no-pages' });
+        expect(engineRun).toHaveBeenCalledTimes(2);
+    });
+
+    it('protects an incomplete repaired original from plain Save and Save As while letting healthy files save in place', async () => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource, saveWorkingBytesToSourceStructured } =
+            await import('@app/platform/browser-api/browserSaveTargets');
+        const { inheritBrowserProtectedOriginal, isBrowserProtectedIncompleteOriginal, isBrowserProtectedSignedOriginal } =
+            await import('@app/platform/browser/browserSignedOriginalProtection');
+        const { getRepairedPdfName } = await import('@app/platform/browser-api/browserFileName');
+
+        expect(getRepairedPdfName('report.pdf')).toBe('report-repaired.pdf');
+        expect(getRepairedPdfName('report.2024')).toBe('report.2024-repaired.pdf');
+
+        const originalBytes = new TextEncoder().encode('%PDF-1.4\noriginal-damaged-2-pages\n%%EOF\n');
+        const repairedBytes = new TextEncoder().encode('%PDF-1.4\nrepaired-1-page\n%%EOF\n');
+        const editedBytes = new TextEncoder().encode('%PDF-1.4\nedited-1-page\n%%EOF\n');
+        let storedOriginal = originalBytes.slice();
+        const originalCreateWritable = vi.fn(async () => ({
+            write: vi.fn(async (chunk: BlobPart) => {
+                storedOriginal = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        }));
+        const originalHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged.pdf',
+                getFile: async () => new File([storedOriginal], 'damaged.pdf', { type: 'application/pdf', lastModified: 100 }),
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        const aliasHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged.pdf',
+                getFile: async () => new File([storedOriginal], 'damaged.pdf', { type: 'application/pdf', lastModified: 100 }),
+                isSameEntry: async (other) => other === originalHandle,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        let savedCopyBytes = new Uint8Array();
+        const copyHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged-repaired.pdf',
+                getFile: async () => new File([savedCopyBytes], 'damaged-repaired.pdf', { type: 'application/pdf', lastModified: 200 }),
+                isSameEntry: async () => false,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: vi.fn(async () => ({
+                    write: vi.fn(async (chunk: BlobPart) => {
+                        savedCopyBytes = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+                    }),
+                    close: vi.fn(async () => undefined),
+                    abort: vi.fn(async () => undefined),
+                })),
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        // 1. Unsigned incomplete repaired file: flags pagesMissing + requiresSaveAsOnFirstSave, signed=false, incomplete=true.
+        probeSignedOverride.run = async () => false;
+        normalizeAppendBaseRun.mockResolvedValueOnce({
+            output: new Blob([repairedBytes]),
+            pagesMissing: true,
+            conformanceRepaired: new Blob([repairedBytes]),
+        });
+        const damagedSource = await browserDocumentStore.createStoredDocument('damaged.pdf', originalBytes, {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: originalHandle,
+            storageMode: 'handle',
+        });
+        const openedDamaged = await openDocumentPaths([damagedSource]);
+        expect(openedDamaged).toMatchObject({
+            kind: 'pdf',
+            originalPath: damagedSource,
+            requiresSaveAsOnFirstSave: true,
+            pagesMissing: true,
+        });
+        const damagedWorking = (openedDamaged as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        expect(isBrowserProtectedIncompleteOriginal(damagedWorking)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(damagedWorking)).toBe(false);
+
+        const rev = await browserDocumentStore.getDocumentRevision(damagedWorking);
+        await browserDocumentStore.write(damagedWorking, editedBytes, { expectedDocumentRevisionToken: rev.token });
+        const editedRev = await browserDocumentStore.getDocumentRevision(damagedWorking);
+
+        // Plain Save (both direct and structured) refuses with the general message (never signed) and leaves original unchanged.
+        await expect(saveWorkingBytesToSource(damagedWorking, { expectedDocumentRevisionToken: editedRev.token })).rejects.toThrow(
+            'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+        const structured = await saveWorkingBytesToSourceStructured(damagedWorking, { expectedDocumentRevisionToken: editedRev.token });
+        expect(structured).toMatchObject({
+            ok: false,
+            externalWriteCommitted: false,
+            message: 'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        });
+        expect(structured.ok === false && structured.message).not.toMatch(/signed/iu);
+        expect(originalCreateWritable).not.toHaveBeenCalled();
+        expect(storedOriginal).toEqual(originalBytes);
+
+        // Save As proposes `<stem>-repaired.pdf`, refuses original handle with general message, succeeds to a new handle.
+        const pickerOptions: Array<{ suggestedName?: string }> = [];
+        const pickerMock = vi
+            .fn<(opts?: { suggestedName?: string }) => Promise<FileSystemFileHandle>>()
+            .mockImplementationOnce(async (opts) => {
+                pickerOptions.push(opts ?? {});
+                return aliasHandle;
+            })
+            .mockImplementationOnce(async (opts) => {
+                pickerOptions.push(opts ?? {});
+                return copyHandle;
+            });
+        const previousWindow = globalThis.window;
+        vi.stubGlobal('window', { localStorage: new MemoryStorage(), showSaveFilePicker: pickerMock });
+        try {
+            await expect(
+                savePdfAsFromWorkingCopy(damagedWorking, undefined, { expectedDocumentRevisionToken: editedRev.token }),
+            ).rejects.toThrow('Cannot overwrite the original PDF with a copy; choose a different file location.');
+            expect(pickerOptions[0]?.suggestedName).toBe('damaged-repaired.pdf');
+            expect(originalCreateWritable).not.toHaveBeenCalled();
+
+            engineRun.mockResolvedValueOnce({ report: { pageCount: 1, warnings: [] } });
+            const savedRef = await savePdfAsFromWorkingCopy(damagedWorking, undefined, {
+                expectedDocumentRevisionToken: editedRev.token,
+            });
+            expect(savedRef).toBeTruthy();
+            expect(storedOriginal).toEqual(originalBytes);
+            expect(savedCopyBytes).toEqual(editedBytes);
+            expect(isBrowserProtectedIncompleteOriginal(savedRef!)).toBe(false);
+        } finally {
+            vi.stubGlobal('window', previousWindow);
+        }
+
+        // 2. Non-handle original (OPFS Recent / Android destination): direct saveWorkingBytesToSource also refuses before saving.
+        const opfsSource = await browserDocumentStore.createStoredDocument('android-or-opfs.pdf', originalBytes, PDF_SOURCE_OPTIONS);
+        probeSignedOverride.run = async () => false;
+        normalizeAppendBaseRun.mockResolvedValueOnce({
+            output: new Blob([repairedBytes]),
+            pagesMissing: true,
+            conformanceRepaired: new Blob([repairedBytes]),
+        });
+        const openedOpfs = await openDocumentPaths([opfsSource]);
+        const opfsWorking = (openedOpfs as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        await expect(saveWorkingBytesToSource(opfsWorking)).rejects.toThrow(
+            'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+        // Forking inherits the same incomplete, unsigned protection record.
+        const forkedWorking = await browserDocumentStore.cloneAsWorkingCopy(opfsWorking);
+        await inheritBrowserProtectedOriginal(forkedWorking, opfsWorking, opfsSource);
+        expect(isBrowserProtectedIncompleteOriginal(forkedWorking)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(forkedWorking)).toBe(false);
+
+        // 3. Healthy file: no pagesMissing, no requiresSaveAsOnFirstSave, plain Save writes to handle in place.
+        let healthyStored = originalBytes.slice();
+        const healthyCreateWritable = vi.fn(async () => {
+            let pending = new Uint8Array();
+            return {
+                write: vi.fn(async (chunk: BlobPart) => {
+                    pending = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+                }),
+                close: vi.fn(async () => {
+                    healthyStored = pending;
+                }),
+                abort: vi.fn(async () => undefined),
+            };
+        });
+        const healthyHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'healthy.pdf',
+                getFile: async () => new File([healthyStored], 'healthy.pdf', { type: 'application/pdf', lastModified: 300 }),
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: healthyCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: null, pagesMissing: false, conformanceRepaired: null });
+        const healthySource = await browserDocumentStore.registerFile(
+            new File([healthyStored], 'healthy.pdf', { type: 'application/pdf', lastModified: 300 }),
+            { saveHandle: healthyHandle },
+        );
+        const openedHealthy = await openDocumentPaths([healthySource]);
+        expect(openedHealthy).toMatchObject({ kind: 'pdf', originalPath: healthySource });
+        expect(openedHealthy).not.toHaveProperty('requiresSaveAsOnFirstSave');
+        expect(openedHealthy).not.toHaveProperty('pagesMissing');
+        const healthyWorking = (openedHealthy as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        expect(isBrowserProtectedIncompleteOriginal(healthyWorking)).toBe(false);
+        const healthyRev = await browserDocumentStore.getDocumentRevision(healthyWorking);
+        await browserDocumentStore.write(healthyWorking, editedBytes, { expectedDocumentRevisionToken: healthyRev.token });
+        const healthyEditedRev = await browserDocumentStore.getDocumentRevision(healthyWorking);
+        await expect(
+            saveWorkingBytesToSource(healthyWorking, { expectedDocumentRevisionToken: healthyEditedRev.token }),
+        ).resolves.toBeTruthy();
+        expect(healthyCreateWritable).toHaveBeenCalledOnce();
+        expect(healthyStored).toEqual(editedBytes);
     });
 });
 
