@@ -940,9 +940,8 @@ impl Viewer {
                     .child(
                         div()
                             .id("sidebar-numbering-clear")
-                            .role(Role::Button)
                             .aria_label(SharedString::from(clear_label.clone()))
-                            .keyboard_control(theme)
+                            .keyboard_control(Role::Button, theme)
                             .flex_none()
                             .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
                             .text_color(theme.primary)

@@ -800,10 +800,17 @@ pub fn open(
             stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
+                    let report = first
+                        && cx
+                            .global::<session::Session>()
+                            .store
+                            .as_ref()
+                            .is_some_and(crate::store::Store::has_lock);
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
                         &std::io::Error::other(error.to_string()),
                         cx.global::<session::Session>().viewer_log.as_deref(),
+                        report,
                     );
                     crate::application::shutdown::quit(cx);
                 } else {
@@ -6074,9 +6081,8 @@ impl WorkspaceWindow {
                 .id(group.clone())
                 .group(group.clone())
                 .debug_selector(|| format!("tab-{tab}"))
-                .role(Role::Tab)
                 .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Tab, theme)
                 .aria_label(if unsaved {
                     format!("{label}, {}", strings.text("tabs.unsavedChanges"))
                 } else {
