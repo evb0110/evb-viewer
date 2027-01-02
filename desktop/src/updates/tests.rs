@@ -1335,13 +1335,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
             .unwrap()
             .installation_applied
     );
-    assert!(candidate.record_launch().unwrap().unwrap().legacy_cleared);
-    candidate.record_session_inspected(2).unwrap().unwrap();
-    candidate.record_clean_shutdown().unwrap().unwrap();
-    drop(candidate);
-    let later = probe.start(&server, "0.1.631-nightly.20261220.2");
+    let launch = candidate.record_launch().unwrap().unwrap();
+    assert!(launch.legacy_cleared);
     assert_eq!(
-        later.record_launch().unwrap().unwrap().candidate,
+        launch.candidate,
         CandidateStatus::Tracked(CandidateHealth::Healthy)
     );
 }
@@ -1709,7 +1706,6 @@ fn normal_quits_without_a_page_are_no_failed_starts() {
         app.report_start().unwrap();
         assert_eq!(probe.reported.load(Ordering::SeqCst), start + 1);
         app.record_launch().unwrap().unwrap();
-        app.record_clean_shutdown().unwrap().unwrap();
     }
 }
 

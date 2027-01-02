@@ -1403,7 +1403,6 @@ pub fn run(
                 })
                 .detach();
         }
-        update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
             (!diagnostic).then(profile_root).and_then(Result::ok),

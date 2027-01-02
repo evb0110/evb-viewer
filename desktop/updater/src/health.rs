@@ -10,11 +10,11 @@
 //!   it only in [`HealthStore::commit_install`], after preservation and
 //!   immediately before the installer handoff, so a cancelled quit never
 //!   charges an attempt.
-//! - `update-candidate-health.json`, native only. It holds separate evidence
-//!   that the new binary works: a successful launch, an inspected restored
-//!   session and a clean later start. A candidate is healthy only with all
-//!   three. The verdict is decided when the process starts, before any UI,
-//!   so a recovery path can act even when the new UI never comes up.
+//! - `update-candidate-health.json`, native only. It answers whether the new
+//!   binary was ever usable. One usable start settles that for good, however
+//!   that start or a later one ends. Three starts without one make it fail. The
+//!   verdict is decided when the process starts, before any UI, so a newer
+//!   version can be looked for at once even if the new UI never comes up.
 //!
 //! One [`HealthStore`] per process owns these files and serializes every
 //! read-modify-write. The application's single-instance lock keeps other
@@ -160,23 +160,6 @@ pub struct Evidence {
     pub at: i64,
 }
 
-/// The restored session was inspected during `start`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionEvidence {
-    pub start: u32,
-    pub at: i64,
-    pub documents: u32,
-}
-
-/// The most recent start that has not shut down cleanly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStart {
-    pub start: u32,
-    pub launched: bool,
-}
-
 /// What the candidate has proved so far.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,17 +168,10 @@ pub struct CandidateRecord {
     pub candidate_version: String,
     /// Process starts of the candidate, numbered from 1.
     pub starts: u32,
-    /// Finished starts that ended without launching or without a clean
-    /// shutdown.
+    /// Starts before this one, none of which was usable.
     pub failed_starts: u32,
-    pub open_start: Option<OpenStart>,
-    /// The first successful launch.
+    /// The first usable start.
     pub launch: Option<Evidence>,
-    /// The first inspected restored session.
-    pub session_inspection: Option<SessionEvidence>,
-    /// A launch after an earlier launch and inspection whose process ended
-    /// with a clean shutdown.
-    pub clean_start: Option<Evidence>,
 }
 
 impl CandidateRecord {
@@ -205,10 +181,7 @@ impl CandidateRecord {
             candidate_version: candidate_version.to_owned(),
             starts: 0,
             failed_starts: 0,
-            open_start: None,
             launch: None,
-            session_inspection: None,
-            clean_start: None,
         }
     }
 
@@ -219,8 +192,7 @@ impl CandidateRecord {
     }
 
     pub fn health(&self) -> CandidateHealth {
-        if self.launch.is_some() && self.session_inspection.is_some() && self.clean_start.is_some()
-        {
+        if self.launch.is_some() {
             CandidateHealth::Healthy
         } else if self.failed_starts >= STARTUP_FAILURE_THRESHOLD {
             CandidateHealth::Failing {
@@ -234,13 +206,11 @@ impl CandidateRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateHealth {
-    /// Launch, restored-session inspection and a clean later start are all
-    /// recorded. Tracking stops.
+    /// A start was usable. Tracking stops.
     Healthy,
-    /// Evidence is still missing and the failure threshold is not reached.
+    /// No start was usable yet, and the failure threshold is not reached.
     Pending,
-    /// The candidate failed to launch or to shut down cleanly on this many
-    /// finished starts. Offer a higher-version recovery package.
+    /// None of this many finished starts was usable. Offer a higher-version recovery package.
     Failing { failed_starts: u32 },
 }
 
@@ -260,18 +230,12 @@ pub enum CandidateStatus {
 pub struct StartTicket {
     current_version: String,
     candidate_start: Option<u32>,
-    previous_exit_clean: bool,
 }
 
 impl StartTicket {
     /// The candidate start number, when the running version is tracked.
     pub fn candidate_start(&self) -> Option<u32> {
         self.candidate_start
-    }
-
-    /// The previous candidate start launched and shut down cleanly.
-    pub fn previous_exit_clean(&self) -> bool {
-        self.previous_exit_clean
     }
 }
 
@@ -287,8 +251,6 @@ pub struct LaunchReport {
     /// The legacy marker named the running version and was removed. The old
     /// app reported the applied update at this point.
     pub legacy_cleared: bool,
-    /// This launch was the clean later start.
-    pub clean_start_recorded: bool,
     pub candidate: CandidateStatus,
 }
 
@@ -541,7 +503,6 @@ impl HealthStore {
         let mut ticket = StartTicket {
             current_version: current_version.to_owned(),
             candidate_start: None,
-            previous_exit_clean: false,
         };
         let candidate = match stored {
             Stored::Missing => CandidateStatus::NotTracked,
@@ -550,15 +511,8 @@ impl HealthStore {
                 CandidateStatus::Tracked(CandidateHealth::Healthy)
             }
             Stored::Found(mut record) => {
-                ticket.previous_exit_clean = record.starts > 0 && record.open_start.is_none();
-                if record.open_start.is_some() {
-                    record.failed_starts += 1;
-                }
+                record.failed_starts = record.starts;
                 record.starts += 1;
-                record.open_start = Some(OpenStart {
-                    start: record.starts,
-                    launched: false,
-                });
                 self.write_candidate(&record)?;
                 ticket.candidate_start = Some(record.starts);
                 CandidateStatus::Tracked(record.health())
@@ -571,42 +525,29 @@ impl HealthStore {
         })
     }
 
-    /// The start is usable (`application::update::page_ready`). Records launch or clean-start
-    /// evidence, then clears a legacy marker that names the running version.
+    /// The start is usable (`application::update::page_ready`). Records that, then
+    /// clears a legacy marker that names the running version.
     pub fn record_launch(&self, ticket: &StartTicket) -> Result<LaunchReport, HealthError> {
         let _guard = self.guard();
-        let mut clean_start_recorded = false;
         // A superseded start cannot clear its successor's pending marker.
         let mut current = ticket.candidate_start.is_none();
-        let candidate = self.update_open_candidate(ticket, |record, start, now| {
-            current = true;
-            let mut changed = false;
-            if let Some(open) = record.open_start.as_mut().filter(|open| !open.launched) {
-                open.launched = true;
-                changed = true;
-            }
-            let earlier = |evidence_start: u32| evidence_start < start;
-            match record.launch {
-                None => {
-                    record.launch = Some(Evidence { start, at: now });
-                    changed = true;
+        let candidate = match self.candidate_for(&ticket.current_version) {
+            Stored::Missing => CandidateStatus::NotTracked,
+            Stored::Unreadable => CandidateStatus::Unreadable,
+            Stored::Found(mut record) => {
+                if ticket.candidate_start == Some(record.starts) {
+                    current = true;
+                    if record.launch.is_none() {
+                        record.launch = Some(Evidence {
+                            start: record.starts,
+                            at: (self.clock)(),
+                        });
+                        self.write_candidate(&record)?;
+                    }
                 }
-                Some(launch)
-                    if record.clean_start.is_none()
-                        && ticket.previous_exit_clean
-                        && earlier(launch.start)
-                        && record
-                            .session_inspection
-                            .is_some_and(|inspection| earlier(inspection.start)) =>
-                {
-                    record.clean_start = Some(Evidence { start, at: now });
-                    clean_start_recorded = true;
-                    changed = true;
-                }
-                Some(_) => {}
+                CandidateStatus::Tracked(record.health())
             }
-            changed
-        })?;
+        };
 
         let legacy_cleared = current
             && self.read_legacy().is_some_and(|marker| {
@@ -617,45 +558,7 @@ impl HealthStore {
         }
         Ok(LaunchReport {
             legacy_cleared,
-            clean_start_recorded,
             candidate,
-        })
-    }
-
-    /// The session restored at startup was inspected and matches what was
-    /// saved. `documents` is how many documents it holds.
-    pub fn record_session_inspected(
-        &self,
-        ticket: &StartTicket,
-        documents: u32,
-    ) -> Result<CandidateStatus, HealthError> {
-        let _guard = self.guard();
-        self.update_open_candidate(ticket, |record, start, now| {
-            if record.session_inspection.is_some() {
-                return false;
-            }
-            record.session_inspection = Some(SessionEvidence {
-                start,
-                at: now,
-                documents,
-            });
-            true
-        })
-    }
-
-    /// The process is about to exit after a quit that can no longer be
-    /// cancelled. A start that never launched stays failed.
-    pub fn record_clean_shutdown(
-        &self,
-        ticket: &StartTicket,
-    ) -> Result<CandidateStatus, HealthError> {
-        let _guard = self.guard();
-        self.update_open_candidate(ticket, |record, _, _| {
-            if !record.open_start.is_some_and(|open| open.launched) {
-                return false;
-            }
-            record.open_start = None;
-            true
         })
     }
 
@@ -713,25 +616,6 @@ impl HealthStore {
         self.lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn update_open_candidate(
-        &self,
-        ticket: &StartTicket,
-        update: impl FnOnce(&mut CandidateRecord, u32, i64) -> bool,
-    ) -> Result<CandidateStatus, HealthError> {
-        let mut record = match self.candidate_for(&ticket.current_version) {
-            Stored::Missing => return Ok(CandidateStatus::NotTracked),
-            Stored::Unreadable => return Ok(CandidateStatus::Unreadable),
-            Stored::Found(record) => record,
-        };
-        if let Some(start) = ticket.candidate_start
-            && record.open_start.is_some_and(|open| open.start == start)
-            && update(&mut record, start, (self.clock)())
-        {
-            self.write_candidate(&record)?;
-        }
-        Ok(CandidateStatus::Tracked(record.health()))
     }
 
     /// The old reader treats every read failure as no marker.

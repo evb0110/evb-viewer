@@ -672,7 +672,7 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
         assert!(!viewer.read(cx).opened_ok());
         assert!(can_restart(cx));
         assert!(
-            cx.global::<Session>().inspected.is_none(),
+            !cx.global::<Session>().inspected,
             "a start with a missing file is no evidence for the update"
         );
     });
@@ -3345,7 +3345,7 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
 fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -3378,7 +3378,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx
             .global::<Session>()
             .readers
@@ -3617,7 +3617,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx
             .global::<Session>()
             .readers
@@ -3760,7 +3760,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let (revision, mut edits) = no_edits(&path, None);
         add_note(&mut edits, PAGE, [30., 150.], "Dirty edit");
@@ -9754,7 +9754,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     let (shared, gate) = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         let gate = cx.global::<Session>().readers.push_open_gate();
@@ -9820,7 +9820,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let (shared1, shared2, gate1, gate2) = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
         let (shared2, seed2) = seed_dirty_for_restart(&root, "w2.pdf", true, cx);
         window::open(options.clone(), vec![seed1], None, cx);
@@ -9893,7 +9893,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     // Subcase A: a new committed edit arrives during the post-save reopen wait -> stays open (false).
     let (shared_a, gate_a) = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared, seed) = seed_dirty_for_restart(&root, "edit-wait.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         let gate = cx.global::<Session>().readers.push_open_gate();
@@ -9971,7 +9971,7 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-fail");
     let gate_fail = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-fail.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         cx.global::<Session>().readers.push_open_gate()
@@ -10032,7 +10032,7 @@ fn w45_update_restart_holds_on_reopen_timeout(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-timeout");
     let gate_hang = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-timeout.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         cx.global::<Session>().readers.push_open_gate()
@@ -10073,7 +10073,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
     let root = crate::store::testing::scratch("w45-save-failure");
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         // fake_publish=false + store=None makes SaveTicket::run fail cleanly with "store" error.
         let (shared, seed) = seed_dirty_for_restart(&root, "save-fail.pdf", false, cx);
         window::open(options, vec![seed], None, cx);
@@ -10228,7 +10228,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         options
     });
 
@@ -17011,7 +17011,7 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
-    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 2 }));
+    cx.update(|cx| cx.global_mut::<Session>().inspected = true);
     assert!(cx.read(can_restart));
     handle
         .update(cx, |w, _, cx| {
@@ -17781,7 +17781,7 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
     cx.update(|cx| {
         let options = test_session(cx);
         cx.set_global(Settings::load(Some(profile.path())));
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17812,7 +17812,7 @@ fn allowed_and_unwritable(
     cx.update(|cx| {
         let options = test_session(cx);
         cx.set_global(Settings::load(Some(profile.path())));
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -18055,7 +18055,7 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
     restarted.read(|cx| {
         let session = cx.global::<Session>();
         assert!(session.inspection.is_none(), "nothing is waited for");
-        assert!(session.inspected.is_none(), "and nothing was proved");
+        assert!(!session.inspected, "and nothing was proved");
     });
 }
 

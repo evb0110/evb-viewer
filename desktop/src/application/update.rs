@@ -739,17 +739,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     if let Some(look) = look {
         look_again(look, cx);
     }
-    // GPUI has committed to exiting. A dismissed prompt or a cancelled
-    // restart never reaches this observer.
-    cx.on_app_quit(|cx| {
-        let updates = cx.global::<Owner>().source.live();
-        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
-            let safe = crate::app_log::redact_private_paths(&error.to_string());
-            stderr_line!("Cannot record clean update shutdown: {safe}");
-        }
-        std::future::ready(())
-    })
-    .detach();
     if !supported(cx) {
         return;
     }
@@ -786,35 +775,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Only the owner of the startup claim can certify a restored session.
-pub(super) fn observe_session(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    session::on_session_inspected(
-        |inspected, cx| {
-            let owner = cx.global_mut::<Owner>();
-            if let Some(updates) = owner.source.live()
-                && let Ok(documents) = u32::try_from(inspected.documents)
-                && let Some(Err(error)) = updates.record_session_inspected(documents)
-            {
-                let safe = crate::app_log::redact_private_paths(&error.to_string());
-                stderr_line!("Cannot record update session inspection: {safe}");
-                owner.failed(LastError {
-                    key: "updates.installPreparationFailed",
-                    version: None,
-                    reason: format!("update session inspection failed: {safe}"),
-                    step: UpdateStep::Install,
-                    occurred_at: local_time_now(),
-                    retry: None,
-                });
-                cx.refresh_windows();
-            }
-        },
-        cx,
-    );
 }
 
 /// `key` is what the card says about a file that did not open. The general text

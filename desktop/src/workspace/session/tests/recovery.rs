@@ -2355,7 +2355,7 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
     let root = crate::store::testing::scratch("review-during-reopen");
     let (shared, gate) = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared, seed) = seed_dirty_for_restart(&root, "Book.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         (shared, cx.global::<Session>().readers.push_open_gate())

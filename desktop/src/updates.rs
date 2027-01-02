@@ -1559,22 +1559,6 @@ impl Updates {
             .as_ref()
             .map(|h| h.store.record_launch(&h.ticket))
     }
-
-    pub fn record_session_inspected(
-        &self,
-        documents: u32,
-    ) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_session_inspected(&h.ticket, documents))
-    }
-
-    /// Ordinary quit or Event::Exit, only once exit is irrevocable.
-    pub fn record_clean_shutdown(&self) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_clean_shutdown(&h.ticket))
-    }
 }
 
 /// The worker owns the marker until the installer confirms or refuses.

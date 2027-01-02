@@ -50,7 +50,7 @@ impl Profile {
             sender,
             ledger: Ledger::new(self.checkpoints.clone()),
         });
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         (options, writes)
     }
 
@@ -307,7 +307,7 @@ fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
 fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
     use crate::assistant::runtime::Assistant;
     let (_root, mut view, owner, field) = assistant_with_attachment(cx);
-    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 }));
+    cx.update(|cx| cx.global_mut::<Session>().inspected = true);
     let image = cx.read(can_restart);
     assert_eq!(cx.read(restart_hold_key), "updates.draftPending");
     view.simulate_input("Keep this");
@@ -362,7 +362,7 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
         assert_eq!(workspaces(cx).len(), 2);
         let session = cx.global_mut::<Session>();
         session.settled = false;
-        session.inspected = None;
+        session.inspected = false;
     });
     let answer = Rc::new(Cell::new(None));
     let held = answer.clone();
@@ -391,7 +391,7 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
         let moved = workspaces(cx).into_iter().find(|w| *w != first).unwrap();
         let list = moved.read(cx).unwrap().active_viewer().unwrap().clone();
         list.update(cx, |v, _| v.clear_combine_for_test());
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 });
+        cx.global_mut::<Session>().inspected = true;
         assert_eq!(
             update::panel_status(cx).unwrap().text,
             cx.global::<Settings>().active.strings.text(key)
