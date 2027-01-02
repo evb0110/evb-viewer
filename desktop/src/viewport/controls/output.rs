@@ -80,16 +80,13 @@ static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mut
 static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-struct PrintQueuesProbe(
-    std::sync::Arc<
-        dyn Fn(
-                Stop,
-                gpui::BackgroundExecutor,
-            ) -> gpui::Task<Result<Vec<String>, crate::engine::Error>>
-            + Send
-            + Sync,
-    >,
-);
+type QueuesProbeTask = gpui::Task<Result<Vec<String>, crate::engine::Error>>;
+
+#[cfg(test)]
+type QueuesProbeFn = dyn Fn(Stop, gpui::BackgroundExecutor) -> QueuesProbeTask + Send + Sync;
+
+#[cfg(test)]
+struct PrintQueuesProbe(std::sync::Arc<QueuesProbeFn>);
 
 #[cfg(test)]
 impl gpui::Global for PrintQueuesProbe {}
