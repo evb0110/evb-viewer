@@ -8,7 +8,7 @@ pub use evb_ui::field::{
     DeleteWordBefore, Down, EditState, End, FONT_SIZE, Field, Home, LINE_HEIGHT, Left, Newline,
     NextMatch, Paste, PreviousMatch, PreviousSearch, Redo, Right, SelectAll, SelectDown, SelectEnd,
     SelectHome, SelectLeft, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Undo, Up,
-    WordLeft, WordRight, any_composing, focused_edit_state,
+    WordLeft, WordRight, any_composing, focused_edit_state, typed_within,
 };
 use gpui::App;
 use std::borrow::Cow;
