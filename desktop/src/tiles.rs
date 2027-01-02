@@ -3329,6 +3329,24 @@ impl<I> Tiles<I> {
         false
     }
 
+    /// The picture of `key` is on the glass and went to the graphics card, but its page is
+    /// not whole and not shown yet.
+    pub fn uploaded_unseen(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        let entry = self.entries.get_mut(key);
+        let Some(entry) = entry.filter(|entry| entry.wanted && !entry.ahead) else {
+            return;
+        };
+        entry.state = match std::mem::replace(&mut entry.state, State::Reserved) {
+            State::Retained(image) => State::Visible(image),
+            state => state,
+        };
+        if matches!(entry.state, State::UploadPending(_) | State::Visible(_))
+            && entry.lease.gpu() == 0
+        {
+            ledger.charge_gpu(&mut entry.lease, key.bytes());
+        }
+    }
+
     /// Ends a painted frame. Tiles retired before the previous frame are no
     /// longer referenced by the renderer: their images drop and their
     /// leases go back. What neither of the last two frames showed keeps one copy:
@@ -7913,6 +7931,36 @@ mod tests {
         ));
 
         ends_empty(&mut tiles, &mut ledger);
+    }
+
+    /// A page waits for its last tile. What is there goes to the graphics card already, once,
+    /// and leaves it with the tile.
+    #[test]
+    fn a_tile_held_back_has_its_graphics_copy_and_gives_it_back() {
+        let mut ledger = limited(1 << 28, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        let page = [0, 512].map(|x| key(1, 2, 1.0, x));
+        // The first time it was just read, the second time it was kept in memory.
+        for kept in [false, true] {
+            tiles.plan(page.to_vec(), &mut ledger);
+            if !kept {
+                assert_eq!(tiles.next_request(1, &ledger), Some(page[0].clone()));
+                arrive(&mut tiles, 1, &page[0], 7, &mut ledger);
+            }
+            assert!(!tiles.all_ready(&page));
+            for _ in 0..4 {
+                for tile in &page {
+                    tiles.uploaded_unseen(tile, &mut ledger);
+                }
+                assert!(tiles.frame_painted(&mut ledger).is_empty());
+                assert_eq!(ledger.gpu(), page[0].bytes(), "one tile is there");
+            }
+            // The reader goes on before the page was whole.
+            tiles.plan(vec![key(1, 9, 1.0, 0)], &mut ledger);
+            let frames = (0..3).flat_map(|_| tiles.frame_painted(&mut ledger));
+            assert_eq!(frames.collect::<Vec<_>>(), [7], "its copy goes");
+            assert_eq!(ledger.gpu(), 0);
+        }
     }
 
     #[test]

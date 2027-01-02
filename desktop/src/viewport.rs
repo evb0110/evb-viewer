@@ -762,6 +762,9 @@ struct Frame {
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// Tiles in sight of a page that waits for its last one. They go to the graphics card
+    /// already, row by row, and not as a whole glass in the frame that shows them.
+    unseen: Vec<(Arc<RenderImage>, TileKey)>,
     /// With hidden margins, the part of its page each of `images` is seen in.
     clips: Vec<Bounds<Pixels>>,
     /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
@@ -5896,6 +5899,13 @@ impl Viewer {
                 )
             };
             refit &= matches!(reveal, PageReveal::StandIns(_));
+            if !live && !matches!(reveal, PageReveal::Complete(_)) {
+                let ready = page_keys.iter().filter_map(|key| {
+                    let image = document.tiles.image(key)?;
+                    Some((Arc::clone(image), key.clone()))
+                });
+                frame.unseen.extend(ready);
+            }
             match reveal {
                 PageReveal::Suppressed => {
                     frame.missing += page_keys.len();
@@ -7042,6 +7052,18 @@ impl Render for Viewer {
                                 }
                             }
                         }
+                        // Painted under an empty mask: uploaded, and no pixel of it is drawn.
+                        let hidden = Some(ContentMask {
+                            bounds: Bounds::default(),
+                        });
+                        let mut uploaded = Vec::with_capacity(frame.unseen.len());
+                        for (image, key) in frame.unseen {
+                            let bounds = Bounds::new(_area.origin, size(px(1.0), px(1.0)));
+                            let done = window.with_content_mask(hidden, |window| {
+                                paint_page_picture(window, bounds, Corners::default(), image)
+                            });
+                            uploaded.extend(done.is_ok().then_some(key));
+                        }
                         if !failed_rows.is_empty() {
                             let actual =
                                 frame.counts.painted_rows.saturating_sub(failed_rows.len());
@@ -7188,6 +7210,11 @@ impl Render for Viewer {
                                 .refused
                                 .iter()
                                 .any(|(key, _)| key.page as usize == viewer.page);
+                            if let Some(document) = viewer.document.as_mut() {
+                                for key in &uploaded {
+                                    document.tiles.uploaded_unseen(key, &mut viewer.ledger);
+                                }
+                            }
                             let dropped = viewer.painted(keys, refused, window, cx);
                             if let Some(picture) = picture {
                                 viewer.observe_painted_page(
