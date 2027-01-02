@@ -365,6 +365,8 @@ pub(super) struct ToolbarLayout {
 pub(super) enum TaskTriggers {
     /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
     Labels,
+    /// The decorative pen fits beside all three labels.
+    LabelsWithPen,
     /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
     Icons,
 }
@@ -414,6 +416,13 @@ impl ToolbarState {
 }
 
 impl ToolbarLayout {
+    // Minimum widths retained for groups already present on the reader toolbar.
+    const PRINT: f32 = 23.;
+    const SETTINGS: f32 = 24.;
+    const FULLSCREEN: f32 = 25.;
+    const PAGE_EDGES: f32 = 27.;
+    const INTERACTION: f32 = 31.;
+
     fn for_width(width: f32, scale: f32) -> Self {
         let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
         let page_total = width > 520.0;
@@ -424,17 +433,17 @@ impl ToolbarLayout {
             page_total,
             // Fold lower-frequency clusters first so Annotate & Scan & OCR stay on the toolbar
             // in a half-screen window (switching from text labels to compact icons below 28.5 em).
-            page_edges: width >= 27.0 * em,
+            page_edges: width >= Self::PAGE_EDGES * em,
             edges: width >= 16.0 * em,
             zoom_steps,
             save: width >= 17.5 * em,
-            print: width >= 23.0 * em,
+            print: width >= Self::PRINT * em,
             history: width >= 22.0 * em,
-            settings: width >= 24.0 * em,
-            fullscreen: width >= 25.0 * em,
+            settings: width >= Self::SETTINGS * em,
+            fullscreen: width >= Self::FULLSCREEN * em,
             tasks: width >= 13.5 * em,
             task_labels: width >= 28.5 * em,
-            interaction: width >= 31.0 * em,
+            interaction: width >= Self::INTERACTION * em,
             fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
             // folds away before Fit Width / Fit Height on narrow windows.
@@ -1032,63 +1041,61 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = Look::of(cx).scale(window);
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
-        let layout = ToolbarLayout::for_width(width, scale);
+        let mut layout = ToolbarLayout::for_width(width, scale);
         // A cold neighbour already belongs to a book while its reader reopens.
         let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
         let tasks = if !has_document || !layout.tasks {
             (None, false)
-        } else if !layout.task_labels {
-            (Some(TaskTriggers::Icons), false)
         } else {
-            let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-            let (_, _, _, page_preferred, _) = self.page_control_widths(layout, scale, window);
+            let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
+            let button = em.round();
             let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
             let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
-            let segmented = (control_h * 0.85).round();
-            // The task_labels breakpoint (>= 28.5 em) includes Edges, Save, Print,
-            // History, Settings, Fullscreen, page edges, and zoom steppers.
-            let left = 5. * control_h
-                + 3. * group_gap
-                + 2. * section_gap
+            let arrow = (button * 0.85).round();
+            let pair = 2. * button + group_gap + section_gap;
+            let navigation = 2. * arrow + group_gap + section_gap;
+            let step = button + group_gap;
+            let icons = 2. * (34. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
+            // Reserve four digits for both the ordinal and the total, even with
+            // printed labels. Only a longer book needs a different slot.
+            let digits = match self.pages().len() {
+                ..=9_999 => "… (0000)/0000",
+                10_000..=99_999 => "… (00000)/00000",
+                _ => "… (000000)/000000",
+            };
+            let page = tabular_text_width(digits, scale, window) + 4. + 20. * scale;
+            let mut used = 2. * pair // Sidebar, Find, Undo and Redo
                 + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
-                + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-            let center = f32::from(page_preferred)
-                + zoom_field_width(&active.strings, scale, window)
-                + 2. * (segmented + group_gap)
-                + 1.
-                + 8. * scale
-                + if layout.nav_history {
-                    2. * segmented + group_gap + section_gap
-                } else {
-                    0.
-                }
-                + if layout.fit {
-                    let buttons = if layout.continuous_scroll { 3. } else { 2. };
-                    buttons * control_h + (buttons - 1.) * group_gap + section_gap
-                } else {
-                    0.
-                };
-            let edge_count = if focus.assistant_enabled { 5. } else { 4. };
-            let right = edge_count * control_h
-                + (edge_count - 1.) * group_gap
-                + if layout.interaction {
-                    3. * control_h + 2. * group_gap + 1. + 2. * section_gap
-                } else {
-                    0.
-                };
-            let task_chrome =
-                (42. + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE + if layout.fit { 21. } else { 0. })
-                    * scale
-                    + group_gap
-                    + 1.
-                    + 2. * section_gap;
-            let available = f32::from(toolbar_width)
-                - 2. * tokens::SPACE_7XL * scale
-                - left
-                - center
-                - right
-                - task_chrome
-                - 2. * section_gap;
+                + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round()
+                + page + zoom_field_width(&active.strings, scale, window)
+                + 4. * (arrow + group_gap) + 1. + 8. * scale
+                + icons + group_gap + 1. + 4. * section_gap
+                + if focus.assistant_enabled { 2. * step } else { step };
+            // Leave room at the next breakpoints too. A pair that fits now
+            // must not disappear when the window gets a little wider.
+            let mut spare = width - used;
+            for (at, cost) in [
+                (ToolbarLayout::PRINT, step),
+                (ToolbarLayout::SETTINGS, step),
+                (ToolbarLayout::FULLSCREEN, step),
+                (ToolbarLayout::PAGE_EDGES, 2. * (arrow + group_gap)),
+                (
+                    ToolbarLayout::INTERACTION,
+                    3. * button + 2. * group_gap + 1. + 2. * section_gap,
+                ),
+            ] {
+                used += cost;
+                spare = spare.min(width.max(at * em) - used);
+            }
+            layout.history |= spare >= 0.;
+            layout.nav_history |= spare >= navigation;
+            spare -= navigation;
+            layout.fit |= spare >= pair;
+            spare -= pair;
+            layout.continuous_scroll |= spare >= step;
+            // Labelled triggers have two 8 px insets and a 5 px gap before the caret.
+            let trigger = (16. + 5. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
+            let available = spare - step + icons - 2. * trigger;
             let language = cx.global::<Settings>().active.strings.language;
             let scale_bits = scale.to_bits();
             let scale_factor_bits = window.scale_factor().to_bits();
@@ -1130,13 +1137,17 @@ impl Viewer {
                 }
             };
             let [annotate, scan, pages] = widths;
-            // Pages goes first: it shows only while everything else is on the bar.
-            let pages_chrome = (21. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale + group_gap;
-            if annotate + scan > available {
+            if !layout.task_labels || annotate + scan > available {
                 (Some(TaskTriggers::Icons), false)
             } else {
-                let fits = annotate + scan + pages + pages_chrome <= available;
-                (Some(TaskTriggers::Labels), layout.nav_history && fits)
+                // Keep Pages before adding the pen and its gap to Annotate.
+                let all_labels = annotate + scan + pages + trigger + group_gap;
+                let tasks = if all_labels + (16. + 5.) * scale <= available {
+                    TaskTriggers::LabelsWithPen
+                } else {
+                    TaskTriggers::Labels
+                };
+                (Some(tasks), all_labels <= available)
             }
         };
         let (tasks, pages) = tasks;
@@ -2292,7 +2303,7 @@ impl Viewer {
             }
 
             if let Some(tasks) = toolbar.tasks {
-                let show_label = tasks == TaskTriggers::Labels;
+                let show_label = tasks != TaskTriggers::Icons;
                 // The Pages menu of the application menu, first to fold into `…`.
                 let pages = toolbar.pages.then(|| {
                     self.task_menu_trigger(
@@ -2322,7 +2333,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
-                                    icon: (!show_label || layout.fit).then_some("ph:pen-nib"),
+                                    icon: (tasks != TaskTriggers::Labels).then_some("ph:pen-nib"),
                                     show_label,
                                     actions: Some(super::ANNOTATE_MENU),
                                 },
@@ -4940,7 +4951,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fit_buttons_and_annotate_icon_use_the_inner_reader_width(cx: &mut gpui::TestAppContext) {
+    fn fit_buttons_use_the_reader_width_with_or_without_the_sidebar(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("fit-width-breakpoint", cx);
         let handle = cx.update(|window, _| window.window_handle());
         for sidebar_open in [false, true] {
@@ -4949,13 +4960,11 @@ mod tests {
                     view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
                 });
             }
-            let mut annotate_widths = Vec::new();
-            for (width, inline) in [(1280., false), (1282., true)] {
+            for (width, inline) in [(1180., false), (1240., true)] {
                 cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 cx.update(|window, cx| window.draw(cx).clear(cx));
-                annotate_widths.push(cx.debug_bounds("toolbar-annotate").unwrap().size.width);
                 for id in ["fit-width", "fit-page"] {
                     assert_eq!(
                         cx.debug_bounds(id).is_some(),
@@ -4964,7 +4973,6 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5008,7 +5016,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_accessibility_activation();
-        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        cx.simulate_window_resize(handle, gpui::size(px(1100.), px(820.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let history_buttons = [
@@ -5318,7 +5326,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
+    fn toolbar_minimum_groups_from_1920_to_minimum_width() {
         let wide = ToolbarLayout::for_width(1920.0, 1.0);
         assert!(
             wide.edges
@@ -5343,11 +5351,9 @@ mod tests {
         let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
         assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
 
-        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
         let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
         assert!(w1280.edges && w1280.save && w1280.print && w1280.history && w1280.task_labels);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
-        assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At half-screen widths (900 px inner = 960 px window @ 1x; 740 px inner = 800 px window @ 1x),
         // Annotate & Scan & OCR stay on the toolbar as compact icons while lower-frequency buttons fold first.
@@ -5377,7 +5383,7 @@ mod tests {
                 && !min.nav_history
         );
 
-        // Collapse order: nav_history (38em) -> continuous_scroll (36em) -> fit (34em)
+        // Guaranteed widths before measuring spare room: nav_history (38em) -> continuous_scroll (36em) -> fit (34em)
         // -> interaction (31em) -> task_labels (28.5em) -> page_edges (27em) -> fullscreen (25em)
         // -> settings (24em) -> print (23em) -> history (22em) -> zoom_steps (19.5em)
         // -> save (17.5em) -> edges (16em) -> tasks (13.5em) -> page_total (520 px).
@@ -6540,8 +6546,8 @@ mod tests {
         let locales = ["en", "de", "ru"];
         let scales = [(2usize, 1.0f32), (4usize, 1.25f32)];
         let widths = [
-            480.0f32, 560.0, 720.0, 900.0, 960.0, 1000.0, 1180.0, 1200.0, 1250.0, 1440.0, 1600.0,
-            1920.0,
+            480.0f32, 560.0, 720.0, 900.0, 960.0, 1000.0, 1100.0, 1180.0, 1200.0, 1250.0, 1280.0,
+            1400.0, 1440.0, 1513.0, 1600.0, 1920.0,
         ];
 
         for loc in locales {
@@ -6550,6 +6556,7 @@ mod tests {
                     Settings::set_preference(PreferenceEdit::Locale(language(loc)), cx);
                     Settings::set_preference(PreferenceEdit::UiScale(scale_ix), cx);
                 });
+                let mut visible = [false; 5];
                 for &w in &widths {
                     cx.simulate_window_resize(handle, size(px(w), px(820.0)));
                     cx.update(|window, cx| {
@@ -6611,23 +6618,23 @@ mod tests {
                                 "page and zoom groups must stay visually separated ({loc}, {scale_factor}, {w})"
                             );
                         }
+                        for (previous, id) in visible.iter_mut().zip(["undo", "navigate-back", "fit-page", "mode", "toolbar-pages"]) {
+                            let here = pos(id).is_some();
+                            assert!(!*previous || here, "{id} disappeared while widening at {w}, {loc}, {scale_factor}");
+                            *previous = here;
+                        }
+                        if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                            assert!(pos("fit-page").is_some(), "keep Fit at {w}");
+                        }
                         if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
-                            let fit_h = pos("fit-page").expect("fit-page present");
-                            let mode = pos("mode").expect("continuous-scroll present");
-                            assert!(
-                                f32::from(mode.left()) >= f32::from(fit_h.right()),
-                                "continuous-scroll must sit right after fit-height ({loc}, {scale_factor}, {w})"
-                            );
-                        } else if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
-                            assert!(
-                                pos("fit-page").is_some() && pos("mode").is_none(),
-                                "continuous-scroll must fold before fit-width/fit-height ({loc}, {scale_factor}, {w})"
-                            );
-                        } else {
-                            assert!(
-                                pos("mode").is_none(),
-                                "continuous-scroll must be folded at narrow eff={eff:.1} ({loc}, {scale_factor}, {w})"
-                            );
+                            assert!(pos("mode").is_some(), "keep Continuous Scroll at {w}");
+                        }
+                        if let Some(mode) = pos("mode") {
+                            let fit_h = pos("fit-page").expect("Fit stays until Continuous Scroll folds");
+                            assert!(mode.left() >= fit_h.right());
+                        }
+                        if scale_factor == 1. && w >= 1100. {
+                            assert!(pos("navigate-back").is_some() && pos("navigate-forward").is_some());
                         }
 
                         // At wide widths (1440 / 1920 at 100%), verify the centre group stays near
