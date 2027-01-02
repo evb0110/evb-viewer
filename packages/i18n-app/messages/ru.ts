@@ -2156,7 +2156,8 @@ export default {
             many: 'в {count} документах',
             other: 'в {count} документах',
         }),
-        documentTruncatedNotice: 'Показано до {limit} совпадений на документ.',
+        loadMore: 'Загрузить ещё',
+        locked: 'Заблокирован',
         typeMinChars: plural({
             one: 'Введите не менее {count} символа',
             few: 'Введите не менее {count} символов',
