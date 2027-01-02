@@ -3201,17 +3201,18 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     cx.global_mut::<Session>().pending_scan_failures.clear();
     stop_extractions(cx);
     close_about_window(cx);
-    let mut windows = workspaces(cx);
-    if clean {
-        let front = front(cx);
-        windows.sort_by_key(|handle| Some(*handle) == front);
+    let windows = if clean {
+        let windows = by_last_use(cx);
         let files = windows
             .iter()
             .filter_map(|handle| handle.read(cx).ok())
             .flat_map(|workspace| workspace.session_files(cx))
             .collect();
         remember_session(files, cx);
-    }
+        windows
+    } else {
+        workspaces(cx)
+    };
     for handle in windows {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {

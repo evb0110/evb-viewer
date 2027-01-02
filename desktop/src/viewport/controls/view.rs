@@ -3364,35 +3364,43 @@ impl Viewer {
             .child(search_box);
 
         let action_buttons = |row: gpui::Div| {
-            row.when(any_gone, |row| {
-                let tooltip = if icon_only_actions {
-                    remove_gone.clone()
-                } else {
-                    remove_gone_hint
-                };
-                row.child(
-                    Button::quiet("recent-remove-unavailable", remove_gone, theme, scale)
-                        .icon("ph:x-circle")
+            row.relative()
+                .child(crate::ui::toast::button_row())
+                .when(any_gone, |row| {
+                    let tooltip = if icon_only_actions {
+                        remove_gone.clone()
+                    } else {
+                        remove_gone_hint
+                    };
+                    row.child(
+                        Button::quiet("recent-remove-unavailable", remove_gone, theme, scale)
+                            .icon("ph:x-circle")
+                            .icon_only(icon_only_actions)
+                            .tooltip(tooltip)
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.view_event("remove-unavailable-recent");
+                                session::remove_gone_recent(cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::quiet("clear-history", clear, theme, scale)
+                        .icon("ph:trash")
                         .icon_only(icon_only_actions)
-                        .tooltip(tooltip)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            viewer.view_event("remove-unavailable-recent");
-                            session::remove_gone_recent(cx);
-                        })),
+                        .aria_label(clear_aria)
+                        .press(Press::when(
+                            has_recent,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.dispatch(
+                                    Action::ClearRecent,
+                                    Origin::Toolbar,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )),
                 )
-            })
-            .child(
-                Button::quiet("clear-history", clear, theme, scale)
-                    .icon("ph:trash")
-                    .icon_only(icon_only_actions)
-                    .aria_label(clear_aria)
-                    .press(Press::when(
-                        has_recent,
-                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
-                        }),
-                    )),
-            )
         };
 
         let title_el = div()

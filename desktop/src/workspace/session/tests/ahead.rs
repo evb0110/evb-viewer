@@ -691,5 +691,38 @@ fn recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window(
             );
         }
     }
+
+    // A second file may disappear while the previous Undo offer is still up.
+    start.view.simulate_resize(gpui::size(px(400.), px(672.)));
+    for remaining in [1, 0] {
+        if remaining == 0 {
+            std::fs::remove_file(&start.files[0]).unwrap();
+        }
+        start.view.update(|_, cx| retry_recent(cx));
+        start.until("another missing file", |start| {
+            draw(start);
+            start
+                .view
+                .debug_bounds("recent-remove-unavailable")
+                .is_some()
+        });
+        let remove = start
+            .view
+            .debug_bounds("recent-remove-unavailable")
+            .unwrap();
+        if remaining == 0 {
+            let notice = start.view.debug_bounds("toast-recent-restore").unwrap();
+            assert!(
+                !overlaps(remove, notice),
+                "{remove:?} covered by {notice:?}"
+            );
+        }
+        start
+            .view
+            .simulate_click(remove.center(), Modifiers::none());
+        start.until("remove while Undo is visible", |start| {
+            start.recent().len() == remaining
+        });
+    }
     drop(readers);
 }
