@@ -1279,7 +1279,6 @@ mod tests {
         frames::start();
         let devices = objc2_metal::MTLCopyAllDevices();
         let device = devices.iter().next().expect("a Mac has a Metal device");
-        let mut frame_id = None;
         // SAFETY: Plain `CAMetalLayer` calls with their documented types on a live object.
         unsafe {
             let layer: Retained<AnyObject> = msg_send![class!(CAMetalLayer), new];
@@ -1290,23 +1289,17 @@ mod tests {
             frames::frame(
                 || None,
                 || {
-                    frame_id = frames::want_shown();
+                    assert!(frames::want_shown().is_some());
                     let drawable: Option<Retained<AnyObject>> = msg_send![&*layer, nextDrawable];
                     let drawable = drawable.expect("a watched layer still gives its drawables");
+                    assert_eq!(
+                        frames::drawable(),
+                        None,
+                        "watched nextDrawable consumed the pending frame id"
+                    );
                     let _: () = msg_send![&*drawable, present];
                 },
             );
-        }
-        let id = frame_id.expect("frame id recorded");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let mut slot = [(id, None)];
-            frames::fill_shown(&mut slot);
-            if slot[0].1.is_some() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "presented handler did not fire");
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

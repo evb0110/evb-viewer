@@ -3546,7 +3546,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             _ => {}
         }
 
-        let scrolled_at = matches!(event, PlatformInput::Scroll(_))
+        let scrolled_at: Option<f64> = matches!(event, PlatformInput::Scroll(_))
             // SAFETY: AppKit owns the `NSEvent` for the whole callback.
             .then(|| unsafe { msg_send![native_event, timestamp] });
         let mut send_offscreen_move = None;
