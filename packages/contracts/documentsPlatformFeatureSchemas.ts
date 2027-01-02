@@ -154,6 +154,7 @@ export interface IDocumentSaveFailureResult {
     reason: TDocumentSaveFailureReason;
     keptFilePath?: string;
     message?: string;
+    cause?: unknown;
     externalWriteCommitted?: boolean | null;
     validation?: IPdfValidationResult | null;
 }

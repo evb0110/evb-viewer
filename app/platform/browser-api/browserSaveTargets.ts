@@ -46,7 +46,7 @@ import {
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
 import { getErrorMessage } from '@app/utils/error';
-import { hasStorageQuotaCause, isStorageQuotaError } from '@app/utils/storageQuotaError';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
@@ -332,12 +332,10 @@ export async function saveWorkingBytesToSourceStructured(
     } catch (error) {
         const externalWriteCommitted =
             error instanceof SavePublicationError || error instanceof BrowserFileWriteOutcomeError ? error.externalWriteCommitted : false;
-        const rawMessage = getErrorMessage(error);
-        const message =
-            hasStorageQuotaCause(error) && !/QuotaExceededError/iu.test(rawMessage) ? `QuotaExceededError: ${rawMessage}` : rawMessage;
         return {
             ok: false,
-            message,
+            message: getErrorMessage(error),
+            cause: error,
             validation: null,
             reason:
                 error instanceof BrowserDocumentSourceChangedError

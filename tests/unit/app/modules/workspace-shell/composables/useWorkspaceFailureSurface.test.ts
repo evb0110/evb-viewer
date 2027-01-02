@@ -334,14 +334,14 @@ describe('useWorkspaceFailureSurface', () => {
 
     it.each([
         [
-            'structured save quota message',
+            'structured save with direct QuotaExceededError cause',
             'persist-rejected' as const,
             undefined,
-            "Stored 0 of 100 bytes: the browser's storage is full",
-            undefined,
+            'The quota has been exceeded.',
+            new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
         ],
         [
-            'save-as raw detail with QuotaExceededError cause',
+            'save-as raw detail with wrapped QuotaExceededError cause',
             'unexpected-error' as const,
             'The quota has been exceeded.',
             'The quota has been exceeded.',
@@ -355,7 +355,7 @@ describe('useWorkspaceFailureSurface', () => {
             phase: 'publish-original',
             reason: 'write-failed',
             message,
-            ...(cause ? { cause } : {}),
+            cause,
         });
 
         expect(surface.saveFailurePresentation.value?.description).toBe('errors.browser.storageFull');

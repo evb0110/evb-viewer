@@ -325,6 +325,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     reason: result.reason,
                     ...(result.keptFilePath === undefined ? {} : { keptFilePath: result.keptFilePath }),
                     ...(result.message === undefined ? {} : { message: result.message }),
+                    ...(result.cause === undefined ? {} : { cause: result.cause }),
                     ...(result.validation === undefined ? {} : { validation: result.validation }),
                     ...saveOutcomeFields(result),
                 });

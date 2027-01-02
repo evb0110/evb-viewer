@@ -217,6 +217,7 @@ describe('browser save target publication facts', () => {
             ok: false,
             reason: 'write-failed',
             message: thrown.message,
+            cause: thrown,
             externalWriteCommitted: null,
             validation: null,
         });
@@ -224,9 +225,8 @@ describe('browser save target publication facts', () => {
 
     it('preserves externalWriteCommitted=false when publish fails before staging', async () => {
         stubDownloadBackedWorkingEntry();
-        vi.spyOn(browserDocumentStore, 'save').mockRejectedValue(
-            new SavePublicationError(new Error('permission denied before write'), { externalWriteCommitted: false }),
-        );
+        const rejected = new SavePublicationError(new Error('permission denied before write'), { externalWriteCommitted: false });
+        vi.spyOn(browserDocumentStore, 'save').mockRejectedValue(rejected);
         const { saveWorkingBytesToSourceStructured } = await import('@app/platform/browser-api/browserSaveTargets');
 
         const result = await saveWorkingBytesToSourceStructured(workingRef, { expectedDocumentRevisionToken: revision.token });
@@ -235,6 +235,7 @@ describe('browser save target publication facts', () => {
             ok: false,
             reason: 'write-failed',
             message: 'permission denied before write',
+            cause: rejected,
             externalWriteCommitted: false,
             validation: null,
         });
@@ -251,6 +252,7 @@ describe('browser save target publication facts', () => {
             ok: false,
             reason: 'original-changed',
             message: expect.stringMatching(/changed outside|Save As/iu),
+            cause: expect.any(Error),
             externalWriteCommitted: false,
             validation: null,
         });
@@ -967,7 +969,8 @@ describe('browser save target publication facts', () => {
                 doc: { state: () => ({ current: { id: 1 }, destination: 'handle:quota-handle-key', baseline: 'file-v1:1:1' }) },
             }),
         );
-        vi.spyOn(browserDocumentStore, 'save').mockRejectedValue(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+        const quotaError = new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        vi.spyOn(browserDocumentStore, 'save').mockRejectedValue(quotaError);
 
         await expect(
             saveWorkingBytesToSourceStructured(workingRef, { expectedDocumentRevisionToken: revision.token }),
@@ -975,7 +978,8 @@ describe('browser save target publication facts', () => {
             ok: false,
             reason: 'write-failed',
             externalWriteCommitted: false,
-            message: expect.stringContaining('QuotaExceededError'),
+            message: 'The quota has been exceeded.',
+            cause: quotaError,
         });
     });
 });

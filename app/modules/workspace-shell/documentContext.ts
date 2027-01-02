@@ -4,7 +4,7 @@ import type { InjectionKey } from 'vue';
 import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
-import { hasStorageQuotaCause } from '@app/utils/storageQuotaError';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { createPdfSourceDataReader, createPdfDocumentSessionSlot } from '@app/modules/pdf-viewer/public/documentSession';
 import { usePdfHistory } from '@app/modules/pdf-viewer/public/viewerState';
@@ -187,7 +187,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 getFailureReceipt(cause) ??
                 BrowserLogger.error('annotations', 'Failed to store unsaved work', cause, { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' }),
             title: t('errors.workspace.recoveryProtectionTitle'),
-            description: hasStorageQuotaCause(cause)
+            description: isStorageQuotaError(cause)
                 ? t('errors.browser.storageFull')
                 : t('errors.workspace.recoveryProtectionDescription', {
                       fileName: file.fileName.value ?? controller.snapshot.value.identity.workingCopyPath ?? '',

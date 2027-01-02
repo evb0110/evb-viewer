@@ -6,7 +6,7 @@ import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
-import { hasStorageQuotaCause } from '@app/utils/storageQuotaError';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import {
     classifyDocumentOpenError,
     describeBrowserEngineLimit,
@@ -31,12 +31,6 @@ type TWorkspaceFailureDomain = 'save' | 'annotation';
 // Another program holds the file, or its folder cannot be written: Save As can still keep the changes elsewhere.
 const HELD_OR_DENIED_MESSAGE = /EACCES|EPERM|EBUSY|permission denied|access (?:is )?denied|os error (?:5|13)/iu;
 const ORIGINAL_UNREADABLE_MESSAGE = /The original file cannot be read:/u;
-const STORAGE_QUOTA_MESSAGE =
-    /QuotaExceededError|NS_ERROR_DOM_QUOTA_REACHED|quota (?:has been )?exceeded|browser(?:'|’)s storage is full|document store is full|document store did not retain the complete file|durable browser storage is unavailable/iu;
-
-function isBrowserStorageQuotaFailure(persistence?: IPdfPersistFailure) {
-    return hasStorageQuotaCause(persistence?.cause) || STORAGE_QUOTA_MESSAGE.test(persistence?.message ?? '');
-}
 
 export type TWorkspaceSaveFailureReason =
     | 'validation-rejected'
@@ -94,7 +88,7 @@ export const useWorkspaceFailureSurface = () => {
         if (persistence?.reason === 'source-unavailable') {
             return t('errors.save.openedVersionUnavailable');
         }
-        if (isBrowserStorageQuotaFailure(persistence)) {
+        if (isStorageQuotaError(persistence?.cause)) {
             return t('errors.browser.storageFull');
         }
         const message = persistence?.message ?? '';
@@ -152,7 +146,7 @@ export const useWorkspaceFailureSurface = () => {
             return false;
         }
         const priorPresentation = isFailurePresentation(existingReceipt) ? existingReceipt : undefined;
-        const browserStorageFull = isBrowserStorageQuotaFailure(diagnostics);
+        const browserStorageFull = isStorageQuotaError(diagnostics?.cause);
         const originalUnreadable = ORIGINAL_UNREADABLE_MESSAGE.test(diagnostics?.message ?? '');
         // These say what happened better than any raw detail.
         const toldByReason =
