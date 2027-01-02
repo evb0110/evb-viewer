@@ -394,6 +394,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_scroll_lets_the_whole_page_being_drawn_end_while_its_page_is_in_view(
+        cx: &mut TestAppContext,
+    ) {
+        for (distance, stays) in [(700., true), (9_000., false)] {
+            let (dir, view, cx) = editable_tab("scroll-whole-page", cx);
+            view.update(cx, |viewer, cx| {
+                let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.pages = vec![doc.pages[0]; 8];
+                doc.pages_generation += 1;
+                viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+                viewer.continuous = true;
+                viewer.zoom = super::super::Zoom::Manual(2.);
+                viewer.jump(1);
+                viewer.prepare(area, 2., false, cx);
+                let mut id = 1000;
+                deliver_tiles(viewer, &mut id);
+                viewer.prepare(area, 2., false, cx);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                let whole = tiles.next_base_request(1).unwrap();
+
+                wheel(viewer, distance, cx);
+                viewer.prepare(area, 2., false, cx);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert_eq!(tiles.base_plan().contains(&whole), stays);
+                tiles.delivered(1, true, &mut viewer.ledger);
+                let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                tiles.uploaded(&whole, image, &mut viewer.ledger);
+                let frame = viewer.prepare(area, 2., false, cx);
+                let painted = frame
+                    .images
+                    .iter()
+                    .any(|(_, _, key)| key.as_ref() == Some(&whole));
+                assert_eq!(painted, stays);
+
+                // The page still moves, so no other whole page starts.
+                deliver_tiles(viewer, &mut id);
+                viewer.prepare(area, 2., false, cx);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert!(tiles.base_plan().is_empty());
+                assert!(tiles.next_base_request(2).is_none());
+            });
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
     fn slowing_down_reveals_a_sharp_scan_before_the_second_screen_arrives(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("scroll-near", cx);
         let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));

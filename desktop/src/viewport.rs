@@ -4908,12 +4908,19 @@ impl Viewer {
                 .chain(&ahead)
                 .cloned()
                 .collect();
-            let bases = if zoom_held || (self.continuous && driven) {
+            // While the pages move no whole page starts, but the one being drawn ends
+            // as long as its page is in view.
+            let starts = !(self.continuous && driven);
+            let drawn = |key: &TileKey| {
+                (self.document.as_ref()).is_some_and(|doc| doc.tiles.base_in_flight_for(key))
+            };
+            let bases = if zoom_held {
                 Vec::new()
             } else {
                 placed
                     .iter()
                     .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
+                    .filter(|key| starts || drawn(key))
                     .collect()
             };
             (
