@@ -233,7 +233,7 @@ impl Strip {
         // The card stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());
         let right = self.edges.1.min(area.right());
-        let max = (right - left - px(28.0 * scale)).max(px(0.));
+        let max = ((right - left) * 0.8).min(px(720.0 * scale));
         let (pad, line) = (px(6.0 * scale), px(tokens::CONTROL_LINE_HEIGHT_SM * scale));
         #[cfg(test)]
         let number =
@@ -269,13 +269,18 @@ impl Strip {
             )
             // A row of its own keeps a right-to-left title from reordering the page fraction.
             .children(self.title.map(|title| {
+                #[cfg(test)]
+                let label =
+                    super::controls::capture_text("scroll-title", &title, title.clone(), cx);
+                #[cfg(not(test))]
+                let label = title;
                 div()
                     .max_w_full()
                     .min_w_0()
                     .text_center()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(title)
+                    .child(label)
             }))
             .into_any_element();
         *room = card.layout_as_root(
