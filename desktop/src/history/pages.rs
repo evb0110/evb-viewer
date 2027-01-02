@@ -300,18 +300,28 @@ impl PageMap {
                 Slot::Inserted => Slot::Inserted,
             })
             .collect();
+        // Looked up for every page of a long book, so not one by one through `map`.
+        let mut places = vec![None; next.previous as usize];
+        for (new, slot) in (0..).zip(&next.pages) {
+            if let Slot::From(page) = slot {
+                places[*page as usize] = Some(new);
+            }
+        }
+        let place = |page: u32| places.get(page as usize).copied().flatten();
         let mut touched: Vec<u32> = self
             .touched
             .iter()
-            .filter_map(|&page| next.map(page))
+            .filter_map(|&page| place(page))
             .chain(next.touched.iter().copied())
             .collect();
         touched.sort_unstable();
         touched.dedup();
         let mut shared = Vec::new();
         for (old, between) in &self.shared {
-            shared.extend(next.map(*between).map(|new| (*old, new)));
-            let on = next.shared.iter().filter(|(page, _)| page == between);
+            shared.extend(place(*between).map(|new| (*old, new)));
+            let from = next.shared.partition_point(|(page, _)| page < between);
+            let on = next.shared[from..].iter();
+            let on = on.take_while(|(page, _)| page == between);
             shared.extend(on.map(|(_, new)| (*old, *new)));
         }
         for (between, new) in &next.shared {
