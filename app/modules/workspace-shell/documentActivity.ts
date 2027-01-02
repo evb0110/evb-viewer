@@ -42,6 +42,8 @@ export interface IDocumentActivity {
     percent?: number | null;
     /** Absent while this phase cannot be canceled. */
     cancel?: () => void;
+    /** Keeps Cancel rendered and disabled in place while canceling or finishing. */
+    cancelDisabled?: boolean;
     /** Reveals the owner's dialog or workspace in the view whose chip asked. */
     open?: (view: IDocumentActivityView) => void;
     /** Dismisses a settled outcome row. */
@@ -348,7 +350,7 @@ export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
             label: operation.value ? describePageOperationTitle(operation.value, t) : t('pageOps.operationInProgress'),
             detail: describeDetail(),
             percent: progress.value?.percent ?? null,
-            ...(canCancel.value && cancelState.value === 'idle' ? { cancel } : {}),
+            ...(canCancel.value ? (cancelState.value === 'idle' ? { cancel } : { cancelDisabled: true }) : {}),
             surface: 'chip',
         };
     });
@@ -374,6 +376,7 @@ export function describeRasterExportActivity(
             label,
             detail: t('export.savingBeforeExport'),
             percent: null,
+            cancelDisabled: true,
             surface: 'chip',
         };
     }
@@ -387,6 +390,7 @@ export function describeRasterExportActivity(
             label,
             detail: progress,
             percent: percent ?? null,
+            cancelDisabled: true,
             surface: 'chip',
         };
     }
@@ -396,7 +400,7 @@ export function describeRasterExportActivity(
         label,
         detail: runningExport.canceling ? t('pageOps.canceling') : progress,
         percent: percent ?? null,
-        ...(runningExport.canceling ? {} : { cancel }),
+        ...(runningExport.canceling ? { cancelDisabled: true } : { cancel }),
         surface: 'chip',
     };
 }
@@ -414,7 +418,7 @@ export function describeSharePdfActivity(
         id: 'share-pdf',
         kind: 'share-pdf',
         label: t('ocr.progressStage.pdfPrep'),
-        ...(cancel ? { cancel } : {}),
+        ...(cancel ? { cancel } : { cancelDisabled: true }),
         surface: 'chip',
     };
 }
@@ -525,7 +529,7 @@ export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): I
     }
     const progress = ocr.progress.value;
     if (!progress.isRunning) {
-        return { ...shared, detail: ocr.applyingStatusText.value, percent: null };
+        return { ...shared, detail: ocr.applyingStatusText.value, percent: null, cancelDisabled: true };
     }
     return {
         ...shared,
@@ -534,7 +538,7 @@ export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): I
                 ? t('activity.count', { completed: progress.processedCount, total: progress.totalPages })
                 : ocr.progressStatusText.value,
         percent: ocr.progressPercent.value,
-        ...(progress.status === 'cancel-requested' ? {} : { cancel: () => void ocr.cancel() }),
+        ...(progress.status === 'cancel-requested' ? { cancelDisabled: true } : { cancel: () => void ocr.cancel() }),
     };
 }
 
@@ -599,7 +603,7 @@ export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: T
                 ? t('optimizePdf.cancelling')
                 : t('activity.percent', { percent: Math.round(Math.max(0, Math.min(100, percent ?? 0))) }),
             percent,
-            ...(cancelling ? {} : { cancel: optimize.handleCancelOptimize }),
+            ...(cancelling ? { cancelDisabled: true } : { cancel: optimize.handleCancelOptimize }),
             open,
             surface: 'chip',
             immediate: true,

@@ -1853,6 +1853,11 @@ html[data-shell-layout='compact'] {
     }
 }
 
+/* Keep background notifications behind an open modal. */
+html[data-modal-open] {
+    --app-z-toast: auto;
+}
+
 /* Compact and touch browser controls share contrast, sizing and focus rings. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
@@ -1860,11 +1865,6 @@ html[data-shell-layout='compact'] {
         [role='dialog'] :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea) {
             min-block-size: var(--app-compact-touch-target);
             font-size: 1rem;
-        }
-
-        /* Keep background notifications behind an open modal. */
-        &[data-modal-open] {
-            --app-z-toast: auto;
         }
 
         @media (forced-colors: none) {
