@@ -223,7 +223,7 @@ struct MockUpdates {
     obstacle: Option<Blocked>,
     way: Way,
     performed: Vec<Command>,
-    idle: Option<f64>,
+    unattended: bool,
 }
 
 enum Source {
@@ -388,40 +388,12 @@ impl Owner {
         self.check_origin == Origin::Auto
     }
 
-    fn idle_seconds(&self) -> Option<f64> {
-        #[cfg(test)]
-        if let Source::Mock(mock) = &self.source {
-            return mock.idle;
+    fn unattended(&self) -> bool {
+        match &self.source {
+            Source::Live(updates) => updates.unattended(),
+            #[cfg(test)]
+            Source::Mock(mock) => mock.unattended,
         }
-        #[cfg(target_os = "macos")]
-        {
-            #[link(name = "CoreGraphics", kind = "framework")]
-            unsafe extern "C" {
-                fn CGEventSourceSecondsSinceLastEventType(source: i32, event: u32) -> f64;
-            }
-            // SAFETY: combined session state, any input event. No event tap.
-            Some(unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) })
-        }
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::{
-                System::SystemInformation::GetTickCount,
-                UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
-            };
-            let mut last = LASTINPUTINFO {
-                cbSize: size_of::<LASTINPUTINFO>() as u32,
-                dwTime: 0,
-            };
-            // SAFETY: last has the requested size. Both ticks wrap at 32 bits.
-            let elapsed = unsafe {
-                (GetLastInputInfo(&mut last) != 0)
-                    .then(|| GetTickCount().wrapping_sub(last.dwTime))?
-            };
-            // A timestamp slightly ahead of the clock is not a long idle.
-            Some(f64::from(elapsed as i32) / 1000.)
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        None
     }
 
     fn accepts_mutations(&self) -> bool {
@@ -1150,10 +1122,16 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         StateSummary::Ready { version } if !install_failed && owner.automatic() => {
             item.tone = StatusTone::Primary;
             item.action = Some(StatusAction::Run(Command::Install));
-            item.tooltip = strings
-                .text("updates.toolbarReadyTooltip")
-                .replace("{version}", version);
-            "updates.restartStatus"
+            if let Some(waits) = owner.waits_for {
+                waits
+            } else if owner.waiting.is_some() {
+                "updates.waitsForPause"
+            } else {
+                item.tooltip = strings
+                    .text("updates.toolbarReadyTooltip")
+                    .replace("{version}", version);
+                "updates.restartStatus"
+            }
         }
         StateSummary::Available { .. } | StateSummary::Ready { .. } if !install_failed => {
             item.tone = StatusTone::Primary;
@@ -1171,7 +1149,7 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
             item.action = None;
             "updates.restartingStatus"
         }
-        StateSummary::Held { .. } => "updates.restartHeldTitle",
+        StateSummary::Held { .. } => owner.waits_for.unwrap_or("updates.restartHeldTitle"),
         _ => {
             item.idle = true;
             item.label = format!("v{APP_VERSION}");
@@ -1615,11 +1593,11 @@ fn handle_event(
             } else if !skipped
                 && let StateSummary::Ready { version } = state
                 && owner.automatic()
-                && owner.source.live().is_none_or(Updates::unattended)
-                && owner.idle_seconds().is_some()
+                && owner.unattended()
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
+                owner.check_origin = origin;
                 let wait = wait_for_quiet(Duration::ZERO, cx);
                 cx.global_mut::<Owner>().waiting = Some(wait);
             }
@@ -2185,9 +2163,9 @@ fn restart_when_quiet(cx: &mut App) {
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
         return;
     }
-    let idle = owner.idle_seconds().unwrap_or_default().max(0.);
-    let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
-    let waits_for = session::restart_waits_for(idle, cx);
+    let manual = owner.check_origin == Origin::Manual;
+    let since_input = session::since_input(cx);
+    let waits_for = session::restart_waits_for(since_input, cx);
     let owner = cx.global_mut::<Owner>();
     if owner.waits_for != waits_for {
         owner.waits_for = waits_for;
@@ -2196,7 +2174,8 @@ fn restart_when_quiet(cx: &mut App) {
         }
         cx.refresh_windows();
     }
-    if waits_for.is_none() && idle >= QUIET && workspace_settled(cx) {
+    let quiet = manual || session::in_background(cx) || since_input >= QUIET;
+    if waits_for.is_none() && quiet && workspace_settled(cx) {
         perform(Command::Install, cx);
         cx.global_mut::<Owner>().check_origin = Origin::Auto;
     }
@@ -2444,7 +2423,7 @@ pub(crate) mod test_support {
             waits_for: None,
             attempted: None,
             source: Source::Mock(MockUpdates {
-                idle: None,
+                unattended: false,
                 native_build: None,
                 state,
                 obstacle: None,
@@ -2468,10 +2447,10 @@ pub(crate) mod test_support {
         });
     }
 
-    pub(crate) fn idle(seconds: f64, tried: &str, cx: &mut App) {
+    pub(crate) fn unattended(tried: &str, cx: &mut App) {
         let owner = cx.global_mut::<Owner>();
         if let Source::Mock(mock) = &mut owner.source {
-            mock.idle = Some(seconds);
+            mock.unattended = true;
         }
         owner.attempted = ReleaseTag::parse_version(tried);
     }
