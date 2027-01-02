@@ -83,16 +83,22 @@ internal class LocalBinarySource(val size: Long, val allowRange: Boolean = true,
 
 internal fun serveLocalBinary(
     scheme: String?, authority: String?, query: String?, method: String?, isForMainFrame: Boolean,
-    requestHeaders: Map<String, String>?, errorStatus: Int, resolve: () -> LocalBinarySource?,
+    requestHeaders: Map<String, String>?, errorStatus: Int, allowHead: Boolean = false,
+    resolve: () -> LocalBinarySource?,
 ): LocalBinaryResponse {
     val headers = mutableMapOf(
         "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff",
         "Cross-Origin-Resource-Policy" to "same-origin", "Content-Security-Policy" to "default-src 'none'; sandbox",
     )
     fun error(status: Int) = LocalBinaryResponse("text/plain", "utf-8", status, "Unavailable", headers, ByteArrayInputStream(byteArrayOf()))
-    if (scheme != "https" || authority != "localhost" || query != null || isForMainFrame || method != "GET") return error(403)
+    val isHead = method == "HEAD" && allowHead
+    if (scheme != "https" || authority != "localhost" || query != null || isForMainFrame || (method != "GET" && !isHead)) return error(403)
     return try {
         val source = resolve() ?: return error(404)
+        if (isHead) {
+            if (source.advertiseFullRange) { headers["Accept-Ranges"] = "bytes"; headers["Content-Length"] = source.size.toString() }
+            return LocalBinaryResponse("application/octet-stream", null, 200, "OK", headers, ByteArrayInputStream(byteArrayOf()))
+        }
         val requested = requestHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
         if (requested != null && !source.allowRange) return error(416)
         val range = requested?.let { parseRange(it, source.size) }
@@ -124,8 +130,13 @@ internal fun serveLocalBinary(
     }
 }
 
-internal fun interceptLocalBinary(request: WebResourceRequest, errorStatus: Int, resolve: (String) -> LocalBinarySource?): WebResourceResponse =
-    serveLocalBinary(request.url.scheme, request.url.encodedAuthority, request.url.query, request.method, request.isForMainFrame, request.requestHeaders, errorStatus) {
+internal fun interceptLocalBinary(
+    request: WebResourceRequest,
+    errorStatus: Int,
+    allowHead: Boolean = false,
+    resolve: (String) -> LocalBinarySource?,
+): WebResourceResponse =
+    serveLocalBinary(request.url.scheme, request.url.encodedAuthority, request.url.query, request.method, request.isForMainFrame, request.requestHeaders, errorStatus, allowHead) {
         resolve(requireNotNull(request.url.encodedPath))
     }.let { WebResourceResponse(it.mime, it.encoding, it.status, it.reason, it.headers, it.data) }
 

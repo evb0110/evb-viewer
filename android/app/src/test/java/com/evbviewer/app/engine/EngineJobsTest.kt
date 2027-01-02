@@ -340,14 +340,20 @@ class EngineJobsTest {
         val pins = JSONObject().put("eng", JSONObject().put("size", 3).put("sha256",
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
         val store = ModelStore(tmp.root, pins)
+        assertNull(store.installed("eng"))
         store.install("eng", "abc".byteInputStream())
         for (invalid in listOf("xyz", "ab", "abc!")) {
             assertThrows(IllegalArgumentException::class.java) { store.install("eng", invalid.byteInputStream()) }
         }
+        assertEquals(store.verified("eng"), store.installed("eng"))
         assertEquals("abc", store.verified("eng").readText())
+        assertThrows(IllegalArgumentException::class.java) { store.installed("../eng") }
         assertThrows(IllegalArgumentException::class.java) { store.verified("../eng") }
         store.verified("eng").writeText("xyz")
+        assertNotNull(store.installed("eng"))
         assertThrows(IllegalArgumentException::class.java) { store.verified("eng") }
+        store.installed("eng")!!.writeText("ab")
+        assertNull(store.installed("eng"))
     }
 
     @Test fun pauseDuringOcrModelVerificationSkipsRuntimeAndAllowsFreshResume() {

@@ -157,6 +157,15 @@ async function migrateAndroidModel(code: TOcrModelCode, signal: AbortSignal) {
     return valid;
 }
 
+export async function hasInstalledOcrModel(code: TOcrModelCode) {
+    if (isInstalledAndroidApp()) {
+        // Presence check for the OCR panel; full SHA-256 verification still runs on GET and before OCR starts.
+        const response = await fetch(nativeModelUrl(code), { method: 'HEAD', cache: 'no-store' });
+        return response.status === 200;
+    }
+    return hasCachedOcrModel(code);
+}
+
 export async function hasCachedOcrModel(code: TOcrModelCode) {
     if (isInstalledAndroidApp()) {
         // The native route verifies the complete digest before serving a range.

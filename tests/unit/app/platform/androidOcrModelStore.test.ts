@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { BrowserOcrModelError, ensureBrowserOcrModel, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import {
+    BrowserOcrModelError,
+    ensureBrowserOcrModel,
+    hasInstalledOcrModel,
+    readCachedOcrModel,
+} from '@app/platform/browser-api/browserOcrModels';
 import { OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
 
 const transfer = vi.hoisted(() => vi.fn());
@@ -64,4 +69,19 @@ it('rejects a truncated native OCR model read as a retryable model error', async
         name: BrowserOcrModelError.name,
         retryable: true,
     });
+});
+
+it('uses HEAD without Range for OCR panel presence checks while keeping Range GET for verified checks', async () => {
+    const calls: Array<{ url: string; method: string | undefined; range: string | null }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method, range: new Headers(init?.headers).get('Range') });
+        return new Response(null, { status: init?.method === 'HEAD' ? 200 : 206 });
+    });
+
+    await expect(hasInstalledOcrModel('eng')).resolves.toBe(true);
+    await ensureBrowserOcrModel('eng');
+    expect(calls).toEqual([
+        { url: '/_evb/models/eng.traineddata', method: 'HEAD', range: null },
+        { url: '/_evb/models/eng.traineddata', method: undefined, range: 'bytes=0-0' },
+    ]);
 });
