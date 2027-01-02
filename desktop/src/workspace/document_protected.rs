@@ -28,7 +28,7 @@ pub fn prepared(
     let open = session::documents(cx)
         .find(|document| document.read(cx).opened(&path, version.as_deref(), now));
     if let Some(open) = open {
-        let _ = edits.retire(true);
+        session::discard_picture(edits, cx);
         return open;
     }
     let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
