@@ -114,9 +114,6 @@ struct Report {
     work: Option<String>,
     /// How its process ended.
     exit: Option<String>,
-    /// Fixed cause of a post-store-lock startup failure.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cause: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -130,8 +127,7 @@ struct Source {
 const PANIC: &str = "NATIVE_PANIC";
 const ENGINE_PANIC: &str = "NATIVE_ENGINE_PANIC";
 const ENGINE_CRASH: &str = "NATIVE_ENGINE_CRASH";
-const STARTUP_FAILURE: &str = "NATIVE_STARTUP_FAILURE";
-const STARTUP_CAUSES: [&str; 1] = ["window_open"];
+const STARTUP_WINDOW_OPEN: &str = "NATIVE_STARTUP_WINDOW_OPEN";
 
 /// Every job an engine is given. One that is missing here is reported without its name.
 const JOBS: [&str; 12] = [
@@ -275,17 +271,17 @@ impl Report {
             source: None,
             work: None,
             exit: None,
-            cause: None,
         }
     }
 
     /// The one check before a report is used, for a file on disk can hold anything:
     /// every text in it is one that this program can write.
     fn valid(&self) -> bool {
-        let startup = self.code == STARTUP_FAILURE;
+        let startup = self.code == STARTUP_WINDOW_OPEN;
         (self.version == crate::version::APP_VERSION
             || evb_updater::ReleaseTag::parse_version(&self.version).is_some())
-            && [PANIC, ENGINE_PANIC, ENGINE_CRASH, STARTUP_FAILURE].contains(&self.code.as_str())
+            && [PANIC, ENGINE_PANIC, ENGINE_CRASH, STARTUP_WINDOW_OPEN]
+                .contains(&self.code.as_str())
             && self
                 .source
                 .as_ref()
@@ -298,13 +294,6 @@ impl Report {
                 .exit
                 .as_deref()
                 .is_none_or(|exit| !startup && known_exit(exit))
-            && if startup {
-                self.cause
-                    .as_deref()
-                    .is_some_and(|cause| STARTUP_CAUSES.contains(&cause))
-            } else {
-                self.cause.is_none()
-            }
     }
 
     fn event(&self) -> Value {
@@ -312,7 +301,7 @@ impl Report {
             "type": match self.code.as_str() {
                 PANIC => "Panic",
                 ENGINE_PANIC => "EnginePanic",
-                STARTUP_FAILURE => "StartupFailure",
+                STARTUP_WINDOW_OPEN => "StartupFailure",
                 _ => "EngineCrash",
             },
             "value": "Application error",
@@ -333,15 +322,14 @@ impl Report {
             "arch": std::env::consts::ARCH,
         });
         let mut fingerprint = vec!["{{ default }}", self.code.as_str()];
-        for (tag, value) in [
-            ("engine_work", &self.work),
-            ("engine_exit", &self.exit),
-            ("startup_cause", &self.cause),
-        ] {
+        for (tag, value) in [("engine_work", &self.work), ("engine_exit", &self.exit)] {
             if let Some(value) = value {
                 tags[tag] = value.as_str().into();
                 fingerprint.push(value);
             }
+        }
+        if self.code == STARTUP_WINDOW_OPEN {
+            tags["startup_cause"] = "window_open".into();
         }
         json!({
             "event_id": self.id,
@@ -492,15 +480,9 @@ fn record(report: &Report) {
     }
 }
 
-/// Records a post-store-lock startup failure using only a fixed allow-listed cause.
-pub fn record_startup_failure(cause: &'static str) {
-    if !STARTUP_CAUSES.contains(&cause) {
-        return;
-    }
-    record(&Report {
-        cause: Some(cause.into()),
-        ..Report::new(STARTUP_FAILURE)
-    });
+/// Records a post-store-lock failure to open the initial window.
+pub fn record_window_open_failure() {
+    record(&Report::new(STARTUP_WINDOW_OPEN));
 }
 
 /// From the panic hook: no GPUI state, and nothing of the panic but its place.
@@ -889,7 +871,6 @@ pub(crate) mod tests {
             },
             |report: &mut Report| report.version = "Letter".into(),
             |report: &mut Report| report.code = "LETTER".into(),
-            |report: &mut Report| report.cause = Some("window_open".into()),
             |report: &mut Report| report.at = 1,
         ] {
             let mut report = panic_report();
@@ -899,39 +880,33 @@ pub(crate) mod tests {
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{report:?}");
         }
         for mut invalid in [
-            Report::new(STARTUP_FAILURE),
             Report {
-                cause: Some("my path".into()),
-                ..Report::new(STARTUP_FAILURE)
+                source: panic_report().source,
+                ..Report::new(STARTUP_WINDOW_OPEN)
             },
             Report {
-                cause: Some("window_open".into()),
                 work: Some("view".into()),
-                ..Report::new(STARTUP_FAILURE)
+                ..Report::new(STARTUP_WINDOW_OPEN)
+            },
+            Report {
+                exit: Some("code 1".into()),
+                ..Report::new(STARTUP_WINDOW_OPEN)
             },
         ] {
             invalid.id = fsio::random_hex(16);
             keep(dir.path(), &invalid).unwrap();
             assert!(waiting(dir.path()).is_empty(), "{invalid:?}");
         }
-        let startup = Report {
-            cause: Some("window_open".into()),
-            ..Report::new(STARTUP_FAILURE)
-        };
+        let startup = Report::new(STARTUP_WINDOW_OPEN);
         assert!(startup.valid());
         let event = startup.event();
         assert_eq!(event["exception"]["values"][0]["type"], "StartupFailure");
         assert!(event["exception"]["values"][0].get("stacktrace").is_none());
-        assert_eq!(event["tags"]["diagnostic_code"], STARTUP_FAILURE);
+        assert_eq!(event["tags"]["diagnostic_code"], STARTUP_WINDOW_OPEN);
         assert_eq!(event["tags"]["startup_cause"], "window_open");
         assert_eq!(
             event["fingerprint"],
-            json!(["{{ default }}", STARTUP_FAILURE, "window_open"])
-        );
-        assert!(
-            !serde_json::to_string(&panic_report())
-                .unwrap()
-                .contains("\"cause\"")
+            json!(["{{ default }}", STARTUP_WINDOW_OPEN])
         );
         let mut report = Report::new(ENGINE_CRASH);
         report.work = Some("pdf-operation readCatalog".into());

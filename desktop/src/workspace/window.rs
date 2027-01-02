@@ -800,23 +800,17 @@ pub fn open(
             stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
-                    #[cfg(windows)]
-                    let graphics_failed = crate::application::graphics::software_failed();
-                    #[cfg(not(windows))]
-                    let graphics_failed = false;
-                    if !graphics_failed
+                    let report = first
                         && cx
                             .global::<session::Session>()
                             .store
                             .as_ref()
-                            .is_some_and(crate::store::Store::has_lock)
-                    {
-                        crate::crash_report::record_startup_failure("window_open");
-                    }
+                            .is_some_and(crate::store::Store::has_lock);
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
                         &std::io::Error::other(error.to_string()),
                         cx.global::<session::Session>().viewer_log.as_deref(),
+                        report,
                     );
                     crate::application::shutdown::quit(cx);
                 } else {
