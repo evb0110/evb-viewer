@@ -1,3 +1,4 @@
+import type { FormAction } from '@contracts/engine.generated';
 import type { IPdfNativeTextBoxSourceDescriptor } from '@contracts/nativePdfTextBoxAppearance';
 import type { TPageIndex } from '@contracts/pageNumbers';
 
@@ -207,8 +208,27 @@ export interface IDocumentsBatchProgress {
     readonly estimatedRemainingMs: number | null;
 }
 
+export const COMBINE_FORM_ACTION_KEYS = {
+    calculation: 'pageOps.calculationDisabled',
+    formatting: 'pageOps.formattingDisabled',
+    validation: 'pageOps.validationDisabled',
+    submit: 'pageOps.submitDisabled',
+    reset: 'pageOps.resetDisabled',
+    button: 'pageOps.buttonDisabled',
+    signature: 'pageOps.rewrittenSignatures',
+    xfa: 'pageOps.xfaRemoved',
+    script: 'pageOps.scriptDisabled',
+    visibility: 'pageOps.visibilityDisabled',
+    keystroke: 'pageOps.keystrokeDisabled',
+    import: 'pageOps.importDisabled',
+    field: 'pageOps.fieldDetached',
+    tags: 'pageOps.tagsRemoved',
+} as const satisfies Readonly<Record<FormAction, string>>;
+export type TCombineLossKey = (typeof COMBINE_FORM_ACTION_KEYS)[FormAction] | 'pageOps.attachmentsDamaged';
+
 export interface ICreateCombinedPdfFromFilesOptions {
     onProgress?: (progress: IDocumentsBatchProgress) => void;
+    onLosses?: (losses: readonly TCombineLossKey[]) => void;
     signal?: AbortSignal;
     matchImagePageWidths?: boolean;
 }

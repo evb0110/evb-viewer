@@ -1,4 +1,4 @@
-import type { IDocumentsBatchProgress, TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IDocumentsBatchProgress, TCombineLossKey, TOpenFileResult } from '@contracts/electronApiDocuments';
 import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getErrorMessage } from '@app/utils/error';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -116,6 +116,7 @@ export interface ICombinePdfFilesOptions {
     outputName: string;
     openErrorMessage: string;
     onProgress?: (progress: IDocumentsBatchProgress) => void;
+    onLosses?: (losses: readonly TCombineLossKey[]) => void;
     signal?: AbortSignal;
     matchImagePageWidths?: boolean;
 }
@@ -146,6 +147,10 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
         throw new Error(options.openErrorMessage);
     }
 
+    let losses: readonly TCombineLossKey[] | undefined;
+    const captureLosses = (next: readonly TCombineLossKey[]) => {
+        losses = next;
+    };
     const workingPath = await documentPicker.createCombinedPdfWorkingCopyFromFiles(
         options.files.map((entry) => entry.file),
         options.outputName,
@@ -154,6 +159,7 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
                 latestProgress = toMonotonicInProgress(nextProgress, latestProgress);
                 options.onProgress?.(latestProgress);
             },
+            ...(options.onLosses ? { onLosses: captureLosses } : {}),
             ...(options.signal ? { signal: options.signal } : {}),
             ...(options.matchImagePageWidths ? { matchImagePageWidths: true } : {}),
         },
@@ -165,6 +171,9 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
         throw getCombineAbortReason(options.signal);
     }
     emitCompleteProgress(options, latestProgress);
+    if (losses) {
+        options.onLosses?.(losses);
+    }
     return {
         kind: 'pdf',
         workingPath,

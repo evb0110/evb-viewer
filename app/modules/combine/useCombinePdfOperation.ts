@@ -1,5 +1,5 @@
 import type { Ref } from 'vue';
-import type { IDocumentsBatchProgress, IOpenPdfResult, TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IDocumentsBatchProgress, IOpenPdfResult, TCombineLossKey, TOpenFileResult } from '@contracts/electronApiDocuments';
 import { combinePdfFiles, CombinePdfError, isCombineCancellationSupported } from '@app/modules/combine/combinePdfFiles';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import {
@@ -25,6 +25,7 @@ export const useCombinePdfOperation = <
     matchImagePageWidths?: Ref<boolean>;
     openResult?: (result: TOpenFileResult) => Promise<boolean>;
     emitOpenResult: (result: TOpenFileResult) => void;
+    onLosses?: (losses: readonly TCombineLossKey[]) => void;
     translate: TTranslateFn;
 }) => {
     const { files, translate } = options;
@@ -36,6 +37,7 @@ export const useCombinePdfOperation = <
     const combineError = ref<string | null>(null);
     const combineFailure = shallowRef<IFailureReceipt | null>(null);
     const pendingCombinedResult = shallowRef<IOpenPdfResult | null>(null);
+    let pendingLosses: readonly TCombineLossKey[] = [];
     const activeSaveResults = new Set<IOpenPdfResult>();
     const deferredCleanupResults = new Set<IOpenPdfResult>();
     let abortController: AbortController | null = null;
@@ -56,6 +58,12 @@ export const useCombinePdfOperation = <
             estimatedRemainingMs: null,
         };
         try {
+            if (!pendingCombinedResult.value) {
+                pendingLosses = [];
+            }
+            const captureLosses = (next: readonly TCombineLossKey[]) => {
+                pendingLosses = next;
+            };
             const result =
                 pendingCombinedResult.value ??
                 (await combinePdfFiles({
@@ -65,6 +73,7 @@ export const useCombinePdfOperation = <
                     onProgress: (next) => {
                         progress.value = next;
                     },
+                    ...(options.onLosses ? { onLosses: captureLosses } : {}),
                     signal: abortController.signal,
                     ...(options.matchImagePageWidths?.value ? { matchImagePageWidths: true } : {}),
                 }));
@@ -85,6 +94,11 @@ export const useCombinePdfOperation = <
             // The opened document now owns the working copy.
             releaseDocumentOpenWorkingCopyRetention(result);
             pendingCombinedResult.value = null;
+            if (pendingLosses.length > 0) {
+                const losses = pendingLosses;
+                pendingLosses = [];
+                options.onLosses?.(losses);
+            }
             files.value = removeCompletedCombineSnapshot(files.value, snapshot);
         } catch (error) {
             const expected = error instanceof CombinePdfError && error.code !== 'open-failed';
@@ -170,6 +184,7 @@ export const useCombinePdfOperation = <
     function releasePendingResult() {
         const pending = pendingCombinedResult.value;
         pendingCombinedResult.value = null;
+        pendingLosses = [];
         if (!pending) {
             return;
         }

@@ -171,4 +171,41 @@ describe('combinePdfFiles', () => {
         await expect(pending).rejects.toMatchObject({ code: 'canceled' });
         expect(mocks.documentWorkingCopy.cleanupFile).toHaveBeenCalledWith('browser://documents/working/combined.pdf');
     });
+
+    it('forwards combine losses on completion and suppresses them when aborted', async () => {
+        const onLosses = vi.fn();
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementationOnce(
+            async (_files: File[], _fileName: string, options: { onLosses?: (losses: readonly string[]) => void }) => {
+                options.onLosses?.(['pageOps.rewrittenSignatures', 'pageOps.attachmentsDamaged']);
+                return 'browser://documents/working/combined.pdf';
+            },
+        );
+        await combinePdfFiles({
+            files: [{ file: createFile('signed.pdf') }],
+            outputName: 'combined.pdf',
+            openErrorMessage: 'open failed',
+            onLosses,
+        });
+        expect(onLosses).toHaveBeenCalledExactlyOnceWith(['pageOps.rewrittenSignatures', 'pageOps.attachmentsDamaged']);
+
+        onLosses.mockReset();
+        const controller = new AbortController();
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementationOnce(
+            async (_files: File[], _fileName: string, options: { onLosses?: (losses: readonly string[]) => void }) => {
+                options.onLosses?.(['pageOps.rewrittenSignatures']);
+                controller.abort(new DOMException('Canceled', 'AbortError'));
+                return 'browser://documents/working/combined.pdf';
+            },
+        );
+        await expect(
+            combinePdfFiles({
+                files: [{ file: createFile('signed.pdf') }],
+                outputName: 'combined.pdf',
+                openErrorMessage: 'open failed',
+                signal: controller.signal,
+                onLosses,
+            }),
+        ).rejects.toMatchObject({ code: 'canceled' });
+        expect(onLosses).not.toHaveBeenCalled();
+    });
 });
