@@ -121,6 +121,15 @@ describe('unencryptedSaveNoticeGate', () => {
         const { deps } = createDeps({
             wasEncrypted: ref(true),
             requestUnencryptedSaveNotice,
+            pageLabelsDirty: ref(true),
+            pageLabelRanges: ref([
+                {
+                    startPage: 1,
+                    style: 'D',
+                    prefix: 'p-',
+                    startNumber: 1,
+                },
+            ]),
         });
         const service = useWorkspaceSaveServiceForTest(deps);
 
@@ -129,7 +138,6 @@ describe('unencryptedSaveNoticeGate', () => {
         expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(1);
 
         // A later Save still asks; canceling writes nothing and leaves the original protected.
-        deps.annotationDirty.value = true;
         expect(await service.handleSave()).toBe(false);
         expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(2);
         expect(deps.saveWorkingCopy).not.toHaveBeenCalled();
@@ -138,6 +146,7 @@ describe('unencryptedSaveNoticeGate', () => {
         // Once Save itself is confirmed, a later Extract does not ask again in the same session.
         expect(await service.handleSave()).toBe(true);
         expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(3);
+        expect(deps.trySavePdfNativeMutations).toHaveBeenCalledTimes(1);
         expect(await service.confirmUnencryptedSave()).toBe(true);
         expect(requestUnencryptedSaveNotice).toHaveBeenCalledTimes(3);
     });
