@@ -547,45 +547,33 @@ ${publicationCheck?.run}`,
         expect(outputs({ MAC_COMMON: 'v1.2.5', DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe('refused');
         expect(outputs({ MAC_COMMON: 'v1.2.3', STABLE_DESKTOP: 'electron' })).toBe('refused');
         expect(outputs({ MAC_COMMON: 'latest' })).toBe('refused');
-        const macCommonCheck = gate.steps.find((step) => step.id === 'mac_common');
-        expect(macCommonCheck?.if).toBe("${{ inputs.stable_mac_common != '' && steps.resolve.outputs.drill != 'true' }}");
-        const runMacCommon = (latest: unknown) =>
-            spawnSync('bash', ['-c', `gh() { printf '%s\\n' "$LATEST"; }\n${macCommonCheck?.run}`], {
-                encoding: 'utf8',
-                env: { PATH: process.env.PATH ?? '', GH_REPO: 'evb0110/evb-viewer', MAC_COMMON: 'v1.2.3', LATEST: JSON.stringify(latest) },
-            }).status;
-        expect(runMacCommon({ tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [{ name: 'evb-viewer-native.json' }] })).toBe(0);
-        expect(runMacCommon({ tag_name: 'v1.2.4', draft: false, prerelease: false, assets: [] })).toBe(1);
-        expect(runMacCommon({ tag_name: 'v1.2.3', draft: true, prerelease: false, assets: [] })).toBe(1);
-        expect(runMacCommon({ tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [{ name: 'evb-viewer-mac-only.json' }] })).toBe(
+        const publishedCheck = gate.steps.find((step) => step.id === 'published');
+        expect(publishedCheck?.env?.MAC_COMMON).toBe('${{ inputs.stable_mac_common }}');
+        const runPublished = (latest: unknown) =>
+            spawnSync(
+                'bash',
+                ['-c', `gh() { if [[ "$1" == release ]]; then return 1; fi; printf '%s\\n' "$LATEST"; }\n${publishedCheck?.run}`],
+                {
+                    encoding: 'utf8',
+                    env: {
+                        PATH: process.env.PATH ?? '',
+                        GITHUB_OUTPUT: output,
+                        GH_REPO: 'evb0110/evb-viewer',
+                        EVB_RELEASE_CHANNEL: 'stable',
+                        TAG: 'v1.2.4',
+                        MAC_COMMON: 'v1.2.3',
+                        LATEST: JSON.stringify(latest),
+                    },
+                },
+            ).status;
+        expect(runPublished({ tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [{ name: 'evb-viewer-native.json' }] })).toBe(0);
+        expect(runPublished({ tag_name: 'v1.2.4', draft: false, prerelease: false, assets: [] })).toBe(1);
+        expect(runPublished({ tag_name: 'v1.2.3', draft: true, prerelease: false, assets: [] })).toBe(1);
+        expect(runPublished({ tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [{ name: 'evb-viewer-mac-only.json' }] })).toBe(
             1,
         );
         const androidSelect = gate.steps.find((step) => step.id === 'android');
-        expect(androidSelect?.env?.MAC_COMMON).toBe('${{ inputs.stable_mac_common }}');
-        const runAndroidSelect = (macCommon: string) => {
-            writeFileSync(output, '');
-            const res = spawnSync('bash', ['-c', androidSelect?.run ?? 'exit 1'], {
-                encoding: 'utf8',
-                env: {
-                    PATH: process.env.PATH ?? '',
-                    GITHUB_OUTPUT: output,
-                    GITHUB_EVENT_NAME: 'workflow_dispatch',
-                    GITHUB_REF: 'refs/heads/main',
-                    GITHUB_REF_PROTECTED: 'true',
-                    ANDROID_PUBLIC: 'true',
-                    PUBLIC_RELEASE: 'false',
-                    MAC_COMMON: macCommon,
-                    INPUT_CANDIDATE_SHA: '1'.repeat(40),
-                    TARGET_SHA: '1'.repeat(40),
-                    INPUT_VERSION: '1.2.4',
-                    TARGET_VERSION: '1.2.4',
-                },
-            });
-            expect(res.status, res.stderr).toBe(0);
-            return readFileSync(output, 'utf8').trim();
-        };
-        expect(runAndroidSelect('')).toBe('enabled=true');
-        expect(runAndroidSelect('v1.2.3')).toBe('enabled=false');
+        expect(androidSelect?.if).toContain("inputs.stable_mac_common == ''");
         expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe(
             'desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false',
         );
@@ -813,7 +801,7 @@ ${publicationCheck?.run}`,
         expect(finalizeSteps[verdictStartIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
         expect(finalizeSteps[checksumsIdx]?.run).toContain('release-checksums.mjs generate artifacts --verify');
         expect(finalizeSteps[mirrorStartIdx]?.run).toContain('--stage');
-        expect(finalizeSteps[validateIdx]?.env?.EVB_STABLE_MAC_COMMON).toBe('${{ inputs.stable_mac_common }}');
+        expect(releaseWorkflow.jobs.finalize.env?.EVB_STABLE_MAC_COMMON).toBe('${{ inputs.stable_mac_common }}');
         expect(finalizeSteps[activateIdx]?.if).toContain("inputs.stable_mac_common == ''");
         const verifyMirrorIdx = finalizeSteps.findIndex((step) => step.name === 'Verify public release and updater mirror');
         expect(finalizeSteps[verifyMirrorIdx]?.if).toContain(

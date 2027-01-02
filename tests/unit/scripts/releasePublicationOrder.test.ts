@@ -102,13 +102,13 @@ describe.skipIf(process.platform === 'win32')('a release reaches users last', ()
         expect(result.status).toBe(1);
         expect(result.output).toContain('tag=v0.2.0');
         expect((await runStep(promote, {}, current)).calls).toEqual(['gh release edit v0.2.0 --draft=false']);
-        expect((await runStep(promote, { MAC_COMMON: 'v0.1.9' }, current)).calls).toEqual([
+        expect((await runStep(promote, { EVB_STABLE_MAC_COMMON: 'v0.1.9' }, current)).calls).toEqual([
             'gh release edit v0.2.0 --draft=false --latest=false',
         ]);
         expect((await runStep(publicCheck, {}, current)).calls).toEqual([
             'node scripts/release/verify-update-delivery.mjs after v0.2.0 artifacts',
         ]);
-        expect((await runStep(publicCheck, { MAC_COMMON: 'v0.1.9' }, current)).calls).toEqual([
+        expect((await runStep(publicCheck, { EVB_STABLE_MAC_COMMON: 'v0.1.9' }, current)).calls).toEqual([
             'node scripts/release/verify-update-delivery.mjs after v0.2.0 artifacts --common v0.1.9',
         ]);
     });
