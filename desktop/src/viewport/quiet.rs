@@ -2943,20 +2943,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A book in a large window on a computer with 8 GB, at the top of page 4.
+    fn large_window(viewer: &mut Viewer, cx: &mut Context<Viewer>) -> gpui::Bounds<Pixels> {
+        let area = gpui::Bounds::new(Default::default(), gpui::size(px(1513.0), px(920.0)));
+        let doc = viewer.document.as_mut().unwrap();
+        doc.tiles.close(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        doc.pages = vec![page; 30];
+        doc.pages_generation += 1;
+        viewer.continuous = true;
+        viewer.zoom = super::super::Zoom::Manual(4.04);
+        viewer.clear_quiet();
+        viewer.prepare(area, 2.0, false, cx);
+        viewer.jump(4);
+        viewer.clear_page_turn_hold();
+        viewer.clear_quiet();
+        area
+    }
+
     /// What left the glass keeps one copy, so a large window has room for two old views: the
     /// page just passed and the view the motion began at. Four tiles come in each frame. The
     /// last time the view is whole at the turn and none come after it: what had come was kept.
     #[gpui::test]
     fn a_large_window_keeps_the_page_just_passed_and_the_start(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("two-old-views", cx);
-        let (width, height) = (1513.0, 920.0);
-        let area = gpui::Bounds::new(Default::default(), gpui::size(px(width), px(height)));
         let mut generation = 1000;
+        let area = view.update(cx, large_window);
         let mut frame = |way: f64, tiles: usize, cx: &mut VisualTestContext| {
             cx.executor().advance_clock(Duration::from_micros(16_667));
             view.update(cx, |viewer, cx| {
                 if way != 0.0 {
-                    viewer.scroll_by(0.0, way * f64::from(height) / 6.0);
+                    viewer.scroll_by(0.0, way * 920.0 / 6.0);
                 }
                 viewer.prepare(area, 2.0, false, cx);
                 let doc = viewer.document.as_mut().unwrap();
@@ -2980,27 +3004,7 @@ mod tests {
             })
         };
         for (on, back, tiles) in [(3, 1, 4), (8, 8, 4), (3, 3, 0)] {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
-                let page = PageBox {
-                    view_box: [0.0, 0.0, 612.0, 792.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                };
-                doc.pages = vec![page; 30];
-                doc.pages_generation += 1;
-                viewer.continuous = true;
-                viewer.zoom = super::super::Zoom::Manual(4.04);
-                viewer.clear_quiet();
-                viewer.prepare(area, 2.0, false, cx);
-                viewer.jump(4);
-                viewer.clear_page_turn_hold();
-                viewer.clear_quiet();
-            });
+            view.update(cx, large_window);
             for _ in 0..40 {
                 frame(0.0, usize::MAX, cx);
             }
@@ -3028,6 +3032,49 @@ mod tests {
                 assert_eq!(drawn.len(), once.len(), "drawn twice");
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A zoom leaves the old size behind, and no scroll leads back to the view the motion began
+    /// at. It has no room of its own then and goes first, in the first frame of the new size.
+    #[gpui::test]
+    fn a_zoom_gives_up_the_view_a_motion_began_at(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("zoomed-away", cx);
+        let mut generation = 1000;
+        let area = view.update(cx, large_window);
+        let mut frame = |down: f64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_micros(16_667));
+            view.update(cx, |viewer, cx| {
+                if down != 0.0 {
+                    viewer.scroll_by(0.0, down);
+                }
+                viewer.prepare(area, 2.0, false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                for key in &viewer.planned {
+                    doc.tiles.painted(key, &mut viewer.ledger);
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                deliver_tiles(viewer, &mut generation);
+                viewer.planned.clone()
+            })
+        };
+        let began = (0..40).map(|_| frame(0.0, cx)).last().unwrap();
+        for _ in 0..8 * 6 {
+            frame(920.0 / 6.0, cx);
+        }
+        let kept = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let tiles = &view.read(cx).document.as_ref().unwrap().tiles;
+                let there = |key: &&TileKey| tiles.image(key).is_some();
+                began.iter().filter(there).count()
+            })
+        };
+        assert_eq!(kept(cx), began.len());
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_by(0.25, area.center(), Duration::ZERO, cx)
+        });
+        frame(0.0, cx);
+        assert_eq!(kept(cx), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
