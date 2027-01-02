@@ -1063,6 +1063,8 @@ export default {
         closeStopsCombine: 'Al cerrar se deja de combinar.',
         keepJobRunning: 'Seguir',
         closeAndStopJob: 'Cerrar y detener',
+        closeDiscardsOptimize: 'La copia optimizada de «{name}» aún no está guardada y se descartará.',
+        closeDiscardsNumbering: 'Los números de página introducidos en «Numerar páginas» aún no se han aplicado y se descartarán.',
         transferErrors: {
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',
@@ -2606,6 +2608,7 @@ export default {
         waitsForDraft: 'Se reiniciará cuando envíes o borres el mensaje al Assistant.',
         waitsForFullscreen: 'Se reiniciará cuando salga de la pantalla completa.',
         waitsForCombine: 'Se reiniciará cuando la lista para combinar esté vacía.',
+        waitsForOptimize: 'Se reiniciará cuando guardes o descartes la copia optimizada.',
         waitsForPause: 'Se reiniciará tras una breve pausa.',
         restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',

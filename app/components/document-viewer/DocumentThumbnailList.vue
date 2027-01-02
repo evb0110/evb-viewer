@@ -212,6 +212,7 @@ const tabStopPage = computed(() => {
     return Math.min(Math.max(focusPage ?? currentPage, first), last);
 });
 defineExpose({
+    retryRender,
     revealPage,
     scrollRoot,
     scrollToRequestedOffset,

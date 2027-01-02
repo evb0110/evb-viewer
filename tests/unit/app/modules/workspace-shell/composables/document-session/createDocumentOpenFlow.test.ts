@@ -422,6 +422,75 @@ describe('createDocumentOpenFlow', () => {
         expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
     });
 
+    it('shows one persistent warning notice per opened damaged PDF with missing pages and keeps both when two open', async () => {
+        const { deps, openFlow, state } = createOpenFlowHarness();
+        deps.t = ((key: string, params?: Record<string, unknown>) =>
+            params?.fileName ? `${key}:${String(params.fileName)}` : key) as TTranslateFn;
+
+        const firstOriginal = requireDocumentRef('browser://documents/doc-a/first%20damaged.pdf');
+        const firstWorking = requireDocumentRef('browser://documents/work-a/first%20damaged.pdf');
+        const secondOriginal = requireDocumentRef('browser://documents/doc-b/second-damaged.pdf');
+        const secondWorking = requireDocumentRef('browser://documents/work-b/second-damaged.pdf');
+
+        const parsedFirst = v.parse(OPEN_FILE_RESULT_SCHEMA, {
+            kind: 'pdf',
+            originalPath: firstOriginal,
+            workingPath: firstWorking,
+            requiresSaveAsOnFirstSave: true,
+            pagesMissing: true,
+        });
+        expect(() =>
+            v.parse(OPEN_FILE_RESULT_SCHEMA, {
+                kind: 'pdf',
+                originalPath: firstOriginal,
+                workingPath: firstWorking,
+                pagesMissing: false,
+            }),
+        ).toThrow('invalid PDF open-file result');
+
+        await expect(openFlow.openFile(parsedFirst!)).resolves.toMatchObject({ status: 'opened' });
+        expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
+        expect(mocks.toasts).toEqual([
+            expect.objectContaining({
+                id: `pages-missing:${firstOriginal}`,
+                color: 'warning',
+                title: 'errors.workspace.pagesMissingDescription:first damaged.pdf',
+                duration: Number.POSITIVE_INFINITY,
+                progress: false,
+            }),
+        ]);
+
+        await expect(
+            openFlow.openFile({
+                kind: 'pdf',
+                originalPath: secondOriginal,
+                workingPath: secondWorking,
+                requiresSaveAsOnFirstSave: true,
+                pagesMissing: true,
+            }),
+        ).resolves.toMatchObject({ status: 'opened' });
+        expect(mocks.toasts).toHaveLength(2);
+        expect(mocks.toasts[1]).toMatchObject({
+            id: `pages-missing:${secondOriginal}`,
+            color: 'warning',
+            title: 'errors.workspace.pagesMissingDescription:second-damaged.pdf',
+            duration: Number.POSITIVE_INFINITY,
+            progress: false,
+        });
+
+        // Opening a healthy file produces no missing-pages notice.
+        const healthyOriginal = requireDocumentRef('browser://documents/doc-c/healthy.pdf');
+        const healthyWorking = requireDocumentRef('browser://documents/work-c/healthy.pdf');
+        await expect(
+            openFlow.openFile({
+                kind: 'pdf',
+                originalPath: healthyOriginal,
+                workingPath: healthyWorking,
+            }),
+        ).resolves.toMatchObject({ status: 'opened' });
+        expect(mocks.toasts).toHaveLength(2);
+    });
+
     it('cleans up a stale direct PDF working copy that was superseded before adoption', async () => {
         const { deps, openFlow, state } = createOpenFlowHarness();
         const staleResult: TOpenFileResult = {

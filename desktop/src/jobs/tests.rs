@@ -1356,6 +1356,29 @@ fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
 }
 
 #[test]
+fn a_result_goes_to_temporary_storage_when_its_folder_cannot_be_made() {
+    let fixture = Fixture::new("finished-unwritable");
+    let profile = fixture.root.parent().unwrap().join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("finished-v1"), b"a file is in the way").unwrap();
+    let supervisor = fixture.supervisor(1);
+    for kind in ["combine", "scan-convert"] {
+        let (tx, rx) = mpsc::channel();
+        let mut job = spec(1, json!({"output":true}), true);
+        job.storage = Storage::Result(
+            profile.clone(),
+            json!({"id":format!("finished-{kind}"),"kind":kind}),
+        );
+        supervisor.submit(job, tx).unwrap();
+        let report = ending(&rx).report;
+        let Report::Completed { output, .. } = report else {
+            panic!("{kind} did not run")
+        };
+        assert!(output.unwrap().path.is_file(), "{kind}");
+    }
+}
+
+#[test]
 fn crash_recovery_distinguishes_finalizing_and_waiting() {
     const CHILD: &str = "EVB_TEST_FINISHED_PROFILE";
     if let Some(root) = env::var_os(CHILD) {

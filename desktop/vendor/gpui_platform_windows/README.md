@@ -28,6 +28,8 @@ band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 **One screen per wheel notch.** With that system setting the line or character count is the
 `WHEEL_PAGESCROLL` sentinel (`u32::MAX`), which jumped to the end of the document. A notch now
 scrolls the window's height or width; Control-wheel keeps three lines so that zoom is unchanged.
+It arrives in pixels, as a touchpad's packets do, so `evb_pointer::SCREEN_NOTCHES` tells the app the
+notches while it hears the message.
 `wheel_tests` covers it.
 
 **Contrast themes.** In `src/events.rs`, `WM_SYSCOLORCHANGE` and a changed `SPI_SETHIGHCONTRAST` call the window's

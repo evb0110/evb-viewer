@@ -15,6 +15,7 @@ import type { IDocumentSessionState } from '@app/modules/workspace-shell/composa
 import type { IPdfLoadedState } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
 import type { IPdfConformanceDeferralOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
@@ -352,6 +353,16 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             state.isDirty.value = true;
         }
         state.requiresSaveAsOnFirstSave.value = result.isGenerated === true || result.requiresSaveAsOnFirstSave === true;
+        if (result.pagesMissing === true) {
+            const fileName = getDocumentRefBaseName(result.originalPath) ?? result.originalPath;
+            presentNoticeToast({
+                id: `pages-missing:${result.originalPath}`,
+                tone: 'warning',
+                title: deps.t('errors.workspace.pagesMissingDescription', { fileName }),
+                duration: Number.POSITIVE_INFINITY,
+                progress: false,
+            });
+        }
         state.pdfRasterDisplayProfile.value = rasterDisplayProfile;
         releaseDocumentOpenWorkingCopyRetention(result);
         return {

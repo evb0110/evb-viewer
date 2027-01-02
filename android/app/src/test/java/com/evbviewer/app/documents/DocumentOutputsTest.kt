@@ -347,4 +347,25 @@ class DocumentOutputsTest {
         assertArrayEquals(v1, store.bytesOf(uri1))
         assertArrayEquals(v2, store.bytesOf(uri2))
     }
+
+    @Test fun externalChangeDuringPublishKeepsBothFilesAndReportsUnreplaced() {
+        val store = FakeDownloadsMediaStore(tmp.newFolder("publish-race"))
+        val pub = DownloadsPublication(store)
+        val v1 = "%PDF-1.7\nversion-1\n%%EOF\n".toByteArray()
+        val foreign = "%PDF-1.7\nforeign-during-publish\n%%EOF\n".toByteArray()
+        val v2 = "%PDF-1.7\nversion-2\n%%EOF\n".toByteArray()
+        val (uri1, _) = saveFull(pub, "doc.pdf", v1)
+
+        val begun = pub.begin("document.pdf", "application/pdf", v2.size.toLong(), uri1, witness(v1)) as BeginDownloadsResult.Started
+        begun.pending.writer.append(0, v2, 0)
+        store.onBeforePublish = { store.replaceExternally(uri1, foreign) }
+        val (uri2, name2) = pub.finish(begun.pending)
+
+        assertFalse(begun.pending.replaced)
+        assertEquals(0, store.renameCalls)
+        assertEquals("doc (1).pdf", name2)
+        assertEquals(2, store.visibleRows().size)
+        assertArrayEquals(foreign, store.bytesOf(uri1))
+        assertArrayEquals(v2, store.bytesOf(uri2))
+    }
 }

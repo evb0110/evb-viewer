@@ -1616,10 +1616,7 @@ impl Viewer {
                     let is_selected = viewer.rail.selection.contains(&page);
                     let is_current = page == viewer.page;
                     let is_opening = opening_page == Some(page);
-                    let printed_label = document
-                        .labels
-                        .label(page)
-                        .filter(|printed| *printed != page.to_string());
+                    let printed_label = document.labels.distinct_label(page);
                     let number = if printed_label.is_some() {
                         format!("({page})")
                     } else {
@@ -3255,6 +3252,100 @@ mod tests {
                 "selection bar should mount in footer when a page is selected: {nodes:#?}"
             );
         });
+    }
+
+    #[gpui::test]
+    fn current_page_chapter_title_follows_clicked_bookmark(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            history::metadata::Metadata,
+            layout::PageBox,
+            viewport::tab::{Panel, tests::editable_tab},
+        };
+        use serde_json::json;
+
+        let (dir, view, cx) = editable_tab("chapter-clicked-bookmark", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared
+                    .edits
+                    .as_mut()
+                    .expect("edits")
+                    .import_metadata(Metadata {
+                        bookmarks: Some(vec![
+                            json!({"title": "Preface", "pageIndex": 0, "items": []}),
+                            json!({"title": "First section", "pageIndex": 1, "items": []}),
+                            json!({"title": "Second section", "pageIndex": 1, "items": []}),
+                        ]),
+                        ..Default::default()
+                    });
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4, a4, a4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Bookmarks, window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+
+        // Click the first of two bookmarks starting on page 2.
+        let first_row = cx
+            .debug_bounds("bookmark-row-1")
+            .expect("bookmark-row-1 bounds");
+        cx.simulate_click(first_row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        // Switch to the Pages panel and verify current page 2 uses the clicked bookmark,
+        // matching the bookmark panel and page card, while page 3 stays on the last one.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.page, 2);
+                assert_eq!(viewer.reading_title().as_deref(), Some("First section"));
+                assert_eq!(viewer.chapter_title(2), Some("First section"));
+                assert_eq!(viewer.chapter_title(3), Some("Second section"));
+                viewer.show_sidebar_panel(Panel::Pages, window, cx);
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            let row_desc = |label: &str| {
+                nodes
+                    .values()
+                    .find(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == label)
+                    .and_then(|n| n["aria"]["description"].as_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            assert_eq!(row_desc("Page 2"), "First section");
+            assert_eq!(row_desc("Page 3"), "Second section");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

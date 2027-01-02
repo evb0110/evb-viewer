@@ -1631,7 +1631,8 @@ fn work_that_is_on_its_way_waits_for_a_store_that_cannot_be_read() {
     hooks::on("store-read", || Err(io::ErrorKind::PermissionDenied.into()));
     let notice = pair.run_with(plenty);
     let started = Chosen::find_in(&pair.profile, None, &pair.state)
-        .and_then(|chosen| prepare_in(&pair.profile, chosen, &build, plenty));
+        .and_then(|chosen| prepare_in(&pair.profile, chosen, &build, plenty))
+        .map(|(_, finish)| finish());
     hooks::clear();
     assert_eq!(notice.unwrap(), Some(Notice::Later));
     // The session ends and lets go of its store.
@@ -2552,11 +2553,11 @@ fn a_settled_import_waits_for_a_usable_start(cx: &mut gpui::TestAppContext) {
             test_support::install_mock(StateSummary::Idle, cx);
             let work = pair.clone();
             update::after_next_import(cx, move |_| show_completion(&work));
-            update::card_shown(cx);
+            update::window_made(cx);
         });
         assert!(complete(&pair).unwrap());
     }
-    cx.update(update::window_painted);
+    cx.update(update::page_ready);
     assert!(!complete(&pair).unwrap());
 }
 
@@ -2865,7 +2866,9 @@ fn directory_only_checkpoint_survives_until_native_handoff() {
     );
     let chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
     let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
-    let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
+    let started = prepare_in(&pair.profile, chosen, &build, plenty)
+        .map(|(_, finish)| finish())
+        .unwrap();
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert!(!broken.exists());
     let store = Store {
@@ -3105,7 +3108,9 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         acknowledge(&pair.profile, &pair.asides());
         pair.assert_moved(&before);
         let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
-        let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
+        let started = prepare_in(&pair.profile, chosen, &build, plenty)
+            .map(|(_, finish)| finish())
+            .unwrap();
         assert_eq!(started.root, pair.root);
         assert!(started.refused.is_empty(), "{:?}", started.refused);
         assert!(pair.root.join("documents/own/manifest.json").exists());

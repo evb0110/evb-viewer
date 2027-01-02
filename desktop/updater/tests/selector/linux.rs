@@ -397,7 +397,7 @@ fn digests_relayed_by_the_website_never_install_anything() {
     let updater = release.updater(LINUX, PublisherPolicy::LinuxPackage);
     assert!(matches!(
         updater.check(&request),
-        Err(Refusal::Unavailable(_))
+        Err(Refusal::RateLimited(_))
     ));
     let replies = serve_with(&release, &dpkg, &sent("v0.1.638", BYTES, COMMIT));
     assert_eq!(refusal(&replies).0, Problem::Network);

@@ -165,8 +165,10 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     let closeDialogForSystemPrint = false;
     // The system print dialog took over the run: preparation is over and can no longer be canceled here.
     const isPrintHandedOff = ref(false);
-    // The document's activity shows preparation while the print dialog does not.
-    const isPrintPreparationShown = computed(() => isPreparingPrint.value && !printDialogOpen.value && !isPrintHandedOff.value);
+    // Preparation is active until handoff, whether the print dialog is open or closed.
+    const isPrintPreparationActive = computed(() => isPreparingPrint.value && !isPrintHandedOff.value);
+    // The document's activity chip shows preparation while the print dialog does not.
+    const isPrintPreparationShown = computed(() => isPrintPreparationActive.value && !printDialogOpen.value);
 
     const supportsAdvancedPrintOptions = computed(() => {
         const sourcePdf = deps.sourcePdf.value;
@@ -1112,6 +1114,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printDialogSelectedPages,
         printDialogPageSelection,
         isPreparingPrint,
+        isPrintPreparationActive,
         isPrintPreparationShown,
         cancelPrintPreparation: cancelActivePrintPreparation,
         printStatus,

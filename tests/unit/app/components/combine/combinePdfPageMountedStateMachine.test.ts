@@ -811,4 +811,38 @@ describe('mounted Combine PDF page state machine', () => {
             host.remove();
         }
     });
+
+    it('emits combine losses only after the combined document opens, including after retry', async () => {
+        const files = ref<IQueueFile[]>([createQueueFile('signed')]);
+        const onLosses = vi.fn();
+        let allowOpen = false;
+        mocks.combinePdfFiles.mockImplementationOnce(async (options: { onLosses?: (losses: readonly string[]) => void }) => {
+            options.onLosses?.(['pageOps.rewrittenSignatures']);
+            return {
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/combined-signed.pdf'),
+                originalPath: requireDocumentRef('/tmp/combined-signed.pdf'),
+                isGenerated: true,
+            };
+        });
+        const scope = effectScope();
+        try {
+            const operation = scope.run(() =>
+                useCombinePdfOperation({
+                    files,
+                    openResult: async () => allowOpen,
+                    emitOpenResult: vi.fn(),
+                    onLosses,
+                    translate,
+                }),
+            )!;
+            await operation.combine();
+            expect(onLosses).not.toHaveBeenCalled();
+            allowOpen = true;
+            await operation.combine();
+            expect(onLosses).toHaveBeenCalledExactlyOnceWith(['pageOps.rewrittenSignatures']);
+        } finally {
+            scope.stop();
+        }
+    });
 });

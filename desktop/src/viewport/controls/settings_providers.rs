@@ -17,11 +17,8 @@ use crate::{
     shell::settings::Settings,
     ui,
 };
-use gpui::{
-    App, Context, Entity, FocusHandle, Focusable as _, Pixels, ScrollHandle, Subscription, Window,
-    point, prelude::*, px,
-};
-use std::{cell::Cell, rc::Rc};
+use gpui::{App, Context, Entity, FocusHandle, Focusable as _, Subscription, Window, prelude::*};
+use std::rc::Rc;
 
 /// The plain text settings of an instance, in the order they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,23 +201,6 @@ pub(super) struct Modal {
     previous: Option<FocusHandle>,
 }
 
-/// Where the list and the form were laid out on the page.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Split {
-    /// Below the start of the page's content, whatever its scroll.
-    pub(super) top: Pixels,
-    pub(super) height: Pixels,
-    pub(super) rail: Pixels,
-}
-
-impl Split {
-    /// How far down the list moves to stay in view (`position: sticky`).
-    pub(super) fn sticky(self, page: &ScrollHandle) -> Pixels {
-        let room = (self.height - self.rail).max(px(0.));
-        (-page.offset().y - self.top).clamp(px(0.), room)
-    }
-}
-
 /// UI state owned by `SettingsPage` for the provider manager.
 pub(super) struct AssistantSettingsState {
     pub(super) selected_instance_id: Option<String>,
@@ -234,12 +214,9 @@ pub(super) struct AssistantSettingsState {
     pub(super) model_error: Option<&'static str>,
     pub(super) accent_popover: Entity<ui::Popover>,
     pub(super) modal: Option<Modal>,
-    /// The scroll of the whole page: the list stays in view beside a long form.
-    pub(super) page_scroll: ScrollHandle,
     pub(super) guide_focus: FocusHandle,
     /// The External MCP section is unfolded.
     pub(super) mcp_open: bool,
-    pub(super) split: Rc<Cell<Split>>,
     next_row: usize,
     _subscriptions: Vec<Subscription>,
     window: gpui::AnyWindowHandle,
@@ -321,11 +298,7 @@ fn read(field: &Entity<Field>, cx: &App) -> String {
 }
 
 impl AssistantSettingsState {
-    pub(super) fn new(
-        page_scroll: ScrollHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
+    pub(super) fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let filter_label = text(cx, "assistant.filterModels");
         let model_filter = ui::SearchField::new("", filter_label, cx);
         let accent_popover = ui::Popover::new(cx);
@@ -345,10 +318,8 @@ impl AssistantSettingsState {
                 model_error: None,
                 accent_popover,
                 modal: None,
-                page_scroll,
                 guide_focus: cx.focus_handle(),
                 mcp_open: cx.global::<Settings>().active.agent_mcp,
-                split: Rc::default(),
                 next_row: 0,
                 window: window.window_handle(),
                 storing: false,
@@ -491,12 +462,6 @@ impl AssistantSettingsState {
             return;
         }
         self.selected_instance_id = Some(id.clone());
-        // Show the new provider from its first field.
-        let top = -self.split.get().top;
-        let offset = self.page_scroll.offset();
-        if offset.y < top {
-            self.page_scroll.set_offset(point(offset.x, top));
-        }
         self.model_filter
             .update(cx, |field, cx| field.set_text("", window, cx));
         if cx.has_global::<Assistant>() {

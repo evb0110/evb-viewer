@@ -49,12 +49,20 @@ pub struct Changes {
     pub notes: Vec<(String, NoteDraft)>,
     /// The jobs that closing would stop.
     pub jobs: Vec<Job>,
+    /// A finished, unsaved Optimize copy that closing would discard.
+    pub optimize: Option<Job>,
+    /// Unapplied page-numbering choices in one tab that closing would discard.
+    pub numbering: Option<(String, crate::viewport::Numbering)>,
 }
 
 impl Changes {
-    /// Save cannot preserve a job or write the cleanup preferences.
+    /// Save cannot preserve a job, an optimized copy, page-number drafts, or cleanup preferences.
     pub fn without_save(&self) -> bool {
-        (self.review.is_some() || self.scan.is_some() || !self.jobs.is_empty())
+        (self.review.is_some()
+            || self.scan.is_some()
+            || !self.jobs.is_empty()
+            || self.optimize.is_some()
+            || self.numbering.is_some())
             && self.document.is_none()
             && self.notes.is_empty()
     }
@@ -67,6 +75,7 @@ pub struct Confirmations {
     scan: BTreeMap<u64, u64>,
     notes: BTreeMap<String, BTreeMap<String, NoteDraft>>,
     jobs: BTreeSet<Job>,
+    numbering: BTreeMap<String, crate::viewport::Numbering>,
 }
 
 impl Confirmations {
@@ -86,7 +95,11 @@ impl Confirmations {
                 .or_default()
                 .insert(note.id().to_owned(), note.clone());
         }
-        self.jobs.extend(&changes.jobs);
+        self.jobs
+            .extend(changes.jobs.iter().copied().chain(changes.optimize));
+        if let Some((tab, numbering)) = &changes.numbering {
+            self.numbering.insert(tab.clone(), numbering.clone());
+        }
     }
 
     pub fn covers(&self, changes: &Changes) -> bool {
@@ -101,6 +114,11 @@ impl Confirmations {
                 .is_none_or(|(key, generation)| self.scan.get(&key) == Some(&generation))
             && changes.notes.iter().all(|(t, n)| self.covers_note(t, n))
             && changes.jobs.iter().all(|job| self.jobs.contains(job))
+            && changes.optimize.is_none_or(|job| self.jobs.contains(&job))
+            && changes
+                .numbering
+                .as_ref()
+                .is_none_or(|(tab, n)| self.numbering.get(tab) == Some(n))
     }
 
     pub fn covers_document(&self, key: u64, generation: u64) -> bool {
@@ -121,6 +139,7 @@ impl Confirmations {
             && self.scan.is_empty()
             && self.notes.is_empty()
             && self.jobs.is_empty()
+            && self.numbering.is_empty()
     }
 }
 
@@ -143,11 +162,8 @@ mod tests {
         let mut extra = card();
         extra.text = "extra".into();
         let changes = |notes| Changes {
-            document: None,
-            review: None,
-            scan: None,
             notes,
-            jobs: vec![],
+            ..Default::default()
         };
         let mut left = changes(vec![("left".into(), first), ("left".into(), extra)]);
         let right = changes(vec![("right".into(), copy)]);
@@ -164,8 +180,6 @@ mod tests {
         let mut answers = Confirmations::default();
         let mut changes = Changes {
             document: Some((7, 3)),
-            review: None,
-            scan: None,
             notes: vec![(
                 "left".into(),
                 NoteDraft::new(
@@ -180,7 +194,7 @@ mod tests {
                 )
                 .unwrap(),
             )],
-            jobs: Vec::new(),
+            ..Default::default()
         };
         assert!(!answers.covers(&changes));
         answers.record(&changes);

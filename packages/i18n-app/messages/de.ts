@@ -1073,6 +1073,8 @@ export default {
         closeStopsCombine: 'Beim Schließen wird das Zusammenführen beendet.',
         keepJobRunning: 'Weiterlaufen lassen',
         closeAndStopJob: 'Schließen und beenden',
+        closeDiscardsOptimize: 'Die optimierte Kopie von „{name}“ ist noch nicht gespeichert und wird verworfen.',
+        closeDiscardsNumbering: 'Die unter „Seiten nummerieren“ eingegebenen Seitenzahlen sind noch nicht angewendet und werden verworfen.',
         transferErrors: {
             targetWindowsUnavailable: 'Die anderen Fenster konnten nicht aufgelistet werden.',
             sourceChanged: 'Das Dokument wurde während des Verschiebens geändert.',
@@ -2634,6 +2636,7 @@ export default {
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
         waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
+        waitsForOptimize: 'Neustart, sobald die optimierte Kopie gespeichert oder verworfen ist.',
         waitsForPause: 'Neustart nach einer kurzen Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',

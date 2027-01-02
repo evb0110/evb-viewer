@@ -71,6 +71,20 @@ function stub(marker: string) {
     };
 }
 
+vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfSidebar', () => ({
+    PdfSidebarPageNumbering: defineComponent({
+        props: {
+            isDjvuMode: { type: Boolean, default: false },
+            totalPages: { type: Number, default: 0 },
+        },
+        setup: (props) => () =>
+            h('div', {
+                'data-page-numbering-stub': '',
+                'data-djvu': String(props.isDjvuMode),
+                'data-total-pages': String(props.totalPages),
+            }),
+    }),
+}));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => stub('data-bookmark-toolbar-stub'));
 // The real tree virtualizes against a measured container, which a jsdom-style
 // environment reports as zero-height; the rows it would render are stood in
@@ -280,5 +294,12 @@ describe('DocumentSourceSidebar thumbnail selection', () => {
                 pageNumber: 2,
             },
         ]);
+    });
+
+    it('keeps Number Pages disabled in the DjVu pages footer', async () => {
+        const pagesSidebar = await mountSidebar('thumbnails');
+        const numbering = pagesSidebar.host.querySelector<HTMLElement>('[data-page-numbering-stub]');
+        expect(numbering?.dataset.djvu).toBe('true');
+        expect(numbering?.dataset.totalPages).toBe('4');
     });
 });

@@ -47,10 +47,11 @@ type TDocumentHistoryWorkingCopyDeps = Pick<
 
 export interface IHistoryRevisionSwapOptions {
     documentAnnotations?: () => TPdfDocumentAnnotations;
-    mapPageIdentity?: (delta: IPageIdentityDelta) => void;
+    mapPageIdentity?: (delta: IPageIdentityDelta, checkpoint?: string) => void;
     prepareHistoryRevisionSwap?: (
         revision: TDocumentRevisionToken,
         delta: IPageIdentityDelta | undefined,
+        checkpoint?: string,
     ) => Promise<(() => void) | undefined>;
 }
 
@@ -230,12 +231,13 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
             return null;
         }
         const revision = await deps.documentFiles().getDocumentRevision(path);
-        if (!state.isActiveWorkingCopy(path) || !pushHistoryEntry(revision.token, opts?.pageIdentityDelta)) {
+        const commandId = state.isActiveWorkingCopy(path) ? pushHistoryEntry(revision.token, opts?.pageIdentityDelta) : null;
+        if (!commandId) {
             return null;
         }
         const afterPageIdentityMap = opts?.beforePageIdentityMap?.();
         if (opts?.pageIdentityDelta) {
-            deps.mapPageIdentity?.(opts.pageIdentityDelta);
+            deps.mapPageIdentity?.(opts.pageIdentityDelta, commandId);
         }
         afterPageIdentityMap?.();
         state.documentRevisionInfo.value = revision;
@@ -246,7 +248,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
     function pushHistoryEntry(after: TDocumentRevisionToken, pageIdentityDelta?: IPageIdentityDelta) {
         const before = stagedBaseline ?? currentCheckpoint;
         if (!before || !workspaceCommandSink) {
-            return false;
+            return null;
         }
         const command: IFileCommand = {
             id: crypto.randomUUID(),
@@ -278,6 +280,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
                 direction === 'undo' ? before : after,
                 direction === 'undo' && pageIdentityDelta ? invertPageIdentityDelta(pageIdentityDelta) : pageIdentityDelta,
                 swapAnnotations,
+                command.id,
             );
             if (restored) {
                 currentFileState.value = direction === 'undo' ? command.beforeState : command.afterState;
@@ -305,11 +308,16 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
         retainRevisions();
         fileHistoryMutationVersion.value += 1;
         syncDirtyFromHistory();
-        return true;
+        return command.id;
     }
 
     /** Makes `revision` current in the working copy and shows it: undo or redo, without a copy. */
-    async function restoreRevision(revision: TDocumentRevisionToken, delta?: IPageIdentityDelta, applyAnnotations?: () => void) {
+    async function restoreRevision(
+        revision: TDocumentRevisionToken,
+        delta?: IPageIdentityDelta,
+        applyAnnotations?: () => void,
+        checkpoint?: string,
+    ) {
         const session = deps.readDocumentSessionKey();
         const openTransactionId = deps.readOpenTransactionId();
         const canApplyRestore = () => session === deps.readDocumentSessionKey() && deps.readOpenTransactionId() === openTransactionId;
@@ -333,7 +341,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
                 preserveHistory: true,
                 isCurrent: canApplyRestore,
                 beforeSourceCommit: async (token) => {
-                    const commit = token ? await deps.prepareHistoryRevisionSwap?.(token, delta) : undefined;
+                    const commit = token ? await deps.prepareHistoryRevisionSwap?.(token, delta, checkpoint) : undefined;
                     return () => {
                         commit?.();
                         applyAnnotations?.();

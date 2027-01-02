@@ -166,23 +166,23 @@ impl SharedDocument {
         self.originals().iter().any(|own| own.matches(path, fact))
     }
 
-    /// The name Save As proposes: the document's own, except where that would invite writing over a file
-    /// that should stay. A repaired copy that may lack pages leaves its damaged original, and a protected
-    /// PDF is saved without its protection.
-    pub fn save_as_name(&self) -> Option<String> {
+    /// Plans the name Save As proposes without disk I/O. `Some(path)` asks a worker for a free `(copy)` name.
+    pub fn save_as_name_plan(&self) -> Option<(Option<PathBuf>, String)> {
         let name = pdf_name(&self.destination())?;
-        let other = if self.pages_missing {
-            name_with_suffix(&name, "-repaired").ok()
-        } else if self.protected || self.requires_save_as {
-            self.published_path().and_then(|path| {
-                let own = path.to_owned();
-                reach::within(path, reach::BRIEF, move || copy_name(&own))
-                    .unwrap_or_else(|| name_with_suffix(&name, " (copy)").ok())
-            })
-        } else {
-            None
-        };
-        Some(other.unwrap_or(name))
+        if self.pages_missing {
+            return Some((None, name_with_suffix(&name, "-repaired").unwrap_or(name)));
+        }
+        if (self.protected || self.requires_save_as)
+            && let Some(own) = self.published_path().map(Path::to_owned)
+        {
+            let fallback = name_with_suffix(&name, " (copy)").unwrap_or(name);
+            return Some((Some(own), fallback));
+        }
+        Some((None, name))
+    }
+
+    pub fn resolve_save_as_name(own: PathBuf, fallback: String) -> String {
+        copy_name(&own).unwrap_or(fallback)
     }
 
     /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
@@ -225,24 +225,31 @@ mod tests {
         std::fs::write(&source, b"original").unwrap();
         cx.update(crate::workspace::session::tests::test_session);
         let document = cx.new(|cx| SharedDocument::new(source, String::new(), None, cx));
+        let planned = |document: &SharedDocument| {
+            document.save_as_name_plan().map(|(own, fallback)| {
+                let needs_probe = own.is_some();
+                let name = match own {
+                    Some(own) => SharedDocument::resolve_save_as_name(own, fallback),
+                    None => fallback,
+                };
+                (needs_probe, name)
+            })
+        };
         document.update(cx, |document, _| {
-            for (protected, pages_missing, name) in [
-                (false, false, "Report.pdf"),
-                (true, false, "Report (copy).pdf"),
-                (false, true, "Report-repaired.pdf"),
-                (true, true, "Report-repaired.pdf"),
+            for (protected, pages_missing, needs_probe, name) in [
+                (false, false, false, "Report.pdf"),
+                (true, false, true, "Report (copy).pdf"),
+                (false, true, false, "Report-repaired.pdf"),
+                (true, true, false, "Report-repaired.pdf"),
             ] {
                 document.protected = protected;
                 document.pages_missing = pages_missing;
-                assert_eq!(document.save_as_name().as_deref(), Some(name));
+                assert_eq!(planned(document), Some((needs_probe, name.into())));
             }
             document.protected = false;
             document.pages_missing = false;
             document.requires_save_as = true;
-            assert_eq!(
-                document.save_as_name().as_deref(),
-                Some("Report (copy).pdf")
-            );
+            assert_eq!(planned(document), Some((true, "Report (copy).pdf".into())));
         });
     }
 
@@ -261,7 +268,11 @@ mod tests {
             ] {
                 document.protected = protected;
                 document.pages_missing = missing;
-                let name = document.save_as_name().unwrap();
+                let (own, fallback) = document.save_as_name_plan().unwrap();
+                let name = match own {
+                    Some(own) => SharedDocument::resolve_save_as_name(own, fallback),
+                    None => fallback,
+                };
                 assert_eq!(name, expected);
                 crate::store::directory::DocumentDirectory::check_save_as_target(
                     "pdf",

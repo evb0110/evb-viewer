@@ -1331,6 +1331,9 @@ impl Shared {
         };
         // A resumable job runs in its checkpoint slot when it can claim it.
         let resumable = !matches!(spec.storage, Storage::Scratch);
+        // Combine never resumes. Its random key spares reading the inputs a second time.
+        let one_off =
+            matches!(&spec.storage, Storage::Result(_, action) if action["kind"] == "combine");
         let identity = || Identity {
             key: checkpoint::key(&spec.job, &spec.inputs),
             engine: self.engine_identity.clone(),
@@ -1340,23 +1343,25 @@ impl Shared {
                 return Workspace::browse(profile, identity(), attempt);
             }
             if let Storage::Result(profile, action) = &spec.storage {
-                // Combine never resumes. Reserve its receipt before doing the work,
-                // without reading the inputs a second time to key a checkpoint.
-                if action["kind"] == "combine" {
-                    let id = Identity {
+                let id = if one_off {
+                    Identity {
                         key: crate::store::fsio::random_hex(32),
                         engine: self.engine_identity.clone(),
-                    };
-                    return Workspace::prepare(profile, id, attempt, action);
-                }
-                match Workspace::prepare(profile, identity(), attempt, action) {
+                    }
+                } else {
+                    identity()
+                };
+                match Workspace::prepare(profile, id, attempt, action) {
                     Ok(work) => return Ok(work),
                     Err(e) => {
                         crate::app_log::error(&format!("using temporary result storage: {e}"))
                     }
                 }
             }
-            if resumable && let Ok(Some(slot)) = self.checkpoints.claim(&identity(), attempt) {
+            if resumable
+                && !one_off
+                && let Ok(Some(slot)) = self.checkpoints.claim(&identity(), attempt)
+            {
                 return Ok(Workspace::Checkpoint(self.checkpoints.clone(), slot));
             }
             OwnedScratch::create(root).map(|folder| Workspace::Scratch(folder, None))

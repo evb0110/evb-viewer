@@ -164,6 +164,34 @@ describe('optimized PDF candidates in the save service', () => {
         expect(adopt).not.toHaveBeenCalled();
     });
 
+    it('writes the optimized copy without switching or warning when unapplied Text Review drafts are open', async () => {
+        const write = vi.fn<TPreparedPdfOptimizeCandidateSave>(async () => savedResult());
+        installDocumentFiles({
+            prepareOptimizedPdfCandidate: vi.fn(async () => READY),
+            prepareSaveOptimizedPdfCandidate: vi.fn(async () => write),
+        });
+        const adopt = vi.fn((path: TDocumentRef): IPdfPersistResult => ({
+            success: true,
+            outPath: path,
+            saveMode: 'save_as_rewrite',
+            didSaveAs: true,
+        }));
+        const { deps } = createDeps({
+            hasUnappliedEdits: ref(true),
+            optimizeWorkingCopyAsCopy: adoptingPersistence(adopt),
+        });
+        const service = useWorkspaceSaveServiceForTest(deps);
+        const session = await prepareReadyCandidate(service);
+
+        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({
+            outcome: 'saved',
+            result: savedResult(),
+            adoptionFailed: false,
+        });
+        expect(adopt).not.toHaveBeenCalled();
+        expect(toastAddMock).not.toHaveBeenCalled();
+    });
+
     it('refuses inspection and preparation for password-unlocked documents before flushing dirty edits', async () => {
         const inspect = vi.fn();
         const prepare = vi.fn();

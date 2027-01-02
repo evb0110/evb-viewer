@@ -54,6 +54,7 @@ mod equalize;
 mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
+pub(crate) use numbering::Numbering;
 mod ocr;
 mod optimize;
 mod output;
@@ -326,6 +327,8 @@ pub(super) struct Controls {
     pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+    #[cfg(test)]
+    pub(super) started_print_scale: Option<Option<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +416,8 @@ impl Controls {
             form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
+            #[cfg(test)]
+            started_print_scale: None,
         }
     }
 
@@ -608,12 +613,48 @@ pub(crate) enum RestartState {
 
 type RunningJob = (Job, Option<(u32, u32)>);
 
+pub(crate) enum ViewSlot {
+    /// Running export, print, or Optimize work; Close can ask to stop `Some`.
+    Running(Option<RunningJob>),
+    /// Combine is probing or running; Close can ask to stop `Some`.
+    Combine(Option<RunningJob>),
+    /// A finished Optimize copy waits here to be saved or discarded.
+    OptimizeReady(Job),
+    /// Typed page numbers under Number Pages wait to be applied or cleared.
+    Numbering(Numbering),
+}
+
+impl ViewSlot {
+    pub(crate) fn blocks_reload(&self) -> bool {
+        !matches!(self, Self::OptimizeReady(_))
+    }
+
+    pub(crate) fn blocks_move(&self) -> bool {
+        !matches!(self, Self::Numbering(_))
+    }
+
+    fn running(self) -> Option<RunningJob> {
+        match self {
+            Self::Running(job) | Self::Combine(job) => job,
+            Self::OptimizeReady(_) | Self::Numbering(_) => None,
+        }
+    }
+}
+
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
         if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
             return RestartState::Assistant;
         }
-        if self.combine_busy() || self.has_combine_list() {
+        let (mut slot_busy, mut slot_combine) = (false, false);
+        for (_, slot) in self.view_jobs(cx) {
+            match slot {
+                ViewSlot::Running(_) => slot_busy = true,
+                ViewSlot::Combine(_) => slot_combine = true,
+                ViewSlot::OptimizeReady(_) | ViewSlot::Numbering(_) => {}
+            }
+        }
+        if slot_combine || self.has_combine_list() {
             return RestartState::Combine;
         }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
@@ -621,12 +662,12 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.is_changing()
-            || self.exporting()
-            || self.converting()
-            || self.optimize_job().is_some()
+            || slot_busy
             || self.capture.works()
             || self.review_applying(cx)
-            || (self.controls.dialog.is_some() && !self.waiting_for_password())
+            || (self.controls.dialog.is_some()
+                && !self.waiting_for_password()
+                && !self.has_visible_ready_optimize())
             || self
                 .owner()
                 .is_some_and(|shared| shared.read(cx).runs_a_job())
@@ -1237,9 +1278,20 @@ impl Viewer {
         if self.close_blocked(scope, survives, leaves_save, cx) || !self.finish_image(true, cx) {
             return Decision::Blocked;
         }
+        if self.has_visible_ready_optimize() {
+            self.controls.parked.optimize = self.controls.dialog.take();
+        }
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
             // Keep a password prompt while another tab can still cancel the window close.
             self.dismiss(window, cx);
+        }
+        let (mut optimize, mut numbering) = (None, None);
+        for (_, slot) in self.view_jobs(cx) {
+            match slot {
+                ViewSlot::OptimizeReady(job) => optimize = Some(job),
+                ViewSlot::Numbering(form) => numbering = Some((self.tab.id.clone(), form)),
+                ViewSlot::Running(_) | ViewSlot::Combine(_) => {}
+            }
         }
         let changes = Changes {
             review: self.shared().filter(|_| !survives).and_then(|shared| {
@@ -1275,6 +1327,8 @@ impl Viewer {
                 .map(|(job, _)| job)
                 .chain(session::stopped_extractions(scope, cx))
                 .collect(),
+            optimize,
+            numbering,
         };
         if answers.covers(&changes) {
             if scope != Scope::UpdateRestart
@@ -1308,6 +1362,8 @@ impl Viewer {
             && changes.review.is_none()
             && changes.scan.is_none()
             && changes.jobs.is_empty()
+            && changes.optimize.is_none()
+            && changes.numbering.is_none()
         {
             self.save_and_close(scope, changes, protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
@@ -1353,24 +1409,29 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.view_jobs().filter_map(|(_, job)| job))
+            .chain(self.view_jobs(cx).filter_map(|(_, slot)| slot.running()))
             .collect()
     }
 
-    /// Every occupied slot prevents transfer. Only jobs Close can stop carry a question.
-    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, Option<RunningJob>)> {
-        let slot = |key, job: Option<Job>| (key, job.map(|job| (job, None)));
-        let optimize = self
-            .optimize_job()
-            .map(|job| slot("optimizePdf.title", Some(job)));
-        let combine = self
-            .combine_busy()
-            .then(|| slot("combinePdf.title", self.combine_job()));
+    /// Every view-owned running job or unsaved view result (finished Optimize copy, unapplied
+    /// Number Pages). Consumers filter with `ViewSlot::{running, blocks_reload, blocks_move}`.
+    pub(crate) fn view_jobs(&self, cx: &App) -> impl Iterator<Item = (&'static str, ViewSlot)> {
+        let optimize = self.optimize_slot().map(|slot| ("optimizePdf.title", slot));
+        let combine = self.combine_busy().then(|| {
+            (
+                "combinePdf.title",
+                ViewSlot::Combine(self.combine_job().map(|job| (job, None))),
+            )
+        });
+        let numbering = self
+            .unapplied_numbering(cx)
+            .map(|form| ("pageNumbering.numberPages", ViewSlot::Numbering(form)));
         self.export_label()
-            .map(|label| (label, self.export_job()))
+            .map(|label| (label, ViewSlot::Running(self.export_job())))
             .into_iter()
             .chain(optimize)
             .chain(combine)
+            .chain(numbering)
     }
 
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
@@ -1964,7 +2025,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn close_optimize(&mut self) {
+    pub(crate) fn close_optimize(&mut self) {
         self.controls.parked = Parked::default();
         if self
             .controls
@@ -2363,16 +2424,7 @@ impl Viewer {
     }
 
     pub(super) fn page_indicator(&self, page: usize) -> (String, String) {
-        let ordinal = page.to_string();
-        if let Some(label) = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.labels.label(page))
-            && label != ordinal
-        {
-            return (label, format!(" ({ordinal})"));
-        }
-        (ordinal, String::new())
+        self.page_labels().printed_parts(page)
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2508,6 +2560,7 @@ impl Viewer {
     }
 
     /// The toolbar's Pages button: the Pages section of the application menu, under the button.
+    /// That menu inserts pages only at the end, so this one adds before and after the current page.
     fn open_app_menu_section(
         &mut self,
         key: &'static str,
@@ -2527,9 +2580,15 @@ impl Viewer {
                 } if name.as_ref() == label.as_str() => Some(entries),
                 _ => None,
             });
-        let Some(entries) = section else {
+        let Some(mut entries) = section else {
             return;
         };
+        let focus = self.focus_state(window, cx);
+        let insert = [Action::InsertPagesBefore, Action::InsertPagesAfter].map(|action| {
+            self.command_item(action, action.descriptor().1, action.state(focus), cx)
+                .into()
+        });
+        entries.splice(1..1, insert);
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
             Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
@@ -3095,7 +3154,14 @@ impl Viewer {
             | ConvertDjvu => self.open_output_on(action, targets, named, window, cx),
             Reader(PrintCurrentPage) => {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
-                self.start_print(Default::default(), pages, targets.generation, window, cx);
+                self.start_print(
+                    Default::default(),
+                    pages,
+                    targets.generation,
+                    super::export::PrintQueues::Probe,
+                    window,
+                    cx,
+                );
             }
             CombineFiles => cx.emit(super::TabEvent::Workspace(Action::CombineFiles)),
             TaskManager => {

@@ -1067,6 +1067,8 @@ export default {
         closeStopsCombine: 'La chiusura interrompe l’unione.',
         keepJobRunning: 'Lascia continuare',
         closeAndStopJob: 'Chiudi e interrompi',
+        closeDiscardsOptimize: 'La copia ottimizzata di «{name}» non è ancora stata salvata e verrà scartata.',
+        closeDiscardsNumbering: 'I numeri di pagina inseriti in «Numera pagine» non sono ancora stati applicati e verranno scartati.',
         transferErrors: {
             targetWindowsUnavailable: 'Impossibile elencare le altre finestre.',
             sourceChanged: 'Il documento è cambiato durante lo spostamento della scheda.',
@@ -2613,6 +2615,7 @@ export default {
         waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',
         waitsForFullscreen: 'Riavvio all’uscita dallo schermo intero.',
         waitsForCombine: 'Riavvio quando l’elenco dei file da unire è vuoto.',
+        waitsForOptimize: 'Riavvio dopo il salvataggio o l’eliminazione della copia ottimizzata.',
         waitsForPause: 'Riavvio dopo una breve pausa.',
         restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',

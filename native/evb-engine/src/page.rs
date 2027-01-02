@@ -119,6 +119,10 @@ impl FileRequestIo for &Stage<'_> {
         self.host.files.read_output(offset, bytes)
     }
 
+    fn memory_mb(&self) -> Option<usize> {
+        self.host.memory_mb
+    }
+
     fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
         self.host.progress(completed, total)
     }

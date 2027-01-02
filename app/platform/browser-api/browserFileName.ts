@@ -31,8 +31,14 @@ function getOptimizedPdfName(fileName: string) {
     return `${extension ? fileName.slice(0, -extension.length) : fileName}-optimized.pdf`;
 }
 
+/** Desktop's suggested name for a repaired incomplete copy: `<stem>-repaired.pdf`. */
+function getRepairedPdfName(fileName: string) {
+    return `${ensurePdfExtension(fileName).slice(0, -4)}-repaired.pdf`;
+}
+
 export {
     getOptimizedPdfName,
+    getRepairedPdfName,
     ensureDocxExtension,
     ensurePdfExtension,
     getExtension,

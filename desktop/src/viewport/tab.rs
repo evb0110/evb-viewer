@@ -961,14 +961,14 @@ impl Viewer {
         self.document.is_some() || self.tab.cold.is_some()
     }
 
-    /// Whether this tab must stay warm and cannot be released to cold (W22).
-    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+    /// Whether this tab has active work or unsaved state that blocks reloading its file
+    /// (checked by `SharedDocument::reopen`, `retry_file`, and `release_cold`).
+    pub(crate) fn is_busy_for_reload(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.view_jobs().next().is_some()
+            || self.view_jobs(cx).any(|(_, slot)| slot.blocks_reload())
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -978,12 +978,19 @@ impl Viewer {
             || crate::assistant::runtime::working(&self.tab.id, self, cx)
     }
 
-    /// Releases this inactive tab's engine session and tile cache under W22,
-    /// keeping its exact reading state (`page`, `zoom`, `anchor`, `rotation`,
-    /// `continuous`, `view_mode`, history, sidebar, selection) to resume when
-    /// shown again. Returns `true` if released.
+    /// Whether this tab must stay warm and cannot be put to sleep under W22 (asked by
+    /// `WorkspaceWindow` tab lifecycle before deciding to sleep a tab).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.is_busy_for_reload(cx) || self.view_jobs(cx).next().is_some()
+    }
+
+    /// Releases this tab's engine session and tile cache while keeping its reading state
+    /// (`page`, `zoom`, `anchor`, `rotation`, `continuous`, `view_mode`, history, sidebar,
+    /// selection) to resume when shown or reloaded. Tab sleep checks `is_eviction_protected`
+    /// before calling this; here only `is_busy_for_reload` blocks so explicit reload can
+    /// replace a file with a finished Optimize copy. Returns `true` if released.
     pub fn release_cold(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
+        if self.document.is_none() || self.tab.cold.is_some() || self.is_busy_for_reload(cx) {
             return false;
         }
         let view = self.capture_view();
@@ -1136,7 +1143,7 @@ impl Viewer {
         self.silent_file().or_else(|| {
             let lost = self.tab.lost_work.as_ref()?;
             let path = std::path::Path::new(lost.source_ref.as_deref()?);
-            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+            (self.options.file.as_deref() == Some(path) && !self.is_busy_for_reload(cx))
                 .then_some(path)
         })
     }
@@ -1554,9 +1561,9 @@ impl Viewer {
         }
     }
 
-    fn movable(&self) -> bool {
+    fn movable(&self, cx: &gpui::App) -> bool {
         self.accepts_input()
-            && self.view_jobs().next().is_none()
+            && self.view_jobs(cx).all(|(_, slot)| !slot.blocks_move())
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
             && !self.tab.silent.is_some_and(|silent| silent.asking)
@@ -1564,7 +1571,7 @@ impl Viewer {
 
     /// What a move to another window carries, or `None` while the view is busy.
     pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() || self.composing_card(cx).is_some() {
+        if !self.movable(cx) || self.composing_card(cx).is_some() {
             return None;
         }
         if self.document.is_some() {
@@ -2061,6 +2068,7 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
+        crate::application::update::page_ready(cx);
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });
@@ -3858,22 +3866,36 @@ pub(super) mod tests {
             viewer.accept(opened, cx);
         };
 
-        // Leave the book on page 4 at a custom zoom while the setting is still missing (OFF).
-        view.update_in(cx, |viewer, _, cx| {
-            open_plain(viewer, cx);
-            viewer.commit_open_for_test(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.update_in(cx, |viewer, _, cx| {
-            viewer.viewport = (1000.0, 760.0);
-            viewer.jump(4);
-            viewer.zoom = Zoom::Manual(1.5);
-            viewer.release(cx);
-        });
-        cx.run_until_parked();
+        // The page its row in Recent Files names.
+        let row = |cx: &gpui::App| session::opening_page(&session::recent_entries(cx)[0], cx);
 
-        // Normal open with no stored setting starts at page 1 with the default zoom despite the stored place.
+        // Opens the book, goes to page 4 at a custom zoom and closes it.
+        let leave_on_page_four = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, _, cx| {
+                open_plain(viewer, cx);
+                viewer.commit_open_for_test(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update_in(cx, |viewer, _, cx| {
+                viewer.viewport = (1000.0, 760.0);
+                viewer.jump(4);
+                viewer.zoom = Zoom::Manual(1.5);
+                viewer.release(cx);
+            });
+            cx.run_until_parked();
+        };
+        let stored = || {
+            let list = Recent::load(Some(dir.path()), false).unwrap();
+            assert_eq!(list.entries().len(), 1);
+            Recent::view(list.entries(), &path).map(|view| view.current_page)
+        };
+
+        // While the setting is still missing (OFF), a close stores no place.
+        leave_on_page_four(cx);
+        assert_eq!(stored(), None);
+
+        // Normal open with no stored setting starts at page 1 with the default zoom.
         view.update_in(cx, |viewer, _, cx| {
             viewer.page = 1;
             viewer.zoom = Zoom::FitWidth;
@@ -3881,11 +3903,12 @@ pub(super) mod tests {
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.zoom, Zoom::FitWidth);
             assert!(session::reading_views(cx).is_none());
+            assert_eq!(row(cx), None);
             viewer.close(cx);
         });
         cx.run_until_parked();
 
-        // Switching the setting on brings back the place stored while it was off.
+        // With the setting on, a close stores the place and the next open returns to it.
         cx.update(|_, cx| {
             Settings::set_preference(
                 crate::shell::settings::PreferenceEdit::RememberDocumentView(true),
@@ -3895,12 +3918,15 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(Settings::load(Some(dir.path())).active.remember_view);
+        leave_on_page_four(cx);
+        assert_eq!(stored(), Some(4));
 
         view.update_in(cx, |viewer, _, cx| {
             viewer.page = 1;
             viewer.zoom = Zoom::FitWidth;
             open_plain(viewer, cx);
             assert_eq!(viewer.page, 4);
+            assert_eq!(row(cx), Some((4, 6)));
             assert_eq!(viewer.zoom, Zoom::Manual(1.5));
             viewer.close(cx);
         });
@@ -3922,6 +3948,7 @@ pub(super) mod tests {
             open_plain(viewer, cx);
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.zoom, Zoom::FitWidth);
+            assert_eq!(row(cx), None);
             viewer.close(cx);
         });
     }

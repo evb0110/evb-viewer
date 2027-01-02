@@ -12,7 +12,11 @@
         </template>
 
         <template #body>
-            <div class="export-scope-layout">
+            <form
+                :id="formId"
+                class="export-scope-layout"
+                @submit.prevent="handleSubmit"
+            >
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
@@ -33,7 +37,7 @@
                 >
                     {{ rangeError ?? exportSummary }}
                 </p>
-            </div>
+            </form>
         </template>
 
         <template #footer>
@@ -45,11 +49,12 @@
                 @click="open = false"
             />
             <AppButton
+                type="submit"
+                :form="formId"
                 color="primary"
                 :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :label="dialogActionLabel"
                 :disabled="!canSubmit"
-                @click="handleSubmit"
             />
         </template>
     </AppModal>
@@ -96,6 +101,7 @@ const emit = defineEmits<{ submit: [payload: { pageSelection?: TPageSelection }]
 
 const { t } = useTypedI18n();
 
+const formId = useId();
 const summaryId = useId();
 
 const dialogTitle = computed(() =>
@@ -182,6 +188,9 @@ const exportSummary = computed(() => {
 const canSubmit = computed(() => totalPages > 0 && resolveScopedPageSelection() !== null);
 
 function handleSubmit() {
+    if (!open.value || !canSubmit.value) {
+        return;
+    }
     const pageSelection = resolveScopedPageSelection();
     if (pageSelection === null) {
         return;

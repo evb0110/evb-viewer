@@ -123,6 +123,17 @@ pub trait FileRequestIo: Clone {
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
 
+    /// Takes `bytes` as the whole output without copying them, or returns them
+    /// to be written.
+    fn sink_take(&self, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        Some(bytes)
+    }
+
+    /// Memory allowance for this request in MiB, when supplied by the host.
+    fn memory_mb(&self) -> Option<usize> {
+        None
+    }
+
     /// Reports progress `(completed, total)` and returns `Interrupted` if cancelled.
     fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
         Ok(())
@@ -664,10 +675,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                             return Err(error.into());
                         }
                     };
-                    let strip =
-                        &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     if runs {
+                        let strip =
+                            &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                         if let Some(size) = tile_runs::encode(strip) {
                             self.sink()
                                 .write_all(&strip[..size])
@@ -684,6 +695,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                                 .map_err(io_domain_error)?;
                         }
                     }
+                    if rows == height {
+                        let Some(back) = self.host.sink_take(pixels) else {
+                            break;
+                        };
+                        pixels = back;
+                    }
+                    let strip = &pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                     self.sink().write_all(strip).map_err(io_domain_error)?;
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -1404,6 +1422,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             len,
             pages,
             tail,
+            self.host.memory_mb(),
             |revision| self.append_to_source_file(len, revision),
             self.sink(),
         )?;

@@ -54,6 +54,19 @@
                 <h2>{{ privacyCopy.contact.heading }}</h2>
                 <p>{{ privacyCopy.contact.body }}</p>
             </section>
+
+            <footer class="privacy-footer">
+                <NuxtLink
+                    class="privacy-back-link"
+                    to="/"
+                >
+                    <AppIcon
+                        name="i-ph-arrow-left"
+                        aria-hidden="true"
+                    />
+                    <span>{{ t('about.backToViewer') }}</span>
+                </NuxtLink>
+            </footer>
         </article>
     </main>
 </template>
@@ -61,7 +74,7 @@
 <script setup lang="ts">
 import { PRIVACY_MESSAGES } from '@i18n-core';
 
-const { locale } = useTypedI18n();
+const { locale, t } = useTypedI18n();
 const runtimeConfig = useRuntimeConfig();
 const privacyCopy = computed(() => PRIVACY_MESSAGES[locale.value]);
 const landingPrivacyUrl = computed(() => {
@@ -161,6 +174,35 @@ useHead(() => ({
 .privacy-document p {
     margin: 0;
     line-height: 1.75;
+}
+
+.privacy-footer {
+    display: flex;
+    justify-content: flex-start;
+    margin-block-start: var(--app-space-12xl);
+}
+
+.privacy-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+    color: var(--app-primary);
+    text-decoration: underline;
+    text-underline-offset: var(--app-space-xs);
+}
+
+.privacy-back-link:hover {
+    color: var(--app-primary-hover);
+}
+
+.privacy-back-link:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 3px;
+    border-radius: var(--app-radius-xs);
+}
+
+.privacy-back-link :deep(svg) {
+    flex: 0 0 auto;
 }
 
 @media (width >= 48rem) {

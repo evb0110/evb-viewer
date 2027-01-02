@@ -31,11 +31,18 @@ export function handleNormalizeBrowserAppendBaseError(error: unknown, fileName: 
     throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, { cause: error, fileName });
 }
 
+export interface INormalizeBrowserPdfAppendBaseResult {
+    readonly output: Blob | null;
+    readonly pagesMissing: boolean;
+    readonly conformanceRepaired: Blob | null;
+}
+
 /** An xref rebuild can reveal page tree damage. Recheck each repair before committing anything. */
-export async function normalizeBrowserPdfAppendBase(source: Blob) {
+export async function normalizeBrowserPdfAppendBase(source: Blob): Promise<INormalizeBrowserPdfAppendBaseResult> {
+    const originalSource = source;
     let admission = await readAppendAdmission(source);
     if (admission.verdict !== 'repairable') {
-        return { output: null };
+        return { output: null, pagesMissing: false, conformanceRepaired: null };
     }
     if (admission.repairKind === 'xref') {
         const { output } = await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'rewrite' } }, [source]);
@@ -66,7 +73,25 @@ export async function normalizeBrowserPdfAppendBase(source: Blob) {
     if (admission.verdict === 'repairable') {
         throw new Error('The rewritten PDF still cannot take an edit');
     }
-    return { output: source };
+    // Only after the first repair produced an openable copy, check via conformance-repair whether pages may be missing.
+    let pagesMissing = false;
+    let conformanceRepaired: Blob | null = null;
+    try {
+        const conformanceRepair = await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [
+            originalSource,
+        ]);
+        pagesMissing = conformanceRepair.report.pagesMissing === true;
+        conformanceRepaired = conformanceRepair.output?.size ? conformanceRepair.output : null;
+    } catch (error) {
+        if (isAbortError(error)) {
+            throw error;
+        }
+        BrowserLogger.warn('working-copy', 'Could not verify whether PDF repair dropped pages; protecting original', {
+            error: getErrorMessage(error),
+        });
+        pagesMissing = true;
+    }
+    return { output: source, pagesMissing, conformanceRepaired };
 }
 
 function isNonRecoverableConformanceError(error: unknown) {
@@ -96,7 +121,7 @@ async function readBrowserPdfStructuralSignature(source: Blob, options: { signal
  */
 export async function probeBrowserPdfSignedOrInconclusive(
     input: Uint8Array | Blob,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; repairedFallback?: Blob | null } = {},
 ): Promise<boolean> {
     options.signal?.throwIfAborted();
     const source = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>]);
@@ -114,11 +139,14 @@ export async function probeBrowserPdfSignedOrInconclusive(
         }
     }
     try {
-        const repaired = await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [source], options);
-        if (repaired.output === null || repaired.output.size === 0) {
+        const repairedOutput =
+            options.repairedFallback && options.repairedFallback.size > 0
+                ? options.repairedFallback
+                : (await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [source], options)).output;
+        if (repairedOutput === null || repairedOutput.size === 0) {
             return true;
         }
-        return await readBrowserPdfStructuralSignature(repaired.output, options);
+        return await readBrowserPdfStructuralSignature(repairedOutput, options);
     } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) {
             throw error;

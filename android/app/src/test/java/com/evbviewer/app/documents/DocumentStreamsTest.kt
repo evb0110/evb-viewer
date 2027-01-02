@@ -173,6 +173,28 @@ class DocumentStreamsTest {
         assertSecurity(invalidRange.headers)
         assertEquals("bytes */3", invalidRange.headers["Content-Range"])
 
+        // HEAD on models checks presence and pinned size without reading or hashing bytes;
+        // GET still verifies the full digest, and HEAD on non-model routes stays forbidden.
+        assertEquals(403, serveLocalBinary("https", "localhost", null, "HEAD", false, emptyMap(), 404) { fail(); null }.status)
+        val modelHead = serveLocalBinary("https", "localhost", null, "HEAD", false, emptyMap(), 404, allowHead = true) {
+            EngineRoutes.resolveSource("/_evb/models/eng.traineddata", jobRoot, "HEAD") { modelStore }
+        }
+        assertEquals(200, modelHead.status)
+        assertSecurity(modelHead.headers)
+        assertEquals("3", modelHead.headers["Content-Length"])
+        assertArrayEquals(byteArrayOf(), modelHead.data.use { it.readBytes() })
+        modelStore.verified("eng").writeText("xyz")
+        val corruptHead = serveLocalBinary("https", "localhost", null, "HEAD", false, emptyMap(), 404, allowHead = true) {
+            EngineRoutes.resolveSource("/_evb/models/eng.traineddata", jobRoot, "HEAD") { modelStore }
+        }
+        assertEquals(200, corruptHead.status)
+        assertEquals(404, engine("/_evb/models/eng.traineddata", mapOf("Range" to "bytes=0-0")).status)
+        modelStore.installed("eng")!!.writeText("ab")
+        val wrongSizeHead = serveLocalBinary("https", "localhost", null, "HEAD", false, emptyMap(), 404, allowHead = true) {
+            EngineRoutes.resolveSource("/_evb/models/eng.traineddata", jobRoot, "HEAD") { modelStore }
+        }
+        assertEquals(404, wrongSizeHead.status)
+
         pdf.writeText("%PDF-")
         val truncated = engine("/_evb/engine/out/$id/output")
         assertEquals(404, truncated.status)
@@ -182,15 +204,15 @@ class DocumentStreamsTest {
         val receipt = {
             if (consumed) null else LocalBinarySource(5, allowRange = false, openFull = { consumed = true; "hello".byteInputStream() }, openSeekable = { fail(); null })
         }
-        assertEquals(416, serveLocalBinary("https", "localhost", null, "GET", false, mapOf("Range" to "bytes=0-1"), 409, receipt).status)
+        assertEquals(416, serveLocalBinary("https", "localhost", null, "GET", false, mapOf("Range" to "bytes=0-1"), 409, resolve = receipt).status)
         assertFalse(consumed)
-        val receiptFull = serveLocalBinary("https", "localhost", null, "GET", false, emptyMap(), 409, receipt)
+        val receiptFull = serveLocalBinary("https", "localhost", null, "GET", false, emptyMap(), 409, resolve = receipt)
         assertEquals(200, receiptFull.status)
         assertNull(receiptFull.headers["Accept-Ranges"])
         assertNull(receiptFull.headers["Content-Length"])
         assertEquals("hello", receiptFull.data.use { it.readBytes().decodeToString() })
         assertTrue(consumed)
-        assertEquals(404, serveLocalBinary("https", "localhost", null, "GET", false, emptyMap(), 409, receipt).status)
+        assertEquals(404, serveLocalBinary("https", "localhost", null, "GET", false, emptyMap(), 409, resolve = receipt).status)
 
         val broken = serveLocalBinary("https", "localhost", null, "GET", false, emptyMap(), 409) {
             LocalBinarySource(5, openFull = { throw IOException("gone") }, openSeekable = { null })

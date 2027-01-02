@@ -7,6 +7,7 @@ import {
     type INoteEntity,
     type ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { requireEpochMs } from '@contracts/timestamps';
 
@@ -527,5 +528,127 @@ describe('AnnotationStore external identity history', () => {
             distant.identity.id,
             differentColor.identity.id,
         ]);
+    });
+
+    it('keeps a newer reply-bearing highlight as parent when merging across highlights and restores both on undo', () => {
+        const store = new AnnotationStore();
+        const older = textMarkup('older-highlight', '6 0 R', {
+            createdAt: requireEpochMs(10),
+            persistedRevision: 0,
+            contents: 'First',
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.2, height: 0.04 }],
+        });
+        const newerWithReply = textMarkup('newer-with-reply', '7 0 R', {
+            createdAt: requireEpochMs(20),
+            persistedRevision: 0,
+            contents: 'Second',
+            quadPoints: [{ left: 0.4, top: 0.2, width: 0.2, height: 0.04 }],
+            replies: [
+                {
+                    objectNumber: 8,
+                    generationNumber: 0,
+                    contents: 'Short answer',
+                    author: 'Reviewer',
+                    createdAt: requireEpochMs(30),
+                    modifiedAt: requireEpochMs(30),
+                },
+            ],
+        });
+        store.replaceFromDocument([older, newerWithReply], [], undefined, [], [], false, requireDocumentRevisionToken('rev-1'));
+
+        const across = textMarkup('across-highlight', 'editor', {
+            identity: { id: asAnnotationId('across-highlight') },
+            persistedRevision: -1,
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.04 }],
+        });
+        const projection = store.applyTextMarkupSelection(across, []);
+
+        expect(projection.created.identity.id).toBe(newerWithReply.identity.id);
+        expect(store.list()).toHaveLength(1);
+        expect(store.get(newerWithReply.identity.id)).toMatchObject({
+            identity: { id: newerWithReply.identity.id, pdfRef: '7 0 R' },
+            contents: 'Second\n\nFirst',
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.04 }],
+            replies: [expect.objectContaining({ contents: 'Short answer' })],
+        });
+        expect(store.get(older.identity.id)).toMatchObject({ deleted: true });
+
+        expect(store.undo()).toBe(true);
+        expect(store.list().map((entity) => entity.identity.id)).toEqual([older.identity.id, newerWithReply.identity.id]);
+        expect(store.get(newerWithReply.identity.id)).toMatchObject({
+            contents: 'Second',
+            quadPoints: [{ left: 0.4, top: 0.2, width: 0.2, height: 0.04 }],
+            replies: [expect.objectContaining({ contents: 'Short answer' })],
+        });
+    });
+
+    it('leaves originals alone and marks only the uncovered area when multiple highlights have replies or delete is protected', () => {
+        const makeReply = (objectNumber: number, contents: string) => [
+            {
+                objectNumber,
+                generationNumber: 0,
+                contents,
+                author: 'Reviewer',
+                createdAt: requireEpochMs(30),
+                modifiedAt: requireEpochMs(30),
+            },
+        ];
+        const store = new AnnotationStore();
+        const first = textMarkup('thread-a', '6 0 R', {
+            persistedRevision: 0,
+            contents: 'First',
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.2, height: 0.04 }],
+            replies: makeReply(8, 'Reply A'),
+        });
+        const second = textMarkup('thread-b', '7 0 R', {
+            persistedRevision: 0,
+            contents: 'Second',
+            quadPoints: [{ left: 0.4, top: 0.2, width: 0.2, height: 0.04 }],
+            replies: makeReply(9, 'Reply B'),
+        });
+        store.replaceFromDocument([first, second], [], undefined, [], [], false, requireDocumentRevisionToken('rev-1'));
+
+        const across = textMarkup('across-two-threads', 'editor', {
+            identity: { id: asAnnotationId('across-two-threads') },
+            persistedRevision: -1,
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.04 }],
+        });
+        const projection = store.applyTextMarkupSelection(across, []);
+
+        expect(projection.created.identity.id).toBe(across.identity.id);
+        expect(projection.created.quadPoints).toEqual([{ left: 0.3, top: 0.2, width: 0.1, height: 0.04 }]);
+        expect(store.list().map((entity) => entity.identity.id)).toEqual([first.identity.id, second.identity.id, across.identity.id]);
+        expect(store.get(first.identity.id)?.deleted).toBe(false);
+        expect(store.get(second.identity.id)?.deleted).toBe(false);
+
+        // Fully covered selection across protected threads creates nothing and pushes no undo step.
+        const covered = textMarkup('covered-only', 'editor', {
+            identity: { id: asAnnotationId('covered-only') },
+            persistedRevision: -1,
+            quadPoints: [{ left: 0.12, top: 0.2, width: 0.45, height: 0.04 }],
+        });
+        const coveredProjection = store.applyTextMarkupSelection(covered, []);
+        expect(coveredProjection.created.identity.id).toBe(first.identity.id);
+        expect(store.get(covered.identity.id)).toBeNull();
+
+        expect(store.undo()).toBe(true);
+        expect(store.list().map((entity) => entity.identity.id)).toEqual([first.identity.id, second.identity.id]);
+
+        // Partial document read protects persisted highlights from deletion in case unread pages hold replies.
+        const partialStore = new AnnotationStore();
+        const persisted = textMarkup('partial-hl', '10 0 R', {
+            persistedRevision: 0,
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.2, height: 0.04 }],
+        });
+        partialStore.replaceFromDocument([persisted], [], [0], [], [], false, requireDocumentRevisionToken('rev-partial'));
+        const partialAcross = textMarkup('partial-new', 'editor', {
+            identity: { id: asAnnotationId('partial-new') },
+            persistedRevision: -1,
+            quadPoints: [{ left: 0.1, top: 0.2, width: 0.3, height: 0.04 }],
+        });
+        const partialProjection = partialStore.applyTextMarkupSelection(partialAcross, []);
+        expect(partialProjection.created.identity.id).toBe(partialAcross.identity.id);
+        expect(partialProjection.created.quadPoints).toEqual([{ left: 0.3, top: 0.2, width: 0.1, height: 0.04 }]);
+        expect(partialStore.get(persisted.identity.id)?.deleted).toBe(false);
     });
 });

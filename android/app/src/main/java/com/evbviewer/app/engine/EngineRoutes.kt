@@ -43,6 +43,12 @@ internal class ModelStore(private val root: File, private val pins: JSONObject) 
         }
     }
 
+    fun installed(code: String): File? {
+        val pin = pin(code)
+        val file = File(root, "$code.traineddata")
+        return file.takeIf { it.isFile && it.length() == pin.getLong("size") }
+    }
+
     fun verified(code: String): File {
         val pin = pin(code)
         val file = File(root, "$code.traineddata")
@@ -51,19 +57,24 @@ internal class ModelStore(private val root: File, private val pins: JSONObject) 
     }
 }
 
-internal fun Context.models() = ModelStore(
-    File(filesDir, "ocr-models"),
-    JSONObject(assets.open("ocr-models.json").bufferedReader().use { it.readText() }),
-)
+@Volatile private var cachedModelPins: JSONObject? = null
+private fun Context.modelPins(): JSONObject = cachedModelPins ?: synchronized(EngineRoutes) {
+    cachedModelPins ?: JSONObject(assets.open("ocr-models.json").bufferedReader().use { it.readText() }).also { cachedModelPins = it }
+}
+
+internal fun Context.models() = ModelStore(File(filesDir, "ocr-models"), modelPins())
 internal val Context.jobRoot get() = File(filesDir, "engine/jobs")
 
 internal object EngineRoutes {
     private val model = Regex("/_evb/models/([a-z][a-z0-9_]{0,31})\\.traineddata")
     private val output = Regex("/_evb/engine/out/([a-f0-9-]{36})/output")
 
-    internal fun resolveSource(path: String, jobRoot: File, models: () -> ModelStore): LocalBinarySource? {
-        val file = output.matchEntire(path)?.let { EngineJobs.output(jobRoot, it.groupValues[1]) }
-            ?: model.matchEntire(path)?.let { models().verified(it.groupValues[1]) }
+    internal fun resolveSource(path: String, jobRoot: File, method: String = "GET", models: () -> ModelStore): LocalBinarySource? {
+        val file = output.matchEntire(path)?.let { if (method == "GET") EngineJobs.output(jobRoot, it.groupValues[1]) else null }
+            ?: model.matchEntire(path)?.let {
+                val code = it.groupValues[1]
+                if (method == "HEAD") models().installed(code) else models().verified(code)
+            }
             ?: return null
         return LocalBinarySource(file.length(), advertiseFullRange = true, openFull = file::inputStream, openSeekable = file::inputStream)
     }
@@ -71,6 +82,8 @@ internal object EngineRoutes {
     fun intercept(context: Context, request: WebResourceRequest): WebResourceResponse? {
         val path = request.url.encodedPath ?: return null
         if (!path.startsWith("/_evb/engine/") && !path.startsWith("/_evb/models/")) return null
-        return interceptLocalBinary(request, errorStatus = 404) { resolveSource(it, context.jobRoot, context::models) }
+        return interceptLocalBinary(request, errorStatus = 404, allowHead = path.startsWith("/_evb/models/")) {
+            resolveSource(it, context.jobRoot, request.method, context::models)
+        }
     }
 }

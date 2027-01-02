@@ -351,7 +351,10 @@ const {
     isExternalDragOver,
     markUserInteraction: () => {},
     onContextMenu: (payload) => emit('page-context-menu', payload),
-    onGoToPage: (page) => emit('go-to-page', page, { navigationSource: 'thumbnail' }),
+    onGoToPage: (page) => {
+        list.value?.retryRender(page);
+        emit('go-to-page', page, { navigationSource: 'thumbnail' });
+    },
     onMove: (move: TPageMoveOperation) => emit('move', move),
     onReorder: (newOrder) => emit('reorder', newOrder),
     onSelectedPagesChange: (pages) => emit('update:selected-pages', pages),

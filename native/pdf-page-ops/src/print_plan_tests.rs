@@ -9,6 +9,7 @@ fn output(mut doc: Document, request: &str) -> (u32, serde_json::Value, Option<D
         data.len() as u64,
         &[],
         request.as_bytes(),
+        None,
         |_| unreachable!(),
         &mut bytes,
     )
@@ -28,7 +29,7 @@ fn contents(doc: &Document, number: u32) -> String {
 fn legacy_empty_means_all() {
     let left = "q 1.0588 0 0 1.0588 0 0 cm /P0 Do Q";
     let cover = "q 1.0588 0 0 1.0588 648 0 cm /P0 Do Q";
-    let pair="q 1.0588 0 0 1.0588 0 0 cm /P0 Do Q\nq 1.0588 0 0 1.0588 648 0 cm /P1 Do Q";
+    let pair = "q 1.0588 0 0 1.0588 0 0 cm /P0 Do Q\nq 1.0588 0 0 1.0588 648 0 cm /P1 Do Q";
     for (mode, n, expected) in [
         ("facing", 3, vec![pair, left]),
         ("facing", 4, vec![pair, pair]),
@@ -168,6 +169,7 @@ fn invalid_requests_fail_without_writing() {
             data.len() as u64,
             pages,
             plan.to_string().as_bytes(),
+            None,
             |_| unreachable!(),
             &mut sink
         )
@@ -353,9 +355,32 @@ fn local_preview_rejects_out_of_bounds_slots() {
         data.len() as u64,
         &[],
         br#"{"choice":"all","viewMode":"facing","direction":"rtl","orientation":"auto","target":"natural","renderPreview":true,"previewPage":1,"sheet":[[4,2],2]}"#,
+        None,
         |_| unreachable!(),
         &mut Vec::new(),
     )
     .unwrap_err();
     assert!(error.to_string().contains("slots"), "{error}");
+}
+
+#[test]
+fn compose_load_policy_scales_with_memory_mb() {
+    assert_eq!(compose_load_policy(Some(64)).max_encoded_bytes(), 16 << 20);
+    assert_eq!(
+        compose_load_policy(Some(4096)).max_encoded_bytes(),
+        1024 << 20
+    );
+    let mut data = Vec::new();
+    mixed().save_to(&mut data).unwrap();
+    let error = print_layout_to_source(
+        data.as_slice(),
+        data.len() as u64,
+        &[],
+        b"facing auto",
+        Some(0),
+        |_| unreachable!(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("available memory"), "{error}");
 }

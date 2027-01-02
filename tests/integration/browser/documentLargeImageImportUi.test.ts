@@ -39,13 +39,10 @@ describe('browser large image import', () => {
             if (evidence) {
                 await page.screenshot({ path: join(evidence, 'opened.png') });
             }
+            expect(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled()).toBe(true);
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
             const download = page.waitForEvent('download');
-            await page
-                .getByRole('button', {
-                    name: 'Save',
-                    exact: true,
-                })
-                .click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
             const saved = await readDownloadBytes(await download);
             expect(saved.byteLength).toBeGreaterThan(16 * 1024 * 1024);
             expect((await PDFDocument.load(saved)).getPageCount()).toBe(1);

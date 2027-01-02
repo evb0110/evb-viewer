@@ -1,6 +1,8 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
     getBrowserProtectedSignedOriginal,
+    isBrowserProtectedIncompleteOriginal,
+    isBrowserProtectedSignedOriginal,
     registerBrowserProtectedSignedOriginal,
 } from '@app/platform/browser/browserSignedOriginalProtection';
 import { containsPdfEncryptMarker } from '@pdf-core';
@@ -21,7 +23,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import * as v from 'valibot';
 
-export { getBrowserProtectedSignedOriginal };
+export { getBrowserProtectedSignedOriginal, isBrowserProtectedIncompleteOriginal, isBrowserProtectedSignedOriginal };
 
 const ENCRYPT_MARKER_SCAN_CHUNK_BYTES = 256 * 1024;
 const ENCRYPT_MARKER_SCAN_OVERLAP_BYTES = 16;
@@ -80,18 +82,29 @@ function mapDecryptFailure(code: string | undefined, message: string) {
     throw new Error(message);
 }
 
+const EMPTY_NORMALIZE_APPEND_BASE_RESULT = {
+    output: null,
+    pagesMissing: false,
+    conformanceRepaired: null,
+} as const;
+
 async function normalizeAppendBase(input: Blob, fileName: string) {
     if (input.size === 0 || input.size > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
-        return null;
+        return EMPTY_NORMALIZE_APPEND_BASE_RESULT;
     }
     try {
-        const { output } = await normalizeBrowserPdfAppendBase(input);
-        if (output) {
+        const result = await normalizeBrowserPdfAppendBase(input);
+        if (result.output) {
             BrowserLogger.warn('working-copy', 'Rewrote a PDF whose base cannot take an edit');
         }
-        return output;
+        return {
+            output: result.output,
+            pagesMissing: result.pagesMissing === true,
+            conformanceRepaired: result.conformanceRepaired ?? null,
+        };
     } catch (error) {
-        return handleNormalizeBrowserAppendBaseError(error, fileName);
+        handleNormalizeBrowserAppendBaseError(error, fileName);
+        return EMPTY_NORMALIZE_APPEND_BASE_RESULT;
     }
 }
 
@@ -124,6 +137,8 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
 
     let res: Awaited<ReturnType<typeof runDecryptOperation>>;
     let normalized: Blob | null = null;
+    let pagesMissing = false;
+    let conformanceRepaired: Blob | null = null;
     try {
         res = await runDecryptOperation(initialBlob, password);
     } catch (error) {
@@ -171,10 +186,13 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
         if (code !== 'corrupt-xref' || open?.fileName === undefined) {
             return mapDecryptFailure(code, message);
         }
-        normalized = await normalizeAppendBase(initialBlob, open.fileName);
-        if (normalized === null) {
+        const initialNormalized = await normalizeAppendBase(initialBlob, open.fileName);
+        if (initialNormalized.output === null) {
             throw new Error(message, { cause: error });
         }
+        normalized = initialNormalized.output;
+        pagesMissing = initialNormalized.pagesMissing;
+        conformanceRepaired = initialNormalized.conformanceRepaired;
         try {
             res = await runDecryptOperation(normalized, password);
         } catch (retryError) {
@@ -187,22 +205,38 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
 
     const unlocked = res.outcome === 'rewritten' ? res.output : null;
     if (unlocked !== null) {
-        normalized = open?.fileName === undefined ? null : await normalizeAppendBase(unlocked, open.fileName);
+        const unlockedNormalized = open?.fileName === undefined ? null : await normalizeAppendBase(unlocked, open.fileName);
+        normalized = unlockedNormalized?.output ?? null;
+        pagesMissing = pagesMissing || unlockedNormalized?.pagesMissing === true;
+        conformanceRepaired = unlockedNormalized?.conformanceRepaired ?? null;
     } else if (normalized === null && open?.fileName !== undefined) {
-        normalized = await normalizeAppendBase(initialBlob, open.fileName);
+        const initialNormalized = await normalizeAppendBase(initialBlob, open.fileName);
+        normalized = initialNormalized.output;
+        pagesMissing = initialNormalized.pagesMissing;
+        conformanceRepaired = initialNormalized.conformanceRepaired;
     }
     const bytes = normalized ?? unlocked;
-    const requiresSaveAsOnFirstSave =
-        open?.fileName !== undefined && bytes !== null ? await probeBrowserPdfSignedOrInconclusive(unlocked ?? initialBlob) : false;
+    const isSigned =
+        open?.fileName !== undefined && bytes !== null
+            ? await probeBrowserPdfSignedOrInconclusive(
+                  unlocked ?? initialBlob,
+                  conformanceRepaired ? { repairedFallback: conformanceRepaired } : undefined,
+              )
+            : false;
+    const requiresSaveAsOnFirstSave = isSigned || pagesMissing;
     if (bytes) {
         await browserDocumentStore.write(workingPath, bytes, { expectedDocumentRevisionToken: token, opened: open !== undefined });
     }
     if (requiresSaveAsOnFirstSave) {
-        await registerBrowserProtectedSignedOriginal(workingPath);
+        await registerBrowserProtectedSignedOriginal(workingPath, {
+            signed: isSigned,
+            incomplete: pagesMissing,
+        });
     }
     return {
         outcome: res.wasEncrypted ? 'decrypted' : 'plain',
         wasEncrypted: res.wasEncrypted,
         ...(requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+        ...(pagesMissing ? { pagesMissing: true as const } : {}),
     } as const;
 }

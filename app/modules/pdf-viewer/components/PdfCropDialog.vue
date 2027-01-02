@@ -13,7 +13,11 @@
         </template>
 
         <template #body>
-            <div class="crop-layout">
+            <form
+                :id="formId"
+                class="crop-layout"
+                @submit.prevent="handleApply"
+            >
                 <div class="crop-main">
                     <div class="crop-preview-container">
                         <div
@@ -98,7 +102,7 @@
                 >
                     {{ t('crop.invalidRange', { total: totalPages }) }}
                 </p>
-            </div>
+            </form>
         </template>
 
         <template #footer>
@@ -119,11 +123,12 @@
                     @click="open = false"
                 />
                 <AppButton
+                    type="submit"
+                    :form="formId"
                     color="primary"
                     :class="isCompactViewport ? 'app-compact-action' : undefined"
                     :label="t('crop.apply')"
                     :disabled="!isValid"
-                    @click="handleApply"
                 />
             </div>
         </template>
@@ -369,6 +374,7 @@ const previewPageStyle = computed(() => {
     return { aspectRatio: `${width} / ${height}` };
 });
 
+const formId = useId();
 const marginsErrorId = useId();
 const rangeErrorId = useId();
 const rangeInvalid = computed(() => scope.value === 'range' && rangeTouched.value && resolveRangeSelection() === null);
@@ -403,7 +409,7 @@ function syncMarginsFromProps() {
 }
 
 function handleApply() {
-    if (!isValid.value) {
+    if (!open.value || !isValid.value) {
         return;
     }
 

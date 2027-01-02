@@ -1185,12 +1185,17 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         return render(session.sessionPath, session.candidate.candidateId, pageNumber);
     }
 
+    /** The document is still the clean revision the candidate was made from, with no open review drafts. */
+    function canAdoptOptimizedCopy(binding: IOptimizedPdfCandidateBinding) {
+        return isOptimizedPdfCandidateCurrent(binding) && deps.hasUnappliedEdits?.value !== true;
+    }
+
     /**
      * Saves a ready candidate as a copy and continues the document from it.
      * Call it synchronously from the Save Copy click: the browser's picker opens
      * before the first await. The candidate is checked against the document
      * before the picker, after it and right before it is written; a copy written
-     * while an edit arrived stays on disk without the tab switching to it.
+     * while an edit or open review draft is present stays on disk without the tab switching to it.
      */
     function saveOptimizedPdfCandidate(session: IOptimizedPdfCandidateSession): Promise<TOptimizedPdfCandidateSaveOutcome> {
         const candidateId = session.candidate.candidateId;
@@ -1221,9 +1226,11 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 const attempt: {
                     written: IPdfOptimizeResult | null;
                     staleBeforeWrite: boolean;
+                    skippedForUnappliedEdits: boolean;
                 } = {
                     written: null,
                     staleBeforeWrite: false,
+                    skippedForUnappliedEdits: false,
                 };
                 const writer: TPreparedPdfOptimizeCopy = async (path, _options, _requestId, revisionOptions) => {
                     if (path !== session.sessionPath || !isOptimizedPdfCandidateCurrent(session) || !write) {
@@ -1237,11 +1244,17 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     }
                     const written = await write(path, candidateId, revisionOptions);
                     attempt.written = written;
-                    // Switching to the copy now would drop the edit that arrived meanwhile.
-                    return written.outcome === 'saved' && !isOptimizedPdfCandidateCurrent(session) ? { ...written, path: null } : written;
+                    // Switching to the copy now would drop the edit or review draft that belongs to the original.
+                    if (written.outcome === 'saved' && !canAdoptOptimizedCopy(session)) {
+                        if (isOptimizedPdfCandidateCurrent(session)) {
+                            attempt.skippedForUnappliedEdits = true;
+                        }
+                        return { ...written, path: null };
+                    }
+                    return written;
                 };
                 candidateWriters.add(writer);
-                candidateAdoptionChecks.set(writer, () => isOptimizedPdfCandidateCurrent(session));
+                candidateAdoptionChecks.set(writer, () => canAdoptOptimizedCopy(session));
                 const adopted = await save({
                     kind: 'optimize-copy',
                     options: { preset: session.candidate.preset },
@@ -1252,7 +1265,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     return {
                         outcome: 'saved',
                         result: written,
-                        adoptionFailed: !adopted,
+                        adoptionFailed: !adopted && !attempt.skippedForUnappliedEdits,
                     };
                 }
                 if (attempt.staleBeforeWrite) {
@@ -1272,6 +1285,16 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         isAnySaving: computed(() => deps.status.isSaving.value || deps.status.isSavingAs.value),
         handleSave: saveIfDirty,
         saveForExternalRead: saveIfDirty,
+        confirmUnencryptedSave: async () => {
+            const { sessionKey, originalPath, workingCopyPath, revisionToken } = deps.document;
+            const target = {
+                expectedDocumentSessionKey: sessionKey.value,
+                expectedOriginalPath: originalPath.value,
+                expectedWorkingPath: workingCopyPath.value,
+                expectedRevisionToken: revisionToken.value,
+            };
+            return (await unencryptedSaveNoticeGate(deps, { target }, new Set(acknowledgedUnencryptedSaveSessions))) === null;
+        },
         getNativeSaveTransactionOptions: nativeSaveTransactionOptions,
         createPageMutationWriterSave: (options: Omit<Parameters<typeof createPageMutationWriterSave>[0], 'save'>) =>
             createPageMutationWriterSave({

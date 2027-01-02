@@ -797,6 +797,15 @@ impl FileRequestIo for &Host<'_> {
         Ok(())
     }
 
+    fn sink_take(&self, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        let mut sink = self.sink.borrow_mut();
+        if !sink.is_empty() || bytes.len() > self.limit {
+            return Some(bytes);
+        }
+        *sink = bytes;
+        None
+    }
+
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
         let sink = self.sink.borrow();
         let start = usize::try_from(offset).map_err(|_| io::ErrorKind::UnexpectedEof)?;
@@ -1157,4 +1166,54 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
     assert!(tile.present);
     assert_eq!(serde_json::to_value(&tile.counters).unwrap()["decodes"], 1);
     assert_eq!(pixels.len(), 32 * 24 * 4);
+}
+
+#[cfg(test)]
+#[test]
+fn a_reply_takes_a_whole_picture_and_is_written_in_strips_otherwise() {
+    let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/pdf-raster/policy.pdf");
+    let mut view = View::default();
+    view.respond(Request::Open {
+        path: pdf.to_string_lossy().into_owned(),
+        revision: "rev-1".into(),
+        memory_mb: Some(1024),
+        total_mb: None,
+        components: Vec::new(),
+    })
+    .unwrap();
+
+    let picture = vec![1, 2, 3, 4];
+    let address = picture.as_ptr();
+    let host = view.tile_host(1, 4).unwrap();
+    assert_eq!((&host).sink_take(picture), None);
+    let taken = host.sink.into_inner();
+    assert_eq!(
+        (taken.as_slice(), taken.as_ptr()),
+        (&[1, 2, 3, 4][..], address)
+    );
+
+    let host = view.tile_host(1, 3).unwrap();
+    assert_eq!((&host).sink_take(taken.clone()), Some(taken.clone()));
+    assert!((&host).sink_write(0, &taken).is_err());
+
+    let host = view.tile_host(1, 8).unwrap();
+    (&host).sink_write(0, &[9; 4]).unwrap();
+    assert_eq!((&host).sink_take(taken.clone()), Some(taken.clone()));
+    (&host).sink_write(4, &taken).unwrap();
+    assert_eq!(host.sink.into_inner(), [9, 9, 9, 9, 1, 2, 3, 4]);
+
+    // 3000 x 3000 is more than the rasterizer draws at once, half of it is not.
+    let mut draw = |top: u32, height: u32| {
+        let request = format!(
+            r#"{{"render":{{"generation":1,"page":1,"matrix":[5,0,0,-5,0,{}],"width":3000,"height":{height},"opaque":true,"preview":false,"slice":{{"intent":"display"}}}}}}"#,
+            3000 - i64::from(top)
+        );
+        view.respond(serde_json::from_str(&request).unwrap())
+            .unwrap()
+            .1
+    };
+    let strips = draw(0, 3000);
+    assert!(strips.iter().any(|&byte| byte != 255));
+    assert!(strips == [draw(0, 1500), draw(1500, 1500)].concat());
 }

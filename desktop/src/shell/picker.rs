@@ -101,7 +101,13 @@ mod tests {
             }
             for extension in extensions {
                 let taken = if files == Files::Image {
-                    extension.starts_with("svg")
+                    // An APNG is a PNG by signature. The placement test reads the first frame.
+                    let extension = if *extension == "apng" {
+                        "png"
+                    } else {
+                        *extension
+                    };
+                    matches!(extension, "svg" | "svgz")
                         || image::ImageFormat::from_extension(extension)
                             .is_some_and(pilot_edit::places_image)
                 } else {

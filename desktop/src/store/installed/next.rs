@@ -1036,7 +1036,7 @@ fn prepare(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
-        documents: checked.documents,
+        documents: checked.documents.len(),
         windows: checked.checkpoints,
         files,
         choices: merged.any,

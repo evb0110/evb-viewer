@@ -32,6 +32,7 @@
                 @click="close"
             />
             <AppButton
+                v-if="canSave"
                 :label="t('status.saveChanges')"
                 color="primary"
                 :disabled="isResolving"
@@ -44,9 +45,16 @@
 <script setup lang="ts">
 import { whenever } from '@vueuse/core';
 
-const { open, targetName } = defineProps<{
+const {
+    open,
+    targetName,
+    canSave = true,
+    hasReviewDrafts = false,
+} = defineProps<{
     open: boolean;
     targetName: string;
+    canSave?: boolean;
+    hasReviewDrafts?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -57,8 +65,14 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const isResolving = ref(false);
-const dialogTitle = computed(() => t('tabs.confirmCloseDirtyTitle'));
-const dialogDescription = computed(() => t('tabs.confirmCloseDirtyDescription', { name: targetName }));
+const dialogTitle = computed(() => (!canSave && hasReviewDrafts ? t('textReview.title') : t('tabs.confirmCloseDirtyTitle')));
+const dialogDescription = computed(() => {
+    if (!canSave && hasReviewDrafts) {
+        return t('textReview.draft');
+    }
+    const base = t('tabs.confirmCloseDirtyDescription', { name: targetName });
+    return hasReviewDrafts ? `${base} ${t('textReview.draft')}` : base;
+});
 
 whenever(
     () => open,
