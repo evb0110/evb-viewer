@@ -1554,7 +1554,8 @@ impl Viewer {
                     }
                     // A scroll can end without one more frame, which would note the view.
                     if let Some(doc) = &mut v.document {
-                        doc.tiles.rest_at(&doc.tiles.viewport_plan().to_vec());
+                        let view = doc.tiles.viewport_plan().to_vec();
+                        doc.tiles.rest_at(&view);
                     }
                     v.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     v.release_later(false, cx);
