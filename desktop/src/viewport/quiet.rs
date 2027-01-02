@@ -410,6 +410,7 @@ mod tests {
                             // What the window holds: bytes, the last frame that showed it, asked to go.
                             let mut glass: HashMap<gpui::ImageId, (u64, u64, bool)> = HashMap::new();
                             let (mut number, mut uploads) = (0u64, 0u32);
+                            let mut up = [0u32; 3];
                             let (mut window_peak, mut gpu_peak, mut used_peak, mut uncounted) = (0u64, 0u64, 0u64, 0i64);
                             let mut start: Vec<TileKey> = Vec::new();
                             let mut frame = |dy: f64, rate: usize, asked: &mut HashMap<TileKey, u32>, start: &[TileKey], cx: &mut VisualTestContext| {
@@ -426,11 +427,18 @@ mod tests {
                                     let doc = viewer.document.as_mut().unwrap();
                                     let missing = planned.iter().filter(|key| doc.tiles.image(key).is_none()).count();
                                     number += 1;
+                                    let before = uploads;
+                                    for (image, key) in &drawn.unseen {
+                                        doc.tiles.uploaded_unseen(key, &mut viewer.ledger);
+                                        glass.entry(image.id).or_insert_with(|| { uploads += 1; (key.bytes(), 0, false) }).1 = number;
+                                    }
                                     for (_, image, key) in &drawn.images {
                                         let Some(key) = key else { continue };
                                         doc.tiles.painted(key, &mut viewer.ledger);
                                         glass.entry(image.id).or_insert_with(|| { uploads += 1; (key.bytes(), 0, false) }).1 = number;
                                     }
+                                    let phase = if dy > 0.0 { 0 } else if dy < 0.0 { 1 } else { 2 };
+                                    up[phase] = up[phase].max(uploads - before);
                                     let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
                                     window_peak = window_peak.max(held);
                                     gpu_peak = gpu_peak.max(viewer.ledger.gpu());
@@ -520,6 +528,7 @@ mod tests {
                             for _ in 0..60 {
                                 late += u32::from(frame(0.0, rate, &mut asked, &start, cx).0 > 0);
                             }
+                            println!("UP {memory} GB|{name}|{book_name}|{path}|{rate}|{burst:?}|{cells}|{}|{}|{}", up[0], up[1], up[2]);
                             println!(
                                 "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}|{}|{}|{whole}|{kept}|{}|{}",
                                 if let Some(at) = burst { format!("whole at {at}") } else if rate > 400 { "all".into() } else { rate.to_string() },
@@ -567,6 +576,9 @@ mod tests {
                             view.update(cx, |viewer, cx| {
                                 let drawn = viewer.prepare(area, sf, false, cx);
                                 let doc = viewer.document.as_mut().unwrap();
+                                for (_, key) in &drawn.unseen {
+                                    doc.tiles.uploaded_unseen(key, &mut viewer.ledger);
+                                }
                                 for key in drawn.images.iter().filter_map(|(.., key)| key.as_ref()) {
                                     doc.tiles.painted(key, &mut viewer.ledger);
                                 }
