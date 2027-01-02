@@ -8122,9 +8122,14 @@ mod tests {
                 let whole = page < 9;
                 for frame in 0..4 {
                     tiles.plan(view(page), &mut ledger);
-                    kept.push((2..=page).flat_map(view).collect::<Vec<_>>());
-                    let there = kept.last_mut().expect("pushed");
-                    there.retain(|key| tiles.image(key).is_some());
+                    // Of tiles equally old any may go, so they are counted: each page that was
+                    // shown, and all together.
+                    let there = |page| {
+                        let keys = view(page).into_iter();
+                        keys.filter(|key| tiles.image(key).is_some()).count()
+                    };
+                    let all = (2..=page).map(there).sum::<usize>();
+                    kept.push((2..9).map(there).chain([all]).collect::<Vec<_>>());
                     for seq in 0..if frame > 0 { 0 } else { 7 + u64::from(whole) } {
                         let seq = u64::from(page) * 100 + seq;
                         let key = tiles.next_request(seq, &ledger).expect("asked for");
@@ -8153,9 +8158,15 @@ mod tests {
         };
         let ((before, none), (after, sent)) = (run(200, false), run(200, true));
         assert_eq!((none, sent), (0, 7 * bytes));
-        for (before, after) in before.iter().zip(&after) {
-            let gone = before.iter().find(|key| !after.contains(key));
-            assert_eq!(gone, None, "an old tile went for a copy");
+        for (step, (before, after)) in before.iter().zip(&after).enumerate() {
+            let fewer = before
+                .iter()
+                .zip(after)
+                .any(|(before, after)| after < before);
+            assert!(
+                !fewer,
+                "step {step}, an old tile went for a copy: {before:?} {after:?}"
+            );
         }
         assert_eq!(run(48, true), run(48, false));
     }
