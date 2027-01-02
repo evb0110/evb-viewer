@@ -90,8 +90,8 @@ async function checkFiles(base, directory, names, version, retryDelayMs) {
     }
 }
 
-/** @param {string} url @param {string} tag @param {number} retryDelayMs */
-async function checkWebsite(url, tag, retryDelayMs) {
+/** @param {string} url @param {number} retryDelayMs */
+async function readWebsiteTag(url, retryDelayMs) {
     const text = await get(url, { headers: { accept: 'application/json' } }, retryDelayMs, (response) => response.text());
     if (Buffer.byteLength(text) > WEBSITE_ANSWER_LIMIT) {
         throw new Error(`${url} answers with more than the ${WEBSITE_ANSWER_LIMIT} bytes that installed apps read`);
@@ -100,17 +100,50 @@ async function checkWebsite(url, tag, retryDelayMs) {
     if (!isReleaseTagForChannel(offered, 'stable')) {
         throw new Error(`${url} offers no Stable release`);
     }
+    return offered;
+}
+
+/** @param {string} base @param {string} os @param {string} arch */
+function websiteFor(base, os, arch) {
+    const target = new URL(base);
+    target.searchParams.set('os', os);
+    target.searchParams.set('arch', arch);
+    return target.toString();
+}
+
+/** @param {string} url @param {string} tag @param {number} retryDelayMs @param {string} [common] */
+async function checkWebsite(url, tag, retryDelayMs, common) {
+    if (!common) {
+        const offered = await readWebsiteTag(url, retryDelayMs);
+        console.log(
+            offered === tag
+                ? `The website offers ${tag}.`
+                : `::notice::The website offers ${offered}, not ${tag}. That is right only if it is pinned or the share of users is limited; otherwise look again in five minutes.`,
+        );
+        return;
+    }
+    for (const target of [url, websiteFor(url, 'windows', 'x64'), websiteFor(url, 'linux', 'x64')]) {
+        const offered = await readWebsiteTag(target, retryDelayMs);
+        if (offered !== common) {
+            throw new Error(`${target} offers ${offered}, expected common fallback ${common}`);
+        }
+    }
+    const macUrl = websiteFor(url, 'macos', 'arm64');
+    const macOffered = await readWebsiteTag(macUrl, retryDelayMs);
     console.log(
-        offered === tag
-            ? `The website offers ${tag}.`
-            : `::notice::The website offers ${offered}, not ${tag}. That is right only if it is pinned or the share of users is limited; otherwise look again in five minutes.`,
+        macOffered === tag
+            ? `The website offers ${tag} on macOS and keeps ${common} for other systems.`
+            : `::notice::The website keeps ${common} for all other systems and offers ${macOffered} on macOS (not ${tag} yet). That is right before the Mac pin is deployed or while the rollout share is limited.`,
     );
 }
 
 /**
- * @param {{stage: 'before' | 'after', tag: string, directory: string, sources?: typeof SOURCES, retryDelayMs?: number}} options
+ * @param {{stage: 'before' | 'after', tag: string, directory: string, common?: string, sources?: typeof SOURCES, retryDelayMs?: number}} options
  */
-export async function verifyUpdateDelivery({ stage, tag, directory, sources = SOURCES, retryDelayMs = 5_000 }) {
+export async function verifyUpdateDelivery({ stage, tag, directory, common, sources = SOURCES, retryDelayMs = 5_000 }) {
+    if (common !== undefined && !isReleaseTagForChannel(common, 'stable')) {
+        throw new Error(`Expected a canonical stable common fallback tag, received ${common}`);
+    }
     const version = tag.slice(1);
     const names = (await readdir(directory)).sort();
     try {
@@ -119,7 +152,7 @@ export async function verifyUpdateDelivery({ stage, tag, directory, sources = SO
             await checkFiles(`${sources.mirror}/${tag}`, directory, mirrored, version, retryDelayMs);
         } else {
             await checkFiles(`${sources.github}/${tag}`, directory, names, version, retryDelayMs);
-            await checkWebsite(sources.website, tag, retryDelayMs);
+            await checkWebsite(sources.website, tag, retryDelayMs, common);
         }
     } catch (error) {
         const next =
@@ -132,12 +165,20 @@ export async function verifyUpdateDelivery({ stage, tag, directory, sources = SO
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    const [stage, tag, directory] = process.argv.slice(2);
+    const [stage, tag, directory, commonFlag, commonTag, ...extra] = process.argv.slice(2);
+    const common = commonFlag === undefined ? undefined : commonFlag === '--common' ? commonTag : '';
     try {
-        if ((stage !== 'before' && stage !== 'after') || !isReleaseTagForChannel(tag, 'stable') || !tag || !directory) {
-            throw new Error('Usage: verify-update-delivery.mjs <before|after> <stable tag> <release files>');
+        if (
+            (stage !== 'before' && stage !== 'after') ||
+            !isReleaseTagForChannel(tag, 'stable') ||
+            !tag ||
+            !directory ||
+            extra.length > 0 ||
+            (commonFlag !== undefined && !isReleaseTagForChannel(common ?? '', 'stable'))
+        ) {
+            throw new Error('Usage: verify-update-delivery.mjs <before|after> <stable tag> <release files> [--common <stable tag>]');
         }
-        await verifyUpdateDelivery({ stage, tag, directory });
+        await verifyUpdateDelivery({ stage, tag, directory, ...(common ? { common } : {}) });
     } catch (error) {
         console.error(`::error::${getCliErrorMessage(error).replaceAll('\n', '%0A')}`);
         process.exitCode = 1;

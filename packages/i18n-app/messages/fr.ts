@@ -2989,6 +2989,8 @@ export default {
             timeout: 'L’opération OCR a expiré après 30 minutes',
             start: 'Impossible de démarrer l’OCR',
             noPdfData: 'Aucune donnée PDF ou chemin dans la réponse',
+            checkSource: 'Impossible de lire le PDF original pour vérifier la copie. Rétablissez l’accès au fichier et réessayez.',
+            checkCopy: 'La vérification de la nouvelle copie a échoué. Le PDF original est intact. Réessayez.',
             createSearchablePdf: 'Impossible de créer le PDF interrogeable',
             documentChanged: 'Le document a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Relancez l’OCR.',
             fileChanged:

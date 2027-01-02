@@ -368,7 +368,7 @@ impl SettingsPage {
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
         settings_assistant::prepare_on_open(cx);
         let scroll = ScrollHandle::new();
-        let assistant = settings_providers::AssistantSettingsState::new(scroll.clone(), window, cx);
+        let assistant = settings_providers::AssistantSettingsState::new(window, cx);
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&assistant, |_, _, cx| {

@@ -1295,8 +1295,10 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
 }
 
 pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
+    let opening = window::opening(cx);
     cx.windows()
         .into_iter()
+        .filter(|h| Some(h.window_id()) != opening)
         .filter_map(WorkspaceHandle::of)
         .collect()
 }
