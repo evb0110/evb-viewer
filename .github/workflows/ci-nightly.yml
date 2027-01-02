@@ -638,53 +638,6 @@ jobs:
           rustup component add llvm-tools
           rustup target add "$TARGET"
 
-      # A fresh hosted Windows 11 opens its privacy page, then Start, and both
-      # refuse the foreground to every program. The page is up before the first
-      # step, so no setting can prevent it. Closing it accepts nothing.
-      - name: Close the Windows first-run page
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          Add-Type @'
-          using System; using System.Text; using System.Runtime.InteropServices;
-          public static class Front {
-            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
-            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-            [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
-            [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-            [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
-            public static string App(IntPtr window) {
-              uint id, length = 300; GetWindowThreadProcessId(window, out id);
-              var name = new StringBuilder(300); var process = OpenProcess(0x1000, false, id);
-              int error = GetApplicationUserModelId(process, ref length, name); CloseHandle(process);
-              return error == 0 ? name.ToString() : "";
-            }
-          }
-          '@
-          $page = 'Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy!App'
-          $start = 'MicrosoftWindows.Client.CBS_cw5n1h2txyewy!CortanaUI'
-          $closed = @(); $last = [IntPtr]::Zero
-          $all, $free, $asked = 1..3 | ForEach-Object { [Diagnostics.Stopwatch]::StartNew() }
-          # Done once neither has been in front for a second.
-          while ($free.ElapsedMilliseconds -lt 1000 -and $all.ElapsedMilliseconds -lt 20000) {
-            $window = [Front]::GetForegroundWindow(); $app = [Front]::App($window)
-            if ($app -in $page, $start) {
-              $free.Restart()
-              # Asked again if it is still there after two seconds.
-              if ($window -ne $last -or $asked.ElapsedMilliseconds -gt 2000) {
-                $last = $window; $asked.Restart()
-                if ($app -notin $closed) { $closed += $app }
-                if ($app -eq $page) { [Front]::PostMessage($window, 0x10, 0, 0) | Out-Null }
-                else { foreach ($flag in 0, 2) { [Front]::keybd_event(0x1B, 0, $flag, [UIntPtr]::Zero) } }
-              }
-            }
-            Start-Sleep -Milliseconds 50
-          }
-          $level = if ($free.ElapsedMilliseconds -lt 1000) { '::warning::Still in front after 20 s. ' }
-          Write-Host "${level}Closed: $(if ($closed) { $closed -join ', ' } else { 'nothing' })"
-
       - name: Tests
         run: cargo test --locked --target "$TARGET"
 
