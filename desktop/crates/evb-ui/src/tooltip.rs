@@ -570,7 +570,12 @@ mod tests {
 
     impl Render for RowListProbe {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let mut root = div().size_full().flex().flex_col();
+            let mut root = div()
+                .id("rows")
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll();
             for (index, label) in self.rows.iter().enumerate() {
                 let id = if self.unique_ids {
                     ElementId::from(SharedString::from(*label))
@@ -583,6 +588,7 @@ mod tests {
                         .id(id)
                         .w(px(200.))
                         .h(px(30.))
+                        .flex_none()
                         .app_tooltip(tip, "")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if index < this.rows.len() {
@@ -633,6 +639,43 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
+    }
+
+    /// The pointer stays where it is and the rows pass under it.
+    #[gpui::test]
+    fn tooltip_follows_what_comes_to_rest_under_the_pointer(cx: &mut TestAppContext) {
+        let rows = (0..40).map(|row| &*format!("Page {row}").leak()).collect();
+        let (mut cx, probe) = open_probe(cx, rows, true);
+        let rest = |cx: &mut VisualTestContext, time: Duration| {
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+            tooltip_quads_painted(cx)
+        };
+        let (short, rested) = (Duration::from_millis(100), TOOLTIP_DELAY);
+        let pointer = point(px(50.), px(15.));
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        assert_eq!(rest(&mut cx, rested), 1, "a movement brings the tooltip");
+
+        // A scroll of 1.2 seconds. Most of its steps leave the same row under the pointer.
+        for step in 0..12 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: pointer,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-8.))),
+                ..Default::default()
+            });
+            assert_eq!(tooltip_quads_painted(&mut cx), 0, "hides at step {step}");
+            assert_eq!(rest(&mut cx, short), 0, "nothing shows at step {step}");
+        }
+        assert_eq!(rest(&mut cx, rested - short * 2), 0, "the delay is the same");
+        assert_eq!(rest(&mut cx, short), 1, "the row at rest shows its tooltip");
+
+        // Without a scroll, another row comes under the pointer.
+        probe.update(&mut cx, |this, cx| {
+            this.rows.insert(0, "New page");
+            cx.notify();
+        });
+        assert_eq!(rest(&mut cx, short), 0, "the row has moved away");
+        assert_eq!(rest(&mut cx, rested), 1, "its successor shows its tooltip");
     }
 
     #[gpui::test]
