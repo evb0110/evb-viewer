@@ -234,6 +234,94 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Leaving a tab or window drops an old Save message, while a Save that ends behind another tab
+/// still speaks once when the reader returns to it.
+#[gpui::test]
+fn saved_announcement_does_not_repeat_on_return_and_still_speaks_after_hidden_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("announce-saved-return", cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let label = cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("status.allSaved");
+            crate::ui::a11y_nodes(window)
+                .into_iter()
+                .filter(|(_, node)| {
+                    node["aria"]["role"] == "Status" && node["aria"]["value"] == label
+                })
+                .count()
+        })
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+
+    // 1. A Save spoken while visible is cleared when the tab is hidden, so returning stays quiet.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(cx), 1, "visible Save speaks once");
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(false)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(saved(cx), 0, "returning to the tab does not speak again");
+
+    // 2. Pressing Save and switching away at once keeps the message until the reader returns,
+    //    even if the window loses activity while that tab is hidden.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "the Save is still running");
+            viewer.set_pane_visible(false);
+        });
+    });
+    cx.run_until_parked();
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(
+        saved(cx),
+        1,
+        "a Save that ended while hidden speaks once on return"
+    );
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(false)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(saved(cx), 0, "a second return does not repeat the message");
+
+    // 3. Leaving the window while the tab is visible also clears the old Save message.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(cx), 1, "visible Save speaks once before deactivation");
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    assert_eq!(
+        saved(cx),
+        0,
+        "returning to the window does not repeat the old Save message"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
 /// views follow, and an agent gets its answer when the step is done.
 #[gpui::test]
