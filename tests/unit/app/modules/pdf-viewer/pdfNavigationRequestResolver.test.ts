@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { findPdfSearchMatches } from '@pdf-core';
 import type { ISearchMatchOptions } from '@contracts/search';
 import { cast } from '@tests/helpers/cast';
-import { resolvePdfNavigationAnchor, resolveTextAnchorRect } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
+import {
+    resolvePdfNavigationAnchor,
+    resolvePdfNavigationTarget,
+    resolveTextAnchorRect,
+} from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
 import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public/navigation';
 
 vi.mock('@app/platform/browser-api/public', () => ({
@@ -123,6 +127,41 @@ describe('PDF navigation request resolver', () => {
                 },
             ),
         ).toEqual(anchor);
+    });
+
+    it('rotates bookmark point targets and aligns horizontal destination coordinates when rotated', async () => {
+        const rotated90 = await resolvePdfNavigationTarget(
+            { kind: 'rect', page: 2, rect: { left: 0.5, top: 0.25, width: 0, height: 0 } },
+            null,
+            undefined,
+            90,
+            'bookmark',
+        );
+        expect(rotated90).toEqual({
+            page: 2,
+            rect: { left: 0.75, top: 0, width: 0, height: 0 },
+            alignHorizontal: 'start',
+        });
+        expect(resolvePdfNavigationAnchor(request({ source: 'bookmark' }), rotated90)).toEqual({
+            page: 2,
+            pageXFraction: 0.75,
+            pageYFraction: 0,
+            viewportXFraction: 0,
+            viewportYFraction: 0,
+            affinity: 'start',
+        });
+
+        const rotated180 = await resolvePdfNavigationTarget(
+            { kind: 'rect', page: 2, rect: { left: 0.5, top: 0.25, width: 0, height: 0 } },
+            null,
+            undefined,
+            180,
+            'bookmark',
+        );
+        expect(rotated180).toEqual({
+            page: 2,
+            rect: { left: 0.5, top: 0.75, width: 0, height: 0 },
+        });
     });
 
     it('resolves the requested duplicate occurrence from its canonical search range', async () => {

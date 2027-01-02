@@ -502,6 +502,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         currentPage,
         scaledMargin: scale.scaledMargin,
         viewMode: options.viewMode,
+        viewRotation,
         continuousScroll: options.continuousScroll,
         isLoading,
         pdfDocument,
