@@ -946,10 +946,9 @@ fn read_early_print(
     Ok(Some((vec![base.page], edits)))
 }
 
-/// Only one or two lines at the top, followed by room for a clear gap.
+/// Mask only the heading itself. Even a tall title may sit close to row one.
 fn below_heading(pages: &[Page], height: usize) -> Option<usize> {
     let mut bottom = 0.;
-    let mut gap = 0.;
     for (i, line) in pages.iter().flat_map(Page::lines).enumerate() {
         if i >= 2
             || line.bbox[3] > height as f64 / 4.
@@ -960,16 +959,17 @@ fn below_heading(pages: &[Page], height: usize) -> Option<usize> {
         {
             return None;
         }
-        bottom = f64::max(bottom, line.bbox[3]);
-        gap = f64::max(gap, line.bbox[3] - line.bbox[1]);
+        for word in &line.words {
+            bottom = f64::max(bottom, word.bbox[3]);
+        }
     }
-    let top = (bottom + gap).ceil() as usize;
+    let top = bottom.ceil() as usize;
     (0 < top && top < height).then_some(top)
 }
 
 /// For a headed page demand equally spaced bands of ink on both axes before
 /// reading, then exactly one sure digit per intersection, in reading order.
-fn digit_grid(raster: &OcrRaster) -> Option<[Vec<(usize, usize)>; 2]> {
+fn digit_grid(raster: &OcrRaster, top: usize) -> Option<[Vec<(usize, usize)>; 2]> {
     fn bands(ink: &[bool]) -> Option<Vec<(usize, usize)>> {
         let mut ranges = Vec::new();
         let mut start = None;
@@ -1007,6 +1007,11 @@ fn digit_grid(raster: &OcrRaster) -> Option<[Vec<(usize, usize)>; 2]> {
     }
     let cols = bands(&x)?;
     let rows = bands(&y)?;
+    let (first, end) = rows[0];
+    // There must be a real blank gap after removing the rules.
+    if first < top + (end - first) / 2 {
+        return None;
+    }
     for &(t, b) in &rows {
         for &(l, r) in &cols {
             if !(t..b).any(|y| {
@@ -1049,7 +1054,7 @@ fn read_lone_characters(
     };
     let grid = if top == 0 {
         None
-    } else if let Some(grid) = digit_grid(&raster) {
+    } else if let Some(grid) = digit_grid(&raster, top) {
         Some(grid)
     } else {
         return Ok(None);
