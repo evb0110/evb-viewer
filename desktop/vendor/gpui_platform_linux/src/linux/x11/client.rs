@@ -3956,7 +3956,7 @@ mod tests {
 
     #[test]
     fn a_tick_draws_the_input_that_was_already_waiting() {
-        let (waiting, handled) = (Cell::new(1), Rc::new(Cell::new(0)));
+        let (waiting, handled) = (std::cell::Cell::new(1), Rc::new(std::cell::Cell::new(0)));
         let drawn = Rc::new(RefCell::new(Vec::new()));
         let (mut event_loop, host, window) = setup_parked_test_window({
             let (handled, drawn) = (handled.clone(), drawn.clone());
@@ -3967,8 +3967,7 @@ mod tests {
                 });
             }
         });
-        host.borrow_mut().on_collect =
-            Rc::new(move || handled.set(handled.get() + waiting.take()));
+        host.borrow_mut().on_collect = Rc::new(move || handled.set(handled.get() + waiting.take()));
 
         window.schedule_frame();
         dispatch_until_parked(&mut event_loop, &host, 42);
