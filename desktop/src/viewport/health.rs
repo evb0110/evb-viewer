@@ -206,7 +206,7 @@ pub(super) struct Health {
     pub(super) recovered: bool,
     pub problem: Option<Problem>,
     paint_error: Option<String>,
-    tile_error: Option<String>,
+    tile_error: Option<(bool, String)>,
     retry: Option<(u64, Task<()>)>,
     /// The plan whose requests got no view process.
     pub start_refused: Option<u64>,
@@ -377,9 +377,9 @@ impl Viewer {
         self.sync_rest_watch(cx);
     }
 
-    /// A tile request the engine failed.
-    pub(super) fn note_tile_error(&mut self, error: String) {
-        self.health.tile_error = Some(error);
+    /// A tile request the engine failed, or whose raster allocation ran out of memory.
+    pub(super) fn note_tile_error(&mut self, memory_limited: bool, error: String) {
+        self.health.tile_error = Some((memory_limited, error));
     }
 
     /// The view came to rest: whatever was stuck is not any more.
@@ -632,12 +632,13 @@ impl Viewer {
                 error.clone(),
                 NoticeText::Key("errors.file.renderFailedDescription"),
             )
-        } else if let Some(error) = &self.health.tile_error {
-            (
-                "engine-failed",
-                error.clone(),
-                NoticeText::Key("errors.file.renderFailedDescription"),
-            )
+        } else if let Some((memory, error)) = &self.health.tile_error {
+            let (reason, notice) = if *memory {
+                ("memory-refused", "errors.file.renderMemoryTiles")
+            } else {
+                ("engine-failed", "errors.file.renderFailedDescription")
+            };
+            (reason, error.clone(), NoticeText::Key(notice))
         } else if tiles.missing() > 0 {
             (
                 "memory-refused",
@@ -677,9 +678,12 @@ impl Viewer {
                 "page {} render failed ({reason}): {detail}",
                 self.page
             ));
-            if self.restore_zoom_hold(false, None) {
-                self.editor
-                    .feedback_key("errors.file.renderFailedDescription");
+            let memory_limited = reason == "memory-refused";
+            if self.restore_zoom_hold(memory_limited, None) {
+                if !memory_limited {
+                    self.editor
+                        .feedback_key("errors.file.renderFailedDescription");
+                }
                 return true;
             }
             self.clear_page_turn_hold();
@@ -1313,6 +1317,46 @@ mod tests {
             let frame = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(frame.zoom, 2.);
             assert!(!frame.images.is_empty());
+            use crate::{
+                engine::Reply, shell::catalog::NoticeText, viewport::reader::RequestKind::Tile,
+            };
+            let keys2: Vec<_> = frame.images.iter().filter_map(|i| i.2.clone()).collect();
+            let _ = viewer.retire_painted_tiles(&keys2, cx);
+            let id = viewer.document.as_ref().unwrap().id;
+            viewer.zoom_to(Zoom::Manual(3.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            let mem = Error::new("memory", "cannot prepare page picture");
+            viewer.reply(id, Tile, None, Err(mem), None, cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(2.0));
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("zoom.memoryLimited")
+            );
+            assert!(viewer.health.start_refused.is_none());
+            viewer.healthy();
+            viewer.renew_tiles();
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(
+                doc.tiles
+                    .next_visible_request(generation, &viewer.ledger)
+                    .is_some()
+            );
+            let failed = Reply::Failed {
+                generation: Some(generation),
+                error: Error::new("out-of-budget", "tile budget"),
+            };
+            viewer.reply(id, Tile, None, Ok(failed), None, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            assert_eq!(
+                viewer.health.problem.as_ref().map(|p| &p.notice),
+                Some(&NoticeText::Key("errors.file.renderMemoryTiles"))
+            );
         });
     }
 }

@@ -2515,7 +2515,8 @@ impl Viewer {
                     }
                 }
                 if error.code != "cancelled" {
-                    if error.code == "out-of-budget" && self.restore_zoom_hold(true, Some(cx)) {
+                    let memory_limited = error.code == "out-of-budget";
+                    if memory_limited && self.restore_zoom_hold(true, Some(cx)) {
                         self.record(json!({"event": "engine-error", "error": error.to_string()}));
                         return;
                     }
@@ -2524,7 +2525,7 @@ impl Viewer {
                     cx.notify();
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
-                        self.note_tile_error(error.to_string());
+                        self.note_tile_error(memory_limited, error.to_string());
                         self.sync_rest_watch(cx);
                     }
                 }
@@ -2544,7 +2545,18 @@ impl Viewer {
             Err(error) => Err(error),
         };
         let errored = if let Err(error) = result {
-            self.fault(&error.to_string(), cx);
+            if error.code == "memory" {
+                self.record(json!({"event": "tile-memory-error", "error": error.to_string()}));
+                if self.restore_zoom_hold(true, Some(cx)) {
+                    return;
+                }
+                self.clear_page_turn_hold();
+                self.note_tile_error(true, error.to_string());
+                self.sync_rest_watch(cx);
+                self.delay_retry(cx);
+            } else {
+                self.fault(&error.to_string(), cx);
+            }
             true
         } else {
             false
