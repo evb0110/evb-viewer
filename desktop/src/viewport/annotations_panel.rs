@@ -402,8 +402,7 @@ impl Viewer {
             .id(id)
             .debug_selector(move || id.into())
             .when_some(focus, |el, handle| el.track_focus(&handle))
-            .role(Role::Button)
-            .keyboard_control(theme)
+            .keyboard_control(Role::Button, theme)
             .aria_label(turn_off_label.clone())
             .app_tooltip(turn_off_label, "")
             .flex()
@@ -681,8 +680,7 @@ impl Viewer {
             };
             let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
-                .role(Role::Button)
-                .keyboard_swatch(&color_trigger_focus, theme)
+                .keyboard_swatch(Role::Button, &color_trigger_focus, theme)
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -997,8 +995,7 @@ impl Viewer {
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
-                .role(Role::Button)
-                .keyboard_swatch(&fill_trigger_focus, theme)
+                .keyboard_swatch(Role::Button, &fill_trigger_focus, theme)
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {
@@ -1068,8 +1065,7 @@ impl Viewer {
             .align(ui::PopoverAlign::End);
             let no_fill_btn = div()
                 .id("panel-style-fill-none")
-                .role(Role::Button)
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .aria_label(no_fill_label.clone())
                 .aria_toggled(gpui::Toggled::from(none))
                 .h(step_size)
