@@ -365,6 +365,8 @@ pub(super) struct ToolbarLayout {
 pub(super) enum TaskTriggers {
     /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
     Labels,
+    /// The decorative pen fits beside all three labels.
+    LabelsWithPen,
     /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
     Icons,
 }
@@ -1091,8 +1093,9 @@ impl Viewer {
             layout.fit |= spare >= pair;
             spare -= pair;
             layout.continuous_scroll |= spare >= step;
-            let available =
-                spare - step + icons - (63. + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
+            // Labelled triggers have two 8 px insets and a 5 px gap before the caret.
+            let trigger = (16. + 5. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
+            let available = spare - step + icons - 2. * trigger;
             let language = cx.global::<Settings>().active.strings.language;
             let scale_bits = scale.to_bits();
             let scale_factor_bits = window.scale_factor().to_bits();
@@ -1134,13 +1137,17 @@ impl Viewer {
                 }
             };
             let [annotate, scan, pages] = widths;
-            // Pages goes first: it shows only while everything else is on the bar.
-            let pages_chrome = (21. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale + group_gap;
             if !layout.task_labels || annotate + scan > available {
                 (Some(TaskTriggers::Icons), false)
             } else {
-                let fits = annotate + scan + pages + pages_chrome <= available;
-                (Some(TaskTriggers::Labels), fits)
+                // Keep Pages before adding the pen and its gap to Annotate.
+                let all_labels = annotate + scan + pages + trigger + group_gap;
+                let tasks = if all_labels + (16. + 5.) * scale <= available {
+                    TaskTriggers::LabelsWithPen
+                } else {
+                    TaskTriggers::Labels
+                };
+                (Some(tasks), all_labels <= available)
             }
         };
         let (tasks, pages) = tasks;
@@ -2296,7 +2303,7 @@ impl Viewer {
             }
 
             if let Some(tasks) = toolbar.tasks {
-                let show_label = tasks == TaskTriggers::Labels;
+                let show_label = tasks != TaskTriggers::Icons;
                 // The Pages menu of the application menu, first to fold into `…`.
                 let pages = toolbar.pages.then(|| {
                     self.task_menu_trigger(
@@ -2326,7 +2333,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
-                                    icon: (!show_label || layout.fit).then_some("ph:pen-nib"),
+                                    icon: (tasks != TaskTriggers::Labels).then_some("ph:pen-nib"),
                                     show_label,
                                     actions: Some(super::ANNOTATE_MENU),
                                 },
@@ -6523,7 +6530,7 @@ mod tests {
         let scales = [(2usize, 1.0f32), (4usize, 1.25f32)];
         let widths = [
             480.0f32, 560.0, 720.0, 900.0, 960.0, 1000.0, 1100.0, 1180.0, 1200.0, 1250.0, 1280.0,
-            1400.0, 1440.0, 1600.0, 1920.0,
+            1400.0, 1440.0, 1513.0, 1600.0, 1920.0,
         ];
 
         for loc in locales {
@@ -6532,7 +6539,7 @@ mod tests {
                     Settings::set_preference(PreferenceEdit::Locale(language(loc)), cx);
                     Settings::set_preference(PreferenceEdit::UiScale(scale_ix), cx);
                 });
-                let mut visible = [false; 4];
+                let mut visible = [false; 5];
                 for &w in &widths {
                     cx.simulate_window_resize(handle, size(px(w), px(820.0)));
                     cx.update(|window, cx| {
@@ -6594,7 +6601,7 @@ mod tests {
                                 "page and zoom groups must stay visually separated ({loc}, {scale_factor}, {w})"
                             );
                         }
-                        for (previous, id) in visible.iter_mut().zip(["undo", "navigate-back", "fit-page", "mode"]) {
+                        for (previous, id) in visible.iter_mut().zip(["undo", "navigate-back", "fit-page", "mode", "toolbar-pages"]) {
                             let here = pos(id).is_some();
                             assert!(!*previous || here, "{id} disappeared while widening at {w}, {loc}, {scale_factor}");
                             *previous = here;
@@ -6611,6 +6618,9 @@ mod tests {
                         }
                         if scale_factor == 1. && w >= 1100. {
                             assert!(pos("navigate-back").is_some() && pos("navigate-forward").is_some());
+                        }
+                        if loc == "en" && scale_factor == 1. && w >= 1440. {
+                            assert!(pos("toolbar-pages").is_some(), "keep Pages at {w}");
                         }
 
                         // At wide widths (1440 / 1920 at 100%), verify the centre group stays near

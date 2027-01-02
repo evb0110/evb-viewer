@@ -2000,8 +2000,8 @@ mod tests {
             for (command, on_bar) in history {
                 let in_edit = edit.is_some_and(|rows| {
                     rows.iter().any(|row| {
-                    matches!(row, ui::MenuEntry::Item(item) if item.value.name() == command)
-                })
+                        matches!(row, ui::MenuEntry::Item(item) if item.value.name() == command)
+                    })
                 });
                 assert_ne!(
                     on_bar, in_edit,
