@@ -705,8 +705,9 @@ impl Viewer {
         }
     }
 
-    /// Stable's Clear: it drops the page selection and the form's choices, and writes no labels.
-    /// The form as it opens: nothing the reader entered stays in it, so a restart loses nothing.
+    /// Drops the page selection and everything entered in the form, so nothing unapplied is left
+    /// for a restart to lose. Labels already applied and Opening Page stay. Up to 0.2.7 and in the
+    /// web app the prefix, style and start number stayed in the form.
     pub(in crate::viewport) fn clear_sidebar_numbering(
         &mut self,
         window: &mut Window,
@@ -1123,8 +1124,18 @@ mod tests {
         settle(cx);
         let numbered = labels(cx);
         cx.update(|window, cx| {
-            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
-            let prefix = sidebar.numbering.as_ref().unwrap().prefix.clone();
+            let (prefix, style, start) = view.update(cx, |viewer, _| {
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                let state = sidebar.numbering.as_mut().unwrap();
+                state.style = 2;
+                (
+                    state.prefix.clone(),
+                    state.style_select.clone(),
+                    state.start.clone(),
+                )
+            });
+            style.update(cx, |select, cx| select.set_selected(Some(2), cx));
+            start.update(cx, |field, cx| field.set_value(Some(5.), Some(window), cx));
             prefix.update(cx, |field, cx| {
                 field.replace_text_in_range(None, "B-", window, cx)
             });
@@ -1139,6 +1150,7 @@ mod tests {
             let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
             let state = sidebar.numbering.as_ref().unwrap();
             assert_eq!(state.prefix.read(cx).text(), "");
+            assert_eq!(state.style_select.read(cx).selected(), Some(&0));
             assert_eq!((state.style, state.start.read(cx).value()), (0, Some(1.)));
         });
         assert_eq!(labels(cx), numbered);
