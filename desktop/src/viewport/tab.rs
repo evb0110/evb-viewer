@@ -1658,7 +1658,9 @@ impl Viewer {
                 shown
             }
         };
-        view.scan_review = None;
+        if let Some(owner) = shared {
+            view.scan_review = owner.scan_checkpoint();
+        }
         view.chats = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
@@ -6735,7 +6737,9 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
+    fn a_scan_review_survives_reopening_the_closed_tab_but_not_a_new_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
         let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
         cx.update(|window, cx| viewer.update(cx, |v, cx| v.toggle_scan(window, cx)));
@@ -6764,7 +6768,7 @@ pub(super) mod tests {
             (serde_json::to_vec(&cp).unwrap(), linked)
         });
         cx.run_until_parked();
-        let (resume, upgraded, fresh) = cx.update(|window, cx| {
+        let (resume, upgraded, reopened) = cx.update(|window, cx| {
             let shared = linked.read(cx).shared().unwrap().read(cx);
             assert!(shared.scan.options.page(2).excluded);
             let mut legacy: serde_json::Value = serde_json::from_slice(&checkpoint).unwrap();
@@ -6776,9 +6780,9 @@ pub(super) mod tests {
             let upgraded = ViewState::from_checkpoint(&serde_json::from_value(legacy).unwrap());
             assert!(linked.read(cx).scan_open());
             linked.update(cx, |v, cx| v.toggle_scan(window, cx));
-            let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
+            let reopened = linked.read(cx).closed_tab_record(cx).unwrap().view;
             linked.update(cx, |v, cx| v.detach(false, cx));
-            (resume, upgraded, fresh)
+            (resume, upgraded, reopened)
         });
         cx.run_until_parked();
         let hash = crate::preview_cache::hash_file(&path).unwrap();
@@ -6788,14 +6792,19 @@ pub(super) mod tests {
                 "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
         }}).to_string()).unwrap();
         let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
-        for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
+        for (view, expected) in [
+            (Some(upgraded), false),
+            (Some(resume), true),
+            (Some(reopened), true),
+            (None, false),
+        ] {
             // A fresh reader opens its own file. A split-pane clone deliberately lacks that handle.
             let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
             let tab = cx.update(|window, cx| {
                 let seed = TabSeed {
                     initial: Some(Ok(opened)),
                     path: Some(path.clone()),
-                    view: Some(view),
+                    view,
                     ..Default::default()
                 };
                 cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
