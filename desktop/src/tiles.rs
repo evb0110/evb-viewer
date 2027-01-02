@@ -3822,65 +3822,53 @@ impl<I> Tiles<I> {
     }
 }
 
-/// The pictures in a window's graphics memory, each with its bytes and the frames since it was
-/// last shown. An upload leaves once, after two frames without it, and the ledger counts
-/// exactly what is here.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct Glass(std::collections::HashMap<u64, (u64, u32)>);
-
-#[cfg(test)]
-impl Glass {
-    pub(crate) fn holds(&self, image: impl Into<u64>) -> bool {
-        self.0.contains_key::<u64>(&image.into())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// A frame showed these pictures, and then the view handed back what `left`.
-    pub(crate) fn frame(
-        &mut self,
-        shown: impl IntoIterator<Item = (impl Into<u64>, u64)>,
-        left: impl IntoIterator<Item = impl Into<u64>>,
-        ledger: &Ledger,
-    ) {
-        self.0.values_mut().for_each(|(_, unseen)| *unseen += 1);
-        for (image, bytes) in shown {
-            self.0.entry(image.into()).or_insert((bytes, 0)).1 = 0;
-        }
-        for image in left {
-            let image: u64 = image.into();
-            let was = self.0.remove(&image);
-            assert!(
-                was.is_some_and(|(_, unseen)| unseen >= 2),
-                "{image} {was:?}"
-            );
-        }
-        self.counted(ledger);
-    }
-
-    /// The view handed these back without a frame. What was never uploaded is not here.
-    pub(crate) fn released(&mut self, left: Vec<impl Into<u64>>, ledger: &Ledger) {
-        for image in left {
-            self.0.remove::<u64>(&image.into());
-        }
-        self.counted(ledger);
-    }
-
-    fn counted(&self, ledger: &Ledger) {
-        let bytes: u64 = self.0.values().map(|(bytes, _)| bytes).sum();
-        assert_eq!(bytes, ledger.gpu(), "in the window, in the ledger");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ledger::Policy;
 
     const PADDED_512_BYTES: u64 = 514 * 514 * 4;
+
+    /// The pictures in a window's graphics memory, each with its bytes and the frames since it
+    /// was last shown. An upload leaves once, after two frames without it, and the ledger counts
+    /// exactly what is here. The end of a hold can be one frame sooner: GPUI then keeps what the
+    /// last frame showed.
+    #[derive(Default)]
+    struct Glass(std::collections::HashMap<u32, (u64, u32)>);
+
+    impl Glass {
+        /// A frame showed these pictures, and then the view handed back what `left`.
+        #[track_caller]
+        fn frame(&mut self, shown: Vec<(u32, u64)>, left: Vec<u32>, ledger: &Ledger) {
+            self.0.values_mut().for_each(|(_, unseen)| *unseen += 1);
+            for (image, bytes) in shown {
+                self.0.entry(image).or_insert((bytes, 0)).1 = 0;
+            }
+            for image in left {
+                let was = self.0.remove(&image);
+                assert!(
+                    was.is_some_and(|(_, unseen)| unseen >= 2),
+                    "{image} {was:?}"
+                );
+            }
+            self.counted(ledger);
+        }
+
+        /// The view handed these back without a frame. What was never uploaded is not here.
+        #[track_caller]
+        fn released(&mut self, left: Vec<u32>, ledger: &Ledger) {
+            for image in left {
+                self.0.remove(&image);
+            }
+            self.counted(ledger);
+        }
+
+        #[track_caller]
+        fn counted(&self, ledger: &Ledger) {
+            let bytes: u64 = self.0.values().map(|(bytes, _)| bytes).sum();
+            assert_eq!(bytes, ledger.gpu(), "in the window, in the ledger");
+        }
+    }
 
     fn key(document: u64, page: u32, scale: f64, x: u32) -> TileKey {
         TileKey {
@@ -4135,7 +4123,7 @@ mod tests {
             let preview = tiles.disk_thumbnails.get(key).map(|entry| &entry.image);
             if let Some(&image) = tiles.image(key).or(preview) {
                 let uploaded = tiles.painted(key, ledger);
-                let new = !glass.holds(image);
+                let new = !glass.0.contains_key(&image);
                 assert_eq!(uploaded, new, "uploaded when it is not in the window");
                 shown.push((image, key.bytes()));
             }
@@ -4151,7 +4139,7 @@ mod tests {
         for _ in 0..2 {
             show(&mut glass, tiles, ledger, &[]);
         }
-        assert!(glass.len() == 0 && ledger.is_empty());
+        assert!(glass.0.is_empty() && ledger.is_empty());
     }
 
     fn paint(tiles: &mut Tiles<u32>, ledger: &mut Ledger) {
@@ -4557,9 +4545,9 @@ mod tests {
         assert_eq!(tiles.retire_other_scales(&mut ledger), 8);
         assert_eq!(tiles.draining(), 8);
         show(&mut glass, &mut tiles, &mut ledger, &[]);
-        assert_eq!(glass.len(), 8 + 3);
+        assert_eq!(glass.0.len(), 8 + 3);
         show(&mut glass, &mut tiles, &mut ledger, &[]);
-        assert_eq!(glass.len(), 3);
+        assert_eq!(glass.0.len(), 3);
         assert_eq!(tiles.draining(), 0);
         // Only the 3 fitWidth tiles remain.
         assert_eq!(
@@ -4586,7 +4574,7 @@ mod tests {
         assert_eq!(tiles.retire_other_scales(&mut ledger), 3);
         show(&mut glass, &mut tiles, &mut ledger, &[]);
         show(&mut glass, &mut tiles, &mut ledger, &[]);
-        assert_eq!(glass.len(), 8);
+        assert_eq!(glass.0.len(), 8);
         assert!(at_fit.iter().all(|k| tiles.image(k).is_none()));
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
@@ -7624,7 +7612,7 @@ mod tests {
         assert!(
             page2
                 .iter()
-                .all(|key| !glass.holds(*tiles.image(key).unwrap()))
+                .all(|key| !glass.0.contains_key(tiles.image(key).unwrap()))
         );
         assert!(tiles.release_left_behind(3..=3, &mut ledger).is_empty());
         let freed: u64 = page2.iter().map(TileKey::bytes).sum();
@@ -7639,10 +7627,10 @@ mod tests {
         assert_eq!(tiles.len(), page1.len() + 1);
         let textures = tiles.release_textures(&mut ledger);
         glass.released(textures, &ledger);
-        assert_eq!((glass.len(), ledger.gpu()), (0, 0));
+        assert_eq!((glass.0.len(), ledger.gpu()), (0, 0));
         // Shown again, it is uploaded again.
         show(&mut glass, &mut tiles, &mut ledger, &[]);
-        assert!(glass.len() >= page1.len());
+        assert!(glass.0.len() >= page1.len());
 
         // Low-memory release drops older off-screen pages, read-ahead,
         // thumbnails, and unneeded bases, keeping only visible page 1 intact.

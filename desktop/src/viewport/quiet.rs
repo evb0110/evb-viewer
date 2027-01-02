@@ -269,7 +269,7 @@ mod tests {
     use super::super::{Drag, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
-    use crate::tiles::{Glass, TileKey};
+    use crate::tiles::TileKey;
     use gpui::{
         Context, Entity, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
         point,
@@ -860,27 +860,32 @@ mod tests {
         let (dir, view, cx) = editable_tab("quiet-images", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
-        let id = |image: &Arc<gpui::RenderImage>| image.id.0 as u64;
-        let first = id(&tick(&view, 0.0, cx).images[0].1);
-        let mut glass = Glass::default();
+        let first = tick(&view, 0.0, cx).images[0].1.id;
+        let mut left = 0;
         for dy in fling() {
             let frame = tick(&view, dy, cx);
-            let bytes = |key: &Option<TileKey>| key.as_ref().map_or(0, TileKey::bytes);
-            let images = frame.images.iter();
-            let shown: Vec<_> = images.map(|(_, it, key)| (id(it), bytes(key))).collect();
+            let shown = frame.images.iter().any(|(_, image, _)| image.id == first);
             let keys = (frame.images.into_iter())
                 .filter_map(|(_, _, key)| key)
                 .collect();
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let gone = viewer.painted(keys, false, window, cx);
-                    glass.frame(shown, gone.iter().map(id), &viewer.ledger);
+                    let gone = gone.iter().filter(|image| image.id == first).count();
+                    assert!(gone == 0 || !shown, "handed back while the frame shows it");
+                    left += gone;
                     deliver_tiles(viewer, &mut generation);
                 });
             });
         }
-        // The page cache may still keep its copy in memory. The window has none.
-        assert!(!glass.holds(first));
+        // The test window draws frames of its own between these, and none of them takes it.
+        assert_eq!(left, 1);
+        // The page cache may keep copies in memory. The window has what it shows.
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let shown: u64 = viewer.planned.iter().map(TileKey::bytes).sum();
+            assert_eq!(viewer.ledger.gpu(), shown);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
