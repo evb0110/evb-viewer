@@ -1989,7 +1989,33 @@ mod print_tests {
             &[(&rot_dict, &rot_content)],
             &[bilevel_xobject(2339, 64, &rot_bitmap)],
         );
-        assert_eq!(png_size(&png_pages(&rot_pdf, &[1], false)[0]), (64, 2339));
+        let rot_png = png_pages(&rot_pdf, &[1], false).pop().unwrap();
+        let rot_decoded = decode_png(
+            rot_png.as_slice(),
+            DecodeLimits {
+                max_pixels: 1_000_000,
+                max_dimension: 4_000,
+                max_compressed_bytes: 1_000_000,
+            },
+        )
+        .unwrap()
+        .rgb;
+        assert_eq!(
+            (rot_decoded.width() as u32, rot_decoded.height() as u32),
+            (64, 2339)
+        );
+        // Under /Rotate 90 (CW), image pixel (x=1815, y=10) maps to output (x=63-10=53, y=1815).
+        for y in 1814..=1816u32 {
+            for x in 0..64u32 {
+                let i = (y * 64 + x) as usize * 3;
+                let expected = if (x, y) == (53, 1815) { 0 } else { 255 };
+                assert_eq!(
+                    &rot_decoded.data()[i..i + 3],
+                    &[expected, expected, expected],
+                    "rotated png mismatch at ({x}, {y})"
+                );
+            }
+        }
 
         // 4. Anisotropic 200x100 DPI fax scan still resamples to square pixels (200x200).
         let fax_bitmap = vec![0xffu8; (200usize.div_ceil(8)) * 100];
