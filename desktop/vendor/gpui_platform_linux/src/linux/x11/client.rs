@@ -356,7 +356,7 @@ trait RefreshHost: Sized + 'static {
     fn loop_handle(&self) -> &LoopHandle<'static, ()>;
     fn refresh_slot(&mut self, x_window: xproto::Window) -> Option<RefreshSlot<'_, Self::Window>>;
     fn mapped_window(&self, x_window: xproto::Window) -> Option<Self::Window>;
-    fn after_refresh_tick(host: &Rc<RefCell<Self>>);
+    fn collect_events(host: &Rc<RefCell<Self>>);
 }
 
 impl RefreshHost for X11ClientState {
@@ -387,7 +387,7 @@ impl RefreshHost for X11ClientState {
             .and_then(|window| window.is_mapped.then(|| window.window.clone()))
     }
 
-    fn after_refresh_tick(host: &Rc<RefCell<Self>>) {
+    fn collect_events(host: &Rc<RefCell<Self>>) {
         let xcb_connection = host.borrow().xcb_connection.clone();
         X11Client(host.clone())
             .process_x11_events(&xcb_connection)
@@ -486,6 +486,8 @@ fn install_refresh_timer<H: RefreshHost>(
                 let Some(host) = weak_host.upgrade() else {
                     return calloop::timer::TimeoutAction::Drop;
                 };
+                // The graphics driver's threads read input into xcb's queue without waking this loop.
+                H::collect_events(&host);
                 let window = {
                     let mut state = host.borrow_mut();
                     state.refresh_slot(x_window).and_then(|slot| {
@@ -509,7 +511,8 @@ fn install_refresh_timer<H: RefreshHost>(
                     signal_at: PlatformFrameSignal::capture(|| instant),
                     signal_source: FrameRequestSource::LocalSchedule,
                 });
-                H::after_refresh_tick(&host);
+                // Drawing can queue events too, and a parked loop would not see them.
+                H::collect_events(&host);
 
                 let should_park = window.should_park_after_frame();
                 let mut state = host.borrow_mut();
@@ -3835,6 +3838,7 @@ mod tests {
         this: Weak<RefCell<Self>>,
         loop_handle: LoopHandle<'static, ()>,
         windows: FxHashMap<xproto::Window, TestWindowEntry>,
+        on_collect: Rc<dyn Fn()>,
     }
 
     impl RefreshHost for TestRefreshHost {
@@ -3867,7 +3871,10 @@ mod tests {
                 .and_then(|entry| entry.is_mapped.then(|| entry.window.clone()))
         }
 
-        fn after_refresh_tick(_host: &Rc<RefCell<Self>>) {}
+        fn collect_events(host: &Rc<RefCell<Self>>) {
+            let on_collect = host.borrow().on_collect.clone();
+            on_collect();
+        }
     }
 
     fn setup_parked_test_window(
@@ -3907,6 +3914,7 @@ mod tests {
                 this: this.clone(),
                 loop_handle: handle.clone(),
                 windows,
+                on_collect: Rc::new(|| {}),
             })
         });
         register_deferred_wake_source(
@@ -3944,6 +3952,27 @@ mod tests {
             }
         }
         panic!("refresh loop did not re-park within 20 dispatches");
+    }
+
+    #[test]
+    fn a_tick_draws_the_input_that_was_already_waiting() {
+        let (waiting, handled) = (Cell::new(1), Rc::new(Cell::new(0)));
+        let drawn = Rc::new(RefCell::new(Vec::new()));
+        let (mut event_loop, host, window) = setup_parked_test_window({
+            let (handled, drawn) = (handled.clone(), drawn.clone());
+            move |window, _| {
+                drawn.borrow_mut().push(handled.get());
+                window.complete_draw(super::super::DrawOutcome::Presented {
+                    needs_redraw: false,
+                });
+            }
+        });
+        host.borrow_mut().on_collect =
+            Rc::new(move || handled.set(handled.get() + waiting.take()));
+
+        window.schedule_frame();
+        dispatch_until_parked(&mut event_loop, &host, 42);
+        assert_eq!(drawn.borrow().first(), Some(&1));
     }
 
     #[test]
@@ -4552,7 +4581,7 @@ mod tests {
                     .and_then(|entry| entry.is_mapped.then(|| entry.window.clone()))
             }
 
-            fn after_refresh_tick(_host: &Rc<RefCell<Self>>) {}
+            fn collect_events(_host: &Rc<RefCell<Self>>) {}
         }
 
         struct TestGpuiPlatform {

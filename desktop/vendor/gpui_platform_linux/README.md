@@ -56,6 +56,11 @@ uses the source's own coordinates ([#947](https://github.com/zed-industries/gpui
 a drop until the list it asked for arrives. `src/linux/wayland/client.rs` holds a drop the same way.
 Run the command above with the filters `xdnd` and `drop`.
 
+**Input before drawing (EVB Viewer).** Each refresh tick in `src/linux/x11/client.rs` handles the
+waiting X events before it draws, and again after. The Vulkan driver's threads read from the same
+connection and queue input without waking the loop, so a tick that drew first showed it one frame
+late. Run the command above with the filter `a_tick_draws_the_input`.
+
 **Pinch scale (EVB Viewer).** Both clients send each pinch update as the change relative to the
 previous scale, not the difference of the two, so the app's product of `1 + delta` follows the
 gesture and returns to its start. Run the command above with the filter `pinch_tests`.
