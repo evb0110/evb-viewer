@@ -2182,7 +2182,6 @@ fn restart_when_quiet(cx: &mut App) -> bool {
     }
     let idle = owner.idle_seconds().unwrap_or_default().max(0.);
     let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
-    let background = session::in_background(cx);
     let waits_for = session::restart_waits_for(idle, cx);
     let owner = cx.global_mut::<Owner>();
     if owner.waits_for != waits_for {
