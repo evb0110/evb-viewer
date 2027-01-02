@@ -41,7 +41,7 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
             includeMarkedContent: v.optional(v.boolean()),
             omitUnmappedText: v.optional(v.boolean()),
             disableNormalization: v.optional(v.boolean()),
-            textBox: v.optional(v.picklist(['view', 'media'])),
+            textBox: v.optional(v.picklist(['view', 'visible', 'media'])),
             applyActualText: v.optional(v.boolean()),
             includeAnnotationText: v.optional(v.boolean()),
             includeCharMetrics: v.optional(v.boolean()),

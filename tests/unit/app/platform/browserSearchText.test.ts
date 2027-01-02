@@ -29,7 +29,7 @@ describe('extractBrowserSearchPageText', () => {
         expect(page.getTextContent).toHaveBeenCalledWith({
             includeMarkedContent: true,
             disableNormalization: true,
-            textBox: 'view',
+            textBox: 'visible',
             omitUnmappedText: true,
         });
         expect(cleanup).toHaveBeenCalledOnce();

@@ -65,7 +65,7 @@ export interface IPdfPageRenderOptions {
 
 export type TPdfPageRenderOptions = IPdfPageRenderOptions;
 
-export type TPdfTextBox = 'view' | 'media';
+export type TPdfTextBox = 'view' | 'visible' | 'media';
 
 export interface IPdfTextContentOptions {
     includeMarkedContent?: boolean | undefined;

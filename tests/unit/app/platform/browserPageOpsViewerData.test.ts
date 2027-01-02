@@ -67,7 +67,7 @@ describe('browserPageOps readViewerData engine transport', () => {
         const query: TPdfViewerQuery = {
             kind: 'text',
             pageNumber: 3,
-            options: { includeMarkedContent: true, textBox: 'view' },
+            options: { includeMarkedContent: true, textBox: 'visible' },
         };
         const expectedData: TPdfViewerData = {
             kind: 'text',

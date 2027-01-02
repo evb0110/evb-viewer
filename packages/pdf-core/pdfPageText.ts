@@ -80,7 +80,7 @@ export interface IPdfPageTextOptions {
     includeMarkedContent?: boolean | undefined;
     omitUnmappedText?: boolean | undefined;
     disableNormalization?: boolean | undefined;
-    textBox?: 'view' | 'media' | undefined;
+    textBox?: 'view' | 'visible' | 'media' | undefined;
     applyActualText?: boolean | undefined;
     includeAnnotationText?: boolean | undefined;
     includeCharMetrics?: boolean | undefined;
@@ -91,7 +91,7 @@ export interface IPdfPageTextOptions {
 export const PDF_SELECTABLE_TEXT_OPTIONS = {
     includeMarkedContent: true,
     disableNormalization: true,
-    textBox: 'view',
+    textBox: 'visible',
     omitUnmappedText: true,
 } as const satisfies IPdfPageTextOptions;
 
