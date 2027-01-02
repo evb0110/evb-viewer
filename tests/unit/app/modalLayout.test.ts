@@ -319,3 +319,41 @@ it('submits a modal form on Enter from a radio', async () => {
     radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(submitted).toHaveBeenCalledOnce();
 });
+
+it.each([
+    ['isComposing', { isComposing: true, keyCode: 13 }],
+    ['Safari composition end keyCode 229', { isComposing: false, keyCode: 229 }],
+] as const)('blocks modal form Enter submission during IME composition (%s)', async (_label, init) => {
+    const submitted = vi.fn();
+    await mountRealModal({
+        body: () =>
+            h(
+                'form',
+                {
+                    id: 'modal-ime-test',
+                    onSubmit: (event: Event) => {
+                        event.preventDefault();
+                        submitted();
+                    },
+                },
+                [
+                    h('input', { type: 'text', id: 'ime-field' }),
+                    h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'ime-radio' }, 'All'),
+                ],
+            ),
+        footer: () => h('button', { type: 'submit', form: 'modal-ime-test' }, 'Go'),
+    });
+
+    for (const id of ['ime-field', 'ime-radio']) {
+        const event = new KeyboardEvent('keydown', {
+            key: 'Enter',
+            isComposing: init.isComposing,
+            keyCode: init.keyCode,
+            bubbles: true,
+            cancelable: true,
+        });
+        document.getElementById(id)!.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+    }
+    expect(submitted).not.toHaveBeenCalled();
+});

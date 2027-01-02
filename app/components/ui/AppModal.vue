@@ -231,6 +231,10 @@ function handleOpenAutoFocus(event: Event) {
 }
 
 function handleModalEnter(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) {
+        event.preventDefault();
+        return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return;
     }
