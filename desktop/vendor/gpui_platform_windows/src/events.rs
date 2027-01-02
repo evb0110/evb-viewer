@@ -218,6 +218,20 @@ fn wheel_delta(
     })
 }
 
+/// Tells the app the notches while it hears a wheel message that moves a screen for each.
+fn with_screen_notches<T>(
+    notches: f32,
+    amount: u32,
+    control: bool,
+    deliver: impl FnOnce() -> T,
+) -> T {
+    let screens = (amount == WHEEL_PAGESCROLL && !control).then_some(notches);
+    evb_pointer::SCREEN_NOTCHES.set(screens);
+    let result = deliver();
+    evb_pointer::SCREEN_NOTCHES.set(None);
+    result
+}
+
 #[cfg(test)]
 mod wheel_tests {
     use super::*;
@@ -242,6 +256,17 @@ mod wheel_tests {
             point(px(0.0), px(-60.0))
         );
         assert_eq!(delta(5, false, false), point(px(0.0), px(-100.0)));
+    }
+
+    #[test]
+    fn only_a_page_per_notch_tells_the_app_its_notches() {
+        let told = |amount, control| {
+            with_screen_notches(-2.0, amount, control, || evb_pointer::SCREEN_NOTCHES.get())
+        };
+        assert_eq!(told(WHEEL_PAGESCROLL, false), Some(-2.0));
+        assert_eq!(told(WHEEL_PAGESCROLL, true), None);
+        assert_eq!(told(3, false), None);
+        assert_eq!(evb_pointer::SCREEN_NOTCHES.get(), None);
     }
 }
 
@@ -956,7 +981,10 @@ impl WindowsWindowInner {
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
         });
-        let handled = !func(input).propagate;
+        let handled = !with_screen_notches(notches, wheel_scroll_amount, modifiers.control, || {
+            func(input)
+        })
+        .propagate;
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
@@ -997,7 +1025,13 @@ impl WindowsWindowInner {
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
         });
-        let handled = !func(event).propagate;
+        let handled = !with_screen_notches(
+            notches,
+            wheel_scroll_chars,
+            current_modifiers().control,
+            || func(event),
+        )
+        .propagate;
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }

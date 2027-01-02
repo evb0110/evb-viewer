@@ -1,7 +1,7 @@
 //! What a wheel notch or a pinch does to the page, after Electron's
 //! `documentWheelInteraction.ts`.
 use crate::layout::{Geometry, Scroll};
-use evb_pointer::{SCROLL_ENDED, SCROLL_WAITED};
+use evb_pointer::{SCREEN_NOTCHES, SCROLL_ENDED, SCROLL_WAITED};
 use gpui::{
     App, Modifiers, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource,
     TouchPhase, Window, px,
@@ -43,12 +43,13 @@ fn lines_per_notch() -> Option<f64> {
     (!cfg!(target_os = "macos")).then_some(f64::from(LINES_PER_NOTCH))
 }
 
-/// The wheel notches in a line delta's vertical part; a high-resolution wheel
-/// sends fractions of one.
+/// The wheel notches in a delta, or None for a touchpad's pixels; a high-resolution
+/// wheel sends fractions of one. Lines count their vertical part. Where the system
+/// moves a screen for each notch, either direction counts.
 pub(super) fn notches(delta: ScrollDelta) -> Option<f64> {
     match delta {
         ScrollDelta::Lines(lines) => Some(of_lines(f64::from(lines.y), lines_per_notch())),
-        ScrollDelta::Pixels(_) => None,
+        ScrollDelta::Pixels(_) => SCREEN_NOTCHES.get().map(|notches| f64::from(notches.abs())),
     }
 }
 
@@ -705,6 +706,81 @@ mod tests {
             let over = shown.last().unwrap() - direct.last().unwrap();
             assert!((0. ..=20.).contains(&over), "{name}: {over}");
         }
+    }
+
+    /// Windows can move a screen for each notch, which arrives in pixels.
+    #[gpui::test]
+    fn a_notch_of_a_whole_screen_shows_at_once_and_ends_at_its_sum(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("screen-notch", cx);
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![super::super::tab::tests::PAGE; 120];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            cx.notify();
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        let roll = |notches: f32, cx: &mut gpui::VisualTestContext| {
+            SCREEN_NOTCHES.set(Some(-notches));
+            cx.simulate_event(ScrollEvent {
+                position: point(px(400.), px(400.)),
+                ..packet(-notches * 900., TouchPhase::Moved)
+            });
+            SCREEN_NOTCHES.set(None);
+        };
+        let place = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| (view.read(cx).scroll.top, view.read(cx).page))
+        };
+        draw(cx);
+        let mut sum = place(cx).0;
+        for notches in [
+            &[1.][..],
+            &[1., 1.],
+            &[1., 1., 1.],
+            &[1., 1., 1., -1.],
+            &[0.25; 4],
+        ] {
+            for &notch in notches {
+                roll(notch, cx);
+                sum += f64::from(notch) * 900.;
+                for _ in 0..2 {
+                    draw(cx);
+                    assert!((place(cx).0 - sum).abs() < 0.01, "{notches:?}");
+                }
+            }
+            (0..15).for_each(|_| draw(cx));
+            assert!((place(cx).0 - sum).abs() < 0.01, "{notches:?}: at rest");
+        }
+
+        // Page by page each notch turns one.
+        view.update(cx, |viewer, cx| {
+            viewer.set_continuous(false);
+            viewer.zoom_to(super::super::Zoom::FitHeight, viewer.centre());
+            viewer.jump(5);
+            cx.notify();
+        });
+        draw(cx);
+        for page in [6, 7, 8] {
+            roll(1., cx);
+            (0..2).for_each(|_| draw(cx));
+            assert_eq!(place(cx).1, page);
+        }
+        // Sideways it turns none.
+        SCREEN_NOTCHES.set(Some(-1.));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(400.)),
+            delta: ScrollDelta::Pixels(point(px(-900.), px(0.))),
+            ..Default::default()
+        });
+        SCREEN_NOTCHES.set(None);
+        (0..2).for_each(|_| draw(cx));
+        assert_eq!(place(cx).1, 8);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
