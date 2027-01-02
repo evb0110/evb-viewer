@@ -7,6 +7,7 @@ import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs
 import { isAbortError } from '@contracts/isAbortError';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
+import { getBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
@@ -51,7 +52,7 @@ export async function analyzeBrowserPdfConformance(
     const revision = await openBrowserPdfRevision(path);
     const facts = await revision.withBlob((source) => readPdfStructuralFacts(source));
     await revision.assertCurrent();
-    return createPdfConformanceProfile(facts);
+    return createPdfConformanceProfile(getBrowserProtectedSignedOriginal(path) !== null ? { ...facts, isSigned: true } : facts);
 }
 
 function validationResult(isValid: boolean, errors: string[] = [], warnings: string[] = []): IPdfValidationResult {

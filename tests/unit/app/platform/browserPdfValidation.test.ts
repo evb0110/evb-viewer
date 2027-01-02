@@ -6,6 +6,7 @@ import { createPdfConformanceFixture } from '@tests/helpers/createPdfConformance
 import type { IBrowserPdfConformanceFacts } from '@contracts/browserPageOpsWorker';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
+    ensureEntry: vi.fn(async () => null),
     requireEntry: vi.fn(async () => ({ fileName: 'User $& file.pdf' })),
     read: vi.fn(),
     readableBlob: vi.fn(),
@@ -308,5 +309,20 @@ describe('browserPdfValidation', () => {
         expect(engineRun).toHaveBeenCalledTimes(4);
         expect(engineRun.mock.calls[2]![1][0]).toBe(staleBlob);
         expect(engineRun.mock.calls[3]![1][0]).toBe(freshBlob);
+    });
+
+    it('keeps isSigned true when the working copy has a registered protected signed original', async () => {
+        const { registerBrowserProtectedSignedOriginal, resetInMemoryBrowserProtectedSignedOriginalsForTests } =
+            await import('@app/platform/browser/browserSignedOriginalProtection');
+        onTestFinished(() => resetInMemoryBrowserProtectedSignedOriginalsForTests());
+        storeDocument(await createPdfConformanceFixture('plain'));
+        engineRun.mockResolvedValue(conformanceResult({ isSigned: false }));
+        await registerBrowserProtectedSignedOriginal('browser://documents/input');
+
+        const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(analyzeBrowserPdfConformance('browser://documents/input')).resolves.toMatchObject({
+            isSigned: true,
+            isEncrypted: false,
+        });
     });
 });

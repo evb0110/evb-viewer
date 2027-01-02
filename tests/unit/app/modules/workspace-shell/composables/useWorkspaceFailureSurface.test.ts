@@ -277,6 +277,32 @@ describe('useWorkspaceFailureSurface', () => {
         expect(toastAddMock.mock.calls[0]?.[0].actions.map((action: { label: string }) => action.label)).toEqual(['errors.runtime.copy']);
     });
 
+    it('explains a refused overwrite of a signed original with a Save As action', () => {
+        const surface = useWorkspaceFailureSurface();
+        let savedAs = false;
+        surface.reportSaveFailure(
+            'signed-original-overwrite',
+            'persist-rejected',
+            undefined,
+            undefined,
+            {
+                channel: 'file:saveStructured',
+                operation: 'saveFileStructured',
+                phase: 'publish-original',
+                reason: 'write-failed',
+                message: 'Cannot overwrite the signed original PDF; choose a different file location.',
+            },
+            () => {
+                savedAs = true;
+            },
+        );
+        expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.signedOriginal');
+        const toast = toastAddMock.mock.calls[0]?.[0];
+        expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
+        toast.actions[0].onClick();
+        expect(savedAs).toBe(true);
+    });
+
     it('keeps a rejected annotation out of the save state', () => {
         const surface = useWorkspaceFailureSurface();
 

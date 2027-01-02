@@ -910,6 +910,80 @@ fn pure_xfa_cannot_silently_turn_into_a_blank_page() {
 }
 
 #[test]
+fn deleting_the_only_signed_page_reports_primary_signature_loss() {
+    let (mut doc, page1) = create_test_document();
+    let pages_id = doc
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let page2 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+    });
+    let pages_dict = doc.get_dictionary_mut(pages_id).unwrap();
+    pages_dict.set("Count", 2);
+    pages_dict.set("Kids", vec![page1.into(), page2.into()]);
+    let value = doc.add_object(dictionary! {
+        "Type" => "Sig",
+        "ByteRange" => vec![0.into(), 12.into(), 42.into(), 24.into()],
+        "Contents" => Object::string_literal("test"),
+    });
+    let sig = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "P" => page1, "FT" => "Sig",
+        "T" => Object::string_literal("Approval"), "V" => value,
+        "Rect" => vec![0.into(), 0.into(), 100.into(), 30.into()],
+    });
+    doc.get_dictionary_mut(page1)
+        .unwrap()
+        .set("Annots", vec![sig.into()]);
+    doc.catalog_mut()
+        .unwrap()
+        .set("AcroForm", dictionary! { "Fields" => vec![sig.into()], "SigFlags" => 3 });
+    let signed = saved(doc);
+    let sources = open_page_structure_sources([Ok((&signed[..], signed.len() as u64))]).unwrap();
+
+    let drop_sig = edit_page_structure(PageStructureEdit::Delete(&[1]), &sources).unwrap();
+    let mut drop_bytes = Vec::new();
+    drop_sig.write(&sources, &mut drop_bytes).unwrap();
+    assert!(!crate::conformance::document_is_signed(
+        &Document::load_mem(&drop_bytes).unwrap()
+    ));
+    assert!(drop_sig.disabled_actions.contains(&DisabledAction {
+        input: 0,
+        action: FormAction::Signature,
+    }));
+
+    let keep_sig = edit_page_structure(PageStructureEdit::Delete(&[2]), &sources).unwrap();
+    let mut keep_bytes = Vec::new();
+    keep_sig.write(&sources, &mut keep_bytes).unwrap();
+    assert!(crate::conformance::document_is_signed(
+        &Document::load_mem(&keep_bytes).unwrap()
+    ));
+    assert!(!keep_sig
+        .disabled_actions
+        .iter()
+        .any(|action| action.action == FormAction::Signature));
+
+    // Single-input Extract keeps its prior behavior and does not emit FormAction::Signature.
+    let extracted_unsigned = edit_page_structure(
+        PageStructureEdit::Extract {
+            pages: &[2],
+            options: ExtractOptions::default(),
+        },
+        &sources,
+    )
+    .unwrap();
+    assert!(!extracted_unsigned
+        .disabled_actions
+        .iter()
+        .any(|action| action.action == FormAction::Signature));
+}
+
+#[test]
 fn hide_actions_follow_local_names_in_chains_and_reject_unknown_targets() {
     let hide = dictionary! {"S" => "Hide", "T" => Object::string_literal("A"), "H" => false,
     "Next" => dictionary! {"S" => "Hide", "T" => vec![Object::string_literal("B"),Object::string_literal("A")]}};
