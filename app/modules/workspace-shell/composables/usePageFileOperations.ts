@@ -19,6 +19,7 @@ import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
 import type { IWorkspaceOpenRequest } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import { describeRefusedDocumentOpen } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import { hasBlockingCloseActivity, type IDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 
 const RECENT_OPEN_LOG_SECTION = 'recent-open';
 
@@ -32,6 +33,7 @@ export interface IPageFileOperationsDeps {
     isExportingDocx: Ref<boolean>;
     isAnyAnnotationNoteSaving: Ref<boolean>;
     isDocumentOperationInProgress?: Ref<boolean> | ComputedRef<boolean>;
+    documentActivity?: Readonly<Ref<readonly IDocumentActivity[]>>;
     hasSaveFailure?: Ref<boolean> | ComputedRef<boolean>;
     annotationNoteWindows: Ref<IAnnotationNoteWindowViewModel[]>;
     hasPendingUnsavedChanges: ComputedRef<boolean>;
@@ -101,16 +103,38 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         requestDirtyTabCloseConfirmationFromDeps ?? (getCurrentInstance() ? inject(dirtyTabCloseConfirmationKey, null) : null);
     const pendingDirectOpenRequests = new Map<TDocumentRef, Promise<boolean>>();
 
+    const hasBlockingActivity = () => hasBlockingCloseActivity(deps.documentActivity?.value ?? []);
+
     // Tells the user why a switch waits; the lease turn it waits for removes it.
     function notifySwitchWaits() {
+        const blocking = deps.documentActivity?.value.find((item) => !item.settled) ?? null;
+        const cancel = blocking?.cancel;
         const busyToast = hasBusyOperation()
             ? toast.add({
                   color: 'info',
-                  title: t('notifications.documentBusyTitle'),
+                  title: blocking?.label ?? t('notifications.documentBusyTitle'),
                   description: t('notifications.switchingAfterPageProcessing'),
+                  ...(cancel
+                      ? {
+                            actions: [
+                                {
+                                    label: t('notifications.cancelBlockingActivity', { activity: blocking.label }),
+                                    color: 'neutral',
+                                    variant: 'outline',
+                                    onClick: cancel,
+                                },
+                            ],
+                        }
+                      : {}),
               })
             : null;
-        return () => busyToast && toast.remove(busyToast.id);
+        let cleared = false;
+        return () => {
+            if (!cleared && busyToast) {
+                cleared = true;
+                toast.remove(busyToast.id);
+            }
+        };
     }
 
     function getBusyState() {
@@ -120,6 +144,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             isExportingDocx: isExportingDocx.value,
             isAnyAnnotationNoteSaving: isAnyAnnotationNoteSaving.value,
             isDocumentOperationInProgress: isDocumentOperationInProgress?.value ?? false,
+            hasBlockingActivity: hasBlockingActivity(),
         };
     }
 
@@ -248,7 +273,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
     }
 
     async function ensureCurrentDocumentPersistedBeforeSwitch() {
-        if (!pdfSrc.value) {
+        if (!pdfSrc.value && !hasBlockingActivity()) {
             BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'Switch allowed: no current document loaded');
             return true;
         }
@@ -256,6 +281,9 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         logPersistenceGateStart();
         const clearSwitchWait = notifySwitchWaits();
         try {
+            if (hasBlockingActivity() && !(await waitForCondition(() => !hasBlockingActivity()))) {
+                return false;
+            }
             // The decision and its Save are one turn of the document's lease.
             return await runWithDocumentOperationLease('close', async (ownership) => {
                 clearSwitchWait();

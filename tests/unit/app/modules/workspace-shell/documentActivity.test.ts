@@ -591,13 +591,13 @@ describe('describeBlockingActivity and hasBlockingCloseActivity', () => {
         });
     });
 
-    it('selects only actual close blockers when non-blocking jobs run concurrently with raster export or a lease', () => {
-        const cancelRaster = vi.fn();
+    it('describes active Optimize, Scan Cleanup, and DjVu conversion as close blockers while still preferring an active lease', () => {
+        const cancelOptimize = vi.fn();
         const optimize: IDocumentActivity = {
             id: 'optimize',
             kind: 'optimize',
             label: 'optimizePdf.title',
-            cancel: vi.fn(),
+            cancel: cancelOptimize,
             surface: 'chip',
         };
         const scanCleanup: IDocumentActivity = {
@@ -606,35 +606,36 @@ describe('describeBlockingActivity and hasBlockingCloseActivity', () => {
             label: 'scanCleanup.button',
             surface: 'chip',
         };
-        const raster: IDocumentActivity = {
-            id: 'raster-export',
-            kind: 'raster-export',
-            label: 'export.statusImages',
-            cancel: cancelRaster,
-            surface: 'chip',
+        const djvuConvert: IDocumentActivity = {
+            id: 'djvu-convert',
+            kind: 'djvu-convert',
+            label: 'djvu.overlayConverting',
+            cancel: vi.fn(),
+            surface: 'overlay',
         };
 
-        // Concurrent non-blocking job (listed first) + raster export with idle lease: close waits only on raster export.
-        const blockingExport = describeBlockingActivity(createSessionWithLease(null), [optimize, scanCleanup, raster], t);
-        expect(blockingExport).toBe(raster);
-        expect(blockingExport?.cancel).toBe(cancelRaster);
+        // Active non-lease jobs block close and expose their Cancel action when idle lease.
+        const blocking = describeBlockingActivity(createSessionWithLease(null), [optimize, scanCleanup, djvuConvert], t);
+        expect(blocking).toBe(optimize);
+        expect(blocking?.cancel).toBe(cancelOptimize);
 
-        // Concurrent non-blocking jobs + lease-holding Save (no activity row): falls back to Save label.
+        // Concurrent non-lease jobs + lease-holding Save (no matching row): still prefers the held lease.
         expect(describeBlockingActivity(createSessionWithLease('save'), [optimize, scanCleanup], t)).toEqual({
             label: 'status.savingChanges',
         });
 
-        // Non-close-blocking activities alone with idle lease return null.
-        expect(describeBlockingActivity(createSessionWithLease(null), [optimize, scanCleanup], t)).toBeNull();
+        expect(describeBlockingActivity(createSessionWithLease(null), [scanCleanup], t)).toBe(scanCleanup);
+        expect(describeBlockingActivity(createSessionWithLease(null), [djvuConvert], t)).toBe(djvuConvert);
     });
 
-    it('treats active exports, OCR, and print preparation as close-blocking activities', () => {
+    it('treats all running activities as close-blocking and ignores settled rows', () => {
+        expect(hasBlockingCloseActivity([{ id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip' }])).toBe(true);
+        expect(hasBlockingCloseActivity([{ id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip' }])).toBe(
+            true,
+        );
         expect(
-            hasBlockingCloseActivity([
-                { id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip' },
-                { id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip' },
-            ]),
-        ).toBe(false);
+            hasBlockingCloseActivity([{ id: 'djvu-convert', kind: 'djvu-convert', label: 'djvu.overlayConverting', surface: 'overlay' }]),
+        ).toBe(true);
         expect(
             hasBlockingCloseActivity([{ id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip' }]),
         ).toBe(true);
@@ -648,6 +649,7 @@ describe('describeBlockingActivity and hasBlockingCloseActivity', () => {
         expect(describeBlockingActivity(createSessionWithLease(null), [overlayPrint], t)).toBe(overlayPrint);
         expect(
             hasBlockingCloseActivity([
+                { id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip', settled: 'success' },
                 { id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip', settled: 'success' },
                 { id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip', settled: 'warning' },
             ]),

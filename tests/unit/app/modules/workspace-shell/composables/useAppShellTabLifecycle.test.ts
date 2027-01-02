@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { effectScope, ref, shallowRef, type Ref } from 'vue';
+import { computed, effectScope, ref, shallowRef, type Ref } from 'vue';
 import { requirePaneId, type IEditorPaneState } from '@contracts/editorPanes';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requireTabId } from '@contracts/windowTabs';
@@ -7,6 +7,7 @@ import type { ITab } from '@app/types/tabs';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type * as TRecentReadingViewModule from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useAppShellTabLifecycle } from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
+import { usePageFileOperations } from '@app/modules/workspace-shell/composables/usePageFileOperations';
 import { cast } from '@tests/helpers/cast';
 import { createWorkspaceLayoutChange } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
 import { createViewLayoutReceipt } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
@@ -93,6 +94,7 @@ function createLifecycle(options: {
     tabs: Ref<ITab[]>;
     sessions: Record<string, IWorkspaceDocumentController>;
     documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder>;
+    isTabStartBusy?: (tabId: string) => boolean;
     activePaneId?: Ref<string | null>;
     activeTabId?: Ref<string | null>;
     decision?: TDirtyCloseDecision;
@@ -112,6 +114,7 @@ function createLifecycle(options: {
         activeTabId: options.activeTabId ?? ref(options.tabs.value[0]?.id ?? null),
         documentSessionsByTabId,
         documentContexts: options.documentContexts,
+        isTabStartBusy: options.isTabStartBusy,
         workspaceRestoreTracker: {
             start: vi.fn(),
             finish: vi.fn(),
@@ -250,6 +253,9 @@ describe('useAppShellTabLifecycle', () => {
         { kind: 'docx-export' as const, label: 'Exporting DOCX...' },
         { kind: 'ocr' as const, label: 'OCR' },
         { kind: 'print-prep' as const, label: 'Preparing print...' },
+        { kind: 'optimize' as const, label: 'Optimize PDF' },
+        { kind: 'scan-cleanup' as const, label: 'Clean up scan' },
+        { kind: 'djvu-convert' as const, label: 'Converting DjVu...' },
     ])(
         'waits for an active $kind without holding the lease, offers Cancel in the toast, and closes once canceled',
         async ({ kind, label }) => {
@@ -325,6 +331,131 @@ describe('useAppShellTabLifecycle', () => {
 
         expect(toastAdd).not.toHaveBeenCalled();
         expect(workspace.handleCloseFileFromUi).toHaveBeenCalledOnce();
+    });
+
+    it('waits before closing a Start tab that is combining files and closes once combining finishes', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        const startBusy = ref(new Set(['tab-combine']));
+        const session1 = createDocumentSession('tab-1');
+        const session2 = createWorkspaceDocumentController({ tabId: 'tab-combine' });
+        const panes = ref<IEditorPaneState[]>([createPane('pane-1', 'tab-combine', ['tab-1', 'tab-combine'])]);
+        const tabs = ref<ITab[]>([{ id: 'tab-1' }, { id: 'tab-combine' }]);
+        const { lifecycle, closeTab } = createLifecycle({
+            panes,
+            tabs,
+            sessions: { 'tab-1': session1, 'tab-combine': session2 },
+            isTabStartBusy: (tabId) => startBusy.value.has(tabId),
+        });
+
+        const closing = lifecycle.handleCloseTab('pane-1', 'tab-combine');
+        await Promise.resolve();
+
+        expect(closeTab).not.toHaveBeenCalled();
+        expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: 'combinePdf.combining',
+                description: 'notifications.closingWhenFinished',
+            }),
+        );
+
+        startBusy.value = new Set();
+        await closing;
+
+        expect(toastRemove).toHaveBeenCalledOnce();
+        expect(closeTab).toHaveBeenCalledWith('pane-1', 'tab-combine');
+    });
+
+    it('waits for a running OCR or Optimize job before switching to another file in the same tab, and switches immediately when idle', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        const session = createDocumentSession('tab-1');
+        const cancelOcr = vi.fn(() => {
+            activity.value = [];
+        });
+        const activity = ref<readonly IDocumentActivity[]>([
+            {
+                id: 'ocr',
+                kind: 'ocr',
+                label: 'OCR',
+                cancel: cancelOcr,
+                surface: 'chip',
+            },
+        ]);
+        const openFileDirect = vi.fn(async () => ({
+            status: 'opened' as const,
+            result: {
+                kind: 'pdf' as const,
+                originalPath: requireDocumentRef('/tmp/next.pdf'),
+                workingPath: requireDocumentRef('/tmp/next-work.pdf'),
+            },
+        }));
+        const scope = effectScope();
+        onTestFinished(() => scope.stop());
+        const fileOps = scope.run(() =>
+            usePageFileOperations({
+                tabId: 'tab-1',
+                pdfSrc: ref(new Blob(['%PDF-1.7'])),
+                hasDocument: ref(true),
+                isAnySaving: ref(false),
+                isHistoryBusy: ref(false),
+                isExportingDocx: ref(false),
+                isAnyAnnotationNoteSaving: ref(false),
+                isDocumentOperationInProgress: session.operationLease.isBusy,
+                documentActivity: activity,
+                annotationNoteWindows: ref([]),
+                hasPendingUnsavedChanges: computed(() => false),
+                annotationDirty: ref(false),
+                isDirty: ref(false),
+                pageLabelsDirty: ref(false),
+                bookmarksDirty: ref(false),
+                persistAllAnnotationNotes: async () => true,
+                handleSave: async () => true,
+                runWithDocumentOperationLease: session.operationLease.runExclusive,
+                pickFileToOpen: async () => null,
+                openFile: async () => ({ status: 'cancelled' }),
+                openFileDirect,
+                openFileDirectBatch: async () => ({ status: 'cancelled' }),
+                closeFile: () => {},
+                closeAllDropdowns: () => {},
+                emitOpenInNewTab: () => {},
+                runDocumentOpen: async (_request, run) => (await run()).status === 'opened',
+            }),
+        )!;
+
+        const switching = fileOps.handleOpenFileDirectWithPersist(requireDocumentRef('/tmp/next.pdf'));
+        await Promise.resolve();
+
+        expect(openFileDirect).not.toHaveBeenCalled();
+        const toastOptions = toastAdd.mock.calls[0]?.[0] as {
+            title?: string;
+            description?: string;
+            actions?: Array<{ label: string; onClick: () => void }>;
+        };
+        expect(toastOptions.title).toBe('OCR');
+        expect(toastOptions.description).toBe('notifications.switchingAfterPageProcessing');
+        expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"OCR"}');
+
+        toastOptions.actions![0]!.onClick();
+        await expect(switching).resolves.toBe(true);
+        expect(cancelOcr).toHaveBeenCalledOnce();
+        expect(toastRemove).toHaveBeenCalledOnce();
+        expect(openFileDirect).toHaveBeenCalledOnce();
+
+        // Idle (or settled Optimize) switches immediately without showing any busy toast.
+        toastAdd.mockClear();
+        activity.value = [
+            {
+                id: 'optimize',
+                kind: 'optimize',
+                label: 'Optimize PDF',
+                surface: 'chip',
+                settled: 'success',
+            },
+        ];
+        await expect(fileOps.handleOpenFileDirectWithPersist(requireDocumentRef('/tmp/third.pdf'))).resolves.toBe(true);
+        expect(toastAdd).not.toHaveBeenCalled();
+        expect(openFileDirect).toHaveBeenCalledTimes(2);
     });
 
     it('closes one linked view without prompting or waiting for exports while keeping the other view open', async () => {

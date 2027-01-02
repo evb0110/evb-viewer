@@ -1,7 +1,7 @@
 import { assertNever } from '@contracts/assertNever';
 import type { TTranslateFn } from '@i18n-app';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
-import { describeScanCleanupTrigger, scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
+import { cancelScanCleanup, describeScanCleanupTrigger, scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
 import type { IPageOperationPresentation, usePageOpsHandlers } from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import type { IPdfOptimizeDialogNotice } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
 import type { IOptimizedPdfCandidateSession } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
@@ -72,19 +72,12 @@ export function isTabSessionBusy(
     return hasRunningDocumentActivity(activity ?? []) || session.getView?.(tabId)?.isMountHeld.value === true;
 }
 
-const CLOSE_BLOCKING_ACTIVITY_KINDS: ReadonlySet<TDocumentActivityKind> = new Set<TDocumentActivityKind>([
-    'raster-export',
-    'docx-export',
-    'ocr',
-    'print-prep',
-]);
-
 /**
- * Whether the document has a running job (export, OCR, or print preparation) that
- * tab/window close must wait for, even when it runs without holding the lease.
+ * Whether the document has any running job that tab/window close, switch,
+ * or update restart must wait for, even when it runs without holding the lease.
  */
 export function hasBlockingCloseActivity(activity: readonly IDocumentActivity[]) {
-    return activity.some((item) => !item.settled && CLOSE_BLOCKING_ACTIVITY_KINDS.has(item.kind));
+    return hasRunningDocumentActivity(activity);
 }
 
 export interface IDocumentActivityHolder {
@@ -140,11 +133,9 @@ function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateF
 }
 
 /**
- * Describes what is currently holding close on a document: only actual close
- * blockers qualify — the activity row matching the held operation lease (or a
- * localized lease label when no row matches), or an active close-blocking
- * activity (`raster-export` / `docx-export` / `ocr` / `print-prep`) when the
- * lease is idle.
+ * Describes what is currently holding close on a document: the activity row
+ * matching the held operation lease (or a localized lease label when no row
+ * matches), or the first running activity when the lease is idle.
  */
 export function describeBlockingActivity(
     session: Pick<IWorkspaceDocumentController, 'operationLease'> | null | undefined,
@@ -163,11 +154,7 @@ export function describeBlockingActivity(
             label: describeOperationLeaseKind(activeKind, t),
         };
     }
-    const blockingActivity = activeItems.find((item) => CLOSE_BLOCKING_ACTIVITY_KINDS.has(item.kind));
-    if (blockingActivity) {
-        return blockingActivity;
-    }
-    return null;
+    return activeItems[0] ?? null;
 }
 
 interface IBlockingCloseToastAction {
@@ -445,12 +432,15 @@ export function describeScanCleanupActivity(documentRef: string | null, totalPag
     if (!trigger.running) {
         return null;
     }
+    const status = scanCleanupRun.jobState?.status;
+    const canCancel = scanCleanupRun.activeJobId !== null && status !== 'committing' && status !== 'canceling';
     return {
         id: 'scan-cleanup',
         kind: 'scan-cleanup',
         label: t('scanCleanup.button'),
         detail: trigger.label,
         percent: scanCleanupRun.jobState?.progress.percent ?? null,
+        ...(canCancel ? { cancel: () => void cancelScanCleanup() } : {}),
         open: (view: IDocumentActivityView) => view.openScanCleanup?.(),
         surface: 'chip',
     };

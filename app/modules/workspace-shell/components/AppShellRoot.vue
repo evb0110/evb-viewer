@@ -642,13 +642,14 @@ const changeWorkspaceLayout = createWorkspaceLayoutChange({
     documentSessionsByTabId,
 });
 const documentContexts = provideDocumentContextRegistry();
-const hasUnloadBlockingSession = () =>
+const hasRunningOperation = () =>
+    startBusyTabIds.value.size > 0 ||
     Object.values(documentSessionsByTabId.value).some(
         (session) =>
-            session.snapshot.value.dirty ||
-            session.operationLease.isBusy.value ||
-            hasBlockingCloseActivity(documentContexts.get(session)?.documentActivity.value ?? []),
+            session.operationLease.isBusy.value || hasBlockingCloseActivity(documentContexts.get(session)?.documentActivity.value ?? []),
     );
+const hasUnloadBlockingSession = () =>
+    Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty) || hasRunningOperation();
 useBrowserDirtyUnloadGuard(hasUnloadBlockingSession);
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(() => tabs.value.length <= 1 && !hasUnloadBlockingSession());
 const activeTabDocument = computed(() => {
@@ -674,6 +675,7 @@ const {
     activeTabId,
     documentSessionsByTabId,
     documentContexts,
+    isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     workspaceRestoreTracker,
     getPaneById,
     getTabById,

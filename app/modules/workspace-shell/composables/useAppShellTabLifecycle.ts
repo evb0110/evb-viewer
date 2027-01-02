@@ -31,6 +31,7 @@ interface IUseAppShellTabLifecycleOptions {
     activeTabId: Ref<string | null>;
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
     documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder> | undefined;
+    isTabStartBusy?: ((tabId: string) => boolean) | undefined;
     workspaceRestoreTracker: IWorkspaceRestoreTrackerLike;
     getPaneById: (paneId: string | null | undefined) => IEditorPaneState | null;
     getTabById: (tabId: string | null | undefined) => ITab | null;
@@ -188,6 +189,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         const view = session?.getView(tabId);
         const toolbarSnapshot = view?.mountedWorkspace.value ? view.toolbarSnapshot.value : null;
         return (
+            options.isTabStartBusy?.(tabId) === true ||
             session?.operationLease.isBusy.value === true ||
             hasBlockingCloseActivity(getDocumentActivity(session)) ||
             Boolean(
@@ -202,7 +204,10 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
 
     function describeTabBlockingActivity(tabId: string) {
         const session = getDocumentSession(tabId);
-        return describeBlockingActivity(session, getDocumentActivity(session), t);
+        return (
+            describeBlockingActivity(session, getDocumentActivity(session), t) ??
+            (options.isTabStartBusy?.(tabId) ? { label: t('combinePdf.combining') } : null)
+        );
     }
 
     function notifyTabBusy(tabId: string) {
@@ -513,7 +518,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         // its tab transition, so the views see the fence fall with it.
         const transition = options
             .changeWorkspaceLayout(async (fence) => {
-                if (endRelease && !(await waitForTabOperationsToSettle(tabId))) {
+                if ((endRelease || options.isTabStartBusy?.(tabId)) && !(await waitForTabOperationsToSettle(tabId))) {
                     return;
                 }
                 if (isDisposed()) {
