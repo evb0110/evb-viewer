@@ -1388,8 +1388,9 @@ fn view_loss_key(cx: &App) -> Option<&'static str> {
 }
 
 pub(crate) fn record_input(cx: &mut App) {
-    if let Some(session) = cx.try_global_mut::<Session>() {
-        session.last_input = Some(cx.background_executor().now());
+    if cx.has_global::<Session>() {
+        let now = cx.background_executor().now();
+        cx.global_mut::<Session>().last_input = Some(now);
     }
 }
 
