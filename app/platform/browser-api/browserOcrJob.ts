@@ -20,7 +20,13 @@ import {
 } from '@contracts/ocrJob';
 import { type TOcrModelCode, withOcrModelSublanguages } from '@contracts/ocrLanguages';
 import { assertOcrPageSelectionWithinDocument } from '@contracts/ocrRequestValidation';
-import { ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import {
+    BrowserOcrModelError,
+    ensureBrowserOcrModel,
+    isBrowserOcrStorageFullError,
+    readCachedOcrModel,
+    repairAndroidOcrModel,
+} from '@app/platform/browser-api/browserOcrModels';
 import { openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { runBrowserEngine } from './runBrowserEngine';
 import { BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
@@ -173,6 +179,13 @@ async function sha256OfBlob(blob: Blob, signal: AbortSignal) {
     const buffer = await awaitWithAbort(blob.arrayBuffer(), signal);
     throwIfAborted(signal);
     return sha256Hex(new Uint8Array(buffer));
+}
+
+function readAndroidCorruptModelCode(error: unknown, candidates: readonly TOcrModelCode[]): TOcrModelCode | null {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'model-corrupt') {
+        return null;
+    }
+    return candidates.find((code) => code === error.message) ?? null;
 }
 
 function toBrowserModelError(error: unknown, signal: AbortSignal): unknown {
@@ -434,29 +447,68 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         }
     }
 
-    stage('processing');
-    const runOptions = buildEngineOcrOptions(input.selection, input.options, readyModels);
-    const { output, report, hold } = await pinnedSource.withBlob(
-        (source) =>
-            runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
-                signal,
-                hold: true,
-                onProgress: (completed, total) => {
-                    const effectiveTotal = total > 0 ? total : totalPages;
-                    totalPages = effectiveTotal;
-                    processedCount = Math.min(Math.max(0, completed), effectiveTotal);
-                    emit({
-                        currentPage: processedCount,
-                        processedCount,
-                        totalPages: effectiveTotal,
-                        phase: 'processing',
-                        ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
-                        status: 'running',
+    const retriedAndroidModels = new Set<TOcrModelCode>();
+    const runOcrEngine = async () => {
+        for (;;) {
+            stage('processing');
+            const runOptions = buildEngineOcrOptions(input.selection, input.options, readyModels);
+            try {
+                return await pinnedSource.withBlob(
+                    (source) =>
+                        runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
+                            signal,
+                            hold: true,
+                            onProgress: (completed, total) => {
+                                const effectiveTotal = total > 0 ? total : totalPages;
+                                totalPages = effectiveTotal;
+                                processedCount = Math.min(Math.max(0, completed), effectiveTotal);
+                                emit({
+                                    currentPage: processedCount,
+                                    processedCount,
+                                    totalPages: effectiveTotal,
+                                    phase: 'processing',
+                                    ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
+                                    status: 'running',
+                                });
+                            },
+                        }),
+                    signal,
+                );
+            } catch (error) {
+                const corruptCode = androidNative ? readAndroidCorruptModelCode(error, readyModels) : null;
+                if (!corruptCode || signal.aborted || isAbortError(error)) {
+                    throw error;
+                }
+                const repeated = retriedAndroidModels.has(corruptCode);
+                retriedAndroidModels.add(corruptCode);
+                try {
+                    if (repeated) {
+                        throw new BrowserOcrModelError(`The stored OCR model ${corruptCode} is damaged; it will be downloaded again`, true);
+                    }
+                    stage('model-prep', { languageCode: corruptCode });
+                    await repairAndroidOcrModel(corruptCode, {
+                        signal,
+                        onProgress: (modelDownload) => stage('model-prep', { languageCode: corruptCode, modelDownload }),
                     });
-                },
-            }),
-        signal,
-    );
+                    throwIfAborted(signal);
+                } catch (repairError) {
+                    if (signal.aborted || isAbortError(repairError)) {
+                        throw repairError;
+                    }
+                    if (!neededModelSet.has(corruptCode)) {
+                        BrowserLogger.warn('ocr', 'Damaged optional early-print OCR model could not be repaired; continuing without it', {
+                            code: corruptCode,
+                            error: getErrorMessage(repairError),
+                        });
+                        readyModels = readyModels.filter((code) => code !== corruptCode);
+                        continue;
+                    }
+                    throw toBrowserModelError(repairError, signal);
+                }
+            }
+        }
+    };
+    const { output, report, hold } = await runOcrEngine();
     if (report.outcome !== 'written') {
         await hold?.release('discard');
     }

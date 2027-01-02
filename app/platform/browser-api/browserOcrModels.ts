@@ -208,6 +208,34 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
 }
 
 /**
+ * Repairs one native Android OCR model once under the model's repair lock.
+ * Re-checks the verified native route first so a slower caller reuses a repair
+ * another caller already stored, then re-downloads through the shared download
+ * and verifies the installed file again before returning.
+ */
+export async function repairAndroidOcrModel(
+    code: TOcrModelCode,
+    options: {
+        signal?: AbortSignal;
+        onProgress?: TProgressListener;
+    } = {},
+) {
+    const { signal, onProgress } = options;
+    return underRepairLock(code, signal, async () => {
+        if (await awaitWithAbort(hasCachedOcrModel(code), signal)) {
+            return;
+        }
+        await ensureBrowserOcrModel(code, {
+            ...(signal !== undefined ? { signal } : {}),
+            ...(onProgress !== undefined ? { onProgress } : {}),
+        });
+        if (!(await awaitWithAbort(hasCachedOcrModel(code), signal))) {
+            throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
+        }
+    });
+}
+
+/**
  * A cached model's verified bytes. A damaged entry heals once: under the
  * model's repair lock it is read again and, if still damaged, removed,
  * downloaded again through the shared download and read again, so a slower
