@@ -1060,8 +1060,8 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
                 assert_eq!(state.source_ref.as_deref(), source.to_str());
                 assert_ne!(state.requires_save_as_on_first_save, Some(true));
                 assert_eq!(
-                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
-                    Some("scan.pdf")
+                    viewer.shared().unwrap().read(cx).save_as_name_plan(),
+                    Some((None, "scan.pdf".into()))
                 );
             }
         }
@@ -16291,8 +16291,8 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
     cx.update(|cx| {
         assert!(shared.read(cx).requires_save_as);
         assert_eq!(
-            shared.read(cx).save_as_name().as_deref(),
-            Some("Cut-repaired.pdf")
+            shared.read(cx).save_as_name_plan(),
+            Some((None, "Cut-repaired.pdf".into()))
         );
     });
     for (intent, code) in [
@@ -17881,6 +17881,8 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
+        assert!(front(cx).is_none());
+        add_lasting_notice("queued-before-window".into(), cx);
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17897,7 +17899,7 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
         let expected = settings.active.strings.text("errors.settings.fileUnusable");
         assert_eq!(
             workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-            [expected]
+            ["queued-before-window", expected]
         );
     });
 }
