@@ -1441,10 +1441,7 @@ impl Viewer {
                 } else {
                     self.editor.busy()
                 })
-                || self.controls.picker
-                || self.converting()
-                || self.finishing_print()
-                || self.dialog_holds_close()
+                || self.holds_close_visibly()
                 || (self.review_applying(cx)
                     && self
                         .shared()
