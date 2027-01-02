@@ -7,17 +7,14 @@ name: Cache Cleanup
 #    writes a new ~0.8-1.2 GB entry while leaving superseded main entries behind
 #    that recently had their last_accessed_at refreshed as restore-keys, causing
 #    LRU eviction to wipe active native/ Rust caches. Prune strictly superseded
-#    anchored main Rust caches after canonical main CI / CI Nightly runs succeed.
+#    anchored main Rust caches once daily after canonical main CI Nightly
+#    succeeds, keeping daytime PR and push bursts free of cleanup traffic.
 
 on:
   delete:
   workflow_run:
     workflows:
-      - CI
       - CI Nightly
-      - Platform Breakpoint
-      - Warm CI Caches
-      - Release
     branches:
       - main
     types:

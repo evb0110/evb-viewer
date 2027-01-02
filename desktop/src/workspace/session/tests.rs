@@ -4567,8 +4567,10 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     );
 
     // 2. A tap of Alt toggles the application menu; leaving with Alt+Tab and coming back does not.
+    //    The Mac has its own menu bar: a tap of Alt does nothing there.
+    let opens = !cfg!(target_os = "macos");
     view.update(|window, _| window.activate_window());
-    for (leaves, opened) in [(false, true), (false, false), (true, false)] {
+    for (leaves, opened) in [(false, opens), (false, false), (true, false)] {
         view.simulate_modifiers_change(gpui::Modifiers::alt());
         if leaves {
             view.deactivate_window();
@@ -6148,6 +6150,7 @@ fn open_extracted(
             lost: crate::pilot_edit::combine::Lost::Reset,
         }],
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6252,6 +6255,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         let written = crate::output::pdf_copy::Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -6316,6 +6320,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let written = crate::output::pdf_copy::Written {
         losses: Vec::new(),
         signature_warning: false,
+        lost_rights: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -6372,6 +6377,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
         let written = is_written.then(|| Written {
             losses: Vec::new(),
             signature_warning: false,
+            lost_rights: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });
@@ -11243,6 +11249,13 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
     assert!(!reports.exists(), "a refusal deletes the report");
 }
 
+fn forward_activation(request: crate::application::Activation, cx: &mut App) -> bool {
+    use crate::application::{Activation, handle_activation};
+    let (reply, answer) = std::sync::mpsc::channel();
+    handle_activation(Activation::Forwarded(Box::new(request), reply), cx);
+    answer.try_recv().unwrap()
+}
+
 #[gpui::test]
 fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
     cx: &mut gpui::TestAppContext,
@@ -11257,8 +11270,23 @@ fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
     cx.run_until_parked();
     // Both deferred deliveries run before the foreground task can finish the first probe.
     cx.update(|cx| {
-        combine(vec![first], cx);
-        combine(vec![second], cx);
+        use crate::application::{
+            Activation,
+            update::{self, StateSummary, test_support},
+        };
+        let version = || "0.2.1".into();
+        let phases = [
+            StateSummary::Preserving { version: version() },
+            StateSummary::Rechecking { version: version() },
+        ];
+        for (path, phase) in [first, second].into_iter().zip(phases) {
+            test_support::install_mock(phase, cx);
+            let request = Activation::Combine {
+                combine: vec![path],
+            };
+            assert!(forward_activation(request, cx));
+            assert!(update::accepting(cx));
+        }
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -14597,7 +14625,10 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
             note.text = "Not asked about".into();
             doc.set_note("tab", Some(note), cx);
         });
+        // Received before the final check, dispatched only after it closes the windows.
+        let waiting = crate::application::Activation::Open(vec![root.join("incoming.pdf")]);
         finish_quit(false, cx);
+        assert!(!forward_activation(waiting, cx));
         // The windows are gone in this same turn, before any background job ends.
         assert!(workspaces(cx).is_empty());
         assert!(quit_ended(cx));
@@ -19412,10 +19443,47 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
     let mut seen = view_a.read(crate::application::probe_seq_for_test);
     gpui::TestAppContext::update(&view_a, |cx| {
         crate::application::present_for_test(cx);
+        let forward = |cx: &mut App| forward_activation(Activation::Open(vec![a_pdf.clone()]), cx);
+        use crate::application::update::{self, StateSummary, test_support};
+        test_support::install_mock(
+            StateSummary::Exiting {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        assert!(!forward(cx));
+        assert!(crate::application::queued_for_test(cx).is_empty());
+        test_support::set_state(StateSummary::Idle, cx);
+        update::page_ready(cx);
+        test_support::confirm_by_quit(cx);
+        assert!(!forward(cx));
+        test_support::install_mock(StateSummary::Idle, cx);
+        crate::application::shutdown::test_support::log_off();
+        quit(cx);
+        assert!(!forward(cx));
+        assert!(is_quitting(cx));
+        cancel_quit(cx);
+        quit(cx);
+        let version = "0.2.1".to_owned();
+        test_support::set_state(
+            StateSummary::Preserving {
+                version: version.clone(),
+            },
+            cx,
+        );
+        assert!(forward(cx));
+        assert!(!is_quitting(cx));
+        assert!(update::accepting(cx));
+        let rechecking = StateSummary::Rechecking { version };
+        test_support::set_state(rechecking.clone(), cx);
+        assert!(forward(cx));
+        assert!(update::accepting(cx));
+        test_support::set_state(rechecking, cx);
         assert!(crate::application::handle_activation(
             Activation::Open(vec![a_pdf]),
-            cx,
+            cx
         ));
+        assert!(update::accepting(cx));
     });
     wait_for_open(&mut view_a, &mut seen);
 

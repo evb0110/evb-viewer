@@ -133,6 +133,13 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         picker_search,
         picker_state,
         expanded_image: None,
+        lightbox_focus: [
+            cx.focus_handle(),
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        ],
+        lightbox_return_focus: None,
         dismissed_banner: None,
         instance: None,
         choose_again: false,
@@ -189,6 +196,7 @@ pub(super) fn set_open(
             panel.focus_chooser = want_chooser_focus;
             if !open {
                 panel.expanded_image = None;
+                panel.lightbox_return_focus = None;
                 panel.pending_send = None;
                 panel.checking_requested = false;
                 panel.timer_task = None;
@@ -444,6 +452,7 @@ fn mount_with_state(
     let panel_copied = panel.copied;
     let popover_entity = panel.popover.clone();
     let expanded_image = panel.expanded_image;
+    let lightbox_focus = panel.lightbox_focus.clone();
     let dismissed_banner = panel.dismissed_banner.clone();
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
@@ -490,7 +499,15 @@ fn mount_with_state(
         cx,
     );
     let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
-    let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
+    let lightbox_el = composer::render_lightbox(
+        &owner,
+        &pasted,
+        expanded_image,
+        &lightbox_focus,
+        theme,
+        window,
+        cx,
+    );
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
     let id = sash_id(window);
@@ -574,7 +591,7 @@ fn mount_with_state(
                             .get(&owner)
                             .is_some_and(|p| p.expanded_image.is_some());
                         if had_lightbox {
-                            composer::close_image_preview(&owner, cx);
+                            composer::close_image_preview(&owner, window, cx);
                             return;
                         }
                         let had_popover = cx

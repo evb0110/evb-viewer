@@ -136,20 +136,23 @@ fn a_search_reads_the_file_again_after_its_temp_folder_was_cleaned() {
 
     let dir = tempfile::tempdir().unwrap();
     let engine = dir.path().join("search-engine");
+    let scratch_log = dir.path().join("scratch-path");
     crate::test_exec::write_script(
         &engine,
-        r#"#!/usr/bin/env python3
+        &format!(
+            r#"#!/usr/bin/env python3
 import json, pathlib, sys
 request = json.loads(sys.stdin.readline())
-output, report = None, {"op":"matches", "value":{"results":[], "truncated":False, "pageCount":1}}
+output, report = None, {{"op":"matches", "value":{{"results":[], "truncated":False, "pageCount":1}}}}
 if request["job"]["options"]["op"] == "index":
+    pathlib.Path({:?}).write_text(str(pathlib.Path(request["inputs"][0]).parent))
     (pathlib.Path(request["scratch"]) / "index").touch()
-    output, report = "index", {"op":"coverage"}
-print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
+    output, report = "index", {{"op":"coverage"}}
+print(json.dumps({{"type":"result","result":{{"output":output,"report":report}}}}))
 "#,
+            scratch_log
+        ),
     );
-    let scratch = Scratch::create().unwrap();
-    let folder = scratch.path().to_owned();
     let book = dir.path().join("book.pdf");
     fs::write(&book, b"original").unwrap();
     let index = Index {
@@ -158,7 +161,6 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
             pages: 0,
         },
         revision: engine::file_revision(&book).unwrap(),
-        scratch,
         engine,
     };
     let (work, inbox) = mpsc::channel();
@@ -195,6 +197,7 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
         };
         assert!(matches!(answer, Event::Results { .. }), "{answer:?}");
         // A cleaner takes the file, or the whole folder.
+        let folder = PathBuf::from(fs::read_to_string(&scratch_log).unwrap());
         if generation == 1 {
             fs::remove_file(folder.join("index")).unwrap();
         } else {
@@ -843,7 +846,6 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     let index = Index {
         source: source.clone(),
         revision: "text-11:rev:parity".into(),
-        scratch: crate::engine::Scratch::create().unwrap(),
         engine: engine.clone(),
     };
     let work = Work {
@@ -1385,7 +1387,6 @@ fn cached_djvu_rejects_replaced_book_or_component() {
                 .into(),
             },
             revision,
-            scratch: Scratch::create().unwrap(),
             engine: PathBuf::new(),
         };
         index.check_source().unwrap();

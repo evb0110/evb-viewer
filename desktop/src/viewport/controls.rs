@@ -624,7 +624,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.optimize_job().is_some()
-            || matches!(self.capture, super::capture::Capture::Copying)
+            || self.capture.works()
             || self.review_applying(cx)
             || (self.controls.dialog.is_some() && !self.waiting_for_password())
             || self
@@ -640,22 +640,13 @@ impl Viewer {
         }
     }
 
-    /// Whether this view has something that no start brings back, though no work is lost with it.
-    /// See `session::restart_waits_for`.
+    /// Whether the reader is in the middle of something here that no start brings back, though no
+    /// work is lost with it. See `session::restart_waits_for`.
     pub(crate) fn has_passing_place(&self, cx: &App) -> bool {
         self.scan_open()
             || self.capture.active()
-            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
-                !sidebar.text.is_empty()
-                    || sidebar.numbering_open
-                    || sidebar.outline.rename.is_some()
-            })
-            || self.owner().is_some_and(|shared| {
-                let shared = shared.read(cx);
-                // It would ask for its password again. The steps of Undo go with a saved file's copy.
-                shared.protected
-                    || (shared.edits.as_ref()).is_some_and(|e| e.can_undo() || e.can_redo())
-            })
+            // It would ask for its password again.
+            || self.owner().is_some_and(|shared| shared.read(cx).protected)
     }
 
     pub(crate) fn can_restart(&self, cx: &App) -> bool {
@@ -1408,10 +1399,13 @@ impl Viewer {
             }
     }
 
-    /// Whether the open dialog, native picker, or conversion banner visibly explains
-    /// why this view cannot close right now.
+    /// Whether the open dialog, native picker, conversion banner, or finishing print
+    /// visibly explains why this view cannot close right now.
     pub(crate) fn holds_close_visibly(&self) -> bool {
-        self.dialog_holds_close() || self.controls.picker || self.converting()
+        self.dialog_holds_close()
+            || self.controls.picker
+            || self.converting()
+            || self.finishing_print()
     }
 
     /// Whether this view currently blocks closing without opening a new confirmation dialog.
@@ -1438,9 +1432,7 @@ impl Viewer {
                 } else {
                     self.editor.busy()
                 })
-                || self.controls.picker
-                || self.converting()
-                || self.dialog_holds_close()
+                || self.holds_close_visibly()
                 || (self.review_applying(cx)
                     && self
                         .shared()

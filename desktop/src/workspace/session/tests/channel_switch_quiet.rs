@@ -272,6 +272,16 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     let (handle, mut view) = first_window(cx);
     let viewer = first_viewer(handle, cx);
     view.update(|window, _| window.activate_window());
+    // A finished chat comes back, so it holds nothing.
+    cx.update(|cx| {
+        let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
+        let owner = chat::DocumentTab::of(tab, viewer.read(cx), cx);
+        let instance = "codex".to_owned();
+        let chats = runtime::chats(cx).unwrap();
+        let chat = chats.open_for_test(&chat::Key { instance, owner }, Driver::Codex);
+        let answer = chat::Message::for_test(chat::Role::Assistant, "Answer", None, Some(1));
+        chat.messages.push(answer);
+    });
     // The reader has just done something when the download ends.
     let ready = |version: &str, origin, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
@@ -307,20 +317,63 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForSave", cx);
     assert!(quiet(900., cx).is_empty());
-    // Undo lives in memory: it holds while the reader works here, then no longer.
+    // The steps of Undo merely stand there: they hold nothing.
     shared.update(cx, |doc, _| assert!(doc.edits.as_mut().unwrap().undo()));
     assert!(!cx.read(unsaved));
-    assert!(quiet(0., cx).is_empty());
-    says("updates.waitsForPause", cx);
-    for _ in 0..599 {
-        assert!(
-            quiet(3., cx).is_empty(),
-            "within ten minutes of the last input"
-        );
+    assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    shared.update(cx, |doc, _| doc.edits = None);
+
+    // A search holds for a minute after its last letter, whatever else the reader does meanwhile.
+    for front in [true, false] {
+        ready("0.2.6", Origin::Auto, cx);
+        view.update(|window, cx| {
+            window.activate_window();
+            viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        view.simulate_input("lease");
+        assert!(quiet(3., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if front {
+            cx.executor().advance_clock(Duration::from_secs(50));
+            cx.run_until_parked();
+            assert!(quiet(0., cx).is_empty());
+            cx.executor().advance_clock(Duration::from_secs(10));
+        } else {
+            view.deactivate_window();
+        }
+        assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
+    // The last letter above is a minute ago now. Text that the app puts into the field is not typing.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    ready("0.2.6", Origin::Auto, cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        field.update(cx, |f, cx| f.set_text("rent", window, cx));
+    });
     assert_eq!(quiet(3., cx), [Command::Install]);
 
-    shared.update(cx, |doc, _| doc.edits = None);
+    // An open protected PDF would ask for its password again.
+    shared.update(cx, |doc, _| doc.protected = true);
+    for front in [true, false] {
+        view.update(|window, _| window.activate_window());
+        ready("0.2.6", Origin::Auto, cx);
+        assert!(quiet(59., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if !front {
+            view.deactivate_window();
+        }
+        let idle = if front { 60. } else { 3. };
+        assert_eq!(
+            quiet(idle, cx),
+            [Command::Install],
+            "protected, in front: {front}"
+        );
+    }
+    shared.update(cx, |doc, _| doc.protected = false);
+
     for origin in [Origin::Auto, Origin::Manual] {
         for background in [false, true] {
             view.update(|window, _| window.activate_window());
@@ -331,55 +384,62 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
             assert!(notice(cx).is_none());
             assert_eq!(quiet(3., cx), [Command::Install], "{origin:?}");
-            assert_eq!(cx.read(test_support::background), Some(background));
+            assert_eq!(cx.update(test_support::background), Some(background));
+            view.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let back = cx.update(test_support::background);
+            assert_eq!(back, Some(false), "the reader came back before the handoff");
         }
     }
     view.update(|window, _| window.activate_window());
     ready("0.2.5", Origin::Auto, cx);
     assert!(quiet(3., cx).is_empty(), "this version was tried before");
 
-    type Hold = fn(&mut Viewer, bool, &mut App);
-    let holds: [(&str, Hold); 2] = [
-        ("updates.waitsForWork", |viewer, on, cx| {
-            (viewer.shared().unwrap().clone()).update(cx, |doc, _| {
-                doc.ocr.status = if on {
-                    Status::Running(Phase::Preparing)
-                } else {
-                    Status::Idle
-                };
-            });
-        }),
-        ("updates.waitsForChat", |viewer, on, cx| {
-            let window = workspaces(cx)[0];
-            let tab = (window.read(cx).unwrap().owned_tabs().next().unwrap().0).clone();
-            let key = chat::Key {
-                instance: "codex".into(),
-                owner: chat::DocumentTab::of(tab, viewer, cx),
+    let working = |on, cx: &mut gpui::TestAppContext| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = if on {
+                Status::Running(Phase::Preparing)
+            } else {
+                Status::Idle
             };
-            let chats = runtime::chats(cx).unwrap();
-            let chat = chats.open_for_test(&key, Driver::Codex);
-            chat.messages.clear();
-            if on {
-                (chat.messages).push(chat::Message::for_test(
-                    chat::Role::Assistant,
-                    "Answer",
-                    None,
-                    Some(1),
-                ));
-            }
-        }),
-    ];
-    for (reason, hold) in holds {
-        let set = |on, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| viewer.update(cx, |v, cx| hold(v, on, cx)));
-        };
-        set(true, cx);
-        ready("0.2.6", Origin::Manual, cx);
-        says(reason, cx);
-        assert!(quiet(900., cx).is_empty(), "{reason}");
-        set(false, cx);
-        assert_eq!(quiet(3., cx), [Command::Install], "{reason}");
-    }
+        });
+    };
+    working(true, cx);
+    ready("0.2.6", Origin::Manual, cx);
+    says("updates.waitsForWork", cx);
+    assert!(quiet(900., cx).is_empty());
+    working(false, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+
+    // Full screen may be a presentation, which goes on behind another window or app.
+    view.update(|window, _| window.toggle_fullscreen());
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForFullscreen", cx);
+    assert!(quiet(900., cx).is_empty());
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .unwrap();
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    other
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    view.deactivate_window();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    view.update(|window, _| window.toggle_fullscreen());
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    view.update(|window, _| window.activate_window());
 
     // Later keeps the notice away, not the restart.
     shared.update(cx, |doc, _| doc.protected = true);

@@ -1116,31 +1116,3 @@ fn viewed_picture_preserves_all_tiff_pages() {
     assert_eq!(widths(&edits.working().unwrap().path).len(), 2);
     assert!(!edits.dirty() && edits.needs_save_as());
 }
-
-#[test]
-#[ignore = "paired image-open timing with evb-engine, EVB_PAGES_CHECK_DIR and EVB_NEXT_STORE_DIR"]
-fn viewed_picture_open_timings() {
-    let (docs, store) = root("picture-timing");
-    let jpeg = docs.join("12mp.jpg");
-    image(&jpeg, 4000, 3000);
-    let tiff = docs.join("2.tif");
-    long_tiff(&tiff, 2);
-    for source in [jpeg, tiff] {
-        let sources = std::slice::from_ref(&source);
-        for index in [0, 1] {
-            let start = Instant::now();
-            let edits = if index == 0 {
-                let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
-                PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf).unwrap()
-            } else {
-                PilotEdit::convert_picture(&store, &source, &jobs::Stop::default(), &mut |_| {})
-                    .unwrap()
-                    .0
-            };
-            let label = if index == 0 { "generated" } else { "viewed" };
-            eprintln!("{source:?} {label} {:?}", start.elapsed());
-            assert_eq!(edits.dirty(), index == 0);
-            edits.retire(true).unwrap();
-        }
-    }
-}

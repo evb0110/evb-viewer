@@ -306,6 +306,7 @@ pub struct ViewState {
     /// Only live views carry the open workspace across a move or split.
     scan: bool,
     scan_review: Option<ScanCheckpoint>,
+    chats: Option<Vec<crate::assistant::chat::Kept>>,
 }
 
 impl ViewState {
@@ -369,6 +370,7 @@ impl ViewState {
             query: Default::default(),
             search: None,
             scan_review: tab.scan_review.clone(),
+            chats: tab.chats.clone(),
             scan: false,
         }
     }
@@ -388,6 +390,7 @@ impl ViewState {
             view_rotation: Some(self.rotation),
             anchor: self.anchor,
             panels: Some(self.panels),
+            chats: self.chats.clone(),
             ..TabState::default()
         }
     }
@@ -407,6 +410,7 @@ impl ViewState {
             search: None,
             scan: false,
             scan_review: None,
+            chats: None,
         }
     }
 }
@@ -962,6 +966,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
+            || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
@@ -1123,10 +1128,19 @@ impl Viewer {
     }
 
     /// The directory of the unsaved work that waits with this tab.
-    pub(crate) fn silent_work(&self) -> Option<&str> {
+    pub(crate) fn waiting_work(&self) -> Option<&str> {
         let lost = self.tab.lost_work.as_ref();
-        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+        lost.filter(|_| self.tab.silent.is_none_or(|silent| silent.unsaved))
             .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn retry_file(&self, cx: &gpui::App) -> Option<&std::path::Path> {
+        self.silent_file().or_else(|| {
+            let lost = self.tab.lost_work.as_ref()?;
+            let path = std::path::Path::new(lost.source_ref.as_deref()?);
+            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+                .then_some(path)
+        })
     }
 
     pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
@@ -1196,13 +1210,16 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut silent) = self.tab.silent.take() else {
+        if let Some(mut silent) = self.tab.silent.take() {
+            if self.shared().is_some() {
+                // Keep the waiting view and its page observer until the new reader is proved.
+                silent.asking = true;
+                self.tab.silent = Some(silent);
+            }
+        } else if shared.is_some() {
+            self.close(cx);
+        } else {
             return;
-        };
-        if self.shared().is_some() {
-            // Keep the waiting view and its page observer until the new reader is proved.
-            silent.asking = true;
-            self.tab.silent = Some(silent);
         }
         let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
@@ -1535,6 +1552,7 @@ impl Viewer {
             search: None,
             scan: self.scan_open(),
             scan_review: None,
+            chats: None,
         }
     }
 
@@ -1636,6 +1654,7 @@ impl Viewer {
             }
         };
         view.scan_review = None;
+        view.chats = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1983,6 +2002,10 @@ impl Viewer {
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
+            }
+            if let Some(chats) = view.chats {
+                let owner = crate::assistant::chat::DocumentTab::of(self.tab.id.clone(), self, cx);
+                crate::assistant::runtime::restore_chats(&owner, chats, cx);
             }
             if let Some((_, panel)) = view.panels.sidebar {
                 let (text, scope) = view.query;

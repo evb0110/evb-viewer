@@ -792,6 +792,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(
         result,
         Outcome::Saved {
+            lost_rights: false,
             unavailable: vec![],
             path: crate::store::fsio::resolve_destination(&path).unwrap(),
         }
@@ -1676,6 +1677,91 @@ fn catalog(pdf: &Path) -> serde_json::Value {
     let scratch = engine::Scratch::create().unwrap();
     let job = serde_json::json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}});
     engine::run(&[pdf], &scratch, job).unwrap().report["data"].clone()
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/pdf-page-ops/tests/fixtures/damaged-recovery");
+    let delete = || PageOp::Delete { pages: vec![0] };
+    // The catalog reaches object 7, but its header says 99. Repair cannot account for every object.
+    let mut incomplete = check_pdf("incomplete", |path| {
+        fs::copy(fixtures.join("object-identity.pdf"), path).unwrap();
+    });
+    assert!(run(&mut incomplete, delete()).is_err());
+    assert!(!incomplete.edits.dirty());
+    assert_eq!(fs::read(current(&incomplete)).unwrap(), incomplete.original);
+
+    // All objects are present. Only the index points at object 8 instead of object 7.
+    let mut doc = check_pdf("damaged-index", |path| {
+        let pdf = fs::read_to_string(fixtures.join("healthy.pdf")).unwrap();
+        fs::write(path, pdf.replace("0000000581", "0000000621")).unwrap();
+    });
+    run(&mut doc, delete()).unwrap();
+    assert_eq!(texts(&current(&doc)), ["Second page"]);
+    undo(&mut doc);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert!(!doc.edits.dirty());
+
+    let mut metadata = doc.edits.metadata().clone();
+    metadata.bookmarks = Some(vec![bookmark("Keep", 1, vec![])]);
+    doc.edits.set_metadata(metadata).unwrap();
+    doc.edits
+        .highlight(
+            1,
+            boxes(&doc)[1],
+            &[[30., 120., 130., 120., 30., 90., 130., 90.]],
+        )
+        .unwrap();
+    run(&mut doc, delete()).unwrap();
+    let result = current(&doc);
+    assert_eq!(highlighted(&result), [0]);
+    assert_eq!(catalog(&result)["bookmarks"][0]["pageIndex"], 0);
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    // As in SharedDocument::import, an already loaded history keeps its unsaved edits.
+    // A fresh catalog import here would replace the pending bookmark with the empty disk list.
+    assert!(doc.edits.undo());
+    assert!(doc.edits.ready());
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert_eq!(
+        doc.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
+        1
+    );
+    assert_eq!(doc.edits.overlays().next().unwrap().page_index, 1);
+
+    // Save appends the edits without rebuilding the original index. The tab keeps its opening revision.
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    let saved = fs::read(&doc.source).unwrap();
+    let after_save = run(&mut doc, delete());
+
+    // Moving the original leaves the open handle as the source. A different PDF takes its old name.
+    let mut moved = check_pdf("moved-index", |path| {
+        use std::io::Write as _;
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(&doc.original).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    });
+    let ticket = moved
+        .edits
+        .begin_pages(delete(), &moved.revision, boxes(&moved))
+        .unwrap();
+    let away = moved.source.with_extension("away.pdf");
+    fs::rename(&moved.source, &away).unwrap();
+    numbered(&moved.source, 3);
+    let replacement = fs::read(&moved.source).unwrap();
+    let after_move = moved.edits.finish_pages(ticket.run());
+    assert!(
+        after_save.is_ok() && after_move.is_ok(),
+        "after Save {after_save:?}, after move {after_move:?}"
+    );
+    assert_eq!(highlighted(&current(&doc)), [0]);
+    assert_eq!(fs::read(&doc.source).unwrap(), saved);
+    assert_eq!(texts(&current(&moved)), ["Second page"]);
+    let refused = moved.edits.save(None, &moved.revision, &boxes(&moved));
+    assert!(refused.is_err() && moved.edits.dirty());
+    assert_eq!(fs::read(&away).unwrap(), moved.original);
+    assert_eq!(fs::read(&moved.source).unwrap(), replacement);
 }
 
 #[test]
@@ -7868,10 +7954,9 @@ fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
     let Finish::Written(candidate, outline) = finish else {
         panic!("the finished pages were lost");
     };
-    let stopped = outline.stopped.unwrap();
     assert_eq!(outline.read.unwrap(), [1, 2, 3]);
-    assert_eq!((stopped.with_text, stopped.total), (3, 6));
-    assert_eq!(stopped.left, [4, 5, 6]);
+    assert_eq!((outline.with_text, outline.total), (3, 6));
+    assert_eq!(outline.stopped_before.unwrap(), [4, 5, 6]);
     adopt(&mut doc, &basis, &candidate);
     assert_eq!(
         words(&current(&doc)),
@@ -8017,7 +8102,8 @@ fn an_undone_page_change_gives_the_opened_file_its_text() {
     let now = ocr::follow(&mut candidate, &outline, &split, &halves, jobs, &stop);
     let now = now.unwrap_or_else(|_| panic!("no text"));
     assert_eq!(now.changed, [2, 3]);
-    let left: std::collections::BTreeSet<u32> = now.stopped.unwrap().left.into_iter().collect();
+    assert_eq!((now.with_text, now.total), (2, 6));
+    let left: std::collections::BTreeSet<u32> = now.stopped_before.unwrap().into_iter().collect();
     assert_eq!(left, [2, 3, 5, 6, 7, 8].into());
     let text = ["word1", "", "", "word3", "", "", "", ""];
     assert_eq!(words(candidate.path()), text);

@@ -209,6 +209,7 @@ fn clear_composer_after_send(owner: &DocumentTab, expected: Option<&DraftSnapsho
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
         panel.images.clear();
         panel.expanded_image = None;
+        panel.lightbox_return_focus = None;
         panel.error = None;
     }
 }
@@ -549,6 +550,9 @@ pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx
             && idx >= panel.images.len()
         {
             panel.expanded_image = panel.images.len().checked_sub(1);
+            if panel.expanded_image.is_none() {
+                panel.lightbox_return_focus = None;
+            }
         }
         panel.error = None;
     }
@@ -557,18 +561,46 @@ pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx
     cx.refresh_windows();
 }
 
-pub(super) fn open_image_preview(owner: &DocumentTab, index: usize, cx: &mut App) {
-    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
-        && index < panel.images.len()
-    {
+pub(super) fn open_image_preview(
+    owner: &DocumentTab,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let previous_focus = window.focused(cx);
+    let focus = {
+        let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+            return;
+        };
+        if index >= panel.images.len() {
+            return;
+        }
+        if panel.expanded_image.is_none() {
+            panel.lightbox_return_focus = previous_focus;
+        }
         panel.expanded_image = Some(index);
-    }
+        panel.lightbox_focus[1].clone()
+    };
+    crate::ui::WindowOverlays::dismiss_tooltips(window, cx);
+    window.focus(&focus, cx);
     cx.refresh_windows();
 }
 
-pub(super) fn close_image_preview(owner: &DocumentTab, cx: &mut App) {
-    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
-        panel.expanded_image = None;
+pub(super) fn close_image_preview(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
+    let (was_open, restore) = {
+        let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+            return;
+        };
+        let was_open = panel.expanded_image.take().is_some();
+        let restore = panel.lightbox_return_focus.take();
+        (was_open, restore)
+    };
+    if was_open {
+        if let Some(handle) = restore {
+            window.focus(&handle, cx);
+        } else {
+            focus_composer(owner, window, cx);
+        }
     }
     cx.refresh_windows();
 }
@@ -1331,8 +1363,8 @@ pub(super) fn render_composer(
                         .border_1()
                         .border_color(theme.border)
                         .overflow_hidden()
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            open_image_preview(&preview_owner, index, cx);
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            open_image_preview(&preview_owner, index, window, cx);
                         })
                         .keeps_press_keys()
                         .child(
@@ -1552,6 +1584,7 @@ pub(super) fn render_lightbox(
     owner: &DocumentTab,
     pasted: &[(u64, String, std::sync::Arc<gpui::Image>)],
     expanded_index: Option<usize>,
+    lightbox_focus: &[FocusHandle; 4],
     theme: Theme,
     window: &Window,
     cx: &App,
@@ -1588,14 +1621,25 @@ pub(super) fn render_lightbox(
     let close_label = text(cx, "assistant.closeImagePreview");
     let prev_label = text(cx, "assistant.previousImage");
     let next_label = text(cx, "assistant.nextImage");
+    let trap_handles: Vec<FocusHandle> = if total > 1 {
+        vec![
+            lightbox_focus[1].clone(),
+            lightbox_focus[2].clone(),
+            lightbox_focus[3].clone(),
+        ]
+    } else {
+        vec![lightbox_focus[1].clone()]
+    };
 
     let overlay = div()
         .id("assistant-image-lightbox")
+        .track_focus(&lightbox_focus[0])
         .role(A11y::Dialog)
         .aria_label(SharedString::from(text(
             cx,
             "assistant.expandedImagePreview",
         )))
+        .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
         .absolute()
         .inset_0()
         .occlude()
@@ -1605,31 +1649,41 @@ pub(super) fn render_lightbox(
         .items_center()
         .justify_center()
         .gap(px(tokens::SPACE_9XL))
-        .on_click(move |_: &ClickEvent, _, cx| {
-            close_image_preview(&close_bg, cx);
+        .on_click(move |_: &ClickEvent, window, cx| {
+            close_image_preview(&close_bg, window, cx);
         })
-        .on_key_down(
-            move |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "escape" => {
-                    close_image_preview(&close_key, cx);
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let m = event.keystroke.modifiers;
+            match event.keystroke.key.as_str() {
+                "escape" if !m.control && !m.platform && !m.alt => {
+                    close_image_preview(&close_key, window, cx);
                     cx.stop_propagation();
                 }
-                "left" if total > 1 => {
+                "left" if total > 1 && !m.modified() => {
                     step_image_preview(&nav_key, -1, cx);
                     cx.stop_propagation();
                 }
-                "right" if total > 1 => {
+                "right" if total > 1 && !m.modified() => {
                     step_image_preview(&nav_key, 1, cx);
                     cx.stop_propagation();
                 }
+                "tab" if !m.control && !m.platform && !m.alt && !m.function => {
+                    let at = trap_handles.iter().position(|h| h.is_focused(window));
+                    let by = if m.shift { -1 } else { 1 };
+                    if let Some(next) = evb_ui::step(at, trap_handles.len(), by) {
+                        window.focus(&trap_handles[next], cx);
+                    }
+                    cx.stop_propagation();
+                }
                 _ => {}
-            },
-        )
+            }
+        })
         .child(
             div()
                 .id("assistant-lightbox-close")
                 .role(A11y::Button)
                 .aria_label(SharedString::from(close_label.clone()))
+                .track_focus(&lightbox_focus[1])
                 .keyboard_control(theme)
                 .absolute()
                 .top(px(tokens::SPACE_9XL))
@@ -1643,10 +1697,11 @@ pub(super) fn render_lightbox(
                 .items_center()
                 .justify_center()
                 .control_states(theme.raised, false)
-                .on_click(move |_: &ClickEvent, _, cx| {
+                .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    close_image_preview(&close_btn, cx);
+                    close_image_preview(&close_btn, window, cx);
                 })
+                .keeps_press_keys()
                 .child(
                     svg()
                         .path("ph:x")
@@ -1661,6 +1716,7 @@ pub(super) fn render_lightbox(
                     .id("assistant-lightbox-prev")
                     .role(A11y::Button)
                     .aria_label(SharedString::from(prev_label.clone()))
+                    .track_focus(&lightbox_focus[2])
                     .keyboard_control(theme)
                     .size(px(tokens::CONTROL_HEIGHT_SM))
                     .rounded(px(tokens::RADIUS_MD))
@@ -1675,6 +1731,7 @@ pub(super) fn render_lightbox(
                         cx.stop_propagation();
                         step_image_preview(&prev_owner, -1, cx);
                     })
+                    .keeps_press_keys()
                     .child(
                         svg()
                             .path("ph:caret-left")
@@ -1691,6 +1748,10 @@ pub(super) fn render_lightbox(
                 .flex_col()
                 .items_center()
                 .gap(px(tokens::SPACE_3XL))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
                 .on_click(|_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                 })
@@ -1713,6 +1774,7 @@ pub(super) fn render_lightbox(
                     .id("assistant-lightbox-next")
                     .role(A11y::Button)
                     .aria_label(SharedString::from(next_label.clone()))
+                    .track_focus(&lightbox_focus[3])
                     .keyboard_control(theme)
                     .size(px(tokens::CONTROL_HEIGHT_SM))
                     .rounded(px(tokens::RADIUS_MD))
@@ -1727,6 +1789,7 @@ pub(super) fn render_lightbox(
                         cx.stop_propagation();
                         step_image_preview(&next_owner, 1, cx);
                     })
+                    .keeps_press_keys()
                     .child(
                         svg()
                             .path("ph:caret-right")

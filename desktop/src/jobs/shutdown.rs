@@ -247,6 +247,10 @@ impl Coordinator {
             .arm(&mut state, Clock::System, self.inner.clocks.system);
     }
 
+    pub(crate) fn exiting(&self) -> bool {
+        self.inner.lock().running
+    }
+
     #[cfg(test)]
     pub fn any_clock_armed(&self) -> bool {
         self.inner.lock().deadlines.iter().any(Option::is_some)
