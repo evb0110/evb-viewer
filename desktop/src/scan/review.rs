@@ -1692,6 +1692,27 @@ impl Review {
         }
         self.revision = self.revision.wrapping_add(1);
     }
+
+    /// Retimes the on-disk file revision after confirming the bytes did not change,
+    /// dropping any cached detection whose recorded file revision no longer matches.
+    pub fn retime_file(&mut self, generation: u64, revision: String, version: Option<String>) {
+        if let Some(on_disk) = &mut self.on_disk
+            && on_disk.generation == generation
+            && on_disk.file.revision != revision
+        {
+            on_disk.file.revision = revision.clone();
+            on_disk.file.version = version;
+        }
+        if self.records.as_ref().is_some_and(|r| {
+            r.basis.generation == generation
+                && r.basis.file_revision.as_deref() != Some(revision.as_str())
+        }) {
+            self.records = None;
+            self.ended = None;
+            self.preparation = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
 }
 
 #[cfg(test)]

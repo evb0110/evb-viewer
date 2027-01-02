@@ -946,6 +946,10 @@ impl SharedDocument {
         self.earlier_version = false;
         self.version = Some(format!("{} {content}", grant.fact()));
         self.grant = Some(grant.clone());
+        if let Some(revision) = crate::engine::witness_revision(grant.version()) {
+            self.scan
+                .retime_file(self.generation, revision, Some(grant.version().to_owned()));
+        }
     }
 
     /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
@@ -995,6 +999,14 @@ impl SharedDocument {
     }
 
     pub(super) fn expected_file_revision(&self) -> Option<String> {
+        if let Some(on_disk) = self
+            .scan
+            .on_disk
+            .as_ref()
+            .filter(|d| d.generation == self.generation && d.sha256.is_some())
+        {
+            return Some(on_disk.file.revision.clone());
+        }
         let witness = self
             .version
             .as_deref()
@@ -1956,9 +1968,20 @@ impl SharedDocument {
         });
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
+        let version_changed = projection
+            .as_ref()
+            .is_some_and(|next| self.version != next.version);
         let switched_working = projection
             .map(|projection| self.adopt_projection(projection))
             .unwrap_or(false);
+        if !switched_working
+            && version_changed
+            && let Some(version) = self.version.as_deref()
+            && let Some(revision) = crate::engine::witness_revision(version)
+        {
+            self.scan
+                .retime_file(self.generation, revision, Some(version.to_owned()));
+        }
         if switched_working {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.

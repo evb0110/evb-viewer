@@ -5424,6 +5424,88 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[gpui::test]
+    fn scan_follows_a_file_whose_mtime_changed_with_the_same_bytes(cx: &mut gpui::TestAppContext) {
+        use crate::scan::job::Records;
+
+        let (_dir, profile, pdf) = scan_files(crate::whiteboard::build_blank_pdf(1));
+        let rev_before = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            opened_and_read(&pdf, u64::MAX, cx)
+        });
+
+        // Bump only modification time (same bytes), as cloud sync or backup does.
+        let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&pdf)
+            .unwrap()
+            .set_modified(modified + Duration::from_secs(10))
+            .unwrap();
+        let rev_after = crate::engine::file_revision(&pdf).unwrap();
+        assert_ne!(rev_before, rev_after);
+
+        // Entering Scan Cleanup loads choices and learns the new mtime via hash_unchanged;
+        // clicking Run from a view still fenced on rev_before still refuses as before.
+        document.update(cx, |doc, cx| doc.open_scan(1, cx));
+        cx.run_until_parked();
+        document.update(cx, |doc, cx| {
+            assert_eq!(doc.scan.load_state, LoadState::Loaded);
+            let (basis, _) = doc.scan_basis().unwrap();
+            assert_eq!(basis.file_revision.as_deref(), Some(rev_after.as_str()));
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [PAGE].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&rev_before),
+                    cx,
+                ),
+                Err("scanCleanup.documentChangedBeforeRun")
+            );
+        });
+
+        // Even if detection records existed from rev_before, reopening the retimed file
+        // (doc.touched) clears those stale records and allows Scan Cleanup to start.
+        let grant_after = Grant::acquire(pdf.clone()).unwrap();
+        document.update(cx, |doc, cx| {
+            let stale_basis = Basis {
+                input: pdf.clone(),
+                file_revision: Some(rev_before.clone()),
+                generation: 0,
+                copy_of: None,
+            };
+            let serial = doc.scan.begin(stale_basis.clone(), 1).serial;
+            let records = Records::for_test(
+                profile.as_path(),
+                stale_basis,
+                doc.scan.options.detection_signature(),
+                vec![single_record(1)],
+            );
+            assert!(doc.scan.settle(serial, Ok(records)));
+            assert!(doc.scan.current(0).is_some());
+
+            doc.touched(&grant_after, "content-v2:0:same");
+            assert!(doc.scan.current(0).is_none());
+            let (basis, _) = doc.scan_basis().unwrap();
+            assert_eq!(basis.file_revision.as_deref(), Some(rev_after.as_str()));
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [PAGE].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&rev_after),
+                    cx,
+                ),
+                Ok(())
+            );
+            assert!(doc.scan.has_queued_run());
+            doc.stop_scan_run(cx);
+            doc.scan.stop_all();
+        });
+    }
+
     fn synthetic_gray_pdf(pages: &[(u32, u32, f64, f64, &[u8])]) -> Vec<u8> {
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = vec![0usize];
