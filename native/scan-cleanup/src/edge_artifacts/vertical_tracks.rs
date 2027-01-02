@@ -760,14 +760,18 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
         .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut owner = VerticalOwnership::default();
-    divider_core(
-        search,
-        &components,
-        x_height,
-        &scale,
-        color_model.as_ref(),
-        &mut owner.divider,
-    );
+    // Between the leaves a bar under the book is a slit. A divider fitted there
+    // would replace the whole bar by the width of that slit.
+    if !accepted.iter().any(OwnedTrack::is_bar) {
+        divider_core(
+            search,
+            &components,
+            x_height,
+            &scale,
+            color_model.as_ref(),
+            &mut owner.divider,
+        );
+    }
     // A uniform full-height rule needs a nearby independent seam.
     // The sheet midpoint alone cannot corroborate a displaced line.
     accepted.retain(|t| {

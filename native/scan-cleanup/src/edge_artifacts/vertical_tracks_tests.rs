@@ -1734,6 +1734,27 @@ fn a_bar_under_the_book_and_the_edge_of_its_leaves_go_even_as_one_outline() {
 }
 
 #[test]
+fn a_bar_whose_slit_passes_for_a_divider_goes_in_its_whole_width() {
+    let mut sheet = Sheet::new().text_blocks();
+    let bar = |y: usize| {
+        let (left, width) = if (50..750).contains(&y) {
+            (597, 8)
+        } else {
+            (588, 26)
+        };
+        left + y / 40..left + y / 40 + width
+    };
+    for y in 0..HEIGHT {
+        sheet.fill(bar(y).start, y, bar(y).len(), 1, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for y in (0..HEIGHT).filter(|y| y.abs_diff(50) > 8 && y.abs_diff(750) > 8) {
+        assert!(bar(y).all(|x| mask.get(x, y)), "row {y} keeps the bar");
+    }
+    assert!(!covers_any(&mask, 100, 80, 391, 620) && !covers_any(&mask, 700, 80, 391, 620));
+}
+
+#[test]
 fn a_frame_printed_across_a_bar_of_one_width_is_not_the_edge_of_the_leaves() {
     let mut sheet = book_on_a_bar(true);
     sheet.fill(588, 0, 30, 48, 255);
