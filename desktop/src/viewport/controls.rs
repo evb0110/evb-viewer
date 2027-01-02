@@ -71,6 +71,30 @@ pub(super) use protected::Saving;
 #[cfg(test)]
 pub(super) use view::capture_text;
 
+const SAVE_MENU: &[Action] = &[
+    Action::Reader(Command::Save),
+    Action::Reader(Command::SaveAs),
+];
+
+const PAGES_MENU: &[Action] = {
+    use Action::*;
+    &[
+        AddWhiteboardPage,
+        InsertPagesBefore,
+        InsertPagesAfter,
+        InsertBlankPage,
+        RotatePagesClockwise,
+        RotatePagesCounterclockwise,
+        Reader(Command::Crop),
+        EqualizePageSizes,
+        SplitPages,
+        CombinePages,
+        NumberPages,
+        ExtractPages,
+        DeletePages,
+    ]
+};
+
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
 const ANNOTATE_MENU: &[Action] = {
     use Action::*;
@@ -2506,25 +2530,52 @@ impl Viewer {
         focus: Focus,
         cx: &App,
     ) -> Vec<ui::MenuEntry<Choice>> {
-        let show_disabled = candidates == ANNOTATE_MENU || candidates == SCAN_OCR_MENU;
-        candidates
-            .iter()
-            .copied()
-            .filter_map(|action| {
-                let state = action.state(focus);
-                if !state.enabled && !show_disabled && action != Action::Reader(Command::Save) {
-                    return None;
-                }
-                let key = match action {
-                    Action::Image => "menu.insertImageFromFile",
-                    Action::Reader(Command::ScanCleanup) => "toolbar.cleanUpScan",
-                    Action::Reader(Command::Ocr) => "toolbar.recognizeText",
-                    Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
-                    _ => action.descriptor().1,
-                };
-                Some(self.command_item(action, key, state, cx).into())
-            })
-            .collect()
+        let pages = candidates == PAGES_MENU;
+        let show_disabled = pages || candidates == ANNOTATE_MENU || candidates == SCAN_OCR_MENU;
+        let mut entries = Vec::new();
+        if pages {
+            if !focus.pdf {
+                let convert = Action::ConvertDjvu;
+                entries.extend([
+                    self.command_item(convert, "menu.convertToPdf", convert.state(focus), cx)
+                        .into(),
+                    ui::MenuEntry::Separator,
+                ]);
+            }
+            let append = Action::InsertPagesAfter;
+            let mut item = self.command_item(append, "menu.insertPages", append.state(focus), cx);
+            if let Choice::Command { origin, .. } = &mut item.value {
+                *origin = Origin::Platform;
+            }
+            entries.push(item.into());
+        }
+        let selected = focus.target_pages > 0;
+        for &action in candidates {
+            let skip = pages
+                && matches!(
+                    (action, focus.whiteboard),
+                    (Action::AddWhiteboardPage, false) | (Action::InsertBlankPage, true)
+                );
+            let state = action.state(focus);
+            if skip || (!state.enabled && !show_disabled && action != Action::Reader(Command::Save))
+            {
+                continue;
+            }
+            if pages && matches!(action, Action::ExtractPages | Action::DeletePages) {
+                entries.push(ui::MenuEntry::Separator);
+            }
+            let key = match action {
+                Action::Image => "menu.insertImageFromFile",
+                Action::Reader(Command::ScanCleanup) => "toolbar.cleanUpScan",
+                Action::Reader(Command::Ocr) => "toolbar.recognizeText",
+                Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
+                Action::DeletePages => "menu.deleteSelectedPages",
+                _ if pages => shell::menus::page_command_label(action, selected),
+                _ => action.descriptor().1,
+            };
+            entries.push(self.command_item(action, key, state, cx).into());
+        }
+        entries
     }
 
     /// A toolbar dropdown named `label`, under `trigger` (its toolbar id) or at the pointer.
@@ -2553,51 +2604,6 @@ impl Viewer {
             } else {
                 ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
             }),
-            window,
-            cx,
-        );
-        self.controls.menu_trigger = Some(trigger);
-    }
-
-    /// The toolbar's Pages button: the Pages section of the application menu, under the button.
-    /// That menu inserts pages only at the end, so this one adds before and after the current page.
-    fn open_app_menu_section(
-        &mut self,
-        key: &'static str,
-        trigger: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let label = text(cx, key);
-        let section = self
-            .app_menu_entries(window, cx)
-            .into_iter()
-            .find_map(|entry| match entry {
-                ui::MenuEntry::Submenu {
-                    label: name,
-                    entries,
-                    ..
-                } if name.as_ref() == label.as_str() => Some(entries),
-                _ => None,
-            });
-        let Some(mut entries) = section else {
-            return;
-        };
-        let focus = self.focus_state(window, cx);
-        let insert = [Action::InsertPagesBefore, Action::InsertPagesAfter].map(|action| {
-            self.command_item(action, action.descriptor().1, action.state(focus), cx)
-                .into()
-        });
-        entries.splice(1..1, insert);
-        let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
-            Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
-            None => ui::MenuAnchor::Point(window.mouse_position()),
-        };
-        self.open_menu(
-            label,
-            entries,
-            anchor,
-            ui::menu::MenuLayout::Toolbar(ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH),
             window,
             cx,
         );

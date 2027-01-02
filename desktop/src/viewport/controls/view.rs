@@ -35,7 +35,7 @@ const TASK_ICON: (f32, f32) = (4.0, 7.0);
 const TASK_LABEL: (f32, f32) = (5.0, 8.0);
 const TASK_FONT_SIZE: f32 = 13.0;
 
-fn diagnostic_id(action: Action) -> &'static str {
+pub(super) fn diagnostic_id(action: Action) -> &'static str {
     match action {
         Action::Reader(Command::Zoom) => "zoom-in",
         Action::Reader(Command::FitHeight) => "fit-page",
@@ -348,72 +348,110 @@ pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
+/// One toolbar item offered either on the bar or in a toolbar dropdown menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolbarItem {
+    Action(Action),
+    SplitView,
+}
+
+impl ToolbarItem {
+    pub(super) fn of(choice: &super::Choice) -> Option<Self> {
+        match choice {
+            super::Choice::SplitView => Some(Self::SplitView),
+            other => other.action().map(Self::Action),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Group {
+    Edges,
+    Workspace,
+    Assistant,
+    Save,
+    ZoomSteps,
+    Print,
+    Settings,
+    Fullscreen,
+    PageEdges,
+    Interaction,
+    History,
+    NavHistory,
+    Fit,
+    ContinuousScroll,
+    TaskLabels,
+    Pages,
+    Annotate,
+    ScanOcr,
+}
+
+/// Every toolbar group and the actions it offers on the bar or in its dropdown.
+const GROUPS: &[(Group, &[Action])] = {
+    use Action::*;
+    use Command::*;
+    &[
+        (Group::Edges, &[Reader(ToggleSidebar), Find]),
+        (Group::Assistant, &[ToggleAssistant]),
+        (Group::Save, super::SAVE_MENU),
+        (Group::ZoomSteps, &[ZoomOut, Reader(Zoom)]),
+        (Group::Print, &[Reader(Print)]),
+        (Group::Settings, &[Reader(Settings)]),
+        (Group::Fullscreen, &[Reader(Fullscreen)]),
+        (Group::PageEdges, &[FirstPage, LastPage]),
+        (
+            Group::Interaction,
+            &[Reader(DragMode), Reader(TextSelect), Reader(QuickNote)],
+        ),
+        (Group::History, &[Reader(Undo), Reader(Redo)]),
+        (
+            Group::NavHistory,
+            &[Reader(NavigateBack), Reader(NavigateForward)],
+        ),
+        (Group::Fit, &[Reader(FitWidth), Reader(FitHeight)]),
+        (Group::ContinuousScroll, &[Reader(ContinuousScroll)]),
+        (Group::Pages, super::PAGES_MENU),
+        (Group::Annotate, super::ANNOTATE_MENU),
+        (Group::ScanOcr, super::SCAN_OCR_MENU),
+    ]
+};
+
+impl Group {
+    const fn bit(self) -> u32 {
+        1 << (self as u8)
+    }
+
+    fn actions(self) -> &'static [Action] {
+        GROUPS
+            .iter()
+            .find(|&&(group, _)| group == self)
+            .map_or(&[], |&(_, actions)| actions)
+    }
+}
+
 /// The single owner of which controls the toolbar shows at the current width.
 /// Both [`Viewer::header`] and the `…` menu read this state so they never drift apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ToolbarState {
-    pub(super) page_total: bool,
-    pub(super) page_edges: bool,
-    pub(super) edges: bool,
-    pub(super) zoom_steps: bool,
-    pub(super) save: bool,
-    pub(super) print: bool,
-    pub(super) history: bool,
-    pub(super) settings: bool,
-    pub(super) fullscreen: bool,
-    pub(super) tasks: bool,
-    pub(super) task_labels: bool,
-    /// The Pages menu button, shown only when it fits beside everything else.
-    pub(super) pages: bool,
-    pub(super) interaction: bool,
-    pub(super) fit: bool,
-    pub(super) continuous_scroll: bool,
-    pub(super) nav_history: bool,
-    pub(super) has_document: bool,
-    pub(super) assistant_enabled: bool,
+    shown: u32,
+    page_total: bool,
+    has_document: bool,
 }
 
 impl ToolbarState {
-    /// Whether `action` is currently shown (or offered via a toolbar dropdown
-    /// arrow such as Save's split button, Pages, Annotate, or Scan & OCR).
-    pub(super) fn shows(&self, action: Action) -> bool {
-        use Action::*;
-        use Command::*;
-        if !self.has_document {
-            return matches!(action, Reader(Settings))
-                || (self.assistant_enabled && action == ToggleAssistant);
-        }
-        match action {
-            Find | Reader(ToggleSidebar) => self.edges,
-            ToggleAssistant => self.edges && self.assistant_enabled,
-            Reader(Fullscreen) => self.fullscreen,
-            Reader(Settings) => self.settings,
-            Reader(Save | SaveAs) => self.save,
-            Reader(Print) => self.print,
-            Reader(Undo | Redo) => self.history,
-            FirstPage | LastPage => self.page_edges,
-            Reader(NavigateBack | NavigateForward) => self.nav_history,
-            Reader(Zoom) | ZoomOut => self.zoom_steps,
-            Reader(FitWidth | FitHeight) => self.fit,
-            Reader(ContinuousScroll) => self.continuous_scroll,
-            Reader(DragMode | TextSelect) => self.interaction,
-            Reader(QuickNote) => self.interaction || self.tasks,
-            AddWhiteboardPage
-            | InsertPagesBefore
-            | InsertPagesAfter
-            | InsertBlankPage
-            | RotatePagesClockwise
-            | RotatePagesCounterclockwise
-            | Reader(Crop)
-            | EqualizePageSizes
-            | SplitPages
-            | CombinePages
-            | NumberPages
-            | ExtractPages
-            | DeletePages => self.pages,
-            a if super::ANNOTATE_MENU.contains(&a) => self.tasks,
-            a if super::SCAN_OCR_MENU.contains(&a) => self.tasks,
-            _ => false,
+    fn has(self, group: Group) -> bool {
+        self.shown & group.bit() != 0
+    }
+
+    /// Whether `item` is currently shown on the toolbar or in one of its
+    /// dropdown menus (Save, Pages, Annotate, Scan & OCR).
+    pub(super) fn shows(self, item: ToolbarItem) -> bool {
+        match item {
+            ToolbarItem::SplitView => self.has(Group::Workspace),
+            ToolbarItem::Action(action) => GROUPS
+                .iter()
+                .any(|&(group, actions)| self.has(group) && actions.contains(&action)),
         }
     }
 }
@@ -529,15 +567,13 @@ struct TaskTrigger {
     label_key: &'static str,
     icon: Option<&'static str>,
     show_label: bool,
-    /// `None` opens the application menu's section named `label_key`.
-    actions: Option<&'static [Action]>,
+    actions: &'static [Action],
 }
 
 impl Viewer {
     fn icon_control(
         &self,
         action: Action,
-        icon_override: Option<&'static str>,
         segmented: bool,
         focus: Focus,
         window: &mut Window,
@@ -547,7 +583,17 @@ impl Viewer {
         let live = state.enabled || state.working;
         let scale = Look::of(cx).scale(window);
         let (id, key, default_icon) = action.descriptor();
-        let icon = icon_override.unwrap_or(default_icon);
+        let icon = match action {
+            Action::Menu => "ph:dots-three",
+            Action::PreviousPage => "ph:caret-left",
+            Action::NextPage => "ph:caret-right",
+            Action::ZoomOut => "ph:minus",
+            Action::Reader(Command::Zoom) => "ph:plus",
+            Action::Reader(Command::TextSelect) => "ph:cursor-text",
+            Action::Reader(Command::Fullscreen) if focus.fullscreen => "ph:corners-in",
+            Action::Reader(Command::Fullscreen) => "ph:corners-out",
+            _ => default_icon,
+        };
         // `Action::Menu` with `Origin::Platform` (`F10`) opens the `≡` application menu,
         // whereas clicking the `…` toolbar button (`Origin::Toolbar`) opens the searchable
         // More tools menu (`Action::SearchCommands`, `Cmd/Ctrl+Shift+P`).
@@ -720,7 +766,7 @@ impl Viewer {
             window,
             cx,
         );
-        let on_bar = !toolbar.has_document || toolbar.edges;
+        let on_bar = toolbar.shows(ToolbarItem::SplitView);
         if on_bar {
             self.button_bounds("split-view")
         } else {
@@ -736,7 +782,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.icon_control(action, None, false, focus, window, cx)
+        self.icon_control(action, false, focus, window, cx)
     }
 
     /// The sidebar stands beside both halves of a split, so its button stays on every toolbar.
@@ -869,10 +915,7 @@ impl Viewer {
 
     fn open_save_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_command_menu(
-            &[
-                Action::Reader(Command::Save),
-                Action::Reader(Command::SaveAs),
-            ],
+            Group::Save.actions(),
             "save",
             "toolbar.saveOptions",
             window,
@@ -882,16 +925,11 @@ impl Viewer {
 
     fn edge_page_button(
         &self,
-        last: bool,
+        action: Action,
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let action = if last {
-            Action::LastPage
-        } else {
-            Action::FirstPage
-        };
         let state = action.state(focus);
         let (id, key, icon) = action.descriptor();
         let scale = Look::of(cx).scale(window);
@@ -1004,12 +1042,18 @@ impl Viewer {
     ) -> ToolbarState {
         // A cold neighbour already belongs to a book while its reader reopens.
         let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
+        let workspace = Group::Workspace.bit()
+            | if focus.assistant_enabled {
+                Group::Assistant.bit()
+            } else {
+                0
+            };
         let mut state = ToolbarState {
             has_document,
-            assistant_enabled: focus.assistant_enabled,
             ..Default::default()
         };
         if !has_document {
+            state.shown = workspace | Group::Settings.bit();
             return state;
         }
         let active = &cx.global::<Settings>().active;
@@ -1099,22 +1143,26 @@ impl Viewer {
         let zoom = zoom_field_width(&active.strings, scale, window);
         let mut used = page + zoom + arrows + sep + 2. * PAGE_ZOOM_GAP * scale + 2. * section_gap;
         let mut spare = width - used;
-        for (shown, cost, rule) in [
-            (&mut state.tasks, tasks, Base(13.5)),
-            (&mut state.edges, edges, Base(16.0)),
-            (&mut state.save, save, Base(17.5)),
-            (&mut state.zoom_steps, arrows, Base(19.5)),
-            (&mut state.print, step, At(23.0)),
-            (&mut state.settings, step, At(24.0)),
-            (&mut state.fullscreen, step, At(25.0)),
-            (&mut state.page_edges, arrows, At(27.0)),
-            (&mut state.interaction, interaction, At(31.0)),
-            (&mut state.history, pair, Fit(0.)),
-            (&mut state.nav_history, navigation, Fit(0.)),
-            (&mut state.fit, pair, Fit(0.)),
-            (&mut state.continuous_scroll, step, Fit(0.)),
-            (&mut state.task_labels, labels, Fit(28.5)),
-            (&mut state.pages, pages + trigger + group_gap, Fit(0.)),
+        for (bits, cost, rule) in [
+            (
+                Group::Annotate.bit() | Group::ScanOcr.bit(),
+                tasks,
+                Base(13.5),
+            ),
+            (Group::Edges.bit() | workspace, edges, Base(16.0)),
+            (Group::Save.bit(), save, Base(17.5)),
+            (Group::ZoomSteps.bit(), arrows, Base(19.5)),
+            (Group::Print.bit(), step, At(23.0)),
+            (Group::Settings.bit(), step, At(24.0)),
+            (Group::Fullscreen.bit(), step, At(25.0)),
+            (Group::PageEdges.bit(), arrows, At(27.0)),
+            (Group::Interaction.bit(), interaction, At(31.0)),
+            (Group::History.bit(), pair, Fit(0.)),
+            (Group::NavHistory.bit(), navigation, Fit(0.)),
+            (Group::Fit.bit(), pair, Fit(0.)),
+            (Group::ContinuousScroll.bit(), step, Fit(0.)),
+            (Group::TaskLabels.bit(), labels, Fit(28.5)),
+            (Group::Pages.bit(), pages + trigger + group_gap, Fit(0.)),
         ] {
             match rule {
                 Base(m) | At(m) => {
@@ -1125,13 +1173,15 @@ impl Viewer {
                     } else {
                         spare.min(width.max(at) - used)
                     };
-                    *shown = width >= at;
+                    if width >= at {
+                        state.shown |= bits;
+                    }
                 }
                 Fit(m) => {
                     if width < m * em || spare < cost {
                         break;
                     }
-                    *shown = true;
+                    state.shown |= bits;
                     spare -= cost;
                 }
             }
@@ -1274,7 +1324,7 @@ impl Viewer {
             .and_then(|doc| doc.labels.description(self.page))
             .unwrap_or_else(|| page.clone());
         let value = format!("{description}{ordinal} / {count}");
-        let show_edges = toolbar.page_edges;
+        let show_edges = toolbar.has(Group::PageEdges);
         let show_total = toolbar.page_total;
         let padding = FIELD_PAD_X * scale;
         let (minimum, preferred, group_minimum, _, current_w) =
@@ -1389,33 +1439,20 @@ impl Viewer {
             )
         };
 
+        let edges = Group::PageEdges.actions();
         let group = div()
             .min_w(group_minimum)
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .when(show_edges, |group| {
-                group.child(self.edge_page_button(false, focus, window, cx))
+                group.child(self.edge_page_button(edges[0], focus, window, cx))
             })
-            .child(self.icon_control(
-                Action::PreviousPage,
-                Some("ph:caret-left"),
-                true,
-                focus,
-                window,
-                cx,
-            ))
+            .child(self.icon_control(Action::PreviousPage, true, focus, window, cx))
             .child(display.flex_shrink_1().min_w(minimum).w(preferred))
-            .child(self.icon_control(
-                Action::NextPage,
-                Some("ph:caret-right"),
-                true,
-                focus,
-                window,
-                cx,
-            ))
+            .child(self.icon_control(Action::NextPage, true, focus, window, cx))
             .when(show_edges, |group| {
-                group.child(self.edge_page_button(true, focus, window, cx))
+                group.child(self.edge_page_button(edges[1], focus, window, cx))
             })
             .into_any_element();
         (group, group_minimum)
@@ -1501,31 +1538,18 @@ impl Viewer {
             )
         });
 
+        let steps = Group::ZoomSteps.actions();
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .when(show_steps, |group| {
-                group.child(self.icon_control(
-                    Action::ZoomOut,
-                    Some("ph:minus"),
-                    true,
-                    focus,
-                    window,
-                    cx,
-                ))
+                group.child(self.icon_control(steps[0], true, focus, window, cx))
             })
             .child(display)
             .when(show_steps, |group| {
-                group.child(self.icon_control(
-                    Action::Reader(Command::Zoom),
-                    Some("ph:plus"),
-                    true,
-                    focus,
-                    window,
-                    cx,
-                ))
+                group.child(self.icon_control(steps[1], true, focus, window, cx))
             })
             .into_any_element()
     }
@@ -2019,7 +2043,7 @@ impl Viewer {
         let press = Press::when(
             enabled,
             cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.open_task_menu(actions, id, key, window, cx);
+                viewer.open_command_menu(actions, id, key, window, cx);
             }),
         );
         if enabled {
@@ -2039,23 +2063,29 @@ impl Viewer {
             return btn.into_any_element();
         }
         menu_trigger(btn, id, cx, move |viewer, window, cx| {
-            viewer.open_task_menu(actions, id, key, window, cx);
+            viewer.open_command_menu(actions, id, key, window, cx);
         })
         .into_any_element()
     }
 
-    fn open_task_menu(
-        &mut self,
-        actions: Option<&'static [Action]>,
-        id: &'static str,
-        key: &'static str,
+    fn toolbar_row(
+        &self,
+        actions: &[Action],
+        segmented: bool,
+        focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        match actions {
-            Some(actions) => self.open_command_menu(actions, id, key, window, cx),
-            None => self.open_app_menu_section(key, id, window, cx),
+    ) -> gpui::Div {
+        let scale = Look::of(cx).scale(window);
+        let mut row = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
+        for &action in actions {
+            row = row.child(self.icon_control(action, segmented, focus, window, cx));
         }
+        row
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -2072,15 +2102,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use Action::*;
-        use Command::*;
-
         let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = Look::of(cx).scale(window);
         let toolbar = self.toolbar_state(toolbar_width, focus, window, cx);
-        let has_document = toolbar.has_document;
 
         let bar = div()
             .id("reader-toolbar")
@@ -2101,7 +2127,18 @@ impl Viewer {
             .font_family(crate::ui::FONT)
             .text_size(px(TASK_FONT_SIZE * scale));
 
-        let bar = if !has_document {
+        let mut edges = self.toolbar_row(&[], false, focus, window, cx);
+        if toolbar.has(Group::Workspace) {
+            edges = edges.child(self.split_view_control("split-view", window, cx));
+        }
+        for group in [Group::Fullscreen, Group::Assistant, Group::Settings] {
+            if toolbar.has(group) {
+                edges = edges.child(self.control(group.actions()[0], focus, window, cx));
+            }
+        }
+        edges = edges.child(self.control(Action::Menu, focus, window, cx));
+
+        let bar = if !toolbar.has_document {
             // Stable (`PdfToolbar.vue` when `hasPdf == false`): serif `EVB Viewer`
             // title on the left, Settings + overflow menu (and Assistant if enabled)
             // on the right, with no Open Folder button.
@@ -2119,26 +2156,7 @@ impl Viewer {
                         .font_weight(gpui::FontWeight::NORMAL)
                         .child(text(cx, "app.title")),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.split_view_control("split-view", window, cx))
-                        .when(focus.assistant_enabled, |row| {
-                            row.child(self.control(ToggleAssistant, focus, window, cx))
-                        })
-                        .child(self.control(Reader(Settings), focus, window, cx))
-                        .child(self.icon_control(
-                            Menu,
-                            Some("ph:dots-three"),
-                            false,
-                            focus,
-                            window,
-                            cx,
-                        )),
-                )
+                .child(edges)
         } else {
             let mut left = div()
                 .flex_none()
@@ -2146,41 +2164,28 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if toolbar.edges {
-                left = left.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(ToggleSidebar), focus, window, cx))
-                        .child(self.control(Find, focus, window, cx)),
-                );
+            if toolbar.has(Group::Edges) {
+                left =
+                    left.child(self.toolbar_row(Group::Edges.actions(), false, focus, window, cx));
             }
-            if toolbar.save || toolbar.print {
-                let mut file = div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
-                if toolbar.save {
+            if toolbar.has(Group::Save) || toolbar.has(Group::Print) {
+                let mut file = self.toolbar_row(&[], false, focus, window, cx);
+                if toolbar.has(Group::Save) {
                     file = file.child(self.save_split_control(focus, window, cx));
                 }
-                if toolbar.print {
-                    file = file.child(self.control(Reader(Print), focus, window, cx));
+                if toolbar.has(Group::Print) {
+                    file = file.child(self.control(Group::Print.actions()[0], focus, window, cx));
                 }
                 left = left.child(file);
             }
-            if toolbar.history {
-                left = left.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(Undo), focus, window, cx))
-                        .child(self.control(Reader(Redo), focus, window, cx)),
-                );
+            if toolbar.has(Group::History) {
+                left = left.child(self.toolbar_row(
+                    Group::History.actions(),
+                    false,
+                    focus,
+                    window,
+                    cx,
+                ));
             }
 
             let mut center = div()
@@ -2191,30 +2196,14 @@ impl Viewer {
                 .justify_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if toolbar.nav_history {
-                center = center.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.icon_control(
-                            Reader(NavigateBack),
-                            None,
-                            true,
-                            focus,
-                            window,
-                            cx,
-                        ))
-                        .child(self.icon_control(
-                            Reader(NavigateForward),
-                            None,
-                            true,
-                            focus,
-                            window,
-                            cx,
-                        )),
-                );
+            if toolbar.has(Group::NavHistory) {
+                center = center.child(self.toolbar_row(
+                    Group::NavHistory.actions(),
+                    true,
+                    focus,
+                    window,
+                    cx,
+                ));
             }
 
             let (page_group, _) = self.page_control_group(toolbar, focus, window, cx);
@@ -2230,22 +2219,25 @@ impl Viewer {
                         toolbar_separator(theme, scale)
                             .debug_selector(|| "page-zoom-separator".to_owned()),
                     )
-                    .child(self.zoom_control_group(toolbar.zoom_steps, focus, window, cx)),
+                    .child(self.zoom_control_group(
+                        toolbar.has(Group::ZoomSteps),
+                        focus,
+                        window,
+                        cx,
+                    )),
             );
 
-            if toolbar.fit {
-                center = center.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(FitWidth), focus, window, cx))
-                        .child(self.control(Reader(FitHeight), focus, window, cx))
-                        .when(toolbar.continuous_scroll, |group| {
-                            group.child(self.control(Reader(ContinuousScroll), focus, window, cx))
-                        }),
-                );
+            if toolbar.has(Group::Fit) {
+                let mut group = self.toolbar_row(Group::Fit.actions(), false, focus, window, cx);
+                if toolbar.has(Group::ContinuousScroll) {
+                    group = group.child(self.control(
+                        Group::ContinuousScroll.actions()[0],
+                        focus,
+                        window,
+                        cx,
+                    ));
+                }
+                center = center.child(group);
             }
 
             let mut right = div()
@@ -2255,126 +2247,67 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             // Hand and Text selection are one choice of two; QuickNote is a separate action.
-            if toolbar.interaction {
+            if toolbar.has(Group::Interaction) {
+                let actions = Group::Interaction.actions();
                 right = right
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.control(Reader(DragMode), focus, window, cx))
-                            .child(self.icon_control(
-                                Reader(TextSelect),
-                                Some("ph:cursor-text"),
-                                false,
-                                focus,
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(self.icon_control(Reader(QuickNote), None, false, focus, window, cx))
+                    .child(self.toolbar_row(&actions[..2], false, focus, window, cx))
+                    .child(self.control(actions[2], focus, window, cx))
                     .child(toolbar_separator(theme, scale));
             }
 
-            if toolbar.tasks {
-                let show_label = toolbar.task_labels;
-                // The Pages menu of the application menu, first to fold into `…`.
-                let pages = toolbar.pages.then(|| {
-                    self.task_menu_trigger(
+            if toolbar.has(Group::Annotate) {
+                let show_label = toolbar.has(Group::TaskLabels);
+                let doc_open = focus.document.is_some() && !focus.modal;
+                let group = self
+                    .toolbar_row(&[], false, focus, window, cx)
+                    .when(toolbar.has(Group::Pages), |g| {
+                        g.child(self.task_menu_trigger(
+                            TaskTrigger {
+                                id: "toolbar-pages",
+                                label_key: "sidebar.pages",
+                                icon: None,
+                                show_label: true,
+                                actions: Group::Pages.actions(),
+                            },
+                            false,
+                            doc_open,
+                            window,
+                            cx,
+                        ))
+                    })
+                    .child(self.task_menu_trigger(
                         TaskTrigger {
-                            id: "toolbar-pages",
-                            label_key: "sidebar.pages",
-                            icon: None,
-                            show_label: true,
-                            actions: None,
+                            id: "toolbar-annotate",
+                            label_key: "mobile.annotate",
+                            icon: (!show_label).then_some("ph:pen-nib"),
+                            show_label,
+                            actions: Group::Annotate.actions(),
                         },
-                        false,
-                        focus.document.is_some() && !focus.modal,
+                        focus.tool.is_some_and(|tool| {
+                            tool != Action::Reader(Command::QuickNote)
+                                || !toolbar.has(Group::Interaction)
+                        }),
+                        doc_open,
                         window,
                         cx,
-                    )
-                });
-                right = right
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .children(pages)
-                            .child(self.task_menu_trigger(
-                                TaskTrigger {
-                                    id: "toolbar-annotate",
-                                    label_key: "mobile.annotate",
-                                    icon: (!show_label).then_some("ph:pen-nib"),
-                                    show_label,
-                                    actions: Some(super::ANNOTATE_MENU),
-                                },
-                                focus.tool.is_some_and(|tool| {
-                                    tool != Reader(QuickNote) || !toolbar.interaction
-                                }),
-                                focus.document.is_some() && !focus.modal,
-                                window,
-                                cx,
-                            ))
-                            .child(self.task_menu_trigger(
-                                TaskTrigger {
-                                    id: "toolbar-scan-ocr",
-                                    label_key: "toolbar.scanAndOcr",
-                                    icon: (!show_label).then_some(icons::SCAN_TEXT),
-                                    show_label,
-                                    actions: Some(super::SCAN_OCR_MENU),
-                                },
-                                focus.scan || focus.review,
-                                focus.document.is_some() && !focus.modal,
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(toolbar_separator(theme, scale));
+                    ))
+                    .child(self.task_menu_trigger(
+                        TaskTrigger {
+                            id: "toolbar-scan-ocr",
+                            label_key: "toolbar.scanAndOcr",
+                            icon: (!show_label).then_some(icons::SCAN_TEXT),
+                            show_label,
+                            actions: Group::ScanOcr.actions(),
+                        },
+                        focus.scan || focus.review,
+                        doc_open,
+                        window,
+                        cx,
+                    ));
+                right = right.child(group).child(toolbar_separator(theme, scale));
             }
 
-            let fullscreen_icon = if focus.fullscreen {
-                Some("ph:corners-in")
-            } else {
-                Some("ph:corners-out")
-            };
-            let mut edges = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
-            if toolbar.edges {
-                edges = edges.child(self.split_view_control("split-view", window, cx));
-            }
-            if toolbar.fullscreen {
-                edges = edges.child(self.icon_control(
-                    Reader(Fullscreen),
-                    fullscreen_icon,
-                    false,
-                    focus,
-                    window,
-                    cx,
-                ));
-            }
-            if toolbar.edges && focus.assistant_enabled {
-                edges = edges.child(self.control(ToggleAssistant, focus, window, cx));
-            }
-            if toolbar.settings {
-                edges = edges.child(self.control(Reader(Settings), focus, window, cx));
-            }
-            edges = edges.child(self.icon_control(
-                Menu,
-                Some("ph:dots-three"),
-                false,
-                focus,
-                window,
-                cx,
-            ));
-            right = right.child(edges);
-
-            bar.child(left).child(center).child(right)
+            bar.child(left).child(center).child(right.child(edges))
         };
 
         let viewer_entity = cx.entity();
