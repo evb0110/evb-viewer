@@ -177,7 +177,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.saveFailed');
         }
         if (statusSaveDotState.value === 'dirty') {
-            return t('status.unsavedChanges');
+            return canSave.value ? t('status.unsavedChanges') : t('tabs.unsavedChanges');
         }
         return t('status.allSaved');
     });
@@ -186,7 +186,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.saveFailed');
         }
         if (statusSaveDotState.value === 'dirty') {
-            return canSave.value ? t('status.saveChanges') : t('status.unsavedChanges');
+            return canSave.value ? t('status.saveChanges') : t('tabs.unsavedChanges');
         }
         if (statusSaveDotState.value === 'saving') {
             return isWaitingForOriginalCheck?.value ? t('status.checkingOriginalFile') : t('status.savingChanges');

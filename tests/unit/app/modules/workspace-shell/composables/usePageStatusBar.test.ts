@@ -129,8 +129,8 @@ describe('usePageStatusBar', () => {
 
         expect(statusBar.statusSaveDotState.value).toBe('dirty');
         expect(statusBar.statusSaveDotCanSave.value).toBe(false);
-        expect(statusBar.statusSaveDotTooltip.value).toBe('status.unsavedChanges');
-        expect(statusBar.statusSaveDotAriaLabel.value).toBe('status.unsavedChanges');
+        expect(statusBar.statusSaveDotTooltip.value).toBe('tabs.unsavedChanges');
+        expect(statusBar.statusSaveDotAriaLabel.value).toBe('tabs.unsavedChanges');
     });
 });
 
