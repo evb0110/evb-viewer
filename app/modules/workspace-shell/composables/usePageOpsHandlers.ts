@@ -85,6 +85,7 @@ export interface IPageOpsHandlersDeps {
     }) => Promise<IPdfSourceJob | null>;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
+    confirmUnencryptedExtract?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
 }
 
@@ -188,6 +189,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         },
         resetSearchCache,
         ...(ensureWorkingCopyFreshForRead !== undefined ? { ensureWorkingCopyFreshForRead } : {}),
+        ...(deps.confirmUnencryptedExtract !== undefined ? { confirmUnencryptedExtract: deps.confirmUnencryptedExtract } : {}),
         ...(runWithDocumentOperationLease !== undefined ? { runWithDocumentOperationLease } : {}),
         preparePageMutationRevisionSwap: async ({ result, invalidatedPages }) => {
             const rotationDelta =

@@ -19,6 +19,7 @@
 - In Vue code, re-read objects through a `reactive()` container after insertion, prefer explicit `watch()` sources over `watchEffect()` around mutating helpers, bind composable/async waits and timers to `onScopeDispose`, and key `v-for` on stable IDs rather than translated strings.
 - Prioritize OCR quality and robustness.
 - No change may make opening, page turning, scrolling, zoom, drawing, search or saving slower. Show release-build times before and after (median and worst, also with all cores loaded).
+- Do not add a fixed byte or item limit where the work can run in parts or be sized from the computer's memory; keep fixed limits only for harmful files.
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
   Before adding state, a control or an operation there, find its owner in `desktop/ARCHITECTURE.md` and use it.
   For [local desktop checks](docs/gpui-migration.md#local-desktop-checks), run Cargo from `desktop/` and select the affected package and target.

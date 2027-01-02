@@ -817,7 +817,7 @@ impl Viewer {
                         "export-open",
                         strings.text("textReview.open").to_owned(),
                         move |_, cx| {
-                            let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
+                            crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
                     .icon("ph:arrow-square-out"),
@@ -826,7 +826,7 @@ impl Viewer {
             let reveal_label = strings.text("status.showInFolder").to_owned();
             item = item.action(
                 ToastAction::new("export-reveal-in-folder", reveal_label, move |_, cx| {
-                    let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                    crate::shell::reveal::reveal_in_folder(&path, cx);
                 })
                 .icon("ph:folder-open"),
             );

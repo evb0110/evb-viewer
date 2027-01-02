@@ -31,6 +31,8 @@ const APPENDAGE_CORE_TOLERANCE: u8 = 24;
 const BINDING_CORRIDOR_MM: f64 = 8.0;
 const BINDING_CORRIDOR_FRACTION: f64 = 0.035;
 const OUTER_CORRIDOR_MM: f64 = 8.0;
+/// How far a leaning outer strip is followed past its corridor.
+const OUTER_LEAN_MM: f64 = 4.0;
 /// A solid bilevel binding band, or a bundle of parallel leaf-edge strokes,
 /// runs past the 3 mm starting value along its whole height; 5 mm keeps outer
 /// edge bundles one track, while a certified book-binding gutter shadow can
@@ -76,6 +78,8 @@ const MIN_DASH_MM: f64 = 4.0;
 /// Physical x-heights of type in which the outer zones trust the declared
 /// resolution.
 const ZONE_X_HEIGHT_MM: (f64, f64) = (0.7, 5.0);
+/// Stretch of a binding bar its width is measured over, beside a leaf's edge.
+const BAR_STEP_MM: f64 = 2.0;
 const DASH_X_HEIGHTS: f64 = 2.5;
 
 /// Paper luminance from the 90th percentile of fixed tiles, interpolated
@@ -756,14 +760,18 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
         .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut owner = VerticalOwnership::default();
-    divider_core(
-        search,
-        &components,
-        x_height,
-        &scale,
-        color_model.as_ref(),
-        &mut owner.divider,
-    );
+    // Between the leaves a bar under the book is a slit. A divider fitted there
+    // would replace the whole bar by the width of that slit.
+    if !accepted.iter().any(OwnedTrack::is_bar) {
+        divider_core(
+            search,
+            &components,
+            x_height,
+            &scale,
+            color_model.as_ref(),
+            &mut owner.divider,
+        );
+    }
     // A uniform full-height rule needs a nearby independent seam.
     // The sheet midpoint alone cannot corroborate a displaced line.
     accepted.retain(|t| {
@@ -846,7 +854,18 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
     }
     // An outer acquisition zone owns its side whole, so a track ribbon inside
     // it adds nothing and the zones always keep their places under the cap.
-    let zones = outer_zones(search, &scale, &components, color_model.as_ref(), &ribbons);
+    let beyond_leaf: Vec<(usize, usize)> = accepted
+        .iter()
+        .flat_map(|track| track.beyond_leaf.iter().copied())
+        .collect();
+    let zones = outer_zones(
+        search,
+        &scale,
+        &components,
+        color_model.as_ref(),
+        &ribbons,
+        &beyond_leaf,
+    );
     let inside = |zone: &[Knot], knots: &[Knot]| {
         let (first, last) = (zone[0], zone[zone.len() - 1]);
         knots.iter().all(|knot| {
@@ -987,6 +1006,7 @@ fn divider_core(
         return None;
     }
     let owned = OwnedTrack {
+        beyond_leaf: vec![],
         track,
         flare: vec![],
         cap_gaps: vec![],
@@ -1179,13 +1199,15 @@ fn fit_divider(owner: &Divider, width: usize, scale: &Scale) -> Vec<Vec<Knot>> {
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
 /// the leaves first, then head and tail, where the side zones and binding
-/// tracks cross.
+/// tracks cross. A leaf that lies inside the sheet turns its corners on the
+/// rows in `beyond_leaf`.
 fn outer_zones(
     search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
     color_model: Option<&PaperColorModel>,
     tracks: &[(f64, Vec<Knot>)],
+    beyond_leaf: &[(usize, usize)],
 ) -> Vec<Vec<Knot>> {
     use outer_zone::{outer_zone, Side};
     // The zone measures physical structures in millimetres. A page whose own
@@ -1258,7 +1280,7 @@ fn outer_zones(
         .into_iter()
         .zip(search.outer_sides)
         .filter(|&(_, outer)| outer)
-        .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, &[]))
+        .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, beyond_leaf))
         .collect();
     let column = |value: u16| (f64::from(value) / f64::from(u16::MAX) * width as f64) as usize;
     // Allow the same one-pixel rounding as `inside` at a rail junction.
@@ -1405,10 +1427,15 @@ fn link_tracks(
     let max_gap = scale.px(MAX_GAP_MM);
     let residual = scale.mm(LINK_RESIDUAL_MM);
     let keep_floor = scale.px(MIN_RIBBON_MM);
+    let lean = match kind {
+        TrackKind::Binding => 0,
+        TrackKind::OuterLeft | TrackKind::OuterRight => scale.px(OUTER_LEAN_MM),
+    };
+    let (from, to) = (start.saturating_sub(lean), (end + lean).min(ink.width()));
     let mut active: Vec<Track> = Vec::new();
     let mut finished: Vec<Track> = Vec::new();
     for y in 0..ink.height() {
-        let runs = narrow_runs(ink, y, start, end, max_run);
+        let runs = narrow_runs(ink, y, from, to, max_run);
         let (live, done): (Vec<Track>, Vec<Track>) = active
             .into_iter()
             .partition(|track| y - track.bottom() <= max_gap);
@@ -1455,6 +1482,13 @@ fn link_tracks(
             .into_iter()
             .filter(|track| track.span() >= keep_floor),
     );
+    let corridor = start as f64..end as f64;
+    finished.retain(|track| {
+        track
+            .runs
+            .iter()
+            .any(|run| corridor.contains(&run.center()))
+    });
     for track in &mut finished {
         track.segments = vec![(track.top(), track.bottom())];
     }
@@ -1567,11 +1601,20 @@ fn chain_collinear(
 
 struct OwnedTrack {
     track: Track,
+    /// The rows past the head and tail of the leaves, ends exclusive, when
+    /// the track is a bar the book lies on. Empty for any other track.
+    beyond_leaf: Vec<(usize, usize)>,
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
     /// Bridged gaps connecting narrow collinear detached caps to the trunk.
     cap_gaps: Vec<(usize, usize)>,
     priority: f64,
+}
+
+impl OwnedTrack {
+    fn is_bar(&self) -> bool {
+        !self.beyond_leaf.is_empty()
+    }
 }
 
 fn flare_params(search: &TrackSearch<'_>, track: &Track, sheet_height: f64) -> (f64, f64, bool) {
@@ -1626,6 +1669,88 @@ fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
     let from = from.max(0) as usize;
     let to = (to.max(0) as usize).min(ink.width());
     (from..to).all(|x| !ink.get(x, y))
+}
+
+/// Every row of the dark bar `track` belongs to, when one bar runs off the
+/// sheet at the head and at the tail, else none. Beyond the leaves it may step
+/// aside or widen; lines that cross it, such as the edges of the leaves, are
+/// stepped over.
+fn bar_off_sheet(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    track: &Track,
+    (sheet_top, sheet_bottom): (usize, usize),
+) -> Vec<RowRun> {
+    if track.kind != TrackKind::Binding || !search.seam_supported {
+        return vec![];
+    }
+    let (max_run, max_gap) = (scale.px(MAX_BINDING_RUN_MM), scale.px(MAX_GAP_MM));
+    let contact = scale.px(CONTACT_MM);
+    let start = track.runs[track.runs.len() / 2];
+    let mut bar = vec![start];
+    let mut follow = |rows: &mut dyn Iterator<Item = usize>, edge: usize| {
+        let mut last = start;
+        for y in rows {
+            if y.abs_diff(last.y) > max_gap {
+                break;
+            }
+            let aside = RowRun {
+                left: last.left.saturating_sub(start.width()),
+                right: last.right + start.width(),
+                ..last
+            };
+            let next = [last, aside]
+                .into_iter()
+                .find_map(|near| flare_merged_run(search, scale, false, 0.0, near, y))
+                .filter(|run| run.width() <= max_run);
+            if let Some(run) = next {
+                bar.extend((y.min(last.y) + 1..y.max(last.y)).map(|y| RowRun { y, ..last }));
+                bar.push(run);
+                last = run;
+            }
+        }
+        last.y.abs_diff(edge) <= contact
+    };
+    let off_sheet = follow(&mut (sheet_top..start.y).rev(), sheet_top)
+        && follow(&mut (start.y + 1..=sheet_bottom), sheet_bottom);
+    if !off_sheet {
+        return vec![];
+    }
+    bar.sort_unstable_by_key(|run| run.y);
+    bar
+}
+
+/// The rows past the leaves' head and tail, through the corridor a zone keeps
+/// clean. The leaves cover the bar down to a slit and past them it shows its
+/// whole width to the end of the sheet, so their edge lies where the bar
+/// steps. A printed line or a letter cannot change the bar, and a shadow
+/// widens gradually.
+fn rows_beyond_leaf(
+    scale: &Scale,
+    bar: &[RowRun],
+    (sheet_top, sheet_bottom): (usize, usize),
+) -> Vec<(usize, usize)> {
+    let step = scale.px(BAR_STEP_MM);
+    let corridor = scale.px(outer_zone::ZONE_CORRIDOR_MM);
+    let window = scale.px(outer_zone::ZONE_WINDOW_MM).min(bar.len() / 4);
+    let width = |runs: &[RowRun]| {
+        let mut widths: Vec<usize> = runs.iter().map(|run| run.width()).collect();
+        *widths.select_nth_unstable(runs.len() / 2).1
+    };
+    let steps = |outer: &[RowRun], beside: &[RowRun], inner: &[RowRun]| {
+        let (outside, inside) = (width(beside), width(inner));
+        let whole = |run: &&RowRun| 2 * run.width() >= 3 * inside && 2 * run.width() <= 3 * outside;
+        2 * outside >= 3 * inside && 10 * outer.iter().filter(whole).count() >= 9 * outer.len()
+    };
+    let head = (step..window)
+        .rev()
+        .find(|&i| steps(&bar[..i], &bar[i - step..i], &bar[i..i + step]));
+    let tail = (bar.len() - window..bar.len().saturating_sub(step))
+        .find(|&i| steps(&bar[i..], &bar[i..i + step], &bar[i - step..i]));
+    head.map(|i| (sheet_top, bar[i].y + corridor))
+        .into_iter()
+        .chain(tail.map(|i| (bar[i].y.saturating_sub(corridor), sheet_bottom + 1)))
+        .collect()
 }
 
 /// The share of an adjacent 1 mm strip that carries continuing tone.
@@ -1730,15 +1855,24 @@ fn qualify(
     if tone_rows.len() as f64 >= hits * TONED_TRACK_SHARE {
         return None;
     }
-    if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track, false)
+    let sheet = sheet_vertical_bounds(search.raw);
+    // A printed box, rule or plate never runs off the sheet past a leaf.
+    let bar = bar_off_sheet(search, scale, &track, sheet);
+    let beyond_leaf = rows_beyond_leaf(scale, &bar, sheet);
+    let is_bar = !beyond_leaf.is_empty();
+    if !is_bar
+        && (has_endpoint_branch(search, scale, &track)
+            || has_junction_rule(search, scale, &track, false)
+            || paired_border(search, components, &track, scale))
     {
         return None;
     }
-    let sheet = sheet_vertical_bounds(search.raw);
     let fitted = FittedTrack::new(&track, scale);
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &fitted, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &fitted, false, sheet);
     let mut cap_gaps = Vec::new();
+    top_contact |= is_bar;
+    bottom_contact |= is_bar;
     if !top_contact {
         if let Some(cap) = detached_cap(search, scale, components, &fitted, true, sheet, x_height) {
             top_flare.extend(cap.rows);
@@ -1760,9 +1894,6 @@ fn qualify(
     if track.kind == TrackKind::Binding && !touches_head && !touches_tail {
         return None;
     }
-    if paired_border(search, components, &track, scale) {
-        return None;
-    }
     let mut flare = top_flare;
     flare.extend(bottom_flare);
     flare.extend(zone_gap_flare(search, scale, &fitted, sheet));
@@ -1770,6 +1901,9 @@ fn qualify(
     flare.extend(widen_binding_zone_runs(
         search, scale, &fitted, false, sheet,
     ));
+    if is_bar {
+        flare.extend(bar);
+    }
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -1779,6 +1913,7 @@ fn qualify(
         };
     Some(OwnedTrack {
         track,
+        beyond_leaf,
         flare,
         cap_gaps,
         priority,
@@ -3127,9 +3262,22 @@ fn protect_rows(
             });
         if is_authored {
             authored[component.label as usize] = true;
-            near_print[component.top.saturating_sub(halo_pad)
-                ..=(component.bottom + halo_pad).min(height - 1)]
-                .fill(true);
+            let mut keep = |top: usize, bottom: usize| {
+                near_print[top.saturating_sub(halo_pad)..=(bottom + halo_pad).min(height - 1)]
+                    .fill(true);
+            };
+            if owned.is_bar() && (component.bottom + 1 - component.top) as f64 >= dash {
+                // The edge of a leaf spans the whole bar but meets it only at the ends.
+                for run in &runs {
+                    let mut beside =
+                        run.left.saturating_sub(halo)..=(run.right + halo).min(raw.width() - 1);
+                    if beside.any(|x| components.label_at(x, run.y) == component.label) {
+                        keep(run.y, run.y);
+                    }
+                }
+            } else {
+                keep(component.top, component.bottom);
+            }
         }
     }
     // Authored ink anywhere the bridged envelope could reach.
@@ -3138,6 +3286,7 @@ fn protect_rows(
             authored[component.label as usize] = true;
         }
     }
+    let mut reserved = vec![false; height];
     for run in &runs {
         let (l, r) = shoulder(*run);
         let chromatic = search
@@ -3148,20 +3297,31 @@ fn protect_rows(
             (l.saturating_sub(halo)..(r + halo).min(m.width())).any(|x| m.get(x, run.y))
         });
         if chromatic || manual {
+            reserved[run.y.saturating_sub(halo_pad)..=(run.y + halo_pad).min(height - 1)]
+                .fill(true);
             protect(run.y, run.y, halo_pad);
             joined[run.y] = true;
         }
     }
+    // The bar itself is never print, even where a line or a glyph touches it.
+    let bar_at = |y: usize| {
+        let (left, right) = envelope_at(y).filter(|_| owned.is_bar() && !reserved[y])?;
+        Some((left.ceil() as usize, right as usize + 1))
+    };
     let unambiguous = support_rows
         .iter()
-        .filter(|run| !joined[run.y])
-        .map(|run| (run.y, run.left, run.right + 1))
+        .filter_map(|run| {
+            if !joined[run.y] {
+                return Some((run.y, run.left, run.right + 1));
+            }
+            bar_at(run.y).map(|(left, right)| (run.y, left, right))
+        })
         .collect();
     let rows = runs
         .into_iter()
         .map(|run| {
             if protected[run.y] {
-                (run.y, None)
+                (run.y, bar_at(run.y))
             } else {
                 (run.y, Some(shoulder(run)))
             }

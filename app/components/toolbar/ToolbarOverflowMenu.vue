@@ -24,11 +24,6 @@
                 :aria-expanded="open && activeMenu === group.id"
                 aria-haspopup="menu"
             >
-                <AppIcon
-                    v-if="group.id === 'annotate'"
-                    name="i-ph-pen-nib"
-                    class="toolbar-task-icon"
-                />
                 <span>{{ group.label }}</span>
                 <AppIcon
                     name="i-ph-caret-down"
@@ -621,11 +616,6 @@ const searchGroups = computed(() =>
     block-size: var(--app-icon-size-xs);
 }
 
-.toolbar-task-icon {
-    inline-size: var(--app-toolbar-icon-size);
-    block-size: var(--app-toolbar-icon-size);
-}
-
 .toolbar-icon-button {
     width: var(--toolbar-control-height, var(--app-toolbar-control-size));
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));
@@ -660,11 +650,5 @@ const searchGroups = computed(() =>
 html[data-shell-layout='compact'] .toolbar-popover-trigger :deep(.toolbar-icon-button) {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
-}
-
-@container (width < 34em) {
-    .toolbar-task-icon {
-        display: none;
-    }
 }
 </style>

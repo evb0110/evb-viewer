@@ -394,6 +394,8 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     view.update(|window, _| window.activate_window());
     ready("0.2.5", Origin::Auto, cx);
     assert!(quiet(3., cx).is_empty(), "this version was tried before");
+    cx.update(|cx| update::perform(Command::Install, cx));
+    assert_eq!(quiet(3., cx), [Command::Install], "only by a click");
 
     // No answer at the last check before the restart: the same wait goes on. A version that failed
     // in any other way is not tried again by itself.
