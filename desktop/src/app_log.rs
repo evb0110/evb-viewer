@@ -233,6 +233,15 @@ pub fn init_default() {
     init_in(dir);
 }
 
+/// Initializes only the opt-in interaction history (no-op unless
+/// `~/.evb-viewer-interactions` exists), so pilot runs can compare it against
+/// the same session's paint telemetry without claiming a user profile.
+pub fn init_interactions_default() {
+    if let Some(dir) = default_log_dir() {
+        interactions::init(&dir);
+    }
+}
+
 fn init_in(dir: PathBuf) {
     if SINK.get().is_some() {
         return;
