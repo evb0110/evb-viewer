@@ -507,7 +507,7 @@ fn mcp_presentation(enabled: bool, theme: Theme, cx: &App) -> McpPresentation {
     }
 }
 
-fn matches_assistant_query(query: &str, cx: &App) -> bool {
+pub(super) fn matches_assistant_query(query: &str, cx: &App) -> bool {
     if query.trim().is_empty() {
         return true;
     }

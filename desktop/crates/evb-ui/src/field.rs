@@ -855,6 +855,11 @@ impl Field {
         self.bare
     }
 
+    /// Where the text was last drawn in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+
     /// Returns `(line_top, line_bottom, glyph_top, glyph_bottom)` for the first
     /// painted line using the host shaper's actual ascent/descent metrics and
     /// GPUI's `paint_line` centering formula.

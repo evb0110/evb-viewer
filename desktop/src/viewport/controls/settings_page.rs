@@ -36,8 +36,9 @@ use crate::{
 };
 use evb_ui::Look;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Pixels, Role,
+    ScrollHandle, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
+    rgba, svg,
 };
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
@@ -333,6 +334,30 @@ pub(super) struct SettingsPage {
 }
 
 impl SettingsPage {
+    /// Filtering makes the page shorter. While the filter is in view the page still reaches as far
+    /// as it is scrolled, or it would slide back and take the field away from under the typing.
+    fn filter_keeps_place(&self, padding: Pixels, window: &Window, cx: &App) -> Option<gpui::Div> {
+        let port = self.scroll.bounds();
+        let in_view = |filter: &ui::SearchField| {
+            !filter.text(cx).is_empty()
+                && (filter.field().read(cx).bounds())
+                    .is_some_and(|field| port.contains(&field.center()))
+        };
+        let search = self.search.read(cx);
+        let assistant = self.assistant.read(cx);
+        // The search takes away what stands above the models, and the models too.
+        let models_stay = !search.field().focus_handle(cx).is_focused(window)
+            && settings_assistant::matches_assistant_query(search.text(cx), cx)
+            && assistant.detail.is_some();
+        let keeps = in_view(search) || models_stay && in_view(assistant.model_filter.read(cx));
+        keeps.then(|| {
+            // A wheel step runs past the end until the next frame stops it there.
+            let scrolled = (-self.scroll.offset().y).min(self.scroll.max_offset().y);
+            let reach = port.size.height + scrolled - padding;
+            div().absolute().top_0().left_0().w(px(1.)).h(reach)
+        })
+    }
+
     pub(super) fn provider_modal_open(&self, cx: &App) -> bool {
         self.assistant.read(cx).modal.is_some()
     }
@@ -1134,11 +1159,10 @@ impl Viewer {
                     .child(main_content),
             );
 
-        let settings_scroll = self
+        let settings = self
             .settings_page()
-            .filter(|_| page_scrolls && active == StartRailSection::Settings)
-            .map(|page| page.scroll.clone());
-        let shell = if let Some(scroll) = settings_scroll {
+            .filter(|_| page_scrolls && active == StartRailSection::Settings);
+        let shell = if let Some(page) = settings {
             div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
@@ -1147,7 +1171,8 @@ impl Viewer {
                 .items_start()
                 .justify_center()
                 .child(shell.h_auto().flex_none())
-                .map(|body| ui::scroll_area(body, &scroll))
+                .children(page.filter_keeps_place(px(0.), window, cx))
+                .map(|body| ui::scroll_area(body, &page.scroll))
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
@@ -2529,6 +2554,8 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
+                    let padding = window.pixel_snap(ui::focus_ring_bleed(scale));
+                    let bands = bands.children(page.filter_keeps_place(padding, window, cx));
                     main.child(ui::scroll_area(bands, &page.scroll))
                 }
             })
