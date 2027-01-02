@@ -524,6 +524,49 @@ mod tests {
         assert_eq!(received, pictures);
     }
 
+    #[test]
+    fn a_file_handed_over_while_the_app_starts_is_taken_at_once() {
+        use crate::application::shutdown;
+
+        // The shutdown owner is process-wide, so it lives in a child.
+        const CHILD: &str = "EVB_TEST_HANDED_OVER_AT_START";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "application::instance::tests::a_file_handed_over_while_the_app_starts_is_taken_at_once"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let owner = Instance::claim(profile.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        let file = [profile.path().join("a.pdf")];
+        shutdown::test_support::own();
+
+        // Nobody reads the queue yet.
+        assert!(forward(&owner.ready, &file, false, &owner.lock).unwrap());
+        assert!(matches!(rx.try_recv(), Ok(Activation::Open(paths)) if paths == file));
+
+        shutdown::queue_read();
+        thread::scope(|scope| {
+            let sent = scope.spawn(|| forward(&owner.ready, &file, false, &owner.lock));
+            let Some(Activation::Forwarded(_, reply)) = block_on(rx.next()) else {
+                panic!("the app must decide once it reads the queue")
+            };
+            reply.send(true).unwrap();
+            assert!(sent.join().unwrap().unwrap());
+        });
+    }
+
     #[cfg(windows)]
     #[test]
     fn combine_retains_unc_and_non_unicode_names_exactly() {
