@@ -14311,21 +14311,14 @@ mod tests {
             };
             arrive(viewer, row[0], cx);
             viewer.restart("a request could not be sent");
-            // The reader has a process again. The text of the page would go before read-ahead.
-            viewer.health.start_refused = None;
-            viewer.prepare(area, 1., false, cx);
-            viewer.document.as_mut().unwrap().text = Default::default();
-            viewer.send_requests(cx);
-            let asked = tiles_of(viewer).in_flight_entries();
-            assert!(asked.iter().any(|(key, _)| *key == row[1].0), "{asked:?}");
+            let (visible, ahead) = (viewer.planned.clone(), viewer.ahead.clone());
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.plan_ahead(visible, ahead, &mut viewer.ledger);
+            let asked = doc.tiles.next_ahead_request(900, &viewer.ledger).unwrap();
             for &cell in &row[1..] {
                 arrive(viewer, cell, cx);
             }
-            let left = tiles_of(viewer).in_flight_entries();
-            assert!(
-                asked.iter().all(|request| left.contains(request)),
-                "{left:?}"
-            );
+            assert_eq!(tiles_of(viewer).in_flight_entries(), [(asked, 900)]);
         });
     }
 
