@@ -358,7 +358,13 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         awaitMetrics: async (intent, signal) => {
             const captured = requireIntentDocument(intent, signal);
             const resolved = intent.navigation
-                ? await resolvePdfNavigationTarget(intent.navigation.target, captured.document, signal)
+                ? await resolvePdfNavigationTarget(
+                      intent.navigation.target,
+                      captured.document,
+                      signal,
+                      options.viewRotation?.value ?? 0,
+                      intent.navigation.source,
+                  )
                 : null;
             requireIntentDocument(intent, signal);
             if (resolved) {

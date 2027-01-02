@@ -22,7 +22,7 @@ use crate::{
     pilot_edit::Commit,
     viewport::{
         AgentSaveAnswer,
-        agent::{Poll, Run, Wait, completed, nothing_to_save},
+        agent::{AgentRead, Poll, Run, Wait, completed, nothing_to_save},
     },
     workspace::{session, window::WorkspaceHandle},
 };
@@ -37,7 +37,7 @@ use std::{
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 /// Each tab's id and the bytes its view reads at which engine revision.
-type Reads = Vec<(String, Option<(PathBuf, String)>)>;
+type Reads = Vec<(String, Option<AgentRead>)>;
 
 /// Actions answered as `read_resource` is: the resource, without the action's envelope.
 const RESOURCES: &[&str] = &[
@@ -520,6 +520,19 @@ impl Bridge {
 /// The text and completeness status of one page from the engine's text query.
 fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead {
     use crate::selection::copy::{CopyPage, whole_page};
+    if let Some(data) = data
+        && data["op"] == "page-text"
+    {
+        let text = crate::search::djvu_zones(&data["value"])
+            .printed
+            .replace(['\x0b', '\x1d', '\x1f'], "\n");
+        return PageTextRead {
+            page,
+            text,
+            text_unavailable: false,
+            incomplete_text: false,
+        };
+    }
     let Some(CopyPage { text, incomplete }) = data.and_then(|d| whole_page(d).ok()) else {
         return PageTextRead {
             page,
@@ -620,7 +633,10 @@ impl Workspace for Bridge {
             policy: Policy::MissingOnly,
             ..Default::default()
         };
-        self.read(tab, cancel, |path, revision| {
+        self.read(tab, cancel, |target| {
+            let AgentRead::Pdf { path, revision } = target else {
+                return Ok(false);
+            };
             let scratch = engine::Scratch::create().map_err(|e| e.to_string())?;
             let job = engine_options(&pages, &settings, &[], true);
             let stopped = || cancel.is_cancelled();
@@ -643,8 +659,15 @@ impl Workspace for Bridge {
         pages: &[u64],
         cancel: &Cancel,
     ) -> Result<Vec<PageTextRead>, String> {
-        self.read(tab, cancel, |path, revision| {
-            read_pages_from_file(path, revision, pages, cancel)
+        self.read(tab, cancel, |target| match target {
+            AgentRead::Pdf { path, revision } => {
+                read_pages_from_file(path, revision, pages, cancel)
+            }
+            AgentRead::Djvu {
+                grant,
+                revision,
+                components,
+            } => read_djvu_pages_from_file(&grant, revision, &components, pages, cancel),
         })
     }
 
@@ -654,8 +677,14 @@ impl Workspace for Bridge {
         page: u64,
         cancel: &Cancel,
     ) -> Result<serde_json::Value, String> {
-        self.read(tab, cancel, |path, revision| {
-            read_page_data_from_file(path, revision, page, cancel)
+        self.read(tab, cancel, |target| match target {
+            AgentRead::Pdf { path, revision } => {
+                read_page_data_from_file(path, revision, page, cancel)
+            }
+            AgentRead::Djvu { .. } => Err(format!(
+                "Tab {} is a djvu document; convert/open it as PDF first.",
+                tab.tab_id
+            )),
         })
     }
 
@@ -667,14 +696,14 @@ impl Workspace for Bridge {
         range: std::ops::Range<usize>,
         cancel: &Cancel,
     ) -> Result<SearchWindow, String> {
-        self.read(tab, cancel, |_, _| {
+        self.read(tab, cancel, |_| {
             let (worker, events) = self.search_subscription(tab, cancel)?;
             run_search(worker, events, query.clone(), pages, range.clone(), cancel)
         })
     }
 }
 
-fn next_reply(
+fn next_raw_reply(
     reader: &mut crate::session::Session,
     cancel: &Cancel,
     timeout: Duration,
@@ -691,12 +720,20 @@ fn next_reply(
         }
         let slice = remaining.min(Duration::from_millis(80));
         if let Some(reply) = reader.next(slice) {
-            return match reply {
-                Ok(crate::engine::Reply::Failed { error, .. }) => Err(error.to_string()),
-                Ok(reply) => Ok(reply),
-                Err(error) => Err(error.to_string()),
-            };
+            return reply.map_err(|error| error.to_string());
         }
+    }
+}
+
+fn next_reply(
+    reader: &mut crate::session::Session,
+    cancel: &Cancel,
+    timeout: Duration,
+    context: &str,
+) -> Result<crate::engine::Reply, String> {
+    match next_raw_reply(reader, cancel, timeout, context)? {
+        crate::engine::Reply::Failed { error, .. } => Err(error.to_string()),
+        reply => Ok(reply),
     }
 }
 
@@ -779,6 +816,111 @@ fn read_pages_from_file(
         out.push(read);
     }
     let _ = reader.close();
+    Ok(out)
+}
+
+fn open_djvu_reader(
+    grant: &crate::application::grant::Grant,
+    revision: String,
+    components: &[(crate::engine::ComponentGrant, String)],
+    cancel: &Cancel,
+) -> Result<crate::session::Session, String> {
+    crate::djvu::recheck(grant, components).map_err(|e| e.to_string())?;
+    let mut reader = crate::session::Session::open_with_components(
+        grant.path.clone(),
+        revision,
+        components
+            .iter()
+            .map(|(component, _)| component.clone())
+            .collect(),
+    )
+    .map_err(|e| e.to_string())?;
+    let opened = match next_reply(&mut reader, cancel, READ_TIMEOUT, "opening DjVu") {
+        Ok(crate::engine::Reply::DjvuOpened(_)) => Ok(()),
+        Ok(_) => Err("Unexpected engine reply while opening DjVu.".into()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = opened {
+        let _ = reader.close();
+        return Err(error);
+    }
+    if let Err(error) = crate::djvu::recheck(grant, components) {
+        let _ = reader.close();
+        return Err(error.to_string());
+    }
+    Ok(reader)
+}
+
+fn receive_djvu_page_data(
+    reader: &mut crate::session::Session,
+    generation: u64,
+    page: u64,
+    cancel: &Cancel,
+    timeout: Duration,
+    recheck: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<serde_json::Value>, String> {
+    match next_raw_reply(reader, cancel, timeout, &format!("reading page {page}"))? {
+        crate::engine::Reply::Data {
+            generation: got,
+            data,
+            ..
+        } if got == generation => Ok(data),
+        crate::engine::Reply::Failed {
+            generation: Some(got),
+            error,
+        } if got == generation => {
+            if error.code == "stale-revision" {
+                return Err(error.to_string());
+            }
+            recheck()?;
+            Ok(None)
+        }
+        crate::engine::Reply::Failed { error, .. } => Err(error.to_string()),
+        _ => Err(format!(
+            "Unexpected engine reply while reading page {page}."
+        )),
+    }
+}
+
+fn read_djvu_pages_from_file(
+    grant: &crate::application::grant::Grant,
+    revision: String,
+    components: &[(crate::engine::ComponentGrant, String)],
+    pages: &[u64],
+    cancel: &Cancel,
+) -> Result<Vec<PageTextRead>, String> {
+    let mut reader = open_djvu_reader(grant, revision, components, cancel)?;
+    let mut out = Vec::new();
+    for (generation, page) in pages.iter().enumerate() {
+        if cancel.is_cancelled() {
+            let _ = reader.close();
+            return Err("MCP HTTP request was aborted.".into());
+        }
+        let request_id = generation as u64 + 1;
+        if let Err(error) =
+            reader.read_djvu(request_id, crate::selection::djvu_text_query(*page as u32))
+        {
+            let _ = reader.close();
+            return Err(error.to_string());
+        }
+        let read = match receive_djvu_page_data(
+            &mut reader,
+            request_id,
+            *page,
+            cancel,
+            READ_TIMEOUT,
+            || crate::djvu::recheck(grant, components).map_err(|e| e.to_string()),
+        ) {
+            Ok(data) => parse_page_text(*page, data.as_ref()),
+            Err(error) => {
+                let _ = reader.close();
+                return Err(error);
+            }
+        };
+        out.push(read);
+    }
+    let _ = reader.close();
+    crate::djvu::recheck(grant, components).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -890,10 +1032,10 @@ impl Bridge {
         &self,
         tab: &TabView,
         cancel: &Cancel,
-        mut read: impl FnMut(PathBuf, String) -> Result<T, String>,
+        mut read: impl FnMut(AgentRead) -> Result<T, String>,
     ) -> Result<T, String> {
         let target = self.reader_target(tab, cancel)?;
-        let answer = read(target.0.clone(), target.1.clone());
+        let answer = read(target.clone());
         if answer.is_ok() || cancel.is_cancelled() {
             return answer;
         }
@@ -901,7 +1043,7 @@ impl Bridge {
         if current == target {
             return answer;
         }
-        read(current.0, current.1)
+        read(current)
     }
 
     /// Subscribes to the tab's shared `crate::search::Pool`.
@@ -940,7 +1082,7 @@ impl Bridge {
     }
 
     /// The bytes the tab's view shows and their revision, once the view has read them after a Save.
-    fn reader_target(&self, tab: &TabView, cancel: &Cancel) -> Result<(PathBuf, String), String> {
+    fn reader_target(&self, tab: &TabView, cancel: &Cancel) -> Result<AgentRead, String> {
         let deadline = Instant::now() + READ_TIMEOUT;
         loop {
             let id = tab.tab_id.clone();
@@ -959,7 +1101,7 @@ impl Bridge {
                             .and_then(|(_, r)| r)
                             .map(Some)
                             .ok_or_else(|| {
-                                format!("Tab {id} does not expose a readable PDF path yet.")
+                                format!("Tab {id} does not expose a readable document path yet.")
                             });
                     }
                 }
@@ -1073,6 +1215,26 @@ mod tests {
             }
         );
         assert!(super::has_readable_page_content(&blank_readable));
+
+        let djvu = serde_json::json!({
+            "op": "page-text",
+            "value": {
+                "text": "Alpha\x1fBeta",
+                "zones": [
+                    {"type": "word", "lineId": 0, "text": "Alpha", "xmin": 0, "ymin": 0, "xmax": 10, "ymax": 10},
+                    {"type": "word", "lineId": 1, "text": "Beta", "xmin": 0, "ymin": 20, "xmax": 10, "ymax": 30}
+                ]
+            }
+        });
+        assert_eq!(
+            super::parse_page_text(6, Some(&djvu)),
+            PageTextRead {
+                page: 6,
+                text: "Alpha\nBeta".into(),
+                text_unavailable: false,
+                incomplete_text: false,
+            }
+        );
     }
 
     #[test]
@@ -1151,6 +1313,35 @@ mod tests {
             receive_page_data(&mut valid, 1, 1, &cancel, short).unwrap(),
             Some(payload)
         );
+
+        let mut page_failed = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("djvu", "missing component"),
+        })]);
+        assert_eq!(
+            receive_djvu_page_data(&mut page_failed, 1, 1, &cancel, short, || Ok(())).unwrap(),
+            None
+        );
+        let mut changed = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("djvu", "missing component"),
+        })]);
+        assert_eq!(
+            receive_djvu_page_data(&mut changed, 1, 1, &cancel, short, || Err(
+                "component changed".into()
+            ))
+            .unwrap_err(),
+            "component changed"
+        );
+        let mut stale = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("stale-revision", "revision changed"),
+        })]);
+        assert!(
+            receive_djvu_page_data(&mut stale, 1, 1, &cancel, short, || Ok(()))
+                .unwrap_err()
+                .contains("revision changed")
+        );
     }
 
     #[test]
@@ -1191,6 +1382,36 @@ mod tests {
                 .contains("Packaged smoke searchable text page 1"),
             "page 1 data must contain page 1 text: {data}"
         );
+
+        let djvu = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/djvu/sources/search-marker.djvu");
+        let grant = crate::application::grant::Grant::acquire(djvu.clone()).unwrap();
+        let djvu_rev = crate::engine::file_revision(&djvu).unwrap();
+        let djvu_pages = read_djvu_pages_from_file(&grant, djvu_rev.clone(), &[], &[1], &cancel)
+            .expect("real engine should read DjVu page 1 text");
+        assert_eq!(djvu_pages.len(), 1);
+        assert!(!djvu_pages[0].text_unavailable && djvu_pages[0].text.contains("MARKER"));
+        let mut pool = crate::search::Pool::default();
+        let source = crate::search::Source::Djvu {
+            grant,
+            components: std::sync::Arc::from([]),
+            revision: djvu_rev.clone(),
+        };
+        let (worker, events) = pool.subscribe(source, &djvu_rev).unwrap();
+        let hits = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "MARKER".into(),
+                ..Default::default()
+            },
+            None,
+            0..25,
+            &cancel,
+        )
+        .expect("DjVu search should succeed");
+        assert_eq!(hits.results.len(), 1);
+        assert_eq!(hits.results[0].page_number, 1);
     }
 
     #[test]

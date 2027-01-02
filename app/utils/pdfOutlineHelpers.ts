@@ -1,4 +1,5 @@
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { TPdfViewRotation } from '@contracts/shared';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { clamp } from 'es-toolkit/math';
 import { parsePageIndex } from '@contracts/pageNumbers';
@@ -10,6 +11,7 @@ import type {
     TCreateBookmarkId,
 } from '@app/types/pdfOutline';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { resolvePdfPageViewportRotation } from '@app/utils/pdfViewRotation';
 import { isRecord } from '@contracts/runtimeGuards';
 
 interface IRefProxy {
@@ -22,7 +24,9 @@ const MAX_OUTLINE_DEPTH = 256;
 
 export interface IBookmarkDestinationTarget {
     page: number;
+    pageXRatio?: number | null | undefined;
     pageYRatio?: number | null | undefined;
+    centerX?: boolean | undefined;
 }
 
 function isRefProxy(value: unknown): value is IRefProxy {
@@ -75,60 +79,56 @@ function getDestinationTopValue(destinationArray: unknown[], destinationKind: st
     }
 }
 
-function shouldAlignDestinationToPageTop(destinationKind: string | null) {
-    return (
-        destinationKind === 'XYZ' ||
-        destinationKind === 'Fit' ||
-        destinationKind === 'FitB' ||
-        destinationKind === 'FitH' ||
-        destinationKind === 'FitBH' ||
-        destinationKind === 'FitR'
-    );
-}
+const POSITIONED_DESTINATION_KINDS = new Set(['XYZ', 'Fit', 'FitB', 'FitH', 'FitBH', 'FitV', 'FitBV', 'FitR']);
 
-async function resolveDestinationPageYRatio(pdfDocument: IPdfDocument, page: number, destinationArray: unknown[], signal?: AbortSignal) {
+async function resolveDestinationPagePosition(
+    pdfDocument: IPdfDocument,
+    page: number,
+    destinationArray: unknown[],
+    signal?: AbortSignal,
+    viewRotation: TPdfViewRotation = 0,
+) {
     throwIfAborted(signal);
     const destinationKind = getDestinationKind(destinationArray);
-    if (!shouldAlignDestinationToPageTop(destinationKind)) {
+    if (!destinationKind || !POSITIONED_DESTINATION_KINDS.has(destinationKind)) {
         return null;
     }
-
-    const destinationTop = getDestinationTopValue(destinationArray, destinationKind);
     if (destinationKind === 'Fit' || destinationKind === 'FitB') {
-        return 0;
+        return { pageXRatio: null, pageYRatio: 0 };
     }
-    const left = destinationKind === 'XYZ' || destinationKind === 'FitR' ? getFiniteDestinationNumber(destinationArray[2]) : null;
-    if (left === null && destinationTop === null) {
+    const destinationTop = getDestinationTopValue(destinationArray, destinationKind);
+    const left =
+        destinationKind === 'XYZ' || destinationKind === 'FitR' || destinationKind === 'FitV' || destinationKind === 'FitBV'
+            ? getFiniteDestinationNumber(destinationArray[2])
+            : null;
+    const right = destinationKind === 'FitR' ? getFiniteDestinationNumber(destinationArray[4]) : null;
+    const bottom = destinationKind === 'FitR' ? getFiniteDestinationNumber(destinationArray[3]) : null;
+    if ((left === null && destinationTop === null) || (destinationKind === 'FitR' && (right === null || bottom === null))) {
         return null;
     }
     try {
         const pdfPage = await pdfDocument.getPage(page);
         throwIfAborted(signal);
-        const viewport = pdfPage.getViewport({ scale: 1 });
-        if (!Number.isFinite(viewport.height) || viewport.height <= 0) {
-            return null;
-        }
-        // A null PDF coordinate retains the reader's current coordinate.
-        // Only the axis contributing to displayed Y needs to be specified.
-        if ((viewport.transform[1] !== 0 && left === null) || (viewport.transform[3] !== 0 && destinationTop === null)) {
+        const viewport = pdfPage.getViewport({ scale: 1, rotation: resolvePdfPageViewportRotation(pdfPage.rotate, viewRotation) });
+        // Each displayed axis depends on only one PDF axis even on a quarter turn.
+        const [a, b, c, d] = viewport.transform;
+        const hasX = (a !== 0 && left !== null) || (c !== 0 && destinationTop !== null);
+        const hasY = (b !== 0 && left !== null) || (d !== 0 && destinationTop !== null);
+        if (!hasX && !hasY) {
             return null;
         }
         const point = viewport.convertToViewportPoint(left ?? 0, destinationTop ?? 0);
-        let top = point[1];
-        if (destinationKind === 'FitR') {
-            const right = getFiniteDestinationNumber(destinationArray[4]);
-            const bottom = getFiniteDestinationNumber(destinationArray[3]);
-            if (right === null || bottom === null) {
-                return null;
-            }
-            top = Math.min(top ?? 0, viewport.convertToViewportPoint(right, bottom)[1] ?? 0);
-        }
-        return typeof top === 'number' && Number.isFinite(top) ? clamp(top / viewport.height, 0, 1) : null;
+        const farPoint = destinationKind === 'FitR' ? viewport.convertToViewportPoint(right!, bottom!) : null;
+        const ratio = (value: number | undefined, size: number) =>
+            typeof value === 'number' && Number.isFinite(value) && Number.isFinite(size) && size > 0 ? clamp(value / size, 0, 1) : null;
+        const pageXRatio = hasX ? ratio(farPoint ? ((point[0] ?? 0) + (farPoint[0] ?? 0)) / 2 : point[0], viewport.width) : null;
+        const pageYRatio = hasY ? ratio(farPoint ? Math.min(point[1] ?? 0, farPoint[1] ?? 0) : point[1], viewport.height) : null;
+        return pageXRatio === null && pageYRatio === null ? null : { pageXRatio, pageYRatio, ...(farPoint ? { centerX: true } : {}) };
     } catch (error) {
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve bookmark destination y', { page, error });
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve bookmark destination position', { page, error });
         return null;
     }
 }
@@ -266,10 +266,10 @@ async function resolveDestinationTarget(
         return null;
     }
 
-    const pageYRatio = await resolveDestinationPageYRatio(pdfDocument, pageIndex + 1, destinationArray, signal);
+    const position = await resolveDestinationPagePosition(pdfDocument, pageIndex + 1, destinationArray, signal);
     return {
         pageIndex,
-        pageYRatio,
+        pageYRatio: position?.pageYRatio ?? null,
     };
 }
 
@@ -363,6 +363,7 @@ export async function resolveBookmarkDestinationTarget(
     pdfDocument: IPdfDocument,
     dest: string | unknown[] | null,
     signal?: AbortSignal,
+    viewRotation: TPdfViewRotation = 0,
 ): Promise<IBookmarkDestinationTarget | null> {
     throwIfAborted(signal);
     if (!dest) {
@@ -381,10 +382,12 @@ export async function resolveBookmarkDestinationTarget(
     }
 
     const page = zeroBasedIndex + 1;
-    const pageYRatio = await resolveDestinationPageYRatio(pdfDocument, page, destinationArray, signal);
+    const position = await resolveDestinationPagePosition(pdfDocument, page, destinationArray, signal, viewRotation);
     return {
         page,
-        ...(pageYRatio === null ? {} : { pageYRatio }),
+        ...(position?.pageXRatio == null ? {} : { pageXRatio: position.pageXRatio }),
+        ...(position?.pageYRatio == null ? {} : { pageYRatio: position.pageYRatio }),
+        ...(position?.centerX ? { centerX: true } : {}),
     };
 }
 

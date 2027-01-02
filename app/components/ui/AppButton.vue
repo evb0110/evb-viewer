@@ -121,7 +121,7 @@ const trailingIconName = computed(() => {
 
     .app-button:disabled {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-opacity-disabled);
     }
 
     .app-button__label {

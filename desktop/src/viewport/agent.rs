@@ -20,6 +20,78 @@ use gpui::{App, Context, Window};
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, time::Duration};
 
+/// The open bytes this view reads, at the engine revision it shows.
+#[derive(Clone)]
+pub enum AgentRead {
+    Pdf {
+        path: PathBuf,
+        revision: String,
+    },
+    Djvu {
+        grant: crate::application::grant::Grant,
+        revision: String,
+        components: std::sync::Arc<[(crate::engine::ComponentGrant, String)]>,
+    },
+}
+
+impl PartialEq for AgentRead {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Pdf {
+                    path: left_path,
+                    revision: left_rev,
+                },
+                Self::Pdf {
+                    path: right_path,
+                    revision: right_rev,
+                },
+            ) => left_path == right_path && left_rev == right_rev,
+            (
+                Self::Djvu {
+                    grant: left_grant,
+                    revision: left_rev,
+                    components: left_components,
+                },
+                Self::Djvu {
+                    grant: right_grant,
+                    revision: right_rev,
+                    components: right_components,
+                },
+            ) => {
+                left_grant.same_document(right_grant)
+                    && left_grant.version() == right_grant.version()
+                    && left_rev == right_rev
+                    && left_components == right_components
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for AgentRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pdf { path, revision } => f
+                .debug_struct("Pdf")
+                .field("path", path)
+                .field("revision", revision)
+                .finish(),
+            Self::Djvu {
+                grant,
+                revision,
+                components,
+            } => f
+                .debug_struct("Djvu")
+                .field("path", &grant.path)
+                .field("version", &grant.version())
+                .field("revision", revision)
+                .field("components", components)
+                .finish(),
+        }
+    }
+}
+
 /// One tab as the agent layer sees it.
 pub struct AgentTab {
     pub file_name: Option<String>,
@@ -41,7 +113,7 @@ pub struct AgentTab {
     /// The view is reading new bytes of the same document, as after a Save.
     pub reopening: bool,
     /// The bytes this view reads, and the engine revision they have.
-    pub read: Option<(PathBuf, String)>,
+    pub read: Option<AgentRead>,
 }
 
 /// Asked on the UI thread until it answers: the outcome of an action that runs on after its step.
@@ -269,9 +341,17 @@ impl Viewer {
             instance: shared.map(|s| s.key),
             content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
             reopening: self.reopening(),
-            read: document
-                .zip(shared)
-                .map(|(d, s)| (s.view_path(), d.revision.to_string())),
+            read: document.and_then(|d| match &d.source {
+                super::Source::Pdf(_) => shared.map(|s| AgentRead::Pdf {
+                    path: s.view_path(),
+                    revision: d.revision.to_string(),
+                }),
+                super::Source::Djvu(djvu) => Some(AgentRead::Djvu {
+                    grant: d.grant.clone(),
+                    revision: d.revision.to_string(),
+                    components: djvu.components.clone(),
+                }),
+            }),
         }
     }
 
@@ -349,19 +429,11 @@ impl Viewer {
                 .document
                 .as_ref()
                 .ok_or_else(|| format!("Tab {} does not have an open document.", view.tab.id))?;
-            let source = match &doc.source {
-                super::Source::Pdf(_) => crate::search::Source::Pdf {
-                    grant: doc.grant.clone(),
-                    pages: doc.pages.len() as u32,
-                },
-                super::Source::Djvu(_) => {
-                    return Err(format!(
-                        "Tab {} is a djvu document; convert/open it as PDF first.",
-                        view.tab.id
-                    ));
-                }
-            };
-            (source, doc.revision.to_string(), view.shared().cloned())
+            (
+                doc.search_source(),
+                doc.revision.to_string(),
+                view.shared().cloned(),
+            )
         };
         let sub = if let Some(shared) = shared {
             shared.update(cx, |shared, _| shared.search.subscribe(source, &revision))

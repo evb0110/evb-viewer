@@ -403,11 +403,6 @@ impl RenderOnce for IconButton {
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
-            .on_hover(|entered, window, cx| {
-                if *entered {
-                    WindowOverlays::arm_tooltips(window, cx);
-                }
-            })
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     WindowOverlays::dismiss_tooltips(window, cx);

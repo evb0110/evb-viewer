@@ -44,6 +44,9 @@ function panelStub(marker: string) {
     };
 }
 
+vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfSidebar', () => ({
+    PdfSidebarPageNumbering: defineComponent({ render: () => null }),
+}));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => panelStub('data-bookmark-toolbar-stub'));
 vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', () => panelStub('data-bookmark-tree-stub'));
 vi.mock('@app/components/document-viewer/DocumentPanelEmptyState.vue', () => panelStub('data-empty-state-stub'));

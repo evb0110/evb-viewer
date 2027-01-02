@@ -154,8 +154,8 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             .unwrap()
             .import_metadata(crate::history::metadata::Metadata {
                 bookmarks: Some(vec![
-                    serde_json::json!({"title": "Delta", "pageIndex": 100}),
-                    serde_json::json!({"title": "Delta ".repeat(40), "pageIndex": 350}),
+                    serde_json::json!({"title": "Chapter one", "pageIndex": 100}),
+                    serde_json::json!({"title": "Delta ".repeat(80), "pageIndex": 350}),
                 ]),
                 ..Default::default()
             });
@@ -228,9 +228,19 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             printed.push(number);
         }
     }
-    let (short, widest) = (cards[0].0.size.width, cards.last().unwrap().0.size.width);
+    let (first, largest) = (cards[0].0.size, cards.last().unwrap().0.size);
     assert!(
-        short < px(200.) && widest > short * 2.,
+        first.height < px(3. * tokens::CONTROL_LINE_HEIGHT_SM),
+        "short multi-word title stays one line: {first:?}"
+    );
+    assert!(
+        largest.height >= px(3. * tokens::CONTROL_LINE_HEIGHT_SM)
+            && largest.height < px(4. * tokens::CONTROL_LINE_HEIGHT_SM),
+        "number and two lines of title: {largest:?}"
+    );
+    let (short, widest) = (first.width, largest.width);
+    assert!(
+        short < px(200.) && widest > short * 2. && widest <= px(612. * 0.8 + 0.5),
         "{short:?} {widest:?}"
     );
     cx.simulate_mouse_up(at(0.), MouseButton::Left, Modifiers::none());
@@ -248,6 +258,114 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
     assert!(printed.iter().any(|s| s == "f. 227v / 514"));
     assert!(printed.iter().any(|s| s.starts_with("ورقة ")));
     assert!(printed.len() >= 7);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn page_card_holds_162_char_title_uncut_and_clamps_longer_titles_at_720() {
+    let mut app = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    app.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("card-title-width", &mut app);
+    let handle = cx.update(|window, cx| {
+        cx.set_global(TextLayouts::default());
+        cx.set_reduce_motion(true);
+        window.toggle_fullscreen();
+        window.window_handle()
+    });
+    cx.simulate_window_resize(handle, size(px(1600.), px(900.)));
+
+    let short = "Chapter one";
+    let exact_162 = "Chapter 2: A comprehensive methodological survey of typographic layout, margins, pagination, kerning, leading, and viewport navigation across technical monographs";
+    assert_eq!(exact_162.chars().count(), 162);
+    let very_long = "Delta ".repeat(80);
+    let very_long = very_long.trim();
+
+    view.update(cx, |viewer, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages.resize(6, PAGE);
+        doc.pages_generation += 1;
+        doc.edits
+            .as_mut()
+            .unwrap()
+            .import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(vec![
+                    serde_json::json!({"title": short, "pageIndex": 1}),
+                    serde_json::json!({"title": exact_162, "pageIndex": 2}),
+                    serde_json::json!({"title": very_long, "pageIndex": 3}),
+                ]),
+                ..Default::default()
+            });
+        viewer.prepare_chapter(cx);
+        viewer.continuous = true;
+        viewer.zoom = Zoom::FitWidth;
+        viewer.jump(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let draw_turn = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.global_mut::<TextLayouts>().0.remove("scroll-title");
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            cx.notify();
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let pill = cx.debug_bounds("quick-scroll-pill").unwrap().size;
+        let (displayed, wraps) = cx.read(|cx| {
+            let layout = &cx.global::<TextLayouts>().0["scroll-title"].1;
+            let lines = layout.line_layouts();
+            let wraps = lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len())
+                .sum::<usize>();
+            (layout.text().to_owned(), wraps)
+        });
+        (pill, displayed, wraps)
+    };
+    let line = tokens::CONTROL_LINE_HEIGHT_SM;
+
+    // Page 2: short multi-word title stays on 1 line and narrow.
+    let (short_pill, short_text, short_wraps) = draw_turn(cx);
+    assert_eq!(short_text, short);
+    assert_eq!(short_wraps, 0, "short title stays on one line");
+    assert!(
+        short_pill.width < px(200.) && short_pill.height < px(3. * line),
+        "short card: {short_pill:?}"
+    );
+
+    // Page 3: 162-letter title stands uncut on two lines within the 720 px cap.
+    let (mid_pill, mid_text, mid_wraps) = draw_turn(cx);
+    assert_eq!(mid_text, exact_162, "162-letter title must not be cut");
+    assert_eq!(mid_wraps, 1, "162-letter title spans two lines");
+    assert!(
+        mid_pill.width <= px(720.5)
+            && mid_pill.height >= px(3. * line)
+            && mid_pill.height < px(4. * line),
+        "162-letter card: {mid_pill:?}"
+    );
+
+    // Page 4: much longer title ends with an ellipsis on the second line, capped at 720 px.
+    let (long_pill, long_text, long_wraps) = draw_turn(cx);
+    assert!(
+        long_text.ends_with('…'),
+        "very long title must end with ellipsis: {long_text:?}"
+    );
+    assert_eq!(long_wraps, 1, "clamped long title stays on two lines");
+    assert!(
+        long_pill.width <= px(720.5)
+            && long_pill.height >= px(3. * line)
+            && long_pill.height < px(4. * line),
+        "very long card: {long_pill:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

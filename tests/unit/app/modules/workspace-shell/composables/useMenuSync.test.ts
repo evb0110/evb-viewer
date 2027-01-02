@@ -188,4 +188,23 @@ describe('useMenuSync', () => {
             expect.objectContaining({ canExportDocx: true, isExportingDocx: true }),
         );
     });
+
+    it('clears checked view flags when no document is open', async () => {
+        mountMenuSync(createDefaultWorkspaceToolbarSnapshot());
+        await nextTick();
+
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                hasDocument: false,
+                interactive: false,
+                canContinuousScroll: false,
+                continuousScroll: false,
+                supportsViewMode: false,
+                supportsViewRotation: false,
+                isActualSizeActive: false,
+                isFitWidthActive: false,
+                isFitHeightActive: false,
+            }),
+        );
+    });
 });

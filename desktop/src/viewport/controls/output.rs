@@ -1,5 +1,6 @@
 //! One-based physical pages for offline output, printing, DjVu conversion, and DOCX export.
 //! A printed page label is never a page index.
+use super::super::export::{PrintProbe, PrintQueues};
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::{Access, Button, ButtonLook, Press};
@@ -77,6 +78,18 @@ struct TestDjvuHooks {
 static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+type QueuesProbeTask = gpui::Task<Result<Vec<String>, crate::engine::Error>>;
+
+#[cfg(test)]
+type QueuesProbeFn = dyn Fn(Stop, gpui::BackgroundExecutor) -> QueuesProbeTask + Send + Sync;
+
+#[cfg(test)]
+struct PrintQueuesProbe(std::sync::Arc<QueuesProbeFn>);
+
+#[cfg(test)]
+impl gpui::Global for PrintQueuesProbe {}
 
 fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
@@ -179,9 +192,6 @@ const ORIENTATIONS: [Orientation; 3] = [
     Orientation::Portrait,
     Orientation::Landscape,
 ];
-
-/// Linux prints through the system's own dialog, whose portal takes no such choice.
-const OFFERS_SCALE: bool = cfg!(any(target_os = "macos", windows, test));
 
 /// Whether a page keeps its size on paper, and the choice's name.
 const SCALES: [(bool, &str); 2] = [
@@ -348,6 +358,10 @@ pub(super) struct OutputDialog {
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
+    /// Single availability decision from `print::queues`: `Probe` when no
+    /// dialog probe runs (non-Linux), `Pending` while Linux probes in flight,
+    /// and `Decided([])` / `Decided(queues)` once decided.
+    print_queues: PrintQueues,
 }
 
 /// Parses a typed comma list of [`page_range::span`]s:
@@ -500,7 +514,7 @@ impl OutputDialog {
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(print) => {
                 rows.extend([Row::Layout, Row::Orientation]);
-                if OFFERS_SCALE && print.offers_actual_size() {
+                if self.offers_scale(print) {
                     rows.push(Row::Scale);
                 }
             }
@@ -611,8 +625,21 @@ impl OutputDialog {
         })
     }
 
+    fn scale_by_system(&self) -> bool {
+        match &self.print_queues {
+            PrintQueues::Decided(queues) => queues.is_empty(),
+            PrintQueues::Pending(..) => true,
+            PrintQueues::Probe => false,
+        }
+    }
+
+    fn offers_scale(&self, print: Print) -> bool {
+        !self.scale_by_system() && print.offers_actual_size()
+    }
+
     fn print_options(
         options: Print,
+        scale_by_system: bool,
         active_row: Option<Row>,
         window: &Window,
         cx: &Context<Viewer>,
@@ -685,16 +712,17 @@ impl OutputDialog {
             .grid_cols(if wide { 3 } else { 1 })
             .gap_x(pad(tokens::SPACE_12XL))
             .gap_y(pad(tokens::SPACE_3XS));
+        let offers_scale = !scale_by_system && options.offers_actual_size();
         for (index, (actual, key)) in SCALES.into_iter().enumerate() {
             let entity = cx.entity();
-            let selected = options.at_actual_size() == actual;
+            let selected = !scale_by_system && options.at_actual_size() == actual;
             let choice = ui::ChoiceRow::new(
                 ("print-scale-option", index),
                 s.text(key).to_owned(),
                 selected,
-                Press::task(options.offers_actual_size(), move |_, cx| {
+                Press::task(offers_scale, move |_, cx| {
                     entity.update(cx, |v, cx| {
-                        v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
+                        v.change_print(Row::Scale, |p| p.actual_size = Some(actual), cx)
                     })
                 }),
             )
@@ -725,12 +753,10 @@ impl OutputDialog {
                 "print.orientationLabel",
                 orientations,
             ))
-            .when(OFFERS_SCALE, |el| {
-                el.child(
-                    group("print-scale-group", "print.scaleLabel", scales)
-                        .when(wide, |el| el.col_span(3)),
-                )
-            })
+            .child(
+                group("print-scale-group", "print.scaleLabel", scales)
+                    .when(wide, |el| el.col_span(3)),
+            )
     }
 
     fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
@@ -833,6 +859,61 @@ impl OutputDialog {
 }
 
 impl Viewer {
+    fn start_print_probe(&self, cx: &mut Context<Self>) -> PrintQueues {
+        #[cfg(test)]
+        let hook = match cx.try_global::<PrintQueuesProbe>() {
+            Some(probe) => probe.0.clone(),
+            None => return PrintQueues::Probe,
+        };
+        #[cfg(not(test))]
+        if !cfg!(target_os = "linux") {
+            return PrintQueues::Probe;
+        }
+
+        let stop = Stop::default();
+        let probe_stop = stop.clone();
+        let check_stop = stop.clone();
+        let task = cx.spawn(async move |viewer, cx| {
+            let executor = cx.background_executor().clone();
+            #[cfg(test)]
+            let result = hook(probe_stop, executor).await;
+            #[cfg(not(test))]
+            let result = executor
+                .clone()
+                .spawn(async move { crate::print::queues(&probe_stop, &executor).await })
+                .await;
+            if !check_stop.stopped()
+                && let Ok(queues) = &result
+            {
+                let queues = queues.clone();
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if let Some(Dialog {
+                        panel: Panel::Output(dialog),
+                        selected,
+                        ..
+                    }) = &mut viewer.controls.dialog
+                        && matches!(dialog.target, Target::Print(_))
+                        && matches!(
+                            &dialog.print_queues,
+                            PrintQueues::Pending(probe) if probe.same_stop(&check_stop)
+                        )
+                    {
+                        let current = dialog.rows().get(*selected).copied();
+                        dialog.print_queues = PrintQueues::Decided(queues);
+                        if let Some(row) = current
+                            && let Some(index) = dialog.rows().iter().position(|r| *r == row)
+                        {
+                            *selected = index;
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            result
+        });
+        PrintQueues::Pending(PrintProbe::new(stop, task))
+    }
+
     pub(in crate::viewport) fn open_output(
         &mut self,
         action: Action,
@@ -978,6 +1059,11 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
+        let print_queues = if print {
+            self.start_print_probe(cx)
+        } else {
+            PrintQueues::Probe
+        };
         let dialog = OutputDialog {
             selects: match target {
                 Target::ExportPdf => &[
@@ -1032,6 +1118,7 @@ impl Viewer {
             _range_focus: range_focus,
             _range_blur: range_blur,
             range_touched: false,
+            print_queues,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -1429,13 +1516,17 @@ impl Viewer {
             selected,
             ..
         }) = &mut self.controls.dialog
-            && let Target::Print(options) = &mut dialog.target
         {
-            change(options);
-            if let Some(index) = dialog.rows().iter().position(|r| *r == row) {
-                *selected = index;
+            if !dialog.rows().contains(&row) {
+                return;
             }
-            cx.notify();
+            if let Target::Print(options) = &mut dialog.target {
+                change(options);
+                if let Some(index) = dialog.rows().iter().position(|r| *r == row) {
+                    *selected = index;
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -1517,7 +1608,7 @@ impl Viewer {
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else if row == Row::Scale {
-                        options.actual_size ^= true;
+                        options.actual_size = Some(!options.at_actual_size());
                     } else {
                         options.orientation =
                             chooser::step(&ORIENTATIONS, options.orientation, delta);
@@ -1593,6 +1684,12 @@ impl Viewer {
                     }
                     let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
+                    let scale_by_system = d.scale_by_system();
+                    let print_queues = if matches!(target, Target::Print(_)) {
+                        std::mem::replace(&mut d.print_queues, PrintQueues::Probe)
+                    } else {
+                        PrintQueues::Probe
+                    };
                     let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
@@ -1609,6 +1706,7 @@ impl Viewer {
                             self.prepare_print(
                                 std::mem::take(&mut request.pages),
                                 generation,
+                                PrintQueues::Probe,
                                 window,
                                 cx,
                                 move |source, pages, stop, progress| {
@@ -1657,8 +1755,10 @@ impl Viewer {
                             window,
                             cx,
                         ),
-                        Target::Print(print) => {
-                            self.start_print(print, pages, generation, window, cx)
+                        Target::Print(mut print) => {
+                            print.actual_size = (!scale_by_system && print.offers_actual_size())
+                                .then_some(print.at_actual_size());
+                            self.start_print(print, pages, generation, print_queues, window, cx)
                         }
                         Target::Split => {
                             let pages = pages.into_iter().map(|page| page - 1).collect();
@@ -2068,7 +2168,13 @@ impl Viewer {
         let mut summary = Some(summary);
         if let Target::Print(options) = d.target {
             body = body
-                .child(OutputDialog::print_options(options, active_row, window, cx))
+                .child(OutputDialog::print_options(
+                    options,
+                    d.scale_by_system(),
+                    active_row,
+                    window,
+                    cx,
+                ))
                 .children(summary.take())
                 .child(
                     div()
@@ -3375,7 +3481,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::Facing,
                     orientation: Orientation::Landscape,
-                    actual_size: true,
+                    actual_size: Some(true),
                 })
             ));
             // Composed sheets have no actual size: the row is grey and out of the Tab order.
@@ -3454,6 +3560,217 @@ mod tests {
     }
 
     #[gpui::test]
+    fn print_scale_row_stays_grey_in_place_when_system_dialog_decides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let open_with_probe = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            let (tx, rx) =
+                futures::channel::oneshot::channel::<Result<Vec<String>, crate::engine::Error>>();
+            let rx = std::sync::Mutex::new(Some(rx));
+            let stop_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Stop>));
+            let slot = stop_slot.clone();
+            cx.update(|window, cx| {
+                cx.set_global(PrintQueuesProbe(std::sync::Arc::new(
+                    move |stop, executor| {
+                        *slot.lock().unwrap() = Some(stop);
+                        let rx = rx.lock().unwrap().take();
+                        executor.spawn(async move {
+                            match rx {
+                                Some(rx) => rx.await.unwrap_or_else(|_| {
+                                    Err(crate::engine::Error::new("cancelled", "cancelled"))
+                                }),
+                                None => Err(crate::engine::Error::new("cancelled", "cancelled")),
+                            }
+                        })
+                    },
+                )));
+                view.update(cx, |viewer, cx| {
+                    viewer.open_output(Action::Reader(Command::Print), window, cx)
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let stop = stop_slot.lock().unwrap().clone().unwrap();
+            (tx, stop)
+        };
+        let scale_state = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+                else {
+                    panic!("print")
+                };
+                let Target::Print(print) = d.target else {
+                    panic!("print")
+                };
+                (d.rows().contains(&Row::Scale), print.actual_size)
+            })
+        };
+        let take_queues = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let Panel::Output(d) = &mut viewer.controls.dialog.as_mut().unwrap().panel
+                    else {
+                        panic!("print")
+                    };
+                    let queues = std::mem::replace(&mut d.print_queues, PrintQueues::Probe);
+                    viewer.dismiss(window, cx);
+                    queues
+                })
+            })
+        };
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-scale-system", cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+        });
+
+        let apply_scale = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            let scale = cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.controls.started_print_scale = None;
+                    v.choose_row(Row::Apply, 1, window, cx);
+                    let scale = v.controls.started_print_scale;
+                    v.cancel_export(cx);
+                    scale
+                })
+            });
+            cx.run_until_parked();
+            scale
+        };
+
+        // 1. Pending probe keeps Scale grey in place; CUPS queues activate it; portal keeps it grey.
+        let (tx, _) = open_with_probe(&view, cx);
+        assert_eq!(scale_state(&view, cx), (false, None));
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scale_state(&view, cx), (false, None));
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scale_state(&view, cx), (true, Some(true)));
+        assert_eq!(apply_scale(&view, cx), Some(Some(true)));
+
+        // Active Fit sends Some(false); composed layout sends None (not asked).
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        assert_eq!(apply_scale(&view, cx), Some(Some(false)));
+
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let facing = cx.debug_bounds("print-layout-option-1").unwrap().center();
+        cx.simulate_click(facing, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(apply_scale(&view, cx), Some(None));
+
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(Vec::new())).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("print-scale-option-0").is_some());
+        let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scale_state(&view, cx), (false, None));
+        assert_eq!(apply_scale(&view, cx), Some(None));
+
+        // Print Current Page never asks for a scale, so it arrives as None.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.controls.started_print_scale = None;
+                let target = v.document.as_ref().map(|d| d.id);
+                v.dispatch(
+                    Action::Reader(Command::PrintCurrentPage),
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+                assert_eq!(v.controls.started_print_scale, Some(None));
+                v.cancel_export(cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // 2. Cancel stops a pending probe; Apply hands it off and a late probe cannot touch a later dialog.
+        let (_tx, cancel_stop) = open_with_probe(&view, cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.choose_row(Row::Cancel, 1, window, cx)));
+        assert!(cancel_stop.stopped());
+
+        let (_tx, apply_stop) = open_with_probe(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.controls.started_print_scale = None;
+                v.choose_row(Row::Apply, 1, window, cx);
+                assert!(v.controls.dialog.is_none() && !apply_stop.stopped());
+                assert_eq!(v.controls.started_print_scale, Some(None));
+                v.cancel_export(cx);
+                assert!(apply_stop.stopped());
+            });
+        });
+        cx.run_until_parked();
+
+        let (stale_tx, _) = open_with_probe(&view, cx);
+        let handed_off = take_queues(&view, cx);
+        let (_second_tx, _) = open_with_probe(&view, cx);
+        stale_tx.send(Ok(vec!["stale".into()])).unwrap();
+        cx.run_until_parked();
+        assert_eq!(scale_state(&view, cx), (false, None));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+        drop(handed_off);
+
+        // 3. Handed-off probe feeds PrintConfirm on success, and stops while reporting print.failed on error.
+        let (tx, stop) = open_with_probe(&view, cx);
+        let queues = take_queues(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let generation = v.shown_generation();
+                v.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
+                    Ok(crate::output::Prepared::for_test(0, vec![]))
+                });
+            });
+        });
+        assert!(!stop.stopped());
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(matches!(
+                view.read(cx).controls.dialog.as_ref().map(|d| &d.panel),
+                Some(Panel::PrintConfirm { queues, .. }) if queues == &["office"]
+            ));
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+
+        let (_tx, err_stop) = open_with_probe(&view, cx);
+        let queues = take_queues(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let generation = v.shown_generation();
+                v.prepare_print(vec![1], generation, queues, window, cx, |_, _, _, _| {
+                    Err(crate::engine::Error::new("print", "prepare failed"))
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(err_stop.stopped());
+        cx.read(|cx| {
+            let toast = view.read(cx).export_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                cx.global::<Settings>().active.strings.text("print.failed")
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn print_dialog_starts_with_active_view_mode_and_docx_opens_scope_dialog(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3472,7 +3789,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::FacingFirstSingle,
                     orientation: Orientation::Auto,
-                    actual_size: false,
+                    actual_size: None,
                 })
             ));
             viewer.dismiss(window, cx);
