@@ -1215,6 +1215,26 @@ mod tests {
             }
         );
         assert!(super::has_readable_page_content(&blank_readable));
+
+        let djvu = serde_json::json!({
+            "op": "page-text",
+            "value": {
+                "text": "Alpha\x1fBeta",
+                "zones": [
+                    {"type": "word", "lineId": 0, "text": "Alpha", "xmin": 0, "ymin": 0, "xmax": 10, "ymax": 10},
+                    {"type": "word", "lineId": 1, "text": "Beta", "xmin": 0, "ymin": 20, "xmax": 10, "ymax": 30}
+                ]
+            }
+        });
+        assert_eq!(
+            super::parse_page_text(6, Some(&djvu)),
+            PageTextRead {
+                page: 6,
+                text: "Alpha\nBeta".into(),
+                text_unavailable: false,
+                incomplete_text: false,
+            }
+        );
     }
 
     #[test]
@@ -1293,6 +1313,35 @@ mod tests {
             receive_page_data(&mut valid, 1, 1, &cancel, short).unwrap(),
             Some(payload)
         );
+
+        let mut page_failed = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("djvu", "missing component"),
+        })]);
+        assert_eq!(
+            receive_djvu_page_data(&mut page_failed, 1, 1, &cancel, short, || Ok(())).unwrap(),
+            None
+        );
+        let mut changed = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("djvu", "missing component"),
+        })]);
+        assert_eq!(
+            receive_djvu_page_data(&mut changed, 1, 1, &cancel, short, || Err(
+                "component changed".into()
+            ))
+            .unwrap_err(),
+            "component changed"
+        );
+        let mut stale = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: Some(1),
+            error: Error::new("stale-revision", "revision changed"),
+        })]);
+        assert!(
+            receive_djvu_page_data(&mut stale, 1, 1, &cancel, short, || Ok(()))
+                .unwrap_err()
+                .contains("revision changed")
+        );
     }
 
     #[test]
@@ -1333,6 +1382,36 @@ mod tests {
                 .contains("Packaged smoke searchable text page 1"),
             "page 1 data must contain page 1 text: {data}"
         );
+
+        let djvu = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/djvu/sources/search-marker.djvu");
+        let grant = crate::application::grant::Grant::acquire(djvu.clone()).unwrap();
+        let djvu_rev = crate::engine::file_revision(&djvu).unwrap();
+        let djvu_pages = read_djvu_pages_from_file(&grant, djvu_rev.clone(), &[], &[1], &cancel)
+            .expect("real engine should read DjVu page 1 text");
+        assert_eq!(djvu_pages.len(), 1);
+        assert!(!djvu_pages[0].text_unavailable && djvu_pages[0].text.contains("MARKER"));
+        let mut pool = crate::search::Pool::default();
+        let source = crate::search::Source::Djvu {
+            grant,
+            components: std::sync::Arc::from([]),
+            revision: djvu_rev.clone(),
+        };
+        let (worker, events) = pool.subscribe(source, &djvu_rev).unwrap();
+        let hits = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "MARKER".into(),
+                ..Default::default()
+            },
+            None,
+            0..25,
+            &cancel,
+        )
+        .expect("DjVu search should succeed");
+        assert_eq!(hits.results.len(), 1);
+        assert_eq!(hits.results[0].page_number, 1);
     }
 
     #[test]
@@ -1534,106 +1613,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(content(&running).as_deref(), Some("5"));
-    }
-
-    #[test]
-    fn parse_page_text_decodes_djvu_zones_and_receive_djvu_page_data_handles_page_errors() {
-        let djvu = serde_json::json!({
-            "op": "page-text",
-            "value": {
-                "text": "Alpha\x1fBeta",
-                "zones": [
-                    {"type": "word", "lineId": 0, "text": "Alpha", "xmin": 0, "ymin": 0, "xmax": 10, "ymax": 10},
-                    {"type": "word", "lineId": 1, "text": "Beta", "xmin": 0, "ymin": 20, "xmax": 10, "ymax": 30}
-                ]
-            }
-        });
-        assert_eq!(
-            super::parse_page_text(1, Some(&djvu)),
-            PageTextRead {
-                page: 1,
-                text: "Alpha\nBeta".into(),
-                text_unavailable: false,
-                incomplete_text: false,
-            }
-        );
-
-        let cancel = Cancel::default();
-        let short = Duration::from_millis(50);
-
-        let mut page_failed = Session::from_replies(vec![Ok(Reply::Failed {
-            generation: Some(1),
-            error: Error::new("djvu", "missing component"),
-        })]);
-        assert_eq!(
-            receive_djvu_page_data(&mut page_failed, 1, 1, &cancel, short, || Ok(())).unwrap(),
-            None
-        );
-
-        let mut changed = Session::from_replies(vec![Ok(Reply::Failed {
-            generation: Some(1),
-            error: Error::new("djvu", "missing component"),
-        })]);
-        assert_eq!(
-            receive_djvu_page_data(&mut changed, 1, 1, &cancel, short, || Err(
-                "component changed".into()
-            ))
-            .unwrap_err(),
-            "component changed"
-        );
-
-        let mut stale = Session::from_replies(vec![Ok(Reply::Failed {
-            generation: Some(1),
-            error: Error::new("stale-revision", "revision changed"),
-        })]);
-        assert!(
-            receive_djvu_page_data(&mut stale, 1, 1, &cancel, short, || Ok(()))
-                .unwrap_err()
-                .contains("revision changed")
-        );
-    }
-
-    #[test]
-    #[ignore = "requires evb-engine beside the test executable"]
-    fn real_engine_djvu_reads_pages_and_searches_text() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/djvu/sources/search-marker.djvu");
-        let grant = crate::application::grant::Grant::acquire(fixture.clone()).unwrap();
-        let revision = crate::engine::file_revision(&fixture).unwrap();
-        let cancel = Cancel::default();
-
-        let pages = read_djvu_pages_from_file(&grant, revision.clone(), &[], &[1], &cancel)
-            .expect("real engine should read DjVu page 1 text");
-        assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].page, 1);
-        assert!(!pages[0].text_unavailable);
-        assert!(
-            pages[0].text.contains("MARKER"),
-            "DjVu page 1 read must contain fixture text: {:?}",
-            pages[0].text
-        );
-
-        let mut pool = crate::search::Pool::default();
-        let source = crate::search::Source::Djvu {
-            grant,
-            components: std::sync::Arc::from([]),
-            revision: revision.clone(),
-        };
-        let (worker, events) = pool.subscribe(source, &revision).unwrap();
-        let hits = run_search(
-            worker,
-            events,
-            crate::search::Query {
-                text: "MARKER".into(),
-                ..Default::default()
-            },
-            None,
-            0..25,
-            &cancel,
-        )
-        .expect("DjVu search should succeed");
-        assert_eq!(hits.results.len(), 1);
-        assert_eq!(hits.results[0].page_number, 1);
     }
 
     #[test]
