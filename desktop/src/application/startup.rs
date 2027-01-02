@@ -84,18 +84,35 @@ impl Failure {
     pub(crate) fn report(self, log: Option<&Path>) {
         let Self(error, strings) = self;
         stderr_line!("evb-viewer-next: {error}");
-        show(&strings, &error, log.and_then(Trace::open).as_deref());
+        show(
+            &strings,
+            &error,
+            log.and_then(Trace::open).as_deref(),
+            false,
+        );
     }
 }
 
-pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
+pub(crate) fn show(
+    strings: &Strings,
+    error: &io::Error,
+    log: Option<&Trace>,
+    report_window_open: bool,
+) {
     let title = strings.text("errors.runtime.startupTitle");
-    let description = describe(strings, error);
     #[cfg(windows)]
-    let description = if super::graphics::software_failed() {
-        strings.text(super::graphics::CANNOT_DRAW_KEY).to_owned()
-    } else {
-        description
+    let graphics_description = super::graphics::software_failed()
+        .then(|| strings.text(super::graphics::CANNOT_DRAW_KEY).to_owned());
+    #[cfg(not(windows))]
+    let graphics_description: Option<String> = None;
+    let description = match graphics_description {
+        Some(text) => text,
+        None => {
+            if report_window_open {
+                crate::crash_report::record_window_open_failure();
+            }
+            describe(strings, error)
+        }
     };
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
