@@ -170,6 +170,8 @@ pub struct QueuedRun {
 /// The input edition and choices are fixed for the book and for the page cleaned alone beside it.
 /// Only the complete book can reach adoption.
 pub(crate) struct Preparation {
+    /// Only running jobs keep the private PDF alive.
+    pub input: std::sync::Weak<super::job::PreparedInput>,
     pub stop: Stop,
     pub generation: u64,
     pub content: u64,

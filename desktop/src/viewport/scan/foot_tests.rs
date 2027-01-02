@@ -582,6 +582,7 @@ pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                 .edits
                 .get_or_insert_with(|| crate::pilot_edit::PilotEdit::new(path, None));
             document.scan.preparation = Some(Preparation {
+                input: Default::default(),
                 generation,
                 records,
                 content: edits.content(),
