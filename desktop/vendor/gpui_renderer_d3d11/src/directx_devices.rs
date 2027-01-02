@@ -41,7 +41,10 @@ fn adapter_identity(adapter: &IDXGIAdapter1, desc: &DXGI_ADAPTER_DESC1) -> Optio
         return None;
     }
     let version = adapter_driver_version(adapter).ok()?;
-    Some(format!("{:04x}:{:04x}:{version}", desc.VendorId, desc.DeviceId))
+    Some(format!(
+        "{:04x}:{:04x}:{version}",
+        desc.VendorId, desc.DeviceId
+    ))
 }
 
 /// Identities (`vendor:device:a.b.c.d`) of all hardware DXGI adapters, without creating a device.
@@ -174,7 +177,9 @@ fn get_adapter(
                 .to_string();
             log::info!("Using GPU: {}", gpu_name);
             if !software {
-                crate::software::note_adapter_driver((!last).then(|| adapter_identity(&adapter, &desc)).flatten());
+                crate::software::note_adapter_driver(
+                    (!last).then(|| adapter_identity(&adapter, &desc)).flatten(),
+                );
             }
         } else if !software {
             crate::software::note_adapter_driver(None);
